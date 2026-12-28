@@ -343,13 +343,41 @@ Creates missing session state/buffers and returns the session."
         (jcode-emacs-render-refresh-header session))
       session)))
 
+(defun jcode-emacs-sessions--show-input-below (input)
+  "Display INPUT in a window below the selected window and select it.
+Returns the input window.  If the frame is too small to split, show
+INPUT in the selected window instead of signaling an error."
+  (condition-case nil
+      (let ((win (split-window-below)))
+        (set-window-buffer win input)
+        (select-window win)
+        (with-current-buffer input
+          (goto-char (point-max)))
+        win)
+    (error
+     (set-window-buffer (selected-window) input)
+     (with-current-buffer input
+       (goto-char (point-max)))
+     (selected-window))))
+
 (defun jcode-emacs-sessions-show (session)
-  "Show SESSION's transcript buffer and return it.
-In batch mode only returns the buffer without changing windows."
-  (let ((buf (jcode-emacs--session-buffer session)))
+  "Show SESSION's transcript and input buffers and return transcript.
+In interactive use the window layout is collapsed to the transcript
+above and the input buffer below with focus in the input buffer, reusing
+windows so repeated/multi-session shows never accumulate splits.  In
+batch mode only returns the buffer without changing windows."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (input (jcode-emacs--session-input-buffer session)))
     (when (buffer-live-p buf)
       (unless noninteractive
-        (pop-to-buffer buf))
+        ;; Collapse existing splits first: repeated show or opening a
+        ;; third session must not keep adding windows.
+        (condition-case nil
+            (delete-other-windows)
+          (error nil))
+        (set-window-buffer (selected-window) buf)
+        (when (buffer-live-p input)
+          (jcode-emacs-sessions--show-input-below input)))
       buf)))
 
 ;;; Requests and replies

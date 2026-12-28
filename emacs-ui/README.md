@@ -20,21 +20,33 @@ bundled `lisp/` directory automatically.
 
 ## Quick start
 
-- `M-x jcode-emacs` connects to `jcode` (stdio by default) and performs
-  the `hello` handshake.
-- `M-x jcode-emacs-session-picker` (`C-c j s`) lists daemon sessions and
-  attaches the chosen one. Every session gets its own bridge connection
-  and transcript buffer (`*jcode: <title> (<short-id>)*`).
-- `M-x jcode-emacs-new-session` (`C-c j n`) creates a session in
-  `default-directory` (prefix arg prompts for a directory).
-- In a transcript/input buffer, `C-c j` is the command prefix
-  (`C-c j h` shows the full command index). The prefix is buffer-local
-  only and never overwrites a global binding; customize
-  `jcode-emacs-prefix` (nil disables it). If you `setq` it directly rather
-  than via Customize, call `M-x jcode-emacs-install-keybindings` to apply.
-- Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
-  walks the send history. Transcript buffer: `TAB` folds/unfolds cards
-  and reasoning blocks.
+1. Run `M-x jcode-emacs`. Interactively it connects to `jcode` (stdio by
+   default), performs the `hello` handshake, then takes you to a session
+   UI: if visible daemon sessions exist it opens the session picker
+   (`M-x jcode-emacs-session-picker`, `C-c j s`); otherwise it creates a
+   new session in `default-directory` (`M-x jcode-emacs-new-session`,
+   `C-c j n`; prefix arg prompts for a directory).
+2. Opening/attaching/creating a session shows two buffers in the current
+   frame: the read-only transcript on top and the input area below, with
+   focus in the input buffer so you can type and press `RET` to send.
+   - Transcript buffer: `*jcode: <title> (<short-id>)*`.
+   - Input buffer: `*jcode-emacs-input:<session-id>*`.
+   - To switch to either buffer manually, use `C-x b` and type `*jcode`
+     to complete (buffer names start with `*` and are hidden from
+     `M-x list-buffers` by default unless you show all buffers).
+3. From a transcript/input buffer, `C-c j` is the command prefix
+   (`C-c j h` shows the full command index). `C-c j e` or
+   `M-x jcode-emacs-focus-input` jumps back to the current session's
+   input buffer. The prefix is buffer-local only and never overwrites a
+   global binding; customize `jcode-emacs-prefix` (nil disables it). If
+   you `setq` it directly rather than via Customize, call
+   `M-x jcode-emacs-install-keybindings` to apply.
+4. Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
+   walks the send history. Transcript buffer: `TAB` folds/unfolds cards
+   and reasoning blocks.
+
+In non-interactive/batch use, `(jcode-emacs)` only connects and performs
+the handshake; it does not create or display session buffers.
 
 ## Configuration
 

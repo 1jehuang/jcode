@@ -352,6 +352,31 @@ Applies the reply to the todo panel and calls CALLBACK with the snapshot."
        (lambda (_snapshot)
          (jcode-emacs-panels-insert-todos session))))))
 
+(defun jcode-emacs-focus-input (&optional session)
+  "Jump to SESSION's input buffer (default: current session).
+Creates the input buffer if needed, selects its window interactively,
+and places point at the end so the user can type and press RET."
+  (interactive)
+  (let* ((session (cond
+                   ((jcode-emacs--session-p session) session)
+                   ((stringp session) (jcode-emacs-session-get session))
+                   (t (jcode-emacs-session-current)))))
+    (unless session
+      (user-error "jcode-emacs: no current session; run M-x jcode-emacs first"))
+    (jcode-emacs-sessions--ensure-buffers session)
+    (let ((buf (jcode-emacs--session-input-buffer session)))
+      (unless (buffer-live-p buf)
+        (user-error "jcode-emacs: input buffer is not available"))
+      (unless noninteractive
+        (pop-to-buffer buf))
+      (with-current-buffer buf
+        (goto-char (point-max)))
+      (unless noninteractive
+        (let ((win (get-buffer-window buf)))
+          (when (window-live-p win)
+            (select-window win))))
+      buf)))
+
 ;;; Command map
 
 (defvar jcode-emacs-command-map
@@ -372,6 +397,7 @@ Applies the reply to the todo panel and calls CALLBACK with the snapshot."
     (define-key map (kbd "v") #'jcode-emacs-attach-image)
     (define-key map (kbd "o") #'jcode-emacs-todos)
     (define-key map (kbd "I") #'jcode-emacs-insert-todos)
+    (define-key map (kbd "e") #'jcode-emacs-focus-input)
     map)
   "Keymap bound to the `C-c j' prefix.")
 
