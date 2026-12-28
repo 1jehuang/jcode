@@ -636,3 +636,32 @@ fn collect_recent_files_walk_descends_newest_subdirectories_first() {
         "newest subdirectories must be descended into before older ones"
     );
 }
+
+#[test]
+fn collect_recent_files_walk_caps_collection_in_one_huge_directory() {
+    // The visit budget must bound the walk even inside a single directory:
+    // collecting, statting, and sorting tens of thousands of entries before
+    // the first budget check would bypass that bound.
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write = |name: &str, offset: u64| {
+        let path = temp.path().join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset))
+            .unwrap();
+        path
+    };
+    for i in 0..2000 {
+        write(&format!("record-{i:04}.jsonl"), i as u64);
+    }
+    // A small limit keeps the result bounded; the cap on collected entries
+    // keeps memory and stat work bounded too, and the cut is reported.
+    let (picked, truncated) = collect_recent_files_with_truncation(temp.path(), "jsonl", 10);
+    assert_eq!(picked.len(), 10, "limit still bounds the result");
+    assert!(
+        truncated,
+        "the per-directory collection cap must report truncation"
+    );
+}

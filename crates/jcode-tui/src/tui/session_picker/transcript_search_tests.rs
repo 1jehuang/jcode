@@ -984,3 +984,73 @@ fn unchanged_sessions_share_their_index_across_keystrokes() {
     search.reset("mod", std::iter::once(&session));
     assert!(!Arc::ptr_eq(&first, &search.corpus[0]));
 }
+
+#[test]
+fn mixed_qualifier_search_matches_sessions_that_satisfy_the_qualifier() {
+    // `deploy saved:yes` must match a saved conversation about deployment
+    // even when the literal text `saved:yes` never appears in its transcript:
+    // qualifier tokens go to the UI filter, only free tokens go to the worker.
+    let temp = tempfile::tempdir().unwrap();
+    let mut saved_deploy = external_session("saved-deploy", &temp.path().join("saved.jsonl"));
+    saved_deploy.search_index = "metadata title deploy".into();
+    saved_deploy.saved = true;
+    saved_deploy.save_label = Some("Pinned deploy".into());
+    let mut unsaved_deploy = external_session("unsaved-deploy", &temp.path().join("unsaved.jsonl"));
+    unsaved_deploy.search_index = "metadata title deploy".into();
+    unsaved_deploy.saved = false;
+
+    let mut picker = SessionPicker::new(vec![saved_deploy, unsaved_deploy]);
+    picker.search_query = "deploy saved:yes".into();
+    picker.rebuild_items();
+    wait_for_search(&mut picker);
+    let visible: Vec<String> = picker
+        .visible_sessions
+        .iter()
+        .filter_map(|session_ref| {
+            picker
+                .session_by_ref(*session_ref)
+                .map(|session| session.id.clone())
+        })
+        .collect();
+    assert_eq!(visible, vec!["saved-deploy".to_string()]);
+}
+
+#[test]
+fn latest_view_stays_newest_first_under_an_active_search() {
+    // `Latest` is strict newest-first: an older session with the stronger
+    // match evidence (exact title hit) must not be relevance-sorted above a
+    // newer matching conversation.
+    let temp = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now();
+    let mut older = external_session("older", &temp.path().join("older.jsonl"));
+    older.short_name = "deploy".into();
+    older.search_index = "metadata title deploy".into();
+    older.created_at = now - chrono::Duration::hours(3);
+    older.last_message_time = now - chrono::Duration::hours(3);
+    let mut newer = external_session("newer", &temp.path().join("newer.jsonl"));
+    newer.search_index = "metadata title deploy".into();
+    newer.created_at = now;
+    newer.last_message_time = now;
+
+    let mut picker = SessionPicker::new(vec![older, newer]);
+    picker.filter_mode = super::super::SessionFilterMode::Latest;
+    picker.search_query = "deploy".into();
+    picker.rebuild_items();
+    wait_for_search(&mut picker);
+    // The older session is the exact match; prove the discriminator is live
+    // so this test really covers the relevance-sort skip.
+    assert!(
+        picker.transcript_search.identity_rank("older").0,
+        "older must be the explicit match"
+    );
+    let visible: Vec<String> = picker
+        .visible_sessions
+        .iter()
+        .filter_map(|session_ref| {
+            picker
+                .session_by_ref(*session_ref)
+                .map(|session| session.id.clone())
+        })
+        .collect();
+    assert_eq!(visible, vec!["newer".to_string(), "older".to_string()]);
+}

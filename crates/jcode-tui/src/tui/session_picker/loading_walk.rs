@@ -5,6 +5,13 @@ use std::collections::BinaryHeap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// Upper bound on entries collected per directory before the visit budget is
+/// spent. A directory with tens of thousands of records would otherwise be
+/// fully read, statted, and sorted before the first budget check, defeating
+/// the walk's purpose; the cap trades strict newest-first order inside one
+/// oversized directory for bounded memory and traversal cost.
+const MAX_ENTRIES_PER_DIR: usize = 1000;
+
 pub(super) fn collect_files_recursive(root: &Path, extension: &str) -> Vec<PathBuf> {
     fn walk(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -86,26 +93,33 @@ pub(super) fn collect_recent_files_with_truncation(
     }
     /// Returns true when the budget cut the walk short anywhere.
     fn walk(dir: &Path, ext: &str, budget: &mut usize, out: &mut Newest, limit: usize) -> bool {
-        let mut entries: Vec<(u64, PathBuf, bool)> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| {
-                let path = entry.path();
-                // file_type() reads the dirent's d_type where the platform
-                // provides it; fall back to a stat only when it does not.
-                let is_dir = entry
-                    .file_type()
-                    .map(|file_type| file_type.is_dir())
-                    .unwrap_or_else(|_| path.is_dir());
-                (mtime_key(&path), path, is_dir)
-            })
-            .collect();
+        // read_dir is arbitrary; without a cap, a huge directory would be
+        // fully collected, statted, and sorted before the budget is spent,
+        // so a bad actor (or a busy tool writing tens of thousands of
+        // records) bypasses the walk budget. Stopping collection early
+        // bounds memory and work the same way the visit budget bounds the
+        // traversal; newest-first order inside the directory is then partial,
+        // which the reported truncation already covers.
+        let mut truncated = false;
+        let mut entries: Vec<(u64, PathBuf, bool)> = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entries.len() >= MAX_ENTRIES_PER_DIR {
+                truncated = true;
+                break;
+            }
+            let path = entry.path();
+            // file_type() reads the dirent's d_type where the platform
+            // provides it; fall back to a stat only when it does not.
+            let is_dir = entry
+                .file_type()
+                .map(|file_type| file_type.is_dir())
+                .unwrap_or_else(|_| path.is_dir());
+            entries.push((mtime_key(&path), path, is_dir));
+        }
         // Newest first, path bytes as the tiebreaker: the budget is spent on
         // the newest entries of this directory, and newer subdirectories
         // recurse before older ones.
         entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        let mut truncated = false;
         for (mtime, path, is_dir) in entries {
             if *budget == 0 {
                 return true;

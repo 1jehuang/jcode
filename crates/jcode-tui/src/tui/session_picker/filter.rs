@@ -220,9 +220,20 @@ impl SessionPicker {
 
     fn search_matched_session_refs(&mut self, query: &str) -> Vec<SessionRef> {
         let normalized = Self::normalized_search_query(query);
+        // The worker matches free text only. Qualifier tokens (saved:yes,
+        // model:...) are structured filters the UI applies on top via
+        // `qualifiers_match`; sending them to the worker as text would also
+        // require their literal text to appear in the transcript, hiding
+        // conversations that satisfy the qualifier (e.g. a saved session
+        // about `deploy` would vanish under `deploy saved:yes`).
+        let worker_query = if query_is_pure_free_text(&normalized) {
+            normalized.clone()
+        } else {
+            parse_search_query(&normalized).free_tokens.join(" ")
+        };
         let mut transcript_search = std::mem::take(&mut self.transcript_search);
         transcript_search.reset(
-            &normalized,
+            &worker_query,
             self.all_sessions
                 .iter()
                 .chain(self.all_orphan_sessions.iter())
@@ -367,8 +378,10 @@ impl SessionPicker {
             )
         });
         // Sort only numeric evidence computed by the worker. Stable sorting
-        // keeps recency as the deterministic final tie-break.
-        if !self.search_query.trim().is_empty() {
+        // keeps recency as the deterministic final tie-break. `Latest` is a
+        // strict newest-first view: it skips this relevance sort too, so an
+        // older exact match never outranks a newer matching conversation.
+        if filter_mode != SessionFilterMode::Latest && !self.search_query.trim().is_empty() {
             filtered.sort_by_cached_key(|session_ref| {
                 std::cmp::Reverse(self.session_by_ref(*session_ref).map(|session| {
                     let (complete, explicit, cloud) =
