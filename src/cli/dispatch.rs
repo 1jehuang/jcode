@@ -1284,7 +1284,6 @@ use resume::{ResumeResolutionFailureAction, resolve_resume_id, resume_resolution
 mod subcommand_mapping;
 use subcommand_mapping::*;
 
-
 fn client_initial_model_spec(
     provider: &ProviderChoice,
     model: Option<&str>,

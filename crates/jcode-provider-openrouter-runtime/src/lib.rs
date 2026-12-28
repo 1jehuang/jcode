@@ -1036,7 +1036,7 @@ impl OpenRouterProvider {
         true
     }
 
-    fn model_key_snapshot(&self) -> String {
+    fn profile_supports_reasoning_effort(profile_id: Option<&str>) -> bool {
         matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek"))
     }
 
@@ -1224,7 +1224,7 @@ impl OpenRouterProvider {
     fn model_snapshot(&self) -> String {
         self.model
             .try_read()
-            .map(|model| Self::normalized_model_key(&model))
+            .map(|model| model.clone())
             .unwrap_or_default()
     }
 
