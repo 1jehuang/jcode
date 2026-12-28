@@ -124,6 +124,12 @@ pub(crate) fn is_http_429_failure(reason: &str) -> bool {
     })
 }
 
+/// Rate-limit causes get the Account router title: wording, HTTP 429, or
+/// the rate-limit JSON the account router emits.
+pub(crate) fn cause_is_rate_limited(cause: &str) -> bool {
+    cause.to_ascii_lowercase().contains("rate limit") || is_http_429_failure(cause)
+}
+
 /// Parse rate limit reset time from error message
 /// Returns the Duration until rate limit resets, if this is a rate limit error
 pub(crate) fn parse_rate_limit_error(error: &str) -> Option<Duration> {

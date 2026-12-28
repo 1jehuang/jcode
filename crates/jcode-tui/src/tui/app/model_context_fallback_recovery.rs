@@ -212,6 +212,14 @@ impl App {
         if let Some(notice) = Self::hosted_cause_notice(reason) {
             return notice;
         }
+        // A 429 carries the upstream headers and response body the user needs
+        // to see (retry-after, provider reason), so it passes through
+        // uncompacted instead of being reduced to an error message and cut at
+        // 240 bytes. `rate_limit_notice_with_nudge` appends the same cause to
+        // the retry notice, keeping the two display paths consistent.
+        if super::helpers::rate_limit_parse::is_http_429_failure(reason) {
+            return reason.to_string();
+        }
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         let compact = reason.find('{').and_then(|start| {
             let mut values = serde_json::Deserializer::from_str(&reason[start..])

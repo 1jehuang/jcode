@@ -104,6 +104,10 @@ fn render_single_line_system_notice(
         )
     ) || msg.content.starts_with("Shell command · ")
         || msg.content.starts_with("Authentication Status:")
+        // The rate-limit retry notice carries the full upstream 429 response
+        // (headers and provider reason) on its own lines; folding it into one
+        // row would hide exactly the details the user needs while waiting.
+        || msg.content.starts_with("⏳ Rate limit hit.")
         || (msg.content.contains('\n') && msg.content.contains("/cancel"))
     {
         return None;
