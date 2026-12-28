@@ -195,23 +195,29 @@ impl EnvGuard {
     }
 
     fn save_compatible_cache(&self, name: &str, source_api_base: &str, model_ids: &[&str]) {
+        let models = model_ids
+            .iter()
+            .map(|id| jcode_provider_openrouter::ModelInfo {
+                id: (*id).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        self.save_compatible_catalog(name, source_api_base, models);
+    }
+
+    fn save_compatible_catalog(
+        &self,
+        name: &str,
+        source_api_base: &str,
+        models: Vec<jcode_provider_openrouter::ModelInfo>,
+    ) {
         let jcode_home = jcode_env::var_os("JCODE_HOME").expect("JCODE_HOME set");
         let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
         std::fs::create_dir_all(&cache_dir).expect("create cache dir");
         let cache = jcode_provider_openrouter::DiskCache {
             cached_at: jcode_provider_openrouter::current_unix_secs().expect("current unix time"),
             source_api_base: Some(source_api_base.to_string()),
-            models: model_ids
-                .iter()
-                .map(|id| jcode_provider_openrouter::ModelInfo {
-                    id: (*id).to_string(),
-                    name: String::new(),
-                    context_length: None,
-                    pricing: jcode_provider_openrouter::ModelPricing::default(),
-                    created: None,
-                    ..Default::default()
-                })
-                .collect(),
+            models,
         };
         std::fs::write(
             cache_dir.join(format!("{name}_models.json")),
@@ -297,6 +303,36 @@ fn named_profile_cache_respects_endpoint_input_types_and_opt_in() {
     profile.provider_type = crate::config::NamedProviderType::OpenAiCompatible;
     profile.base_url = "https://different.test/v1".into();
     assert!(named_provider_profile_routes("local", &profile).is_empty());
+}
+
+#[test]
+fn named_profile_cache_only_offers_models_that_can_accept_text() {
+    let guard = EnvGuard::new();
+    let base = "https://example.test/v1";
+    let profile = crate::config::NamedProviderConfig {
+        base_url: base.into(),
+        model_catalog: true,
+        ..Default::default()
+    };
+    let model = |id: &str, input: &[&str]| jcode_provider_openrouter::ModelInfo {
+        id: id.into(),
+        input: input.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    guard.save_compatible_catalog(
+        "local",
+        base,
+        vec![
+            model("chat-one", &["image"]),
+            model("chat-two", &["image", "text"]),
+            model("chat-three", &[]),
+        ],
+    );
+    let routes = named_provider_profile_routes("local", &profile);
+    let ids: Vec<_> = routes.iter().map(|route| route.model.as_str()).collect();
+    assert_eq!(ids, ["chat-two", "chat-three"]);
+    let providers = std::collections::BTreeMap::from([("local".into(), profile)]);
+    assert!(named_provider_profile_route_for_model_in("chat-one", &providers).is_none());
 }
 
 #[test]

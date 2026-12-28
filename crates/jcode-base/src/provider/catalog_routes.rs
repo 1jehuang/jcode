@@ -676,18 +676,17 @@ fn append_openai_compatible_profile_routes(
 /// Picker routes for one user-defined named provider profile from config.
 ///
 /// Include cached discoveries for profiles that opt into a model catalog.
-/// A configured model's input types still determine whether it belongs in the picker.
+/// Only offer models with text input or unspecified input types.
 fn named_provider_profile_routes(
     profile_name: &str,
     profile_config: &crate::config::NamedProviderConfig,
 ) -> Vec<ModelRoute> {
+    // Empty input means the catalog or configuration did not declare modalities.
+    let accepts_text = |input: &[String]| input.is_empty() || input.iter().any(|s| s == "text");
     let mut models: Vec<String> = profile_config
         .models
         .iter()
-        .filter(|model| {
-            // `input` empty means unspecified (assume text-capable).
-            model.input.is_empty() || model.input.iter().any(|input| input == "text")
-        })
+        .filter(|model| accepts_text(&model.input))
         .map(|model| model.id.trim().to_string())
         .filter(|id| !id.is_empty())
         .collect();
@@ -707,19 +706,20 @@ fn named_provider_profile_routes(
         && !profile_name.is_empty()
         && crate::provider_catalog::resolve_login_provider(profile_name).is_none()
         && profile_name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        && let Some((cached, _)) =
-            super::direct_profile_routes::cached_compatible_models_for_endpoint(
-                profile_name,
-                &profile_config.base_url,
-            )
+        && let Some(cache) = super::direct_profile_routes::compatible_catalog_for_endpoint(
+            profile_name,
+            &profile_config.base_url,
+        )
     {
-        // Declared IDs have already passed through the input-type filter above.
-        models.extend(cached.into_iter().filter(|id| {
-            !profile_config
+        // Explicit model declarations take precedence over discovery.
+        models.extend(
+            cache
                 .models
-                .iter()
-                .any(|model| model.id.trim() == id)
-        }));
+                .into_iter()
+                .filter(|model| accepts_text(&model.input))
+                .map(|model| model.id.trim().to_string())
+                .filter(|id| !profile_config.models.iter().any(|m| m.id.trim() == id)),
+        );
     }
 
     let api_method = format!("openai-compatible:{}", profile_name);
