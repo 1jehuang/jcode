@@ -3,10 +3,12 @@
 //! one Bash RPC and the original turn are both alive. No Git config files.
 use super::*;
 use serde::Deserialize;
-use std::sync::Weak;
+use std::net::Ipv4Addr;
+use std::sync::{OnceLock, Weak};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+pub(super) mod delivery;
 mod http;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,7 @@ const TICKET: &str = "jcgit_";
 
 #[derive(Clone)]
 pub(super) struct Relay {
-    commands: Arc<StdMutex<HashMap<Uuid, Weak<Access>>>>,
+    commands: Arc<StdMutex<HashMap<Uuid, Arc<Command>>>>,
     uploads: Arc<Semaphore>,
     #[cfg(test)]
     upstream: Option<SocketAddr>,
@@ -33,13 +35,82 @@ impl Default for Relay {
     }
 }
 
-/// Only mobile_http::handle keeps a strong reference between tool calls.
-/// An in-flight upstream request must not prolong any other request's access.
-pub(super) struct Access {
+/// The envelope isn't authority. Only a verified, prepared turn can bind it.
+pub(super) struct Credentials {
     relay: Relay,
     token: SecretString,
     login: String,
     id: u64,
+}
+
+impl Credentials {
+    pub(super) fn bind(self, workspace: &mut MobileWorkspace) -> Arc<Access> {
+        Access::attach(workspace, OnceLock::from(Some(self)))
+    }
+}
+
+pub(super) struct Access {
+    // Only a live computer message may start with an unresolved phone receipt.
+    // The first sandbox decision seals an unlinked turn, even if a phone is late.
+    credentials: OnceLock<Option<Credentials>>,
+    owner: MobileWorkspace,
+}
+
+impl Access {
+    fn attach(
+        workspace: &mut MobileWorkspace,
+        credentials: OnceLock<Option<Credentials>>,
+    ) -> Arc<Self> {
+        let access = Arc::new(Self {
+            credentials,
+            owner: workspace.clone(),
+        });
+        workspace.github = Arc::downgrade(&access);
+        access
+    }
+
+    fn credentials(&self) -> Option<&Credentials> {
+        self.credentials.get_or_init(|| None).as_ref()
+    }
+}
+
+/// Fixed at verified SSH connect, not derived from the command or any Git header.
+#[derive(Clone)]
+pub struct GitHubGuest {
+    tenant: TenantId,
+    session: String,
+    address: Ipv4Addr,
+}
+
+struct Command {
+    access: Weak<Access>,
+    guest: GitHubGuest,
+}
+
+/// Never pin the registry entry across upload. A later registration, even with
+/// the same ID, cannot satisfy this request's second check.
+struct Admission {
+    id: Uuid,
+    command: Weak<Command>,
+    source: Option<Ipv4Addr>,
+}
+
+impl Admission {
+    fn access(&self, commands: &HashMap<Uuid, Arc<Command>>) -> Option<Arc<Access>> {
+        let command = commands.get(&self.id)?;
+        let same_command = self.command.ptr_eq(&Arc::downgrade(command));
+        let access = command.access.upgrade()?;
+        let guest = workspace_access::Guest {
+            tenant: command.guest.tenant.as_key(),
+            session: &command.guest.session,
+            address: command.guest.address,
+        };
+        access
+            .owner
+            .authority()
+            .permits_git(guest, self.source, same_command, now_unix_s())
+            .then_some(access)
+    }
 }
 
 #[derive(Deserialize)]
@@ -59,7 +130,7 @@ struct Login<'a> {
 }
 
 impl Relay {
-    pub(super) fn open<'a>(&self, body: &'a [u8]) -> Option<(&'a [u8], Arc<Access>)> {
+    pub(super) fn open<'a>(&self, body: &'a [u8]) -> Option<(&'a [u8], Credentials)> {
         let Ok(envelope) = serde_json::from_slice::<Envelope>(body) else {
             // Reject the entire envelope without logging the private login.
             return None;
@@ -81,21 +152,27 @@ impl Relay {
         {
             return None;
         }
-        let access = Arc::new(Access {
+        let access = Credentials {
             relay: self.clone(),
             token: SecretString::new(token),
             login: login.into(),
             id,
-        });
+        };
         Some((envelope.request.get().as_bytes(), access))
     }
 
-    fn lookup(&self, id: Uuid) -> Option<Arc<Access>> {
+    fn admit(&self, id: Uuid, source: Option<Ipv4Addr>) -> Option<Admission> {
         let Ok(commands) = self.commands.lock() else {
             oplog::log("Git access registry unavailable");
             return None;
         };
-        commands.get(&id)?.upgrade()
+        let admission = Admission {
+            id,
+            command: Arc::downgrade(commands.get(&id)?),
+            source,
+        };
+        admission.access(&commands)?;
+        Some(admission)
     }
 }
 
@@ -110,31 +187,66 @@ fn valid_login(login: &str) -> bool {
 
 impl MobileWorkspace {
     pub fn github_enabled(&self) -> bool {
-        self.is_live() && self.github.strong_count() != 0
+        self.device_authorized()
+            && self.github.upgrade().is_some_and(|access| {
+                self.same_turn(&access.owner) && access.credentials().is_some()
+            })
+    }
+
+    /// Only the broker connector supplies this IPv4, after pin verification.
+    /// A warm socket retains its original tenant and scoped session, not a turn.
+    pub fn github_guest(&self, address: Ipv4Addr) -> GitHubGuest {
+        GitHubGuest {
+            tenant: self.tenant().clone(),
+            session: self.session().into(),
+            address,
+        }
     }
 
     /// Called after selecting the private sandbox socket, never while making
     /// a model-visible tool call or addressing a reverse-attached computer.
-    pub fn github_command(&self, command: &mut String) -> Option<GitHubCommand> {
-        if !self.is_live() {
+    pub fn github_command(
+        &self,
+        guest: &GitHubGuest,
+        command: &mut String,
+    ) -> Option<GitHubCommand> {
+        let access = self.github.upgrade()?;
+        if !self.same_turn(&access.owner) {
             return None;
         }
-        self.github
-            .upgrade()?
-            .configure(command, "https://runtime.jcode.sh")
+        access.configure(guest, command, "https://runtime.jcode.sh")
     }
 }
 
 impl Access {
-    fn configure(self: &Arc<Self>, command: &mut String, origin: &str) -> Option<GitHubCommand> {
+    fn configure(
+        self: &Arc<Self>,
+        guest: &GitHubGuest,
+        command: &mut String,
+        origin: &str,
+    ) -> Option<GitHubCommand> {
+        if !self.owner.authority().permits_guest(
+            guest.tenant.as_key(),
+            &guest.session,
+            now_unix_s(),
+        ) {
+            return None;
+        }
         let id = Uuid::new_v4();
-        let relay = self.relay.clone();
+        let credentials = self.credentials()?;
+        let relay = credentials.relay.clone();
         {
             let Ok(mut commands) = relay.commands.lock() else {
                 oplog::log("Cannot grant Git access: registry unavailable");
                 return None;
             };
-            commands.insert(id, Arc::downgrade(self));
+            let std::collections::hash_map::Entry::Vacant(slot) = commands.entry(id) else {
+                return None;
+            };
+            slot.insert(Arc::new(Command {
+                access: Arc::downgrade(self),
+                guest: guest.clone(),
+            }));
         }
         let guard = GitHubCommand { relay, id };
         let url = format!("{origin}{PREFIX}");
@@ -155,10 +267,13 @@ impl Access {
             (format!("http.{url}.followRedirects"), "false".into()),
             (format!("http.{url}.postBuffer"), MAX_BODY_BYTES.to_string()),
             (format!("credential.{url}.helper"), String::new()),
-            ("user.name".into(), self.login.clone()),
+            ("user.name".into(), credentials.login.clone()),
             (
                 "user.email".into(),
-                format!("{}+{}@users.noreply.github.com", self.id, self.login),
+                format!(
+                    "{}+{}@users.noreply.github.com",
+                    credentials.id, credentials.login
+                ),
             ),
         ];
         // Only fixed literals, decimal numbers, a UUID and the narrow login

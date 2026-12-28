@@ -5,6 +5,15 @@ use jcode_serverless::gateway::{CAP_SANDBOX_GITHUB_V1, CAPABILITIES_HEADER};
 
 #[tokio::test]
 async fn github_only_reaches_private_commands_for_the_authorized_turn() -> Result<()> {
+    exercise(false).await
+}
+
+#[tokio::test]
+async fn github_on_live_computer_message_only_reaches_its_sandbox() -> Result<()> {
+    exercise(true).await
+}
+
+async fn exercise(computer: bool) -> Result<()> {
     let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let root = tempfile::tempdir()?;
     let signer = TenantGrantSigner::new(SecretString::new("test-github"));
@@ -46,6 +55,74 @@ async fn github_only_reaches_private_commands_for_the_authorized_turn() -> Resul
         .text()
         .await?;
     assert!(health.contains(CAP_SANDBOX_GITHUB_V1));
+    if computer {
+        let id = "session_otter_1770000000000_cafe000000000123";
+        let command = uuid::Uuid::new_v4().to_string();
+        let token = "gho_example_access_fixture_only";
+        let account = "account-git-owner";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let laptop = native::upgraded_laptop(
+            addr,
+            id,
+            grant.expose(),
+            &tenant.session_key(id),
+            calls.clone(),
+            false,
+        )
+        .await?;
+        let relay = client
+            .post(format!("{base}/v1/mobile/github/relay"))
+            .bearer_auth(account)
+            .header(CAPABILITIES_HEADER, "sandbox.github.relay.v1")
+            .json(&json!({
+                "github":{"token":token,"login":"relay-user","id":456},
+                "request":{"session_id":id,"command_id":command}
+            }))
+            .send()
+            .await?;
+        assert_eq!(relay.status(), 202);
+        let shell = || ("bash", json!({"command":"git remote -v"}));
+        driver.steps.lock().unwrap().extend([
+            shell(),
+            ("env", json!({"action":"sandbox"})),
+            shell(),
+        ]);
+        for linked in [true, false] {
+            let mut request = client
+                .post(format!("{base}/v1/sessions/{id}/turn"))
+                .header(GRANT_HEADER, grant.expose())
+                .bearer_auth(account)
+                .header(TURN_ID_HEADER, uuid::Uuid::new_v4().to_string())
+                .header(CAPABILITIES_HEADER, "turns.v1,env.sandbox.v1");
+            if linked {
+                request = request.header("x-jcode-mobile-command", &command);
+            } else {
+                driver.steps.lock().unwrap().push_back(shell());
+            }
+            let reply = request
+                .json(&json!({"provider":"anthropic","prompt":"Check GitHub"}))
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            assert!(!reply.contains("jcgit_") && !reply.contains(token));
+        }
+        laptop.abort();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(guest.opens.load(Ordering::SeqCst), 1);
+        let commands = guest.guest_commands.lock().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert!(commands[0].contains("jcgit_") && commands[0].contains("456+relay-user@"));
+        assert!(!commands[0].contains(token) && !commands[0].contains(account));
+        assert_eq!(commands[1], "git remote -v");
+        let observed = driver.observed.lock().unwrap().join("\n");
+        assert!(observed.contains("GitHub is linked") && observed.contains("device-output"));
+        for private in [token, account, &command, "jcgit_", "GIT_CONFIG_VALUE_"] {
+            assert!(!observed.contains(private));
+        }
+        return Ok(());
+    }
     let created: Value = client
         .post(format!("{base}/v1/mobile/cloud"))
         .header(GRANT_HEADER, grant.expose())

@@ -85,15 +85,20 @@ async fn backend(stream: TcpStream, dir: &Path, token: &str) -> Result<()> {
 
 #[tokio::test]
 async fn sandbox_git_push_clone_fetch_and_expiry_without_laptop_credentials() -> Result<()> {
-    exercise(TOKEN).await
+    exercise(TOKEN, false).await
 }
 
 #[tokio::test]
 async fn oauth_push_clone_fetch_and_expiry_without_laptop_credentials() -> Result<()> {
-    exercise("gho_example_access_fixture_only").await
+    exercise("gho_example_access_fixture_only", false).await
 }
 
-async fn exercise(token: &'static str) -> Result<()> {
+#[tokio::test]
+async fn linked_computer_turn_can_push_clone_fetch_and_retire_its_git_ticket() -> Result<()> {
+    exercise("gho_example_access_fixture_only", true).await
+}
+
+async fn exercise(token: &'static str, live_computer: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     assert!(
@@ -113,7 +118,26 @@ async fn exercise(token: &'static str) -> Result<()> {
         upstream: Some(upstream.local_addr()?),
         ..Default::default()
     };
-    let origin = format!("http://{}", listener(root, relay.clone()).await);
+    // Stand in for the local TLS terminator. The Git client must never
+    // control its own origin, even in this fixture.
+    let gateway = listener(root, relay.clone()).await;
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", proxy.local_addr()?);
+    let ingress = tokio::spawn(async move {
+        while let Ok((socket, _)) = proxy.accept().await {
+            tokio::spawn(async move {
+                let mut client = BufReader::new(socket);
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                let mut stream = TcpStream::connect(gateway).await.unwrap();
+                stream
+                    .write_all(format!("{line}X-Forwarded-For: {GUEST}\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut stream).await;
+            });
+        }
+    });
     let dir = root.to_owned();
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = upstream.accept().await {
@@ -122,7 +146,24 @@ async fn exercise(token: &'static str) -> Result<()> {
     });
     let mut data = envelope();
     data["github"]["token"] = json!(token);
-    let (_, access) = relay.open(data.to_string().as_bytes()).unwrap();
+    let (_account, access, guest) = if live_computer {
+        let delivery = Arc::new(delivery::Deliveries::default());
+        let id = Uuid::new_v4();
+        let (account, mut workspace) = workspace("a", "session_live", u64::MAX);
+        data["request"] = json!({"command_id": id.to_string(), "session_id":"session_live"});
+        delivery
+            .phone(
+                workspace.tenant().clone(),
+                &relay,
+                data.to_string().as_bytes(),
+            )
+            .unwrap();
+        let access = delivery.native(&mut workspace, id).unwrap();
+        assert!(workspace.github_enabled());
+        (account, access, workspace.github_guest(GUEST))
+    } else {
+        linked(relay.open(data.to_string().as_bytes()).unwrap().1)
+    };
     let shell = |script: String| {
         let mut cmd = isolated(root, "bash");
         cmd.args(["-ec", &script]);
@@ -145,7 +186,7 @@ async fn exercise(token: &'static str) -> Result<()> {
         test "$(git -C copy config --local remote.origin.url)" = 'git@github.com:owner/my-repo.git'
         ! grep -Ei 'jcgit_|github_pat_|gho_|ghr_|127\.0\.0\.1|authorization' copy/.git/config source/.git/config
     "#.to_string();
-    let issued = access.configure(&mut script, &origin).unwrap();
+    let issued = access.configure(&guest, &mut script, &origin).unwrap();
     assert!(!script.contains(token));
     let output = timeout(Duration::from_secs(60), shell(script)).await???;
     assert!(
@@ -155,10 +196,11 @@ async fn exercise(token: &'static str) -> Result<()> {
     );
     drop(issued);
     let mut fetch = "git -C copy fetch -q origin main".to_owned();
-    let second = access.configure(&mut fetch, &origin).unwrap();
+    let second = access.configure(&guest, &mut fetch, &origin).unwrap();
     assert!(shell(fetch.clone()).await??.status.success());
     drop(second);
     assert!(!shell(fetch).await??.status.success());
+    ingress.abort();
     server.abort();
     Ok(())
 }

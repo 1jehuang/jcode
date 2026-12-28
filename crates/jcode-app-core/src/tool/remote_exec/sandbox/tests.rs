@@ -37,7 +37,10 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
         attach(
             session.to_owned(),
             "/guest".into(),
-            [1; 32],
+            Guest {
+                id: [1; 32],
+                github: None
+            },
             stream,
             grace,
             ()

@@ -333,7 +333,11 @@ async fn respond(stream: &mut TcpStream, status: &str, reply: Reply<'_>) -> Resu
 }
 
 pub(super) async fn bad_request(stream: &mut TcpStream) -> Result<()> {
-    respond(stream, BAD, Reply::Json(b"{}")).await
+    empty(stream, BAD).await
+}
+
+pub(super) async fn empty(stream: &mut TcpStream, status: &str) -> Result<()> {
+    respond(stream, status, Reply::Json(b"{}")).await
 }
 
 pub(super) async fn serve(

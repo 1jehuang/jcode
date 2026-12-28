@@ -50,6 +50,7 @@ impl Route {
 #[derive(Default)]
 struct Headers {
     ticket: Option<Uuid>,
+    forwarded: Option<Ipv4Addr>,
     length: Option<usize>,
     content_type: Option<String>,
     gzip: bool,
@@ -81,6 +82,10 @@ impl Headers {
                         .context("invalid Git ticket")?;
                     h.ticket = Some(Uuid::parse_str(ticket)?);
                 }
+                "x-forwarded-for" if h.forwarded.is_none() => {
+                    // Caddy replaces client input. Reject chains, duplicate fields and non-IPv4.
+                    h.forwarded = Some(value.parse()?);
+                }
                 "content-length" if h.length.is_none() => h.length = Some(value.parse()?),
                 "content-type" if h.content_type.is_none() => {
                     h.content_type = Some(value.to_owned())
@@ -90,9 +95,11 @@ impl Headers {
                     h.expect = true
                 }
                 "content-encoding" if !h.gzip && value == "gzip" => h.gzip = true,
-                "authorization" | "content-length" | "content-type" | "content-encoding"
-                | "git-protocol" | "transfer-encoding" | "expect" | GRANT_HEADER
-                | ADMIN_TOKEN_HEADER => anyhow::bail!("duplicate or unsupported Git header"),
+                "authorization" | "x-forwarded-for" | "content-length" | "content-type"
+                | "content-encoding" | "git-protocol" | "transfer-encoding" | "expect"
+                | GRANT_HEADER | ADMIN_TOKEN_HEADER => {
+                    anyhow::bail!("duplicate or unsupported Git header")
+                }
                 _ => (),
             }
         }
@@ -125,7 +132,8 @@ impl Relay {
             )
             .await;
         };
-        let Some(id) = h.ticket.filter(|id| self.lookup(*id).is_some()) else {
+        let source = workspace_access::guest_source(input.get_ref().peer_addr()?.ip(), h.forwarded);
+        let Some(admission) = h.ticket.and_then(|id| self.admit(id, source)) else {
             return respond(
                 input.into_inner(),
                 "403 Forbidden",
@@ -179,7 +187,8 @@ impl Relay {
             return Ok(());
         }
         let stream = input.into_inner();
-        let Ok(Ok(mut reply)) = timeout(LIMIT, self.forward(&route, &h, id, body)).await else {
+        let Ok(Ok(mut reply)) = timeout(LIMIT, self.forward(&route, &h, admission, body)).await
+        else {
             return respond(
                 stream,
                 "502 Bad Gateway",
@@ -215,7 +224,7 @@ impl Relay {
         &self,
         route: &Route,
         h: &Headers,
-        id: Uuid,
+        admission: Admission,
         body: Vec<u8>,
     ) -> Result<reqwest::Response> {
         let origin = GITHUB.to_owned();
@@ -243,8 +252,14 @@ impl Relay {
         }
         // Recheck after upload. Never hold a strong reference to the turn
         // across network I/O, and never include upstream errors in diagnostics.
-        let access = self.lookup(id).context("Git access expired")?;
-        let request = request.basic_auth("x-access-token", Some(access.token.expose()));
+        let access = self
+            .commands
+            .lock()
+            .ok()
+            .and_then(|commands| admission.access(&commands))
+            .context("Git access expired")?;
+        let credentials = access.credentials().context("Git access unavailable")?;
+        let request = request.basic_auth("x-access-token", Some(credentials.token.expose()));
         drop(access);
         request
             .send()

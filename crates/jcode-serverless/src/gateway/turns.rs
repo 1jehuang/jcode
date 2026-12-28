@@ -569,6 +569,7 @@ pub(super) struct SandboxAuth<'a> {
     pub(super) account: &'a Arc<SecretString>,
     pub(super) verify: AccountVerifier,
     pub(super) grant_provider: &'a str,
+    pub(super) mobile_command: Option<uuid::Uuid>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -615,6 +616,8 @@ pub(super) async fn handle_live_turn(
     // Authenticate after local validation but before superseding any active
     // turn, acquiring a lease, committing SSE, or writing a checkpoint.
     let mut authorized;
+    // As on direct Mobile turns, this HTTP request alone owns Git access.
+    let _git;
     let ctx = if let Some(auth) = sandbox {
         if !turn_id.is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()) {
             return errors
@@ -631,23 +634,27 @@ pub(super) async fn handle_live_turn(
                 .plain(stream, "403 Forbidden", "hosted provider required")
                 .await;
         }
-        if (auth.verify)(auth.account.expose().to_owned())
-            .await
-            .ok()
-            .as_ref()
-            != Some(ctx.tenant_id())
-        {
+        let verified = (auth.verify)(auth.account.expose().to_owned()).await.ok();
+        if !workspace_access::authenticated(
+            ctx.tenant_id().as_key(),
+            verified.as_ref().map(TenantId::as_key),
+        ) {
             return errors
                 .plain(stream, "403 Forbidden", "cloud account mismatch")
                 .await;
         }
         authorized = ctx.clone();
-        authorized.sandbox = Some(MobileWorkspace::native(
-            ctx,
-            session_id,
-            auth.account,
-            migration.grant_expires,
-        ));
+        let mut workspace =
+            MobileWorkspace::native(ctx, session_id, auth.account, migration.grant_expires);
+        _git = auth.mobile_command.and_then(|command| {
+            let deliveries = metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .github_deliveries
+                .clone();
+            deliveries.native(&mut workspace, command)
+        });
+        authorized.sandbox = Some(workspace);
         &authorized
     } else {
         ctx

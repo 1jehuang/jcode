@@ -49,12 +49,7 @@ impl Permit {
         &self,
         workspace: &jcode_serverless::gateway::MobileWorkspace,
     ) -> bool {
-        self.env_allowed
-            && workspace.device_authorized()
-            && self
-                .workspace
-                .as_ref()
-                .is_some_and(|w| w.same_turn(workspace))
+        workspace.permits_selection(self.workspace.as_ref(), self.env_allowed)
     }
 }
 
@@ -310,12 +305,18 @@ pub(crate) fn reuse(session: &str) -> bool {
     client(session).is_some_and(|(client, _)| client.touch())
 }
 
+/// Socket-local provenance. Only the opaque ledger ID may be published.
+pub(crate) struct Guest {
+    pub id: [u8; 32],
+    pub github: Option<jcode_serverless::gateway::GitHubGuest>,
+}
+
 /// Probe privately before publishing the stream. EOF, timeout, and cancellation
 /// during startup all drop the only strong reference to the worker pump.
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
-    guest_id: [u8; 32],
+    guest: Guest,
     stream: S,
     grace: Duration,
     lease: impl Send + 'static,
@@ -327,9 +328,13 @@ where
         policy::scoped(&session) && !session.starts_with(SWARM_CHILD_PREFIX),
         "not a serverless workspace"
     );
+    let guest_id = guest.id;
     let (reader, writer) = tokio::io::split(stream);
     let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
-    let _ = client.guest.set(guest_id);
+    anyhow::ensure!(
+        client.guest.set(guest).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
     let mut probe = client.submit(Frame::ProbeEnv {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: Some(cwd.clone()),
