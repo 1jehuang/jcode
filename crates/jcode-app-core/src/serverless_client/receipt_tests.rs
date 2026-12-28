@@ -386,11 +386,19 @@ async fn missing_result(
     Ok(())
 }
 
+fn unscoped_receipt_sandbox() -> Result<crate::auth::test_sandbox::AuthTestSandbox> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    // These gateways predate tool_scope. Read the sandbox's tool policy now,
+    // even if the config cache is still within its previous home's check interval.
+    crate::config::invalidate_config_cache();
+    Ok(sandbox)
+}
+
 async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
     use crate::{agent::Agent, message::Role, session::Session, tool::Registry};
     use jcode_env::EnvVarGuard;
     use jcode_serverless::gateway::{CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1};
-    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let home = unscoped_receipt_sandbox()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let grant = "fixture:openai:4102444800.synthetic";
@@ -639,7 +647,7 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
 async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Result<()> {
     use crate::{agent::Agent, message::Role, protocol::ServerEvent, tool::Registry};
     use jcode_provider_core::ResolvedCredential;
-    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let sandbox = unscoped_receipt_sandbox()?;
     // The legacy fixture below has a bare test grant, not a desktop tenant.
     let _provider = jcode_env::EnvVarGuard::remove(SERVERLESS_PROVIDER_ENV);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -833,10 +841,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
 
 #[tokio::test]
 async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
-    // This fixture models an unscoped turn on a pre-tool_scope gateway.
-    // A developer's tool policy would reject it before the simulated stream stall.
-    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    crate::config::invalidate_config_cache();
+    let home = unscoped_receipt_sandbox().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {
         inference: None,
