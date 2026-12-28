@@ -144,8 +144,8 @@ async fn exercise(direct: bool, restricted: bool) -> Result<()> {
             write,
             Some("/work".into()),
             WorkerCapabilities {
-                probe: false,
                 bash_terminal: true,
+                ..Default::default()
             },
         )
         .await;

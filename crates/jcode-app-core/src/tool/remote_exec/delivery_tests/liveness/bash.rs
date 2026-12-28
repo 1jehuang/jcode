@@ -182,8 +182,8 @@ async fn terminal(session: &str) -> (Arc<Client>, Peer) {
         w,
         None,
         jcode_serverless::gateway::WorkerCapabilities {
-            probe: false,
             bash_terminal: true,
+            ..Default::default()
         },
     )
     .await;

@@ -29,7 +29,7 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
             anyhow::bail!("no probe");
         };
         let mut peer = reader.into_inner();
-        let answer = serde_json::json!({"type":"env_info", "id":id,"info":{"os":"linux", "arch":"x86_64", "working_dir":working_dir}});
+        let answer = serde_json::json!({"type":"env_info", "id":id, "status_v1":true, "info":{"os":"linux", "arch":"x86_64", "working_dir":working_dir}});
         peer.write_all(format!("{answer}\n").as_bytes()).await?;
         Ok(peer)
     };
@@ -167,7 +167,7 @@ async fn viewer_loss_rechecks_a_fresh_link_once_and_only_for_its_own_turn() -> R
         None,
         jcode_serverless::gateway::WorkerCapabilities {
             probe: true,
-            bash_terminal: false,
+            ..Default::default()
         },
     )
     .await;
@@ -267,6 +267,39 @@ async fn release_refuses_pending_work_and_idle_does_not_fail_over() -> Result<()
     );
     assert!(switch_env(session, "laptop").await?.active);
     assert_eq!(client_for(session).await?.1, Some("/device".into()));
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_neither_probes_an_idle_guest_nor_extends_or_blocks_release() -> Result<()> {
+    let session = "sandbox-routing::diagnostics-idle";
+    let _turn = enter(session, false, true, true);
+    let mut peer = BufReader::new(guest(session, Duration::from_secs(60)).await?);
+    let (worker, _) = client(session).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(59), transport::read_frame(&mut peer))
+            .await
+            .is_err()
+    );
+    let ping = worker.submit(Frame::EnvPing { id: 1001 })?;
+    assert!(matches!(
+        transport::read_frame(&mut peer).await?,
+        Some(Frame::EnvPing { id: 1001 })
+    ));
+    drop(ping);
+    let _snapshot = worker.submit(Frame::EnvResources {
+        id: 1002,
+        session_id: session.into(),
+    })?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!worker.online());
+    let _peer = guest(session, Duration::from_secs(60)).await?;
+    let _pending = client(session)
+        .unwrap()
+        .0
+        .submit(Frame::EnvPing { id: 1003 })?;
+    assert!(release(session)?);
     unregister_session_worker(session).await;
     Ok(())
 }

@@ -55,6 +55,7 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
                 Box::pin(async move {
                     assert_eq!(device.owner().as_key(), "alice");
                     assert_eq!(device.name(), "desk");
+                    assert_eq!(device.supports_status(), device.is_owner_device());
                     assert_eq!(device.directory(), std::path::Path::new("/code"));
                     assert!(
                         matches!(device.scope, DeviceScope::Owner)
@@ -87,7 +88,10 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         "Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n{GRANT_HEADER}: {}\r\nAuthorization: Bearer alice\r\n{ENV_NAME_HEADER}: desk\r\n{WORKDIR_HEADER}: /code\r\n{MOBILE_SHARE_HEADER}: session_exec-demo",
         grant.expose()
     );
-    let enrolled = good.replace("session_exec-demo", "@owner-v1");
+    let enrolled = format!(
+        "{}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}",
+        good.replace("session_exec-demo", "@owner-v1")
+    );
     for bad in [
         good.replace("Bearer alice", "Bearer bob"),
         good.replace("Authorization: Bearer alice\r\n", ""),
@@ -118,6 +122,7 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         enrolled.replace("@owner-v1", "@owner-v1, *"),
         format!("{enrolled}\r\nAuthorization: Bearer alice"),
         format!("{enrolled}\r\n{MOBILE_SHARE_HEADER}: *"),
+        format!("{enrolled}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}"),
         format!("{good}\r\n{MOBILE_SHARE_HEADER}: @owner-v1"),
     ] {
         let reply = request(bad).await?;
@@ -151,6 +156,7 @@ fn owner_admission_needs_live_independent_device_and_turn_proofs() -> Result<()>
         scope,
         name: "laptop".into(),
         directory: "/work".into(),
+        status: false,
         expires: Instant::now() + Duration::from_secs(ttl),
         draining: Default::default(),
     };

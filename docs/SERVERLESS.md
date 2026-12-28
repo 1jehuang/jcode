@@ -21,6 +21,8 @@ If the requested computer is unavailable, say so. Do not substitute a guest.
 | `env` tool arguments | Effect |
 | --- | --- |
 | `action=list` | Show available environments and the current selection. |
+| `action=status` | Check recent Jcode link quality and CPU, RAM and disk headroom on all visible environments, without selecting one. |
+| `action=status name=xps14` | Check only this exact listing. Use `owner:laptop` for an owner device in a native chat, or `sandbox` for an attached guest. |
 | `action=sandbox operation=status` | Check this chat's sandbox without starting it or extending its idle timer. |
 | `action=sandbox` | Connect or reuse the account sandbox and select it. `operation=connect` is the default. |
 | `action=sandbox operation=release` | Disconnect this chat's idle channel. Refuse while work is pending. Other chats keep their channels. |
@@ -34,6 +36,29 @@ admission fails, access expires, or the channel closes. Workspace tools then
 fail without running on the laptop or gateway. Explicitly reconnect or switch
 to a device. Retry only calls known not to have run, never a command with an
 unknown outcome.
+
+### Reading environment health
+
+`env action=status` never starts compute, switches workspaces, runs a shell,
+records a visit or extends a sandbox's idle deadline. The worker, not the
+gateway, measures its own resources on request. A Linux computer reports a
+short CPU utilization sample, logical CPUs, 1/5/15-minute load averages,
+available and total RAM, and available and total space on the filesystem
+holding its starting directory. Missing readings are not treated as zero.
+
+The Jcode link is the **application round trip** between the gateway and that
+worker, including queueing. It is not a bandwidth test, Wi-Fi signal reading
+or Internet packet-loss estimate. The report counts replies, shows the latest
+probe's age, median and p95 of successful round trips, and the latest six in
+time order. It retains up to 64 probes from the last 15 minutes in memory on
+that connection only. Reconnecting starts a new history, even with the same name.
+
+Workers offering `env.status.v1` answer a small echo about every 30 seconds
+and on status checks when needed. Attached guests are checked only on demand.
+Echoes and resource requests have separate three-second deadlines and cannot
+authorize or cancel workspace calls. Older workers still appear, with timings
+from existing native liveness probes when available. Update and reconnect the
+worker for full readings. The gateway alone cannot upgrade a pinned laptop.
 
 ### Opt-in GitHub on mobile
 
@@ -302,8 +327,8 @@ jcode server laptop status
 The default name is `laptop` and the default starting directory is your home.
 Use `--workdir /absolute/path` to choose another. The service starts with
 your Linux user session, connects outbound and reconnects after network
-loss or sleep. Status checks local enrollment and systemd, not network
-reachability. To check the connection, ask the agent to list environments.
+loss or sleep. The CLI's `jcode server laptop status` checks local enrollment
+and systemd. To check the link and resources, ask the agent for `env action=status`.
 
 | Turn | Discover and select using the env tool |
 | --- | --- |

@@ -12,6 +12,8 @@ pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
 pub const CAP_OWNER_DEVICE_V1: &str = "env.owner_device.v1";
 /// Request-local sandbox access for a native turn with a matching account bearer.
 pub const CAP_ENV_SANDBOX_V1: &str = "env.sandbox.v1";
+/// Connection-local round trips and read-only worker resource snapshots.
+pub const CAP_ENV_STATUS_V1: &str = "env.status.v1";
 /// Separate, transient GitHub authorization for phone-submitted sandbox work.
 pub const CAP_SANDBOX_GITHUB_V1: &str = "sandbox.github.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
@@ -52,6 +54,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_MOBILE_DEVICE_V1,
     CAP_OWNER_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,
+    CAP_ENV_STATUS_V1,
     CAP_SANDBOX_GITHUB_V1,
     "client_view.v1",
     "handoff.v1",
