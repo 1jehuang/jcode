@@ -298,6 +298,19 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_inline_path_attribute_does_not_leak_to_a_closed_sibling(self):
+        # `#[path = "sub"]` describes `empty` only; the sibling `tests` block
+        # that opens later on the same line still resolves its children under
+        # `tests/`.
+        code, output = self.scan(
+            {
+                "src/lib.rs": '#[path = "sub"]\nmod empty {} mod tests {\n    mod child;\n}\n',
+                "src/tests/child.rs": "",
+            },
+            ["src/lib.rs", "src/tests/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
     def test_inline_path_attribute_still_reports_a_missing_file(self):
         code, output = self.scan(
             {

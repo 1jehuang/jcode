@@ -276,10 +276,12 @@ def inline_scopes(
         # updated at each brace rather than once per line: a sibling that opens
         # and closes earlier on the line has already been popped by the time the
         # next `mod` opens, so `mod empty {} mod tests {` records `tests` alone.
-        openers = {
-            match.end() - 1: (match.group(1), armed)
-            for match in MOD_OPEN.finditer(line)
-        }
+        # The attribute belongs to one item. When two `mod` blocks open on the
+        # same line, only the first carries the override: `#[path = "sub"]`
+        # above `mod empty {} mod tests {` describes `empty`, not `tests`.
+        openers: dict[int, tuple[str, str | None]] = {}
+        for position, match in enumerate(MOD_OPEN.finditer(line)):
+            openers[match.end() - 1] = (match.group(1), armed if position == 0 else None)
         bare = line.strip()
         # A `mod x;` resolves in the scope that encloses its own position. On a
         # line like `mod child; mod tests {` the `tests` block opens after the
