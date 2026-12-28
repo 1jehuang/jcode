@@ -16,13 +16,12 @@ fn complete_blocker_pauses_auto_pokes_until_cleared_but_not_independent_work() {
             reason: "Only the user can authorize the license".into(),
         });
         crate::todo::save_todos(&app.session.id, &[blocked.clone()]).unwrap();
-        app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
         for _ in 0..4 {
             assert!(!app.schedule_turn_end_followups());
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(app.queued_messages.is_empty());
-            assert_eq!(app.auto_poke_attempts, 0);
         }
+        assert_poke_skip_mentions(&app, "Only the user can authorize the license");
         let mut reloaded = waiting_dependency_test_app();
         reloaded.session.id = app.session.id.clone();
         assert!(!reloaded.schedule_turn_end_followups());
@@ -56,13 +55,12 @@ fn goal_that_cannot_complete_pauses_its_pokes_survives_reload_and_resumes_when_c
         }];
         crate::todo::save_goals(&app.session.id, &goals).unwrap();
         crate::todo::save_todos(&app.session.id, std::slice::from_ref(&todo)).unwrap();
-        app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
         assert!(!app.schedule_turn_end_followups());
         assert!(!app.schedule_auto_poke_followup_if_needed());
-        assert_eq!(app.auto_poke_attempts, 0);
         assert!(app.queued_messages.is_empty());
         let mut reloaded = waiting_dependency_test_app();
         reloaded.remote_session_id = Some(app.session.id.clone());
+        assert_poke_skip_mentions(&app, "Source data was deleted upstream");
         assert!(reloaded.todo_is_paused_for_auto_followup(&todo));
         let mut independent = dependency_todo("independent", "unused");
         independent.waiting_on.clear();
@@ -99,6 +97,7 @@ fn delegated_work_suppresses_both_new_and_queued_pokes_until_worker_stops() {
         for _ in 0..4 {
             assert!(!app.schedule_auto_poke_followup_if_needed());
         }
+        assert_poke_skip_mentions(&app, "worker");
         app.remote_swarm_members[0].status = "failed".into();
         assert!(app.schedule_auto_poke_followup_if_needed());
     });
@@ -126,10 +125,8 @@ fn await_dependency_suppresses_pokes_and_survives_reload_until_terminal_or_timeo
                 app.background_task_rows.is_empty(),
                 "no process row or PID is required"
             );
-            app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(!app.schedule_turn_end_followups());
-            assert_eq!(app.auto_poke_attempts, 0);
             assert!(app.queued_messages.is_empty());
             let snapshot = crate::todo::store::load_snapshot(
                 &crate::storage::jcode_dir().unwrap(),
@@ -206,15 +203,14 @@ fn live_dependency_fixture(app: &App, task: &str) -> DependencyTaskFixture {
 }
 
 #[test]
-fn background_dependency_waiting_only_suppresses_review_and_resets_budget() {
+fn background_dependency_waiting_only_suppresses_review_and_clears_peer_state() {
     with_temp_jcode_home(|| {
         let mut app = waiting_dependency_test_app();
         let task = format!("tui-wait-{}", app.session.id);
         let _fixture = live_dependency_fixture(&app, &task);
         app.upsert_running_background_task(task.clone(), "Build".into(), None);
         crate::todo::save_todos(&app.session.id, &[dependency_todo("waiting", &task)]).unwrap();
-        app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
-        app.last_auto_poke_fingerprint = Some("old state".into());
+        app.peer_poke_fingerprint = Some("old state".into());
         app.todo_completion_gate_attempts = 2;
         let review_path = crate::todo::store::todo_file_path(
             &crate::storage::jcode_dir().unwrap(),
@@ -232,9 +228,9 @@ fn background_dependency_waiting_only_suppresses_review_and_resets_budget() {
         assert!(!app.schedule_turn_end_followups());
         assert!(app.queued_messages.is_empty());
         assert!(!app.pending_queued_dispatch);
-        assert_eq!(app.auto_poke_attempts, 0);
-        assert!(app.last_auto_poke_fingerprint.is_none());
+        assert!(app.peer_poke_fingerprint.is_none());
         assert_eq!(app.todo_completion_gate_attempts, 2);
+        assert_poke_skip_mentions(&app, &task);
         // The due timed review is still available after the dependency resolves.
         assert!(crate::todo::take_long_session_review_if_due(&app.session.id).unwrap());
     });
@@ -260,7 +256,6 @@ fn background_dependency_mixed_poke_targets_only_actionable_names() {
         assert!(app.queued_messages[0].contains("- \"Finish ready-id\""));
         assert!(!app.queued_messages[0].contains("- ready-id:"));
         assert!(!app.queued_messages[0].contains("waiting-id"));
-        assert_eq!(app.auto_poke_attempts, 1);
     });
 }
 
@@ -286,7 +281,6 @@ fn background_dependency_terminal_or_unknown_resumes_actionable_work() {
             }
             assert!(app.schedule_auto_poke_followup_if_needed());
             assert_eq!(app.queued_messages.len(), 1);
-            assert_eq!(app.auto_poke_attempts, 1);
         }
     });
 }
@@ -403,5 +397,46 @@ fn background_dependency_reload_reads_session_scoped_task_state() {
         app.upsert_running_background_task(task, "Build".into(), None);
         assert!(app.schedule_auto_poke_followup_if_needed());
         std::fs::remove_file(path).unwrap();
+    });
+}
+
+fn assert_poke_skip_mentions(app: &App, reason: &str) {
+    assert!(
+        app.display_messages()
+            .iter()
+            .any(|entry| entry.role == "system"
+                && entry.content.starts_with("Auto-poke skipped:")
+                && entry.content.contains(reason)),
+        "expected a visible auto-poke skip containing {reason:?}"
+    );
+}
+
+#[test]
+fn auto_poke_explains_local_skips_without_echoing_daemon_or_replay_notices() {
+    with_temp_jcode_home(|| {
+        let mut app = waiting_dependency_test_app();
+        let mut todo = dependency_todo("work", "unused");
+        todo.waiting_on.clear();
+        crate::todo::save_todos(&app.session.id, &[todo]).unwrap();
+        app.auto_poke_default_on = false;
+        app.auto_poke_incomplete_todos = false;
+        assert!(!app.schedule_turn_end_followups());
+        assert_poke_skip_mentions(&app, "off");
+        app.auto_poke_incomplete_todos = true;
+        app.pending_turn = true;
+        assert!(!app.schedule_turn_end_followups());
+        assert_poke_skip_mentions(&app, "pending");
+        app.pending_turn = false;
+        app.queued_messages.push("user redirect".into());
+        assert!(!app.schedule_turn_end_followups());
+        assert_poke_skip_mentions(&app, "queued message");
+        let before = app.display_messages().len();
+        for (remote, replay) in [(true, false), (false, true)] {
+            app.is_remote = remote;
+            app.is_replay = replay;
+            assert!(!app.schedule_turn_end_followups());
+            assert_eq!(app.display_messages().len(), before);
+            assert_eq!(app.queued_messages, ["user redirect"]);
+        }
     });
 }

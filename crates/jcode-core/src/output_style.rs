@@ -105,7 +105,7 @@ fn emoji_ascii_fallback(grapheme: &str) -> &'static str {
     }
 }
 
-fn grapheme_is_emoji(grapheme: &str) -> bool {
+pub(crate) fn grapheme_is_emoji(grapheme: &str) -> bool {
     let has_text_selector = grapheme.chars().any(is_text_presentation_selector);
     let has_emoji_selector = grapheme.chars().any(is_emoji_presentation_selector);
     if has_text_selector && !has_emoji_selector {

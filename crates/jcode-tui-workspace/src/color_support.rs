@@ -28,7 +28,7 @@ pub fn color_capability() -> ColorCapability {
 /// in `jcode_tui_style::color::fragile_glyph_cache_terminal`. Overridable with
 /// `JCODE_GLYPH_SAFE_MODE=on|off`.
 fn fragile_glyph_cache_terminal() -> bool {
-    if let Ok(raw) = std::env::var("JCODE_GLYPH_SAFE_MODE") {
+    if let Ok(raw) = jcode_env::var("JCODE_GLYPH_SAFE_MODE") {
         match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => return true,
             "0" | "false" | "no" | "off" => return false,
@@ -40,7 +40,7 @@ fn fragile_glyph_cache_terminal() -> bool {
         return false;
     }
 
-    match std::env::var("TERM_PROGRAM") {
+    match jcode_env::var("TERM_PROGRAM") {
         Ok(tp) => {
             let tp = tp.to_ascii_lowercase();
             tp == "vscode" || tp == "apple_terminal"
@@ -61,14 +61,14 @@ fn detect_color_capability() -> ColorCapability {
 }
 
 fn detect_raw_color_capability() -> ColorCapability {
-    if let Ok(val) = std::env::var("COLORTERM") {
+    if let Ok(val) = jcode_env::var("COLORTERM") {
         let v = val.to_lowercase();
         if v == "truecolor" || v == "24bit" {
             return ColorCapability::TrueColor;
         }
     }
 
-    if let Ok(term_program) = std::env::var("TERM_PROGRAM") {
+    if let Ok(term_program) = jcode_env::var("TERM_PROGRAM") {
         let tp = term_program.to_lowercase();
         if tp == "ghostty"
             || tp == "iterm.app"
@@ -81,15 +81,15 @@ fn detect_raw_color_capability() -> ColorCapability {
         }
     }
 
-    if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-        || std::env::var("GHOSTTY_BIN_DIR").is_ok()
-        || std::env::var("WEZTERM_EXECUTABLE").is_ok()
-        || std::env::var("WEZTERM_PANE").is_ok()
+    if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+        || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
+        || jcode_env::var("WEZTERM_EXECUTABLE").is_ok()
+        || jcode_env::var("WEZTERM_PANE").is_ok()
     {
         return ColorCapability::TrueColor;
     }
 
-    if let Ok(term) = std::env::var("TERM") {
+    if let Ok(term) = jcode_env::var("TERM") {
         let t = term.to_lowercase();
         if t.contains("kitty") || t.contains("ghostty") || t.contains("alacritty") {
             return ColorCapability::TrueColor;
@@ -419,19 +419,19 @@ mod fragile_glyph_tests {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let saved: Vec<(String, Option<String>)> = vars
             .iter()
-            .map(|(k, _)| ((*k).to_string(), std::env::var(k).ok()))
+            .map(|(k, _)| ((*k).to_string(), jcode_env::var(k).ok()))
             .collect();
         for (k, v) in vars {
             match v {
-                Some(val) => unsafe { std::env::set_var(k, val) },
-                None => unsafe { std::env::remove_var(k) },
+                Some(val) => jcode_env::set_var(k, val),
+                None => jcode_env::remove_var(k),
             }
         }
         body();
         for (k, v) in saved {
             match v {
-                Some(val) => unsafe { std::env::set_var(&k, val) },
-                None => unsafe { std::env::remove_var(&k) },
+                Some(val) => jcode_env::set_var(&k, val),
+                None => jcode_env::remove_var(&k),
             }
         }
     }

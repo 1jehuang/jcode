@@ -35,7 +35,7 @@ fn main() {
 }
 
 fn default_socket_path() -> String {
-    let home = std::env::var("HOME").expect("HOME not set");
+    let home = jcode_env::var("HOME").expect("HOME not set");
     format!("{home}/.jcode/jcode-api.sock")
 }
 
@@ -47,6 +47,8 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
         .send(ApiRequest::CreateSession {
             working_dir: None,
             system_prompt: None,
+            tool_allowlist: None,
+            read_only: false,
         })
         .expect("create session");
     let session_id = loop {
@@ -149,6 +151,8 @@ fn run_demo() {
                     }
                     reply(&ServerFrame::event(ApiEvent::TurnDone {
                         session_id: "demo-1".into(),
+                        success: None,
+                        stop_reason: None,
                         pending_soft_interrupts: None,
                     }));
                     return;

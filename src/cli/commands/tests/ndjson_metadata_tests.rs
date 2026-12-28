@@ -64,18 +64,19 @@ fn ndjson_service_tier_status_never_infers_confirmation() {
 #[test]
 fn server_reload_report_preserves_json_fields_and_exit_status_contract() {
     let cases = [
-        (false, false, false, false),
-        (true, true, true, false),
-        (true, false, true, false),
-        (true, false, false, true),
+        (false, false, false, false, false),
+        (true, true, false, true, false),
+        (true, false, false, false, false), // queued until the hosted turn drains
+        (true, false, true, true, false),
+        (true, false, true, false, true),
     ];
 
-    for (had_listener, already_current, handoff_ready, should_fail) in cases {
+    for (had_listener, already_current, reloaded, handoff_ready, should_fail) in cases {
         let report = ServerReloadReport {
             socket: "/tmp/jcode.sock".to_string(),
             had_listener,
             forced: false,
-            reloaded: had_listener && !already_current,
+            reloaded,
             already_current,
             handoff_ready,
             detail: "test reload outcome".to_string(),

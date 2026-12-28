@@ -103,6 +103,38 @@ async fn parallel_tool_calls_run_concurrently() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn settling_does_not_run_late_javascript() {
+    let out = exec(
+        r#"
+        const late = tools.slow().then(() => tools.echo({late:true}));
+        return Promise.race([late, tools.echo({first:true})]);
+        "#,
+    )
+    .await;
+    assert_eq!(out.result, Some(json!({"echo":{"first":true}})));
+    assert_eq!(out.tool_calls, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draining_after_rejection_obeys_the_script_deadline() {
+    let out = exec_with(
+        "return Promise.all([tools.hang(), tools.fail()]);",
+        Map::new(),
+        Limits {
+            timeout: Duration::from_millis(300),
+            ..Limits::default()
+        },
+    )
+    .await;
+    assert_eq!(out.tool_calls, 2);
+    assert!(
+        out.error.as_deref().unwrap_or("").contains("timed out"),
+        "{out:?}"
+    );
+    assert!(out.elapsed < Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tool_errors_throw_and_can_be_caught() {
     let out = exec(
         r#"

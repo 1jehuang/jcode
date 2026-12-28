@@ -1,0 +1,376 @@
+"""Offline integration tests. No real service, network, process or firewall access."""
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+from pathlib import Path
+import shlex
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+
+class RollTest(unittest.TestCase):
+    def setUp(self):
+        loader = SourceFileLoader('roll', str(Path(__file__).with_name('jcode-serverless-roll')))
+        r = self.r = module_from_spec(spec_from_loader('roll', loader))
+        loader.exec_module(r)
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        r.SYSTEMD = r.LIBEXEC = root
+        r.PROC, r.RELEASES = root / 'proc', root / 'releases'
+        self.old = 'jcode-serverless-gen20261212clock'
+        self.new = 'jcode-serverless-genroll123456789'
+        (root / f'{self.old}.service').write_text(
+            f'[Service]\nExecStart={r.RELEASES}/gen-abcdef123/jcode '
+            'gateway --bind 127.0.0.1:8803\n')
+        (root / f'{self.old}-switch.service').write_text(
+            f'[Unit]\nRequires={self.old}.service\nAfter={self.old}.service\n'
+            f'[Service]\nExecStart={root}/{self.old}-switch\n')
+        (root / f'{self.old}-switch').write_text('# mock --to-ports 8803\n')
+        self.events = []
+        self.active = 8803
+        self.draining = self.allow_anon = False
+        self.recovery = b'off'
+        self.peers = b''
+        self.pids = {self.old: '31', self.new: '32'}
+        self.listeners = {}
+        self.caps = ['exact_route.v1', 'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1']
+        self.old_caps = self.caps.copy()
+        self.broken = 0
+        self.unready = self.partial = False
+        self.resumed = 0
+        r.run = self.command
+        r.verify_release = Mock()
+        r.environ = lambda pid: ({b'JCODE_ADMIN_TOKEN': b'private',
+                                   b'JCODE_SERVERLESS_PHONE_PEERS': b'99:77:8803:8:7'} if pid == '31' else
+                                  {b'JCODE_SERVERLESS_RECOVER_INFLIGHT': self.recovery,
+                                   b'JCODE_SERVERLESS_PHONE_PEERS': self.peers})
+        r.request = self.request
+
+    def peer(self, revision, process, port):
+        r = self.r
+        r.trusted = Mock(return_value=True)  # Simulate root ownership of fixture files.
+        unit = r.SYSTEMD / f'jcode-serverless-genroll{revision}.service'
+        binary = r.RELEASES / f'gen-{revision}' / 'jcode'
+        binary.parent.mkdir(parents=True)
+        binary.touch()
+        if not unit.exists():
+            unit.write_text(f'[Service]\nExecStart={binary} server serverless-gateway '
+                            f'--bind 127.0.0.1:{port}\n')
+        self.pids[unit.stem] = str(process)
+        proc = r.PROC / str(process)
+        (proc / 'fd').mkdir(parents=True)
+        (proc / 'exe').symlink_to(binary)
+        (proc / 'stat').write_text(f'{process} (some ) name) S ' + '0 ' * 18 + f'{10000+process} 0')
+        (proc / 'fd/12').symlink_to(f'socket:[{9000+process}]')
+        self.listeners[port] = (f'LISTEN 0 128 127.0.0.1:{port} 0.0.0.0:* '
+                                f'users:(("jcode",pid={process},fd=12)) uid:1001 ino:{9000+process} sk:3')
+        return unit
+
+    def command(self, exe, *args):
+        if exe == 'ss':
+            port = int(args[-1].split(':')[-1])
+            if args[0] == '-Hlnt':
+                return ''
+            if args[0] == '-Hlnpte':
+                return self.listeners.get(port, '')
+            return f'LISTEN 0 128 127.0.0.1:{port} 0.0.0.0:* pid={31 if port == 8803 else 32},'
+        if exe == 'iptables':
+            if '-D' in args:
+                self.assertIn(self.new, args)
+                self.assertEqual(args[-1], '8804')
+                self.active = 8803
+                return ''
+            tag = self.old if self.active == 8803 else self.new
+            return f'-A OUTPUT -p tcp --dport 8788 --comment {tag} -j REDIRECT --to-ports {self.active}'
+        self.assertEqual(exe, 'systemctl')
+        self.events.append(args)
+        if args[0] == 'show' and args[2] == 'MainPID':
+            return self.pids.get(args[-1], '0')
+        if args == ('enable', '--now', self.new + '-switch'):
+            if self.unready:
+                raise self.r.Refused('switch readiness timed out')
+            self.active = 8804
+            if self.partial:
+                raise self.r.Refused('switch partially failed')
+        if args == ('disable', '--now', self.new + '-switch'):
+            self.assertFalse(self.draining)
+            if not self.partial:
+                self.active = 8803
+        return ''
+
+    def request(self, port, path, token=None, method='GET'):
+        if port == 8788:
+            port = self.active
+            if path == '/health' and port == 8804:
+                self.broken -= 1
+                if self.broken == 0:
+                    return 503, b'{}'
+        if path == '/health':
+            caps = self.caps if port == 8804 else self.old_caps
+            return 200, json.dumps(dict(ok=True, capabilities=caps))
+        if token is None:
+            return (200 if port == 8804 and self.allow_anon else 401), b''
+        self.assertEqual(token, b'private')
+        if path == '/v1/admin/status':
+            return 200, json.dumps(dict(ok=True, version='abcdef123' if port == 8803 else '123456789',
+                                        resumed_on_boot=self.resumed, draining=port == 8803 and self.draining))
+        self.assertEqual((port, method), (8803, 'POST'))
+        self.assertIn(path, ('/v1/admin/drain', '/v1/admin/undrain'))
+        self.events.append(path)
+        if 'handoff.v1' not in self.old_caps:
+            return 404, b''
+        self.draining = path.endswith('/drain')
+        return 200, json.dumps(dict(draining=self.draining))
+
+    def roll(self):
+        self.r.roll('abcdef123', '123456789')
+
+    def test_switch_and_next_template(self):
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertTrue(self.draining)
+        self.assertNotIn(('stop', self.old), self.events)
+        service = (self.r.SYSTEMD / f'{self.new}.service').read_text()
+        self.assertIn('JCODE_SERVERLESS_RECOVER_INFLIGHT=off', service)
+        self.assertIn(self.r.HOOK, service)
+        files = self.r.templates(self.new, 'jcode-serverless-genroll999999999', 8804, 8805,
+                                 '999999999', '123456789')
+        self.assertEqual(files[0][1].count('JCODE_RUNTIME_VERSION='), 1)
+        self.assertIn('gen-999999999/jcode', files[0][1])
+        self.assertIn(f'After={self.new}-switch.service', files[2][1])
+
+    def test_switch_readiness_inherited_once_before_existing_checks(self):
+        root = self.r.SYSTEMD
+        path = root / f'{self.old}-switch.service'
+        path.write_text(path.read_text().replace('[Service]', '[Service]\nExecStartPre=/usr/bin/true'))
+        self.roll()
+        first = (root / f'{self.new}-switch.service').read_text()
+        next_unit = 'jcode-serverless-genroll999999999'
+        files = self.r.templates(self.new, next_unit, 8804, 8810, '999999999', '123456789')
+        for unit, port, switch in [(self.new, 8804, first), (next_unit, 8810, files[2][1])]:
+            with self.subTest(unit=unit):
+                self.assertIn(f'Requires={unit}.service\nAfter={unit}.service', switch)
+                lines = switch.splitlines()
+                checks = [line for line in lines if line.startswith('ExecStartPre=')]
+                self.assertEqual(len(checks), 2)
+                self.assertEqual(shlex.split(checks[0].removeprefix('ExecStartPre=')), [
+                    '/usr/bin/curl', '--disable', '--noproxy', '*', '--fail', '--silent', '--show-error',
+                    '--retry-connrefused', '--retry', '15', '--retry-delay', '1', '--retry-max-time', '30',
+                    '--max-time', '3', '--output', '/dev/null', f'http://127.0.0.1:{port}/health'])
+                self.assertEqual(checks[1], 'ExecStartPre=/usr/bin/true')
+                self.assertLess(lines.index(checks[1]), lines.index(f'ExecStart={root}/{unit}-switch'))
+
+    def test_live_wrapped_service(self):
+        path = self.r.SYSTEMD / f'{self.old}.service'
+        path.write_text(path.read_text().replace('ExecStart=',
+            'ExecStart=/usr/bin/env JCODE_SERVERLESS_RECOVER_INFLIGHT=off '
+            'JCODE_SERVERLESS_PHONE_PEERS=999:111:8803:7:123 '
+            'JCODE_HOME=/var/lib/jcode-serverless-parity/runtime-home TMPDIR=/var/lib/jcode-serverless-parity/tmp '))
+        older = self.peer('aaaaaaa', 27, 8801)
+        self.peer('bbbbbbb', 28, 8802)
+        self.peers = b'27:10027:8801:12:9027,28:10028:8802:12:9028'
+        self.roll()
+        current = self.peer('123456789', 32, 8804)
+        first = current.read_text()
+        self.assertEqual(first.count('JCODE_SERVERLESS_PHONE_PEERS='), 1)
+        self.assertIn(f'JCODE_SERVERLESS_PHONE_PEERS={self.peers.decode()} ', first)
+        self.pids[older.stem] = '0'  # One retired, one still draining, plus the current gateway.
+        peers = self.r.phone_peers(self.new, 8805)
+        self.assertEqual(peers, '32:10032:8804:12:9032,28:10028:8802:12:9028')
+        files = self.r.templates(self.new, 'jcode-serverless-genroll987654321', 8804, 8805,
+                                 '987654321', '123456789', peers)
+        self.assertEqual(files[0][1].count('JCODE_SERVERLESS_PHONE_PEERS='), 1)
+        self.assertIn(f'JCODE_SERVERLESS_PHONE_PEERS={peers} ', files[0][1])
+        self.assertEqual(files[0][1].count('JCODE_HOME='), 1)
+        self.assertIn('JCODE_RUNTIME_VERSION=987654321', files[0][1])
+        self.assertIn('TMPDIR=/var/lib/jcode-serverless-parity/tmp', files[0][1])
+
+    def test_unsupported_listener_metadata_clears_stale_pins(self):
+        self.peer('aaaaaaa', 27, 8801)
+        old = self.r.SYSTEMD / f'{self.old}.service'
+        old.write_text(old.read_text().replace('ExecStart=',
+            'ExecStart=/usr/bin/env JCODE_SERVERLESS_PHONE_PEERS=27:10027:8803:12:9027 '))
+
+        def unsupported(exe, *args):
+            if exe == 'ss' and args[0] == '-Hlnpte':
+                raise self.r.subprocess.CalledProcessError(1, 'ss')
+            return self.command(exe, *args)
+
+        self.r.run = unsupported
+        self.roll()
+        service = (self.r.SYSTEMD / f'{self.new}.service').read_text()
+        self.assertEqual(service.count('JCODE_SERVERLESS_PHONE_PEERS='), 1)
+        self.assertIn('JCODE_SERVERLESS_PHONE_PEERS= ', service)
+
+    def test_reject_unverified_gateway_identity(self):
+        r = self.r
+        unit = self.peer('aaaaaaa', 27, 8801)
+        self.assertEqual(r.phone_peers(self.old, 8801), '')  # Never pin the candidate itself.
+        self.assertEqual(r.phone_peers(self.old, 8804), '27:10027:8801:12:9027')
+        for unsafe in (unit, r.RELEASES / 'gen-aaaaaaa/jcode'):
+            r.trusted.side_effect = lambda path: path != unsafe
+            self.assertEqual(r.phone_peers(self.old, 8804), '')
+        r.trusted.side_effect = None
+        original = unit.read_text()
+        unit.write_text(original.replace('ExecStart=', 'ExecStart=/usr/bin/env EXTRA=unknown '))
+        self.assertEqual(r.phone_peers(self.old, 8804), '')
+        for invalid in ('--bind 0.0.0.0:8801', '--bind 127.0.0.1:8801 --bind 127.0.0.1:8802',
+                        '--bind 127.0.0.1:8801 --bind=127.0.0.1:8802',
+                        '--bind 127.0.0.1:8788', '--bind 127.0.0.1:99999', '--bind 127.0.0.1:80'):
+            unit.write_text(original.replace('--bind 127.0.0.1:8801', invalid))
+            self.assertEqual(r.phone_peers(self.old, 8804), '')
+        unit.write_text(original)
+        with patch.object(r, 'ctl', side_effect=['27', '/etc/other.conf']):  # Unknown drop-in.
+            self.assertEqual(r.phone_peers(self.old, 8804), '')
+        with patch.object(r, 'pid', side_effect=['27', '28']):  # Restart during discovery.
+            self.assertEqual(r.phone_peers(self.old, 8804), '')
+        exe = r.PROC / '27/exe'
+        alias = r.SYSTEMD / 'other-jcode'
+        alias.symlink_to(exe.readlink())
+        exe.unlink()
+        exe.symlink_to(alias)
+        self.assertEqual(r.phone_peers(self.old, 8804), '')
+
+    def test_reject_missing_or_reused_process(self):
+        r = self.r
+        self.peer('aaaaaaa', 27, 8801)
+        stat = r.PROC / '27/stat'
+        original = stat.read_text()
+
+        def reused(exe, *args):
+            if exe == 'ss':
+                stat.write_text(original.replace('10027', '10028'))
+            return self.command(exe, *args)
+
+        r.run = reused
+        self.assertEqual(r.phone_peers(self.old, 8804), '')
+        stat.write_text(original.replace('10027', '00123'))
+        self.assertEqual(r.phone_peers(self.old, 8804), '')
+        stat.unlink()
+        self.assertEqual(r.phone_peers(self.old, 8804), '')
+
+    def test_reject_ambiguous_or_stale_listener(self):
+        self.peer('aaaaaaa', 27, 8801)
+        (self.r.PROC / '27/fd/2').symlink_to('socket:[9027]')
+        row = self.listeners[8801]
+        for bad in ('', row + '\n' + row, row.replace('127.0.0.1', '0.0.0.0'),
+                    row.replace(':8801', ':8802'), row.replace('pid=27', 'pid=127'),
+                    row + ' users:(("other",pid=7,fd=3))',
+                    row.replace('fd=12)', 'fd=12),("other",pid=7,fd=3)'),
+                    row.replace('fd=12', 'fd=2'), row.replace('fd=12', 'fd=012'),
+                    row.replace('ino:9027', 'ino:9028'), row + ' ino:9027'):
+            with self.subTest(row=bad):
+                self.listeners[8801] = bad
+                self.assertEqual(self.r.phone_peers(self.old, 8804), '')
+
+    def test_bounded_unique_peers_prefer_current(self):
+        r = self.r
+        for i in range(70):
+            (r.SYSTEMD / f'jcode-serverless-genroll{i:07x}.service').touch()
+        # Duplicate PID, port or inode, then unique pins.
+        def pin(path, revision):
+            i = int(revision, 16)
+            return (str(100 if i == 1 else 100 + i), '12', str(9000 if i == 2 else 9000 + i),
+                    '7', str(8000 if i == 3 else 8000 + i))
+        r.phone_peer = pin
+        peers = r.phone_peers('jcode-serverless-genroll0000045', 8804).split(',')
+        self.assertEqual(len(peers), 64)
+        self.assertEqual(peers[:3], ['169:12:9069:7:8069', '100:12:9000:7:8000', '104:12:9004:7:8004'])
+
+    def test_legacy(self):
+        self.old_caps = ['exact_route.v1']
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertNotIn('/v1/admin/drain', self.events)
+
+    def test_unguarded_handoff_finishes_on_original_gateway(self):
+        self.old_caps = ['exact_route.v1', 'handoff.v1']
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertNotIn('/v1/admin/drain', self.events)
+        self.assertNotIn(('stop', self.old), self.events)
+
+    def test_unguarded_candidate_rejected_even_on_first_upgrade(self):
+        self.old_caps = self.caps = ['exact_route.v1', 'handoff.v1']
+        with self.assertRaises(self.r.Refused):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn(('enable', self.new), self.events)
+
+    def test_grant_guard_alone_does_not_make_a_sender_delivery_safe(self):
+        self.old_caps.remove('handoff.delivery.v1')
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertNotIn('/v1/admin/drain', self.events)
+        self.assertNotIn(('stop', self.old), self.events)
+
+    def test_candidate_must_support_delivery_guard_even_on_first_upgrade(self):
+        self.old_caps.remove('handoff.delivery.v1')
+        self.caps.remove('handoff.delivery.v1')
+        with self.assertRaises(self.r.Refused):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn(('enable', self.new), self.events)
+
+    def test_refuse_unsafe_candidate(self):
+        for key, invalid in [('caps', ['exact_route.v1']), ('allow_anon', True),
+                             ('recovery', b'on'), ('peers', b'27:1234:8801:12:9027'), ('resumed', 1)]:
+            with self.subTest(key=key):
+                saved = getattr(self, key)
+                setattr(self, key, invalid)
+                with self.assertRaises(self.r.Refused):
+                    self.roll()
+                setattr(self, key, saved)
+                self.assertNotIn(('enable', self.new), self.events)
+                self.assertFalse((self.r.SYSTEMD / f'{self.new}.service').exists())
+
+    def test_wrong_approval(self):
+        with self.assertRaises(self.r.Refused):
+            self.r.roll('111111111', '123456789')
+        self.r.verify_release.assert_not_called()
+
+    def test_rollback_before_drain(self):
+        self.broken = 1
+        with self.assertRaises(self.r.Refused):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn('/v1/admin/drain', self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_failed_start_with_live_redirect(self):
+        self.partial = True
+        with self.assertRaises(self.r.Refused):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_failed_readiness_before_redirect(self):
+        self.unready = True
+        with self.assertRaisesRegex(self.r.Refused, 'switch readiness timed out'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn('/v1/admin/drain', self.events)
+        self.assertIn(('disable', '--now', self.new + '-switch'), self.events)
+        self.assertIn(('disable', self.new), self.events)
+
+    def test_existing_unit_is_never_overwritten(self):
+        path = self.r.SYSTEMD / f'{self.new}.service'
+        path.write_text('existing gateway')
+        with self.assertRaises(FileExistsError):
+            self.roll()
+        self.assertEqual(path.read_text(), 'existing gateway')
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_rollback_after_drain(self):
+        self.broken = 2
+        with self.assertRaises(self.r.Refused):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertIn('/v1/admin/undrain', self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+
+if __name__ == '__main__':
+    unittest.main()

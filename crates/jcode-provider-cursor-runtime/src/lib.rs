@@ -14,6 +14,7 @@
 //! request metadata, not evidence of which model answered. Do not emit
 //! `StreamEvent::ResolvedModel` from those values. Unknown protobuf fields must
 //! not be guessed to contain model identity.
+#![deny(unsafe_code)]
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -100,6 +101,9 @@ fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
                 }
                 ContentBlock::Image { .. } => {
                     out.push_str("[image]\n");
+                }
+                ContentBlock::Video { .. } => {
+                    out.push_str("[video]\n");
                 }
                 ContentBlock::OpenAICompaction { .. } => {
                     out.push_str("[openai native compaction]\n");
@@ -400,31 +404,33 @@ impl ToolResultMultiplexer {
     }
 
     pub fn register(&self, stream_uuid: &str, tx: mpsc::Sender<NativeToolResult>) -> StreamGuard {
-        if let Ok(mut routes) = self.routes.lock() {
-            routes.insert(stream_uuid.to_string(), tx);
-        }
+        let mut routes = self.routes.lock().unwrap_or_else(|err| err.into_inner());
+        routes.insert(stream_uuid.to_string(), tx);
         StreamGuard {
             stream_uuid: stream_uuid.to_string(),
             routes: self.routes.clone(),
         }
     }
 
-    pub fn dispatch(&self, result: NativeToolResult) {
+    pub fn dispatch(&self, result: NativeToolResult) -> Result<()> {
         let stream_uuid = result
             .request_id
             .split(':')
             .next()
-            .unwrap_or(&result.request_id);
-        let sender = self
-            .routes
-            .lock()
-            .ok()
-            .and_then(|routes| routes.get(stream_uuid).cloned());
-        if let Some(sender) = sender {
-            tokio::spawn(async move {
-                let _ = sender.send(result).await;
-            });
+            .unwrap_or_default()
+            .to_owned();
+        let mut routes = self.routes.lock().unwrap_or_else(|err| err.into_inner());
+        let sender = routes
+            .get(&stream_uuid)
+            .context("Late or unroutable Cursor native tool result")?;
+        // Never start an unbounded number of detached sends, or let one
+        // stalled stream block callbacks for all other provider forks. Closing
+        // a failed route makes that turn fail instead of losing a receipt.
+        if let Err(error) = sender.try_send(result) {
+            routes.remove(&stream_uuid);
+            anyhow::bail!("Cursor native tool result route failed: {error}");
         }
+        Ok(())
     }
 }
 
@@ -435,16 +441,41 @@ pub struct StreamGuard {
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        if let Ok(mut routes) = self.routes.lock() {
-            routes.remove(&self.stream_uuid);
-        }
+        self.routes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&self.stream_uuid);
     }
+}
+
+async fn forward_turn(
+    tx: mpsc::Sender<Result<StreamEvent>>,
+    guard: StreamGuard,
+    turn: impl Future<Output = Result<()>>,
+) {
+    // Consumer cancellation also covers credential resolution, handshakes,
+    // receipt waits and a stream which never emits another byte.
+    let result = tokio::select! {
+        biased;
+        _ = tx.closed() => return,
+        result = turn => result,
+    };
+    drop(guard);
+    if let Err(error) = result {
+        let _ = tx.send(Err(error)).await;
+    }
+}
+
+struct CursorCatalog {
+    models: Vec<String>,
+    default_model: String,
 }
 
 pub struct CursorCliProvider {
     client: reqwest::Client,
-    model: Arc<RwLock<String>>,
-    fetched_models: Arc<RwLock<Vec<String>>>,
+    /// Only unused, unconfigured forks follow the shared catalog default.
+    pinned_model: RwLock<Option<String>>,
+    catalog: Arc<RwLock<CursorCatalog>>,
     /// `/fast` override. `None` keeps the model's own default (Composer runs
     /// Fast, other models run Standard unless their id carries `-fast`).
     fast: Arc<RwLock<Option<bool>>>,
@@ -486,12 +517,39 @@ impl CursorCliProvider {
         }
     }
 
-    fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog()
-            && let Ok(mut models) = self.fetched_models.write()
-        {
-            *models = catalog.models;
+    fn apply_catalog(&self, models: Vec<String>) {
+        if models.is_empty() {
+            return;
         }
+        // Cursor's catalogs can lag. Never fall below the shipped or already
+        // discovered default, and leave speed/effort variants to the picker.
+        let mut catalog = self.catalog.write().unwrap_or_else(|err| err.into_inner());
+        let candidates = [DEFAULT_MODEL, catalog.default_model.as_str()]
+            .into_iter()
+            .chain(models.iter().map(|model| model.trim()).filter(|model| {
+                model.strip_prefix("composer-").is_some_and(|version| {
+                    version.split('.').all(|part| {
+                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                })
+            }))
+            .collect::<Vec<_>>();
+        if let Some(model) =
+            jcode_base::auth::lifecycle::ranked_flagship_for_provider("cursor", &candidates)
+        {
+            catalog.default_model = model;
+        }
+        catalog.models = models;
+    }
+
+    fn model_for_turn(&self) -> (String, Vec<String>) {
+        let mut pinned = self
+            .pinned_model
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        let catalog = self.catalog.read().unwrap_or_else(|err| err.into_inner());
+        let model = pinned.get_or_insert_with(|| catalog.default_model.clone());
+        (model.clone(), catalog.models.clone())
     }
 
     fn ensure_forwarder_loop(&self) {
@@ -504,27 +562,37 @@ impl CursorCliProvider {
             let multiplexer = self.multiplexer.clone();
             tokio::spawn(async move {
                 while let Some(result) = rx.recv().await {
-                    multiplexer.dispatch(result);
+                    if let Err(error) = multiplexer.dispatch(result) {
+                        jcode_base::logging::warn(&error.to_string());
+                    }
                 }
             });
         }
     }
 
     pub fn new() -> Self {
-        let model = std::env::var("JCODE_CURSOR_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+        let pinned_model = jcode_env::var("JCODE_CURSOR_MODEL")
+            .ok()
+            .map(|model| jcode_provider_core::strip_own_model_prefix(&model, "cursor:").to_owned())
+            .filter(|model| !model.is_empty());
         let multiplexer = ToolResultMultiplexer::new();
         let (result_tx, result_rx) = mpsc::channel::<NativeToolResult>(64);
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
+            pinned_model: RwLock::new(pinned_model),
+            catalog: Arc::new(RwLock::new(CursorCatalog {
+                models: Vec::new(),
+                default_model: DEFAULT_MODEL.to_owned(),
+            })),
             fast: Arc::new(RwLock::new(None)),
             multiplexer,
             result_tx,
             loop_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             result_rx: Arc::new(Mutex::new(Some(result_rx))),
         };
-        provider.seed_cached_catalog();
+        if let Some(catalog) = Self::load_persisted_catalog() {
+            provider.apply_catalog(catalog.models);
+        }
         provider
     }
 }
@@ -544,12 +612,8 @@ impl Provider for CursorCliProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        let (model, model_catalog) = self.model_for_turn();
         let prompt = build_cli_prompt(system, messages);
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
         let payload = canonical_input_payload(&model, system, &prompt);
         let prompt_items = std::slice::from_ref(
             payload
@@ -584,15 +648,9 @@ impl Provider for CursorCliProvider {
             .fast
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let model_catalog = self
-            .fetched_models
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
 
         tokio::spawn(async move {
-            let _stream_guard = stream_guard;
-            let result = run_native_text_command(
+            let turn = run_native_text_command(
                 client,
                 tx.clone(),
                 &prompt,
@@ -605,12 +663,8 @@ impl Provider for CursorCliProvider {
                 &tools,
                 &system,
                 tool_result_rx,
-            )
-            .await;
-
-            if let Err(err) = result {
-                let _ = tx.send(Err(err)).await;
-            }
+            );
+            forward_turn(tx, stream_guard, turn).await;
         });
 
         Ok(Box::pin(ReceiverStream::new(rx)))
@@ -621,10 +675,17 @@ impl Provider for CursorCliProvider {
     }
 
     fn model(&self) -> String {
-        self.model
+        self.pinned_model
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+            .unwrap_or_else(|| {
+                self.catalog
+                    .read()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .default_model
+                    .clone()
+            })
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
@@ -635,10 +696,36 @@ impl Provider for CursorCliProvider {
             anyhow::bail!("Cursor model cannot be empty");
         }
         *self
-            .model
+            .pinned_model
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(trimmed.to_string());
         Ok(())
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        self.pinned_model
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if jcode_env::var_os("JCODE_CURSOR_MODEL").is_some() {
+            return;
+        }
+        let model = jcode_provider_core::strip_own_model_prefix(model, "cursor:");
+        let mut pinned = self.pinned_model.write().unwrap_or_else(|p| p.into_inner());
+        if pinned.as_deref() == Some(model)
+            && (model == DEFAULT_MODEL
+                || self
+                    .catalog
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .default_model
+                    == model)
+        {
+            *pinned = None;
+        }
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -650,12 +737,9 @@ impl Provider for CursorCliProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        let dynamic = self
-            .fetched_models
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        merge_cursor_models(&dynamic, &self.model())
+        let model = self.model();
+        let catalog = self.catalog.read().unwrap_or_else(|err| err.into_inner());
+        merge_cursor_models(&catalog.models, &model)
     }
 
     fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
@@ -712,10 +796,7 @@ impl Provider for CursorCliProvider {
                         models.join(", ")
                     ));
                     Self::persist_catalog(&models);
-                    *self
-                        .fetched_models
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
+                    self.apply_catalog(models);
                 }
             }
             Err(err) => {
@@ -744,8 +825,13 @@ impl Provider for CursorCliProvider {
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             client: self.client.clone(),
-            model: Arc::new(RwLock::new(self.model())),
-            fetched_models: self.fetched_models.clone(),
+            pinned_model: RwLock::new(
+                self.pinned_model
+                    .read()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone(),
+            ),
+            catalog: self.catalog.clone(),
             fast: Arc::new(RwLock::new(
                 *self
                     .fast
@@ -855,7 +941,7 @@ async fn run_native_text_command(
 
     match first_result {
         Ok(()) => Ok(()),
-        Err(err) if cursor_auth::error_indicates_not_logged_in(&err) => {
+        Err(err) if !tx.is_closed() && err.is::<agent_transport::PreAcceptanceAuth>() => {
             let refreshed = cursor_auth::refresh_resolved_tokens(&client, &tokens)
                 .await
                 .with_context(|| {

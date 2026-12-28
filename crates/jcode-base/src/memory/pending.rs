@@ -758,7 +758,7 @@ mod scoped_tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let home = HomeGuard {
-            previous: std::env::var_os("JCODE_HOME"),
+            previous: jcode_env::var_os("JCODE_HOME"),
             _dir: tempfile::tempdir().expect("isolated memory home"),
         };
         crate::env::set_var("JCODE_HOME", home._dir.path());

@@ -1,6 +1,7 @@
 use crate::WrappedLineMap;
 use jcode_tui_markdown::CopyTargetKind;
 use ratatui::text::Line;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Pre-computed image region from line scanning.
@@ -36,7 +37,8 @@ pub enum ImageRegionRender {
 #[derive(Clone, Debug)]
 pub struct CopyTarget {
     pub kind: CopyTargetKind,
-    pub content: String,
+    /// Exact clipboard payload, shared by the section, shifted frame and visible badge.
+    pub content: Arc<str>,
     pub start_line: usize,
     pub end_line: usize,
     pub badge_line: usize,
@@ -75,8 +77,9 @@ pub struct MessageBoundary {
 #[derive(Clone)]
 pub struct PreparedMessages {
     pub wrapped_lines: Vec<Line<'static>>,
-    pub wrapped_plain_lines: Arc<Vec<String>>,
     pub wrapped_copy_offsets: Arc<Vec<usize>>,
+    /// Logical selection text may differ from the displayed spans (e.g. a
+    /// soft-wrapped prompt with a gutter), so it cannot be derived from them.
     pub raw_plain_lines: Arc<Vec<String>>,
     pub wrapped_line_map: Arc<Vec<WrappedLineMap>>,
     pub wrapped_user_indices: Vec<usize>,
@@ -85,8 +88,8 @@ pub struct PreparedMessages {
     /// Wrapped line indices where a user prompt line ends, exclusive.
     pub wrapped_user_prompt_ends: Vec<usize>,
     /// Flattened user prompt text in display order, used by prompt preview without
-    /// scanning display_messages on every frame.
-    pub user_prompt_texts: Vec<String>,
+    /// scanning display_messages or copying prompt bytes on every frame.
+    pub user_prompt_texts: Vec<Arc<str>>,
     /// Pre-scanned image regions computed once, not every frame.
     pub image_regions: Vec<ImageRegion>,
     /// Line ranges for edit tool messages.
@@ -133,13 +136,15 @@ pub enum PreparedSectionKind {
 
 #[derive(Clone)]
 pub struct PreparedChatFrame {
+    /// Wrapped startup banner only, excluding centering, news and suggestions.
+    pub header_rows: std::ops::Range<usize>,
     pub sections: Vec<PreparedSection>,
     pub total_wrapped_lines: usize,
     pub total_raw_lines: usize,
     pub wrapped_user_indices: Vec<usize>,
     pub wrapped_user_prompt_starts: Vec<usize>,
     pub wrapped_user_prompt_ends: Vec<usize>,
-    pub user_prompt_texts: Vec<String>,
+    pub user_prompt_texts: Vec<Arc<str>>,
     pub image_regions: Vec<ImageRegion>,
     pub edit_tool_ranges: Vec<EditToolRange>,
     pub copy_targets: Vec<CopyTarget>,
@@ -235,6 +240,7 @@ impl PreparedChatFrame {
         }
 
         Self {
+            header_rows: 0..0,
             sections: prepared_sections,
             total_wrapped_lines: line_start,
             total_raw_lines: raw_start,
@@ -290,13 +296,23 @@ impl PreparedChatFrame {
         })
     }
 
-    pub fn wrapped_plain_line(&self, abs_line: usize) -> Option<&str> {
+    /// Project just the displayed row requested by hit-testing or selection.
+    /// The styled spans are already retained, so no parallel transcript of
+    /// flattened strings is needed during preparation or ordinary scrolling.
+    pub fn wrapped_plain_line(&self, abs_line: usize) -> Option<Cow<'_, str>> {
         let (section, local) = self.line_section(abs_line)?;
-        section
-            .prepared
-            .wrapped_plain_lines
-            .get(local)
-            .map(String::as_str)
+        let line = &section.prepared.wrapped_lines[local];
+        Some(match line.spans.as_slice() {
+            [] => Cow::Borrowed(""),
+            [span] => Cow::Borrowed(span.content.as_ref()),
+            spans => {
+                let mut text = String::with_capacity(spans.iter().map(|s| s.content.len()).sum());
+                for span in spans {
+                    text.push_str(&span.content);
+                }
+                Cow::Owned(text)
+            }
+        })
     }
 
     pub fn wrapped_copy_offset(&self, abs_line: usize) -> Option<usize> {

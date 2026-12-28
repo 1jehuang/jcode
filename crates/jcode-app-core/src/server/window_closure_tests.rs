@@ -8,7 +8,7 @@ struct Runtime {
 impl Runtime {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_RUNTIME_DIR");
+        let previous = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());
         Self {
             _dir: dir,

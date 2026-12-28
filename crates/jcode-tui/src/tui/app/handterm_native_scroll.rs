@@ -87,7 +87,7 @@ impl HandtermNativeScrollClient {
 
         #[cfg(unix)]
         {
-            let socket_path = std::env::var_os(ENV_SOCKET).map(PathBuf::from)?;
+            let socket_path = jcode_env::var_os(ENV_SOCKET).map(PathBuf::from)?;
             Self::connect(socket_path)
         }
     }

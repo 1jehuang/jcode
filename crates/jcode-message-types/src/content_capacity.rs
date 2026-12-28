@@ -148,7 +148,7 @@ impl<'a> ContentCapacityAccounting<'a> {
                 self.string(tool_use_id);
                 self.string(content);
             }
-            ContentBlock::Image { media_type, data } => {
+            ContentBlock::Image { media_type, data } | ContentBlock::Video { media_type, data } => {
                 self.string(media_type);
                 self.string(data);
             }

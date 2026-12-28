@@ -333,10 +333,11 @@ fn todo_completion_age_redraw_active(state: &dyn TuiState) -> bool {
 
 fn swarm_spinner_redraw_active(state: &dyn TuiState) -> bool {
     state.client_focused()
-        && state
-            .inline_swarm_members()
-            .iter()
-            .any(|m| jcode_tui_render::swarm_gallery::is_active_status(&m.status))
+        && (state.has_live_todo_worker()
+            || state
+                .inline_swarm_members()
+                .iter()
+                .any(|m| jcode_tui_render::swarm_gallery::is_active_status(&m.status)))
 }
 
 /// Whether the open `/resume` picker is showing at least one running session.

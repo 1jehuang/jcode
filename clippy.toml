@@ -1,0 +1,14 @@
+# Process environment mutation is unsafe in Rust 2024 and racy with foreign
+# getenv readers. jcode keeps its env changes in the jcode_env overlay.
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "use jcode_env::set_var (in-process overlay)" },
+    { path = "std::env::remove_var", reason = "use jcode_env::remove_var (in-process overlay)" },
+    { path = "std::env::var", reason = "use jcode_env::var so overlay values are visible" },
+    { path = "std::env::var_os", reason = "use jcode_env::var_os so overlay values are visible" },
+    { path = "std::env::vars", reason = "use jcode_env::vars so overlay values are visible" },
+    { path = "std::env::vars_os", reason = "use jcode_env::vars_os so overlay values are visible" },
+    { path = "dirs::home_dir", reason = "use jcode_env::home_dir so overlay HOME is respected" },
+    { path = "dirs::config_dir", reason = "use jcode_env::config_dir" },
+    { path = "dirs::cache_dir", reason = "use jcode_env::cache_dir" },
+    { path = "dirs::data_dir", reason = "use jcode_env::data_dir" },
+]

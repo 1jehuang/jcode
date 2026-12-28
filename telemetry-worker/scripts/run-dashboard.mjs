@@ -10,6 +10,7 @@
 //
 // Usage:
 //   node scripts/run-dashboard.mjs token-value.sql
+//   node scripts/run-dashboard.mjs model-usage.sql --current-prices
 //   node scripts/run-dashboard.mjs health.sql --json
 //
 // Only single-statement dashboard queries are supported, which is what
@@ -17,36 +18,56 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { parseArgs } from "node:util";
 
-const args = process.argv.slice(2);
-const asJson = args.includes("--json");
-const file = args.find((a) => !a.startsWith("--"));
+const { values, positionals } = parseArgs({
+  options: { json: { type: "boolean" }, "current-prices": { type: "boolean" } },
+  allowPositionals: true,
+});
 
-if (!file) {
-  console.error("usage: node scripts/run-dashboard.mjs <file.sql> [--json]");
+if (positionals.length !== 1) {
+  console.error("usage: node scripts/run-dashboard.mjs <file.sql> [--json] [--current-prices]");
   process.exit(1);
 }
+const [file] = positionals;
 
-const sql = readFileSync(file, "utf8");
-// A `-- db: <name>` line picks the database (e.g. jcode-telemetry-bulk).
-const DB = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
+function queryRows(sql) {
+  // A `-- db: <name>` line picks the database (e.g. jcode-telemetry-bulk).
+  const db = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
+  const raw = execFileSync(
+    "npx",
+    // `--command=<sql>` rather than `--command <sql>`: dashboard files open with
+    // a `--` SQL comment, which yargs would otherwise parse as CLI flags.
+    ["wrangler", "d1", "execute", db, "--remote", "--json", `--command=${sql}`],
+    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  );
 
-const raw = execFileSync(
-  "npx",
-  // `--command=<sql>` rather than `--command <sql>`: dashboard files open with
-  // a `--` SQL comment, which yargs would otherwise parse as CLI flags.
-  ["wrangler", "d1", "execute", DB, "--remote", "--json", `--command=${sql}`],
-  { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
-);
-
-const start = raw.indexOf("[");
-if (start < 0) {
-  console.error(raw);
-  process.exit(1);
+  const start = raw.indexOf("[");
+  const result = start < 0 ? null : JSON.parse(raw.slice(start))[0];
+  if (result?.success === false || !Array.isArray(result?.results)) {
+    throw new Error("Expected a successful D1 dashboard result");
+  }
+  return result.results;
 }
-const results = JSON.parse(raw.slice(start))[0]?.results ?? [];
 
-if (asJson) {
+let results;
+if (values["current-prices"]) {
+  if (basename(file) !== "model-usage.sql") {
+    console.error("--current-prices supports model-usage.sql (v2) only");
+    process.exit(1);
+  }
+  const { currentModelUsage } = await import("./current-model-usage.mjs");
+  console.error("Current v2 list prices, previous UTC month and month to date. D1 read only.");
+  results = await currentModelUsage(queryRows);
+} else {
+  if (["model-usage.sql", "token-value.sql", "token-value-daily.sql"].includes(basename(file))) {
+    console.error("Stored D1 model_prices may be stale after a failed sync. For current v2 rates: npm run model-usage -- --current-prices");
+  }
+  results = queryRows(readFileSync(file, "utf8"));
+}
+
+if (values.json) {
   console.log(JSON.stringify(results, null, 2));
   process.exit(0);
 }

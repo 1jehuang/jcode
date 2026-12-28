@@ -279,7 +279,7 @@ fn find_jcode_repo_in_ancestors(start: &Path) -> Option<PathBuf> {
 }
 
 fn telemetry_jcode_repo_dir() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_REPO_DIR") {
+    if let Ok(path) = jcode_env::var("JCODE_REPO_DIR") {
         let path = PathBuf::from(path);
         if is_jcode_repo_dir(&path) {
             return Some(path);
@@ -307,7 +307,7 @@ fn telemetry_jcode_repo_dir() -> Option<PathBuf> {
 }
 
 pub(super) fn build_channel() -> String {
-    if std::env::var(jcode_selfdev_types::CLIENT_SELFDEV_ENV).is_ok() {
+    if jcode_env::var(jcode_selfdev_types::CLIENT_SELFDEV_ENV).is_ok() {
         return "selfdev".to_string();
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -339,7 +339,7 @@ pub(super) fn is_ci() -> bool {
     // Explicit runtime provenance wins over heuristics. This lets CI/CD jobs
     // classify themselves accurately even on an unknown provider, and lets a
     // controlled non-CI environment override an inherited generic CI marker.
-    if let Ok(value) = std::env::var("JCODE_CI") {
+    if let Ok(value) = jcode_env::var("JCODE_CI") {
         match value.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => return true,
             "0" | "false" | "no" | "off" => return false,
@@ -367,17 +367,17 @@ pub(super) fn is_ci() -> bool {
         "WOODPECKER",
         "BITBUCKET_BUILD_NUMBER",
     ];
-    if CI_MARKERS.iter().any(|key| std::env::var(key).is_ok()) {
+    if CI_MARKERS.iter().any(|key| jcode_env::var(key).is_ok()) {
         return true;
     }
     // Test harnesses are automation too: a `cargo test` / nextest run that
     // exercises telemetry mints a throwaway id per process and never reaches
     // session_end, which is exactly the traffic shape that inflated DAU.
-    std::env::var("NEXTEST").is_ok() || std::env::var("JCODE_E2E_BIN").is_ok()
+    jcode_env::var("NEXTEST").is_ok() || jcode_env::var("JCODE_E2E_BIN").is_ok()
 }
 
 pub(super) fn ran_from_cargo() -> bool {
-    std::env::var("CARGO").is_ok() || std::env::var("CARGO_MANIFEST_DIR").is_ok()
+    jcode_env::var("CARGO").is_ok() || jcode_env::var("CARGO_MANIFEST_DIR").is_ok()
 }
 
 pub(super) fn install_anchor_time(id: &str) -> Option<SystemTime> {

@@ -28,7 +28,7 @@ impl Release {
 }
 
 async fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let out = tokio::process::Command::new("git")
+    let out = jcode_env::tokio_command("git")
         .arg("--no-replace-objects")
         .args(args)
         .current_dir(repo)

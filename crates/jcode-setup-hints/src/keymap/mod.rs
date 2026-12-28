@@ -55,9 +55,9 @@ impl KeymapSnapshot {
 /// we mirror the detection used elsewhere; on other platforms we fall back to
 /// `TERM_PROGRAM`/`TERM`.
 fn detect_terminal_label() -> String {
-    let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    let term = std::env::var("TERM").unwrap_or_default();
-    if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+    let term_program = jcode_env::var("TERM_PROGRAM").unwrap_or_default();
+    let term = jcode_env::var("TERM").unwrap_or_default();
+    if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
         || term_program.eq_ignore_ascii_case("ghostty")
         || term.to_lowercase().contains("ghostty")
     {
@@ -105,7 +105,7 @@ pub fn collect_snapshot() -> KeymapSnapshot {
         captured_at: now_timestamp(),
         os: std::env::consts::OS.to_string(),
         terminal: detect_terminal_label(),
-        terminal_version: std::env::var("TERM_PROGRAM_VERSION").unwrap_or_default(),
+        terminal_version: jcode_env::var("TERM_PROGRAM_VERSION").unwrap_or_default(),
         bindings,
     }
 }

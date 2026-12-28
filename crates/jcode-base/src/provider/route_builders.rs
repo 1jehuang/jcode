@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 
 pub fn is_listable_model_name(model: &str) -> bool {
     let trimmed = model.trim();
-    !trimmed.is_empty()
-        && !matches!(trimmed, "copilot models" | "openrouter models")
-        && !model_name_is_likely_non_chat(trimmed)
+    jcode_provider_core::is_listable_model_name(trimmed) && !model_name_is_likely_non_chat(trimmed)
 }
 
 /// Heuristic to keep obviously non-chat models (embeddings, speech, image,

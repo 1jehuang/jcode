@@ -2,6 +2,62 @@ use serde::{Deserialize, Serialize};
 
 const PROVIDER_FAILOVER_PROMPT_PREFIX: &str = "[jcode-provider-failover]";
 
+/// Preflight result shared across the worker's string-only inference boundary.
+pub const MISSING_PROVIDER: &str = "No model provider configured for this request. Use `/login` to connect a provider or `/model` to select a configured model.";
+
+/// Shared permission gate for automatic account/model switches. Explicit user
+/// selections do not use this gate. Eligibility must be recomputed immediately
+/// before applying a switch, not trusted from an earlier offer or countdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutomaticFailoverEligibility {
+    pub automatic_consent: bool,
+    pub source_pool_member: bool,
+    pub target_pool_approved: bool,
+}
+
+impl AutomaticFailoverEligibility {
+    pub fn denial_reason(self) -> Option<&'static str> {
+        if !self.automatic_consent {
+            Some("countdown auto-switch is disabled")
+        } else if !self.source_pool_member {
+            Some("source account is not in the auto-switch group")
+        } else if !self.target_pool_approved {
+            Some("target account is not eligible in the auto-switch group")
+        } else {
+            None
+        }
+    }
+
+    pub fn allowed(self) -> bool {
+        self.denial_reason().is_none()
+    }
+}
+
+#[cfg(test)]
+mod automatic_eligibility_tests {
+    use super::AutomaticFailoverEligibility;
+
+    #[test]
+    fn every_permission_is_required_and_can_be_revoked() {
+        for automatic_consent in [false, true] {
+            for source_pool_member in [false, true] {
+                for target_pool_approved in [false, true] {
+                    let gate = AutomaticFailoverEligibility {
+                        automatic_consent,
+                        source_pool_member,
+                        target_pool_approved,
+                    };
+                    assert_eq!(
+                        gate.allowed(),
+                        automatic_consent && source_pool_member && target_pool_approved
+                    );
+                    assert_eq!(gate.denial_reason().is_none(), gate.allowed());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderFailoverPrompt {
     pub from_provider: String,
@@ -29,13 +85,21 @@ impl ProviderFailoverPrompt {
 pub fn parse_failover_prompt_message(message: &str) -> Option<ProviderFailoverPrompt> {
     let line = message.lines().next()?.trim();
     let json = line.strip_prefix(PROVIDER_FAILOVER_PROMPT_PREFIX)?;
-    serde_json::from_str(json).ok()
+    let prompt: ProviderFailoverPrompt = serde_json::from_str(json).ok()?;
+    // Check both the entire error chain and the decoded JSON reason. A
+    // provider-switch offer would resend the original input.
+    (crate::recovery::turn_stop(message).is_none()
+        && crate::recovery::turn_stop(&prompt.reason).is_none())
+    .then_some(prompt)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailoverDecision {
     None,
     RetryNextProvider,
+    /// A different enrolled login may serve this model. The rejected login
+    /// is still usable for other models and must not acquire a cooldown.
+    RetryAlternateAccount,
     RetryAndMarkUnavailable,
 }
 
@@ -48,10 +112,18 @@ impl FailoverDecision {
         matches!(self, Self::RetryAndMarkUnavailable)
     }
 
+    pub fn should_try_another_account(self) -> bool {
+        matches!(
+            self,
+            Self::RetryAlternateAccount | Self::RetryAndMarkUnavailable
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::RetryNextProvider => "retry-next-provider",
+            Self::RetryAlternateAccount => "retry-alternate-account",
             Self::RetryAndMarkUnavailable => "retry-and-mark-unavailable",
         }
     }
@@ -73,6 +145,13 @@ fn contains_independent_status_code(haystack: &str, code: &str) -> bool {
 /// HTTP 429, rate limits, billing errors and generic quota errors are ambiguous.
 pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
+    definitive_usage_exhaustion(&lower)
+}
+
+fn definitive_usage_exhaustion(lower: &str) -> bool {
     [
         "usage_limit_reached",
         "usage limit reached",
@@ -80,6 +159,7 @@ pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
         "you have reached your usage limit",
         "you have reached your weekly limit",
         "usage exhausted",
+        "selected serverless account has exhausted its usage quota",
         "quota exhausted",
         "quota has been exhausted",
         "quota_exhausted",
@@ -98,6 +178,9 @@ pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
 
 pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return FailoverDecision::None;
+    }
 
     let request_size_or_context = [
         "context length",
@@ -120,7 +203,7 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryNextProvider;
     }
 
-    let rate_or_quota = is_definitive_usage_exhaustion(message)
+    let rate_or_quota = definitive_usage_exhaustion(&lower)
         || [
             "rate limit",
             "rate-limited",
@@ -144,6 +227,12 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
 
+    // After same-model retries, a temporary verification failure can still
+    // carry HTTP 403 Forbidden. Do not cool down or switch the selected route.
+    let forbidden = (lower.contains("forbidden")
+        || contains_independent_status_code(&lower, "403"))
+        && !jcode_tool_types::recovery::model_access_check_failed_lowercase(&lower);
+
     let auth_or_access = [
         // Some backends omit HTTP status codes for disabled accounts.
         "account_deactivated",
@@ -161,7 +250,6 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         "account suspended",
         "account banned",
         "organization has been disabled",
-        "access denied",
         "not accessible by integration",
         "provider unavailable",
         "provider not available",
@@ -176,13 +264,40 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         "refresh token was previously rejected",
         "authentication failed",
         "unauthorized",
-        "forbidden",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
-        || contains_independent_status_code(&lower, "401")
-        || contains_independent_status_code(&lower, "403");
+        || crate::transport::has_rejected_oauth_grant(&lower)
+        || contains_independent_status_code(&lower, "401");
     if auth_or_access {
+        return FailoverDecision::RetryAndMarkUnavailable;
+    }
+
+    // A 403 can deny just one model, not the login or its plan quota. Use
+    // explicit model-specific language, not any mention of a model in the
+    // request. Credential and suspension signals above always take priority.
+    if forbidden
+        && !crate::transport::should_refresh_oauth(403, &lower)
+        && !crate::fallback_pick::error_looks_like_credential_failure(&lower)
+        && [
+            "does not have access to this model",
+            "does not have access to model",
+            "do not have access to this model",
+            "do not have access to model",
+            "model access denied",
+            "access denied for model",
+            "model_not_in_account",
+            "model_not_in_accessible_catalog",
+            "model_not_found",
+            "model_access_denied",
+            "not supported when using codex with a chatgpt account",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+    {
+        return FailoverDecision::RetryAlternateAccount;
+    }
+    if forbidden || lower.contains("access denied") {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
 
@@ -192,6 +307,68 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_model_access_check_does_not_rotate_or_cool_down_the_account() {
+        for message in [
+            r#"OpenAI API error 403 Forbidden: {"error":{"message":"Unable to verify model access right now. Please retry."}}"#,
+            "turn failed: HTTP 403: Could not verify model access. Try again later.",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
+        for message in [
+            "403 Forbidden: unable to verify credentials, please retry",
+            "401 Unauthorized: could not verify model access",
+            "403 Forbidden: account suspended, unable to verify model access",
+            "429 Too Many Requests: unable to verify model access",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable
+            );
+        }
+    }
+
+    #[test]
+    fn denied_model_can_rotate_but_cannot_cool_the_login() {
+        for detail in [
+            "Your account does not have access to this model",
+            "Your account does not have access to model gpt-future-2077",
+            "model access denied",
+            r#"{"error":{"code":"model_not_found"}}"#,
+        ] {
+            let message = format!("OpenAI API error 403 Forbidden: {detail}");
+            let decision = classify_failover_error_message(&message);
+            assert!(decision.should_try_another_account(), "{detail}");
+            assert!(!decision.should_mark_provider_unavailable(), "{detail}");
+            for cause in [
+                "account suspended",
+                "invalid_token",
+                "401 unauthorized",
+                "quota exhausted",
+            ] {
+                assert!(
+                    classify_failover_error_message(&format!("{message}: {cause}"))
+                        .should_mark_provider_unavailable()
+                );
+            }
+            assert!(
+                !classify_failover_error_message(&format!("hosted turn not replayable: {message}"))
+                    .should_failover()
+            );
+        }
+        assert!(
+            !classify_failover_error_message("413 context length exceeded")
+                .should_try_another_account()
+        );
+        assert!(
+            classify_failover_error_message("403 Forbidden: account disabled for model requests")
+                .should_mark_provider_unavailable()
+        );
+    }
 
     #[test]
     fn disabled_accounts_trigger_rotation_without_http_status() {
@@ -224,6 +401,8 @@ mod tests {
     #[test]
     fn definitive_exhaustion_excludes_ambiguous_rate_limits() {
         for message in [
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota",
+            "hosted turn outcome unknown: selected serverless account has exhausted its usage quota",
             "429 rate_limit_error: This request would exceed your account's rate limit. Please try again later.",
             "429 Too Many Requests",
             "quota exceeded",
@@ -234,6 +413,7 @@ mod tests {
             assert!(!is_definitive_usage_exhaustion(message), "{message}");
         }
         for message in [
+            "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota (retry_after_secs=60)",
             "usage_limit_reached: The usage limit has been reached",
             "You have reached your usage limit",
             "You have reached your weekly limit",
@@ -297,6 +477,7 @@ mod tests {
             "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token.",
             "claude refresh token was previously rejected by the provider and cannot be refreshed. Run `jcode login`.",
             "Failed to load credentials: REFRESH TOKEN WAS PREVIOUSLY REJECTED by the provider",
+            "OpenAI token refresh failed: refresh_token_reused",
         ] {
             assert_eq!(
                 classify_failover_error_message(message),

@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 mod citations;
 pub mod request;
 pub mod stream;

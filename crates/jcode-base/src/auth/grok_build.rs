@@ -49,7 +49,7 @@ const EXPIRY_SKEW_SECS: i64 = 60;
 
 /// Advertised Grok CLI version (`JCODE_GROK_CLI_VERSION` or [`DEFAULT_CLI_VERSION`]).
 pub fn cli_version() -> String {
-    cli_version_from(std::env::var(CLI_VERSION_ENV).ok().as_deref())
+    cli_version_from(jcode_env::var(CLI_VERSION_ENV).ok().as_deref())
 }
 
 fn cli_version_from(env_value: Option<&str>) -> String {
@@ -67,7 +67,7 @@ pub fn cli_user_agent() -> String {
 
 /// Chat proxy base URL, honouring `GROK_CLI_CHAT_PROXY_BASE_URL`.
 pub fn chat_proxy_base_url() -> String {
-    std::env::var(CLI_CHAT_PROXY_BASE_URL_ENV)
+    jcode_env::var(CLI_CHAT_PROXY_BASE_URL_ENV)
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty())
@@ -320,9 +320,9 @@ fn grok_home(
 /// `$GROK_HOME/auth.json`, falling back to `~/.grok/auth.json`.
 pub fn auth_json_path() -> Option<PathBuf> {
     grok_home(
-        std::env::var_os("GROK_HOME"),
-        std::env::var_os("HOME"),
-        std::env::var_os("USERPROFILE"),
+        jcode_env::var_os("GROK_HOME"),
+        jcode_env::var_os("HOME"),
+        jcode_env::var_os("USERPROFILE"),
     )
     .map(|home| home.join("auth.json"))
 }
@@ -393,7 +393,7 @@ pub fn load_credential() -> Option<GrokCredential> {
 }
 
 fn deployment_key() -> Option<String> {
-    std::env::var("GROK_DEPLOYMENT_KEY")
+    jcode_env::var("GROK_DEPLOYMENT_KEY")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

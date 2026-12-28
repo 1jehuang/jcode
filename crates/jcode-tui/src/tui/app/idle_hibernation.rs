@@ -26,6 +26,10 @@ pub(super) struct IdleHibernation {
     /// Transcript mode released the transcript; it must be refetched on wake.
     transcript_dropped: bool,
     pub(super) history_reload_needed: bool,
+    // Unlike a transcript eviction, a delayed hosted reply is scoped to one
+    // attachment. A session switch between the event and tick must cancel it.
+    pub(super) hosted_refresh: Option<(String, String)>,
+    pub(super) last_hosted_refresh: Option<String>,
     wake_count: u64,
     hibernation_count: u64,
     last_wake_reason: Option<String>,
@@ -44,6 +48,8 @@ impl Default for IdleHibernation {
             notice_dirty: false,
             transcript_dropped: false,
             history_reload_needed: false,
+            hosted_refresh: None,
+            last_hosted_refresh: None,
             wake_count: 0,
             hibernation_count: 0,
             last_wake_reason: None,
@@ -53,7 +59,7 @@ impl Default for IdleHibernation {
 
 impl App {
     /// Rechecked at the point of eviction, not just when scheduling a frame.
-    fn hibernation_has_work(&self) -> bool {
+    pub(super) fn hibernation_has_work(&self) -> bool {
         self.is_processing()
             || self.justrust_status.row().is_some()
             || self.pending_turn
@@ -506,7 +512,11 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("Hibernated"));
-        assert!(screen.contains("private mem"));
+        let state = &app.idle_hibernation;
+        assert_eq!(
+            screen.contains("private mem"),
+            state.rss_before.is_some() && state.rss_after.is_some()
+        );
         let snapshot = app.hibernation_frame().unwrap().clone();
         app.enter_idle_hibernation(Some(&Buffer::empty(Rect::new(0, 0, 5, 5))));
         assert_eq!(app.hibernation_frame().unwrap(), &snapshot);
@@ -606,6 +616,16 @@ mod tests {
             assert_eq!(response["state"], "hibernated");
             assert_eq!(response["hibernation_count"], 1);
             assert_eq!(response["wake_count"], 0);
+        }
+    }
+
+    #[test]
+    fn idle_hibernation_notice_omits_memory_without_both_samples() {
+        for (before, after) in [(None, None), (Some(1), None), (None, Some(1))] {
+            assert_eq!(
+                hibernation_notice(before, after),
+                "💤 Hibernated · type to resume"
+            );
         }
     }
 

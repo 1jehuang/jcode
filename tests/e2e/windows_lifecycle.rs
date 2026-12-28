@@ -42,7 +42,7 @@ impl SpawnedWindowsServer {
 
         let stdout_file = std::fs::File::create(&stdout_path)?;
         let stderr_file = std::fs::File::create(&stderr_path)?;
-        let mut command = Command::new(Self::jcode_binary());
+        let mut command = jcode_env::command(Self::jcode_binary());
         command
             .arg("--no-update")
             .arg("--socket")
@@ -103,7 +103,7 @@ impl SpawnedWindowsServer {
     }
 
     fn jcode_command(&self) -> Command {
-        let mut command = Command::new(Self::jcode_binary());
+        let mut command = jcode_env::command(Self::jcode_binary());
         self.apply_env(&mut command);
         command
     }
@@ -116,7 +116,7 @@ impl SpawnedWindowsServer {
         let stderr_path = self._temp_root.path().join(format!("{label}-stderr.log"));
         let stdout_file = std::fs::File::create(&stdout_path)?;
         let stderr_file = std::fs::File::create(&stderr_path)?;
-        let mut command = Command::new(Self::jcode_binary());
+        let mut command = jcode_env::command(Self::jcode_binary());
         self.apply_env(&mut command)
             .arg("--no-update")
             .arg("--socket")
@@ -169,7 +169,7 @@ impl SpawnedWindowsServer {
             }
         }
 
-        if let Ok(artifact_root) = std::env::var("JCODE_E2E_ARTIFACT_DIR") {
+        if let Ok(artifact_root) = jcode_env::var("JCODE_E2E_ARTIFACT_DIR") {
             let safe_label: String = label
                 .chars()
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })

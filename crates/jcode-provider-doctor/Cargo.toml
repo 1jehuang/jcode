@@ -16,6 +16,7 @@ name = "jcode_provider_doctor"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
@@ -40,3 +41,6 @@ jcode-provider-copilot-runtime = { path = "../jcode-provider-copilot-runtime" }
 jcode-base = { path = "../jcode-base", version = "0.1.0", default-features = false, features = ["test-support"] }
 jcode-provider-metadata = { path = "../jcode-provider-metadata", version = "0.1.0" }
 tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

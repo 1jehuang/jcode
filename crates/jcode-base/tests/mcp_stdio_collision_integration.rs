@@ -9,7 +9,7 @@ use jcode_base::mcp::{
 use jcode_tool_core::{Tool, ToolContext, ToolExecutionMode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -55,8 +55,8 @@ for line in sys.stdin:
 
 #[test]
 fn real_stdio_collision_aliases_preserve_original_targets() {
-    if std::env::var_os(CHILD_MARKER).is_none() {
-        if !Command::new("python3")
+    if jcode_env::var_os(CHILD_MARKER).is_none() {
+        if !jcode_env::command("python3")
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -67,12 +67,12 @@ fn real_stdio_collision_aliases_preserve_original_targets() {
             return;
         }
         let sandbox = tempfile::tempdir().expect("isolated MCP test home");
-        let mut child = Command::new(std::env::current_exe().expect("test executable"));
+        let mut child = jcode_env::command(std::env::current_exe().expect("test executable"));
         child.env_clear();
         // Only executable/dynamic-library search and Windows process setup are
         // inherited. In particular, no provider credentials or JCODE_* config.
         for key in ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SYSTEMROOT"] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = jcode_env::var_os(key) {
                 child.env(key, value);
             }
         }

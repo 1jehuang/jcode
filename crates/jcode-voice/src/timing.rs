@@ -11,12 +11,8 @@ static RELEASE: Mutex<Option<Instant>> = Mutex::new(None);
 pub fn monotonic_ms() -> u128 {
     #[cfg(all(unix, feature = "desktop-config"))]
     {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } == 0 {
-            return ts.tv_sec as u128 * 1000 + ts.tv_nsec as u128 / 1_000_000;
+        if let Ok(now) = jcode_sys::monotonic_clock() {
+            return now.as_millis();
         }
     }
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -25,7 +21,7 @@ pub fn monotonic_ms() -> u128 {
 
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JCODE_VOICE_TIMING").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| jcode_env::var_os("JCODE_VOICE_TIMING").is_some_and(|v| v != "0"))
 }
 
 /// Starts a new attempt. Call at the user's press.

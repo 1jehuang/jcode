@@ -1,0 +1,14 @@
+{
+  "version": "1.10.1",
+  "date": "2026-12-18",
+  "highlights": [
+    "Explain why auto-poke stops after two tool-free replies and where hosted cancellations are saved",
+    "Keep the pending prompt regression in the history bootstrap tests",
+    "Accept session history when automatic daemon reloads are paused",
+    "Document allocator setup invariants for the default Linux build",
+    "Share session transcript path resolution and picker test fixtures",
+    "Group TUI failover notices and batch helpers, validate optional receipt and model fields",
+    "Handle missing catalog receivers and malformed hosted markers explicitly",
+    "Keep legacy worker completions out of user input acknowledgements"
+  ]
+}

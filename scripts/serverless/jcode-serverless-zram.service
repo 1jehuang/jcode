@@ -1,0 +1,21 @@
+[Unit]
+Description=Compressed swap for the small Jcode serverless host
+After=systemd-modules-load.service
+# Never take over a device or module provisioned by another swap manager.
+ConditionPathExists=!/sys/module/zram
+ConditionPathExists=!/dev/zram0
+ConditionPathExists=!/etc/systemd/zram-generator.conf
+ConditionPathExists=!/usr/lib/systemd/system-generators/zram-generator
+ConditionPathExists=!/etc/default/zramswap
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe --first-time zram num_devices=1
+ExecStart=/usr/sbin/zramctl --algorithm zstd --size 1G /dev/zram0
+ExecStart=/usr/sbin/mkswap --label jcode-zram /dev/zram0
+ExecStart=/usr/sbin/swapon --priority 100 /dev/zram0
+# No ExecStop: do not force swapped pages back into RAM on a unit stop.
+
+[Install]
+WantedBy=multi-user.target

@@ -177,6 +177,8 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(0.25),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,

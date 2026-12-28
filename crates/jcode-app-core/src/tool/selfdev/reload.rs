@@ -482,8 +482,8 @@ mod finished_member_tests {
     #[test]
     fn reload_note_skips_awaits_whose_members_all_finished() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         let dir = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());

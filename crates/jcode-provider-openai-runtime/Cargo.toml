@@ -9,6 +9,7 @@ name = "jcode_provider_openai_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -27,7 +28,6 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["sync", "time", "rt", "net", "io-util", "process"] }
 tokio-stream = "0.1"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
-dirs = "5"
 # permessage-deflate WebSocket connector: same TLS stack tokio-tungstenite
 # already pulls in, used directly so a compression layer can sit above TLS.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -35,6 +35,10 @@ rustls-native-certs = "0.8"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 [dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The migrated openai tests use jcode-base's test-env sandbox.
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tempfile = "3"
+
+[lints]
+workspace = true

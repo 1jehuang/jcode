@@ -97,6 +97,18 @@ pub struct TaskStatusFile {
     pub stall_wake_seconds: Option<u64>,
 }
 
+impl TaskStatusFile {
+    /// Only the persisted error of a failed task is authoritative. Never
+    /// classify arbitrary tool stdout, which may quote a previous error.
+    pub fn outcome_unknown(&self) -> bool {
+        self.status == BackgroundTaskStatus::Failed
+            && self.error.as_deref().is_some_and(|error| {
+                error.starts_with(jcode_tool_types::UnknownToolOutcome::MARKER)
+                    || error.starts_with("hosted turn outcome unknown:")
+            })
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -238,8 +250,23 @@ pub struct BackgroundCleanupResult {
     pub skipped_running_files: usize,
 }
 
+/// Cancellation and the returned result have one terminal writer. The live
+/// map entry must survive until the receipt reaches disk, so membership alone
+/// cannot tell a cancel request whether it may still abort the owner.
+#[derive(Clone, Default)]
+pub(super) struct TerminalClaim(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl TerminalClaim {
+    pub(super) fn take(&self) -> bool {
+        // Only arbitration, not publication. Status writes and delivery flags
+        // remain serialized by the manager's normal update lock.
+        !self.0.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Internal tracking for a running task
 pub(super) struct RunningTask {
+    pub(super) terminal: TerminalClaim,
     pub(super) task_id: String,
     pub(super) tool_name: String,
     pub(super) display_name: Option<String>,
@@ -259,6 +286,42 @@ pub struct TaskResult {
 }
 
 impl TaskResult {
+    /// `Ok` means the tool returned, not necessarily that the process exited
+    /// successfully. Never infer an exit or a handoff from command output.
+    pub(super) fn adopted(tool: &str, output: &jcode_tool_types::ToolOutput) -> Self {
+        if tool != "bash" {
+            return Self::completed(Some(0));
+        }
+        let metadata = output.metadata.as_ref();
+        if metadata.is_some_and(|m| m["background"] == true || m["timeout_promoted"] == true) {
+            return Self::failed(None, jcode_tool_types::UnknownToolOutcome::new(
+                "Bash handed off the command without a final receipt. Check the original task before continuing.",
+            ).to_string());
+        }
+        if metadata.is_some_and(|m| m["timed_out"] == true) {
+            return Self::failed(
+                None,
+                "Bash reached its execution time limit. Check for partial effects before continuing.",
+            );
+        }
+        let Some(status) = metadata.and_then(|m| m.get("exit_code")) else {
+            // Legacy workers supplied no numeric exit. Do not invent one.
+            return Self::completed(None);
+        };
+        match status.as_i64().map(i32::try_from) {
+            Some(Ok(0)) => Self::completed(Some(0)),
+            Some(Ok(code)) => Self::failed(Some(code), format!("Command exited with code {code}")),
+            None if status.is_null() => {
+                Self::failed(None, "Command terminated without an exit code")
+            }
+            None | Some(Err(_)) => Self::failed(
+                None,
+                jcode_tool_types::UnknownToolOutcome::new("Invalid Bash completion receipt.")
+                    .to_string(),
+            ),
+        }
+    }
+
     pub fn completed(exit_code: Option<i32>) -> Self {
         Self {
             exit_code,

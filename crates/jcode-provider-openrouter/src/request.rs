@@ -45,7 +45,8 @@ fn orphan_tool_output_to_user_message(
 ///
 /// This stays in the OpenRouter leaf crate so provider-specific message normalization,
 /// tool-call repair, and reasoning-content compatibility do not type-check inside
-/// `jcode-base` on every provider edit.
+/// `jcode-base` on every provider edit. The runtime rejects unsupported videos
+/// before dispatching to this or any alternate request builder.
 pub fn build_chat_messages(
     messages: &[Message],
     system: &str,
@@ -135,6 +136,19 @@ pub fn build_chat_messages(
                                     )
                                 }));
                             }
+                        }
+                        ContentBlock::Video { media_type, data } => {
+                            // OpenRouter Chat Completions uses a nested URL, unlike
+                            // the flat `input_video` shape on the Responses API.
+                            let media_type = match media_type.as_str() {
+                                "video/quicktime" => "video/mov",
+                                "video/mpg" => "video/mpeg",
+                                other => other,
+                            };
+                            pending_user_parts.push(serde_json::json!({
+                                "type": "video_url",
+                                "video_url": {"url": format!("data:{media_type};base64,{data}")}
+                            }));
                         }
                         ContentBlock::ToolResult {
                             tool_use_id,
@@ -596,6 +610,33 @@ mod request_tests {
             },
             Message::tool_result(id, output, false),
         ]
+    }
+
+    #[test]
+    fn chat_video_data_urls_preserve_media_types_and_order() {
+        let messages = [Message::user_with_images(
+            "Compare these",
+            vec![
+                ("video/mp4".into(), "+/8=".into()),
+                ("image/png".into(), "aW1n".into()),
+                ("video/webm".into(), "d2VibQ==".into()),
+                ("video/quicktime".into(), "bW92".into()),
+            ],
+        )];
+        let built = build_chat_messages(&messages, "", false, false, true);
+        assert_eq!(
+            built,
+            vec![json!({"role":"user", "content":[
+                {"type":"video_url", "video_url":{"url":"data:video/mp4;base64,+/8="}},
+                {"type":"image_url", "image_url":{"url":"data:image/png;base64,aW1n"}},
+                {"type":"video_url", "video_url":{"url":"data:video/webm;base64,d2VibQ=="}},
+                {"type":"video_url", "video_url":{"url":"data:video/mov;base64,bW92"}},
+                {"type":"text", "text":"Compare these"}
+            ]})]
+        );
+        let no_images = build_chat_messages(&messages, "", false, false, false);
+        assert_eq!(no_images[0]["content"][0], built[0]["content"][0]);
+        assert_eq!(no_images[0]["content"][1]["type"], "text");
     }
 
     #[test]

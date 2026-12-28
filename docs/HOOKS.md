@@ -90,10 +90,12 @@ Extra fields: `JCODE_HOOK_STATUS` (`ok`/`error`), `JCODE_HOOK_DURATION_MS`,
 `JCODE_HOOK_CACHE_WRITE_TOKENS`, and
 `JCODE_HOOK_ERROR` (on failure).
 
-Token fields are summed from assistant messages in the current turn. `PROMPT_TOKENS` is the provider-reported full prompt size when available; `INPUT_TOKENS` is the raw provider-reported input count.
-These values are not normalized across providers; for example, cached input may be included in the OpenAI input count
-but is reported separately by Anthropic. Cache fields are omitted when no
-assistant message in the turn reports that metric.
+Plain, JSON and NDJSON runs report totals for the current turn, not the last
+response or the resumed session. `PROMPT_TOKENS` counts cached input once.
+`INPUT_TOKENS` retains the provider's native convention, which may include or
+exclude cached tokens. Missing, partial or mirrored responses prevent complete
+turn totals, so the hook omits the token fields. Prompt and cache fields also
+require that metric on every response. A reported zero is preserved.
 
 ### `session_start` / `session_end`
 

@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SshRemoteConfig {
@@ -126,7 +125,7 @@ pub fn is_control_master_alive(profile: &SshRemoteProfile) -> bool {
     let Ok(socket) = control_socket_path(&profile.name) else {
         return false;
     };
-    Command::new("ssh")
+    jcode_env::command("ssh")
         .arg("-S")
         .arg(socket)
         .arg("-O")
@@ -141,7 +140,7 @@ pub fn is_control_master_alive(profile: &SshRemoteProfile) -> bool {
 }
 
 pub fn can_connect_batch_mode(profile: &SshRemoteProfile) -> bool {
-    Command::new("ssh")
+    jcode_env::command("ssh")
         .arg("-o")
         .arg("BatchMode=yes")
         .arg("-o")
@@ -158,7 +157,7 @@ pub fn can_connect_batch_mode(profile: &SshRemoteProfile) -> bool {
 
 pub fn disconnect(profile: &SshRemoteProfile) -> Result<bool> {
     let socket = control_socket_path(&profile.name)?;
-    let status = Command::new("ssh")
+    let status = jcode_env::command("ssh")
         .arg("-S")
         .arg(socket)
         .arg("-O")

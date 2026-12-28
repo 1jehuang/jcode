@@ -1,0 +1,36 @@
+name: Refresh stable CLI Discord comparisons
+
+on:
+  schedule:
+    - cron: '37 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Already announced stable CLI tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discord-gallery-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: master
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Edit existing opted-in messages only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python3 scripts/refresh_discord_gallery.py

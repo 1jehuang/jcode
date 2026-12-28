@@ -1,0 +1,16 @@
+{
+  "changelog_sha256": "e36a6dda756e46e601a0ec7894a0e464673f5c4ba9c1cb5b90baae0eeec889bb",
+  "messages": [
+    {
+      "content": "# jcode v1.9.0: Video attachments, spoken replies and live worker progress\n\n### Highlights\n- Drop a video into the terminal or use `jcode run --video` to ask about a recording on supported models, with silent frame previews for ChatGPT and Codex sign-ins\n- Turn on spoken replies in the current conversation with `/jarvis`, check readiness with `/jarvis status` and stop playback with `/jarvis off`\n- After a network interruption, hosted sessions reconnect to the original turn and worker instead of sending your prompt or running tools again\n\n### Visual & UI\n- Each queued prompt now has its own numbered row above the input box\n- Hosted todo lists show each worker’s current activity next to its lane\n- Completed plans color-code follow-ups as requested, necessary, related or optional under Future directions\n- A one-line reminder suggests splitting independent tasks across workers\n- The remote Overview shows separate reset countdowns for the five-hour and weekly limits",
+      "attachments": [
+        "v1.9.0-queue-before-after.png",
+        "v1.9.0-workers-before-after.png",
+        "v1.9.0-directions-before-after.png",
+        "v1.9.0-reminder-before-after.png",
+        "v1.9.0-quota-before-after.png"
+      ]
+    },
+    "### Improvements\n- Supported OpenAI models now default to Persistent reasoning unless you choose another effort level\n- Jcode adds requested, necessary and directly related follow-ups to the checklist automatically and keeps optional ideas as notes\n- Forked sessions keep independent copies of the todo plan and its history\n- Account limits appear from the local cache at startup while the latest usage loads\n- SDK clients can opt in to inline HTML previews and send images and videos together\n\n### Fixes\n- Videos saved as images by older versions are recognized when you resume, and queued prompts keep their attachments during retries\n- If a hosted result cannot be confirmed, Jcode explains what happened instead of suggesting you repeat an action that may have succeeded\n- Reordering or signing back in to a hosted account no longer redirects an active session to a different login\n- An expired connection no longer blocks later retries, and stopping a request also stops provider retries\n- Persistent sessions can continue after older messages have been compacted, and worker updates survive reconnects\n- Background tasks no longer briefly disappear when you check their status as they finish\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.9.0>"
+  ]
+}

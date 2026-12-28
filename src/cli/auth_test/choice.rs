@@ -97,7 +97,7 @@ fn effective_openai_compatible_auth_test_model(
         .filter(|model| !model.is_empty())
         .map(ToString::to_string)
         .or_else(|| {
-            std::env::var("JCODE_OPENROUTER_MODEL")
+            jcode_env::var("JCODE_OPENROUTER_MODEL")
                 .ok()
                 .map(|model| model.trim().to_string())
                 .filter(|model| !model.is_empty())
@@ -511,7 +511,7 @@ pub(crate) fn auth_test_error_is_retryable(err: &anyhow::Error) -> bool {
 /// class of confusion about which target a result actually described.
 fn auth_test_report_label(report: &AuthTestProviderReport) -> String {
     if report.provider == "openai-compatible"
-        && let Ok(profile) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        && let Ok(profile) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         && !profile.trim().is_empty()
     {
         return format!("{} (openai-compatible profile)", profile.trim());
@@ -563,7 +563,7 @@ mod report_label_tests {
     #[test]
     fn named_profile_is_named_in_the_report_header() {
         let _guard = crate::storage::lock_test_env();
-        let saved = std::env::var("JCODE_NAMED_PROVIDER_PROFILE").ok();
+        let saved = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE").ok();
 
         crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "company-gateway");
         let label = auth_test_report_label(&report("openai-compatible"));

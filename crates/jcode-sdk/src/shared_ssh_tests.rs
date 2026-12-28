@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
 fn configured(command: Command, config: &std::path::Path) -> Command {
-    let mut configured = Command::new("/usr/bin/ssh");
+    let mut configured = jcode_env::command("/usr/bin/ssh");
     configured.arg("-F").arg(config).args(command.get_args());
     configured
 }
@@ -54,7 +54,7 @@ fn shared_setup_failure_is_cached_and_bounded() {
     let start = Instant::now();
     let result = owner.connect_with(|_| {
         calls.fetch_add(1, Ordering::SeqCst);
-        let mut command = Command::new("/bin/sleep");
+        let mut command = jcode_env::command("/bin/sleep");
         command.arg("30");
         command
     });
@@ -95,7 +95,7 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     let root = temp.path();
     for key in ["host", "client"] {
         assert!(
-            Command::new("ssh-keygen")
+            jcode_env::command("ssh-keygen")
                 .args(["-q", "-t", "ed25519", "-N", "", "-f"])
                 .arg(root.join(key))
                 .status()
@@ -103,7 +103,8 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
                 .success()
         );
     }
-    let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout).unwrap();
+    let user =
+        String::from_utf8(jcode_env::command("id").arg("-un").output().unwrap().stdout).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -127,7 +128,7 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     std::fs::write(&bridge, format!("import sys,json,os\nhello=json.loads({hello:?})\npong=json.loads({pong:?})\nhello['server']=str(os.getpid())\nfor line in sys.stdin:\n req=json.loads(line)\n reply=hello.copy() if req['id']==1 else pong.copy()\n reply['reply_to']=req['id']\n print(json.dumps(reply),flush=True)\n")).unwrap();
     let server_config = root.join("sshd_config");
     std::fs::write(&server_config, format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nUseDNS no\nMaxSessions 4\nPermitUserRC no\nAllowUsers {}\nForceCommand /usr/bin/python3 {}\n", root.join("host").display(), root.join("pid").display(), root.join("client.pub").display(), user.trim(), bridge.display())).unwrap();
-    let mut server_command = Command::new("/usr/bin/sshd");
+    let mut server_command = jcode_env::command("/usr/bin/sshd");
     server_command.args(["-D", "-e", "-f"]).arg(server_config);
     let server = SshTransport::spawn_command(server_command).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -226,11 +227,9 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     assert!(independent_weak.upgrade().is_none());
     assert!(!independent_path.exists());
     assert_eq!(
-        unsafe { libc::waitpid(independent_pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
-        -1
-    );
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
+        jcode_sys::waitpid_nohang(independent_pid as i32)
+            .expect_err("child must already be reaped")
+            .raw_os_error(),
         Some(libc::ECHILD)
     );
     drop(independent_stream);
@@ -283,11 +282,9 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     assert!(!path.exists());
     drop(retained_stream);
     assert_eq!(
-        unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
-        -1
-    );
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
+        jcode_sys::waitpid_nohang(pid as i32)
+            .expect_err("child must already be reaped")
+            .raw_os_error(),
         Some(libc::ECHILD)
     );
 }

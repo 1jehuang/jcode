@@ -18,9 +18,20 @@ pub(crate) struct RemoteDiffTracker {
 }
 
 impl RemoteDiffTracker {
-    pub(crate) fn handle_tool_start(&mut self, id: &str, _name: &str) {
+    fn start_tool_timer(&mut self, id: &str) {
+        self.tool_exec_starts
+            .entry(id.to_string())
+            .or_insert_with(std::time::Instant::now);
+    }
+
+    pub(crate) fn handle_tool_start(&mut self, id: &str, name: &str) {
         self.current_tool_id = Some(id.to_string());
         self.tool_inputs.insert(id.to_string(), String::new());
+        // Hosted search is already running. Its final query and ToolExec can
+        // arrive with ToolDone, unlike local tools that still need arguments.
+        if name == crate::message::provider_native::PROVIDER_NATIVE_WEB_SEARCH_TOOL {
+            self.start_tool_timer(id);
+        }
     }
 
     pub(crate) fn handle_tool_input(&mut self, id: Option<&str>, delta: &str) {
@@ -44,9 +55,7 @@ impl RemoteDiffTracker {
     }
 
     pub(crate) fn handle_tool_exec(&mut self, id: &str, name: &str) {
-        self.tool_exec_starts
-            .entry(id.to_string())
-            .or_insert_with(std::time::Instant::now);
+        self.start_tool_timer(id);
         let input = self.tool_input_json(id);
         if show_diffs_enabled()
             && matches!(
@@ -78,10 +87,19 @@ impl RemoteDiffTracker {
             .map(|start| start.elapsed().as_secs_f32())
     }
 
-    pub(crate) fn finish_tool(&mut self, id: &str, name: &str, output: &str) -> String {
+    /// End tracking even if ToolExec was skipped. Only a successful completion
+    /// should render the returned snapshot.
+    pub(crate) fn take_pending_diff(&mut self, id: &str) -> Option<PendingFileDiff> {
         self.tool_inputs.remove(id);
         self.tool_exec_starts.remove(id);
-        if let Some(pending) = self.pending_diffs.remove(id) {
+        if self.current_tool_id.as_deref() == Some(id) {
+            self.current_tool_id = None;
+        }
+        self.pending_diffs.remove(id)
+    }
+
+    pub(crate) fn finish_tool(&mut self, id: &str, name: &str, output: &str) -> String {
+        if let Some(pending) = self.take_pending_diff(id) {
             let new_content = std::fs::read_to_string(&pending.file_path).unwrap_or_default();
             let diff =
                 generate_unified_diff(&pending.original_content, &new_content, &pending.file_path);
@@ -103,7 +121,7 @@ impl RemoteDiffTracker {
 
 /// Check if client-side diff generation is enabled.
 pub(crate) fn show_diffs_enabled() -> bool {
-    std::env::var("JCODE_SHOW_DIFFS")
+    jcode_env::var("JCODE_SHOW_DIFFS")
         .map(|v| v != "0" && v.to_lowercase() != "false")
         .unwrap_or(true)
 }
@@ -112,7 +130,7 @@ pub(crate) fn show_diffs_enabled() -> bool {
 /// Expands `~` to home directory and resolves relative paths against cwd.
 pub(crate) fn resolve_diff_path(raw: &str) -> PathBuf {
     let expanded = if let Some(stripped) = raw.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = jcode_env::home_dir() {
             home.join(stripped)
         } else {
             PathBuf::from(raw)
@@ -195,6 +213,8 @@ mod keyed_tool_tests {
     #[test]
     fn tool_duration_tracks_execution_not_input_and_clears_state() {
         let mut tracker = RemoteDiffTracker::default();
+        tracker.handle_tool_start("local", "websearch");
+        assert_eq!(tracker.take_tool_duration("local"), None);
         tracker.handle_tool_start("a", "read");
         assert_eq!(tracker.take_tool_duration("a"), None);
         tracker.handle_tool_exec("a", "read");

@@ -28,11 +28,11 @@ impl App {
             return true;
         }
 
-        let inside_tmux = std::env::var_os("TMUX").is_some();
-        let term_program = std::env::var("TERM_PROGRAM").ok();
+        let inside_tmux = jcode_env::var_os("TMUX").is_some();
+        let term_program = jcode_env::var("TERM_PROGRAM").ok();
         let target = terminal_setup::diagnose(term_program.as_deref(), inside_tmux);
 
-        let home = match dirs::home_dir() {
+        let home = match jcode_env::home_dir() {
             Some(home) => home,
             None => {
                 self.push_display_message(DisplayMessage::error(

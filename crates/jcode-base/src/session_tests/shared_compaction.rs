@@ -314,7 +314,7 @@ fn shared_compaction_retention_microprobe() {
 fn save_and_load_share_metadata_and_persist_compaction_transitions() -> anyhow::Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir()?;
-    let _restore = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _restore = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     let mut session = fixture();
     session.add_message(

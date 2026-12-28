@@ -6,8 +6,8 @@ import path from "node:path";
 import fs from "node:fs";
 import { JcodeClient, NdjsonDecoder } from "../dist/index.js";
 
-test("inline user response capability is explicitly opted in at hello", async () => {
-  for (const enabled of [false, true]) {
+test("inline capabilities are independently opted in at hello", async () => {
+  for (const [enabled, html] of [[false, false], [true, false], [false, true], [true, true]]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jcode-response-test-"));
     const socketPath = path.join(dir, "api.sock");
     let hello: any;
@@ -29,9 +29,11 @@ test("inline user response capability is explicitly opted in at hello", async ()
       client = await JcodeClient.connect({
         socketPath,
         ...(enabled ? { supportsUserResponse: true } : {}),
+        ...(html ? { supportsInlineHtml: true } : {}),
       });
       assert.equal(hello.req, "hello");
       assert.equal(hello.supports_user_response ?? false, enabled);
+      assert.equal(hello.supports_inline_html ?? false, html);
     } finally {
       client?.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -22,7 +22,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildModelPriceReport } from "./model-price-report.mjs";
+import { buildModelPriceReport, COVERAGE_SQL } from "./model-price-report.mjs";
 import {
   CATALOG_URL, PRICE_UPSERT_GUARD_SQL, buildPriceIndex, observedLabelsSql, usageLabelsSql, resolvePriceRows,
 } from "../src/model-pricing.js";
@@ -97,6 +97,7 @@ async function main() {
   if (!response.ok) throw new Error(`models.dev returned ${response.status}`);
   const catalog = await response.json();
   const index = buildPriceIndex(catalog);
+  if (index.size < 100) throw new Error(`models.dev catalog too small (${index.size} ids)`);
   console.log(`Indexed ${index.size} priced model ids.`);
 
   console.log(`Reading model labels observed in the last ${days} days ...`);
@@ -119,20 +120,19 @@ async function main() {
   console.log(`Found ${observed.length} model/provider label pairs.`);
 
   const rows = resolvePriceRows(observed, index);
-  const unpriced = [...rows.values()].filter((r) => r.kind === "unpriced");
+  const matched = [...rows.values()].filter((r) => r.kind === "catalog" || r.kind === "free");
 
   const statements = [...rows.values()].map(
     (r) =>
       `INSERT INTO model_prices (model, source_model, source_provider, input_usd_per_mtok, output_usd_per_mtok, cache_read_usd_per_mtok, cache_write_usd_per_mtok, input_includes_cache_read, price_kind, updated_at) VALUES (${sqlStr(r.model)}, ${sqlStr(r.sourceModel)}, ${sqlStr(r.sourceProvider)}, ${sqlNum(r.input)}, ${sqlNum(r.output)}, ${sqlNum(r.cacheRead)}, ${sqlNum(r.cacheWrite)}, ${r.cacheInclusive}, ${sqlStr(r.kind)}, datetime('now')) ON CONFLICT(model) DO UPDATE SET source_model=excluded.source_model, source_provider=excluded.source_provider, input_usd_per_mtok=excluded.input_usd_per_mtok, output_usd_per_mtok=excluded.output_usd_per_mtok, cache_read_usd_per_mtok=excluded.cache_read_usd_per_mtok, cache_write_usd_per_mtok=excluded.cache_write_usd_per_mtok, input_includes_cache_read=excluded.input_includes_cache_read, price_kind=excluded.price_kind, updated_at=datetime('now') WHERE ${PRICE_UPSERT_GUARD_SQL};`,
   );
 
-  // A label can occur under multiple providers. Pricing is keyed by label, but
-  // coverage must count every observed pair, not just its first occurrence.
-  const report = buildModelPriceReport(observed, rows);
+  const canonical = queryRows(COVERAGE_SQL.replace("?", `'-${days} days'`));
+  const report = buildModelPriceReport(canonical, rows);
   const coverage = report.matched_token_pct;
   console.log(
-    `Priced ${rows.size - unpriced.length}/${rows.size} labels; ` +
-      `reported-token coverage ${coverage === null ? "n/a" : coverage.toFixed(2) + "%"}.`,
+    `Matched ${matched.length}/${rows.size} labels; ` +
+      `v2 fully priced token coverage ${coverage === null ? "n/a" : coverage.toFixed(2) + "%"}.`,
   );
   if (report.unpriced.length) {
     console.log("Top unpriced labels by tokens:");

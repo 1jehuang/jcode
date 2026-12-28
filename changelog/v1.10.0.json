@@ -1,0 +1,52 @@
+{
+  "version": "1.10.0",
+  "date": "2026-12-17",
+  "title": "Live API costs, clearer errors and faster sessions",
+  "highlights": [
+    "Paste your first prompt as soon as Jcode opens, even while the terminal is detecting colors or reconnecting to the server",
+    "Long conversations open faster and stay responsive as workers report progress, even with large pinned plans and tool results",
+    "Hosted updates let active turns finish before reloading, so a reload from another client won’t resubmit your prompt or repeat a tool call"
+  ],
+  "visual_ui": [
+    "The status line keeps the sign-in method, provider and model that handled your request together, even in a narrow terminal",
+    "The Account router marks the active credential each time a hosted turn switches accounts, including switches to a metered API key",
+    "Hosted API-key turns show live costs based on the model that answered instead of staying at $0.0000",
+    "A `~` marks the estimated cost of streaming output between provider usage reports",
+    "The Account router can estimate how much is left under an OpenAI project key’s monthly spending cap if you opt in",
+    "`/usage` shows reported ChatGPT credits separately from included usage and banked resets",
+    "Elapsed time stays visible when a long tool description fills the status line",
+    "The turn footer shows total time across automatic follow-ups and counts how many pokes it took",
+    "Failed background builds show the compiler error or failing test instead of just the final exit message",
+    "Reading a log or source file that mentions an error no longer marks the read itself as failed",
+    "Searches that exit quietly with code 1 now explain when there were no matches",
+    "Batch totals and error-copy shortcuts now agree with the outcome of each command",
+    "When an edit or scheduled task fails because a field is null, the error identifies the field and the affected edit when known",
+    "Cache miss notices show whether the request reused its WebSocket connection and what changed in the prompt or tools"
+  ],
+  "improvements": [
+    "On Unix, compatible sessions share MCP tool discovery and can reuse the same stateless helper instead of launching one copy per session",
+    "Mid-turn messages and background task completions reach the agent sooner without repeated checks while idle",
+    "After a network change, hosted sessions check for a working connection right away and still let you cancel a pending retry",
+    "Hosted replays open straight to the saved transcript and recover earlier turns and tool results across context compaction",
+    "Hosted sessions wait for the gateway to recover before submitting a new prompt and restore your unsent draft if the connection stays down",
+    "Mobile sync can save a fresh conversation while another upload is stalled, resume interrupted transfers and skip empty desktop sessions",
+    "Mobile clients receive the active desktop session, cached account limits, worker name and local window positions on niri",
+    "Mobile notifications lead with the session name and elapsed time, followed by the todo count, your actual prompt and the reply",
+    "Jcode now guides agents to use AgentGrep for code searches and Code Mode to filter large results before adding them to the conversation",
+    "If one part of a request is declined, Jcode can continue the permitted work once without replaying the original prompt"
+  ],
+  "fixes": [
+    "API costs account for late cache details and output-only usage reports without counting a request twice or recording estimates as spending",
+    "Rejoining a busy hosted session restores its active account, and a saved provider without a pinned login no longer forces OAuth over an API key",
+    "Delegated model reports stay with their coordinator instead of appearing in another session",
+    "The model list refreshes promptly after sign-in, even if several provider updates arrive together",
+    "Routine context checkpoints no longer report an overflow, and streamed tool results no longer undo a completed checkpoint",
+    "Checking the status or output of an unconfirmed background task reports the uncertainty without ending the hosted turn or rerunning the command",
+    "Persistent deadlines no longer restart on tool calls, worker messages or compaction, and stopping a turn prevents another automatic follow-up",
+    "Code Mode collects outstanding tool results even when a promise finishes early, and unsupported hosted worker options no longer leave empty lanes",
+    "Failed hosted prompts and their errors stay in submission order, and the onboarding timeline opens only the selected session",
+    "New mobile execution sessions can be reopened immediately, even before their first message",
+    "Private servers keep their original owner across reconnects and reloads, and Unix companions shut down when their socket disappears",
+    "Background updates no longer interrupt the Unix API bridge, and the TypeScript SDK releases streams and timers if a send fails"
+  ]
+}

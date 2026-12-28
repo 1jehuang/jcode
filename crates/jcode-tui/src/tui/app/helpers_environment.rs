@@ -11,7 +11,7 @@ use super::*;
 /// git processes; concurrently they take roughly the slowest one.
 pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInfo> {
     let git = || {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = jcode_env::command("git");
         if let Some(dir) = dir {
             cmd.current_dir(dir);
         }
@@ -191,10 +191,8 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
     use base64::Engine;
 
     // Try wl-paste first (native Wayland - better image format support)
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Ok(output) = std::process::Command::new("wl-paste")
-            .arg("--list-types")
-            .output()
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
+        && let Ok(output) = jcode_env::command("wl-paste").arg("--list-types").output()
     {
         let types = String::from_utf8_lossy(&output.stdout);
         crate::logging::info(&format!(
@@ -214,7 +212,7 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
         };
 
         if !mime.is_empty()
-            && let Ok(img_output) = std::process::Command::new("wl-paste")
+            && let Ok(img_output) = jcode_env::command("wl-paste")
                 .args(["--type", wl_type, "--no-newline"])
                 .output()
             && img_output.status.success()
@@ -226,7 +224,7 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
 
         // Fallback: check text/html for <img> tags (Discord copies HTML with image URLs)
         if types.lines().any(|t| t.trim() == "text/html")
-            && let Ok(html_output) = std::process::Command::new("wl-paste")
+            && let Ok(html_output) = jcode_env::command("wl-paste")
                 .args(["--type", "text/html"])
                 .output()
             && html_output.status.success()
@@ -270,7 +268,7 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
             end if"#,
             temp_path.to_string_lossy()
         );
-        if let Ok(output) = std::process::Command::new("osascript")
+        if let Ok(output) = jcode_env::command("osascript")
             .args(["-l", "AppleScript", "-e", &script])
             .output()
         {
@@ -287,7 +285,18 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
         }
     }
 
-    // Fallback: arboard (works on X11/XWayland and macOS via NSPasteboard)
+    // Fallback: arboard (works on X11/XWayland and macOS via NSPasteboard).
+    // Skip it when wl-paste already answered: going through XWayland for a
+    // clipboard wl-paste says has no image can block for seconds.
+    #[cfg(target_os = "linux")]
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
+        && jcode_env::command("wl-paste")
+            .arg("--list-types")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        return None;
+    }
     if let Ok(mut clipboard) = arboard::Clipboard::new()
         && let Ok(img) = clipboard.get_image()
         && let Some(png_data) = encode_rgba_as_png(img.width, img.height, &img.bytes)

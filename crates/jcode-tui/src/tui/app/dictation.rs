@@ -494,22 +494,18 @@ fn strip_ansi(text: &str) -> String {
 fn shell_command(command: &str) -> Command {
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("cmd");
+        let mut cmd = jcode_env::tokio_command("cmd");
         cmd.arg("/C").arg(command);
         cmd
     }
 
     #[cfg(not(windows))]
     {
-        let mut cmd = Command::new("sh");
+        let mut cmd = jcode_env::tokio_command("sh");
         cmd.arg("-lc").arg(command);
+        // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(jcode_sys::setsid);
         }
         cmd
     }

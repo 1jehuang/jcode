@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

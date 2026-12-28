@@ -78,7 +78,7 @@ use super::*;
 #[test]
 #[ignore = "Requires synthetic JCODE_TEST_CONTINUOUS_PCM and configured Nari/Jev accounts, no real microphone"]
 fn real_continuous_synthetic_audio_produces_one_gated_request() {
-    let fixture = std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
+    let fixture = jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
     assert!(std::path::Path::new(&fixture).is_file());
     let key = crate::nari_api_key().unwrap();
     let recording = ContinuousRecording::start_auto(
@@ -681,7 +681,7 @@ fn manual_trigger_sends_only_recent_speech() {
 #[test]
 #[ignore = "Live latency probe: JCODE_TEST_CONTINUOUS_PCM raw 16 kHz s16le, uses Nari and Jev accounts"]
 fn live_latency_profile() {
-    let pcm = std::fs::read(std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
+    let pcm = std::fs::read(jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
     let samples: Vec<i16> = pcm
         .chunks_exact(2)
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
@@ -727,13 +727,13 @@ fn live_latency_profile() {
 #[test]
 #[ignore = "Live probe: does an idle Nari session survive and stay fast? Uses Nari account"]
 fn live_nari_idle_probe() {
-    let pcm = std::fs::read(std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
+    let pcm = std::fs::read(jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
     let samples: Vec<i16> = pcm
         .chunks_exact(2)
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     let key = crate::nari_api_key().unwrap();
-    let idle: Vec<u64> = std::env::var("JCODE_TEST_NARI_IDLE")
+    let idle: Vec<u64> = jcode_env::var("JCODE_TEST_NARI_IDLE")
         .unwrap_or_else(|_| "0,30,120".into())
         .split(',')
         .map(|s| s.parse().unwrap())
@@ -770,12 +770,12 @@ fn live_nari_idle_probe() {
 #[test]
 #[ignore = "Live latency e2e: JCODE_TEST_CONTINUOUS_PCM, Nari/Jev accounts, no real microphone"]
 fn live_e2e_latency() {
-    let fixture = std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
-    let rounds: usize = std::env::var("JCODE_TEST_ROUNDS")
+    let fixture = jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
+    let rounds: usize = jcode_env::var("JCODE_TEST_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(3);
-    let warm = std::env::var("JCODE_TEST_WARM").map_or(true, |v| v != "0");
+    let warm = jcode_env::var("JCODE_TEST_WARM").map_or(true, |v| v != "0");
     let marker = std::env::temp_dir().join(format!("jcode-e2e-{}", std::process::id()));
     let key = crate::nari_api_key().unwrap();
     // Pace 100 ms chunks in real time, stamp the speech end, then feed silence.

@@ -3,6 +3,9 @@ use super::*;
 /// The reader thread: correlates replies, fans stream events out.
 pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send>) {
     std::thread::spawn(move || {
+        // One reader orders both channels. This is a local receipt order,
+        // not a daemon message ID or a persisted session revision.
+        let mut order = 0u64;
         loop {
             let frame = match read_frame::<_, ServerFrame>(&mut reader) {
                 Ok(frame) => frame,
@@ -20,6 +23,7 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
             if matches!(frame.event, ApiEvent::Unknown) {
                 continue;
             }
+            order += 1;
             if let Some(reply_to) = frame.reply_to {
                 let waiter = inner
                     .pending
@@ -27,7 +31,7 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                     .ok()
                     .and_then(|mut pending| pending.remove(&reply_to));
                 if let Some(waiter) = waiter {
-                    let _ = waiter.send(frame);
+                    let _ = waiter.send((frame, order));
                     continue;
                 }
             }
@@ -45,7 +49,7 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                         // leaves a turn waiting forever for an end that will
                         // never come.
                         (Some(want), Some(got)) if want != got => true,
-                        _ => sink.send(frame.event.clone()).is_ok(),
+                        _ => sink.send((order, frame.event.clone())).is_ok(),
                     }
                 });
             }

@@ -120,13 +120,13 @@ fn config_preferred_macos_terminal() -> Option<MacTerminalKind> {
 }
 
 fn detect_macos_terminal() -> MacTerminalKind {
-    let term_program = std::env::var("TERM_PROGRAM")
+    let term_program = jcode_env::var("TERM_PROGRAM")
         .unwrap_or_default()
         .to_lowercase();
-    let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
+    let term = jcode_env::var("TERM").unwrap_or_default().to_lowercase();
 
-    if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-        || std::env::var("GHOSTTY_BIN_DIR").is_ok()
+    if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+        || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
         || term_program == "ghostty"
         || term.contains("ghostty")
     {

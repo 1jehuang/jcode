@@ -203,7 +203,7 @@ fn validate_destination(root: &Path) -> Result<()> {
         Err(error) => return Err(error).context("cannot inspect replacement destination"),
     }
     let resolved = resolved_path(root)?;
-    for protected in [dirs::home_dir(), Some(storage::jcode_dir()?)]
+    for protected in [jcode_env::home_dir(), Some(storage::jcode_dir()?)]
         .into_iter()
         .flatten()
     {
@@ -334,7 +334,7 @@ mod tests {
         assert!(validate_destination(Path::new("relative/repo")).is_err());
         assert!(validate_destination(Path::new("/tmp/../repo")).is_err());
         assert!(validate_destination(&storage::jcode_dir().unwrap()).is_err());
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = jcode_env::home_dir() {
             assert!(validate_destination(&home).is_err());
         }
         let temp = tempfile::tempdir().unwrap();
@@ -353,11 +353,11 @@ mod tests {
     // Ownership discovery uses process-global storage. Run filesystem cases in
     // a child with a private home rather than changing env in parallel tests.
     fn isolated(name: &str) -> bool {
-        if std::env::var("JCODE_REPLACE_TEST_CHILD").as_deref() == Ok(name) {
+        if jcode_env::var("JCODE_REPLACE_TEST_CHILD").as_deref() == Ok(name) {
             return false;
         }
         let home = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 &format!("cli::cloud_move::replace::tests::{name}"),

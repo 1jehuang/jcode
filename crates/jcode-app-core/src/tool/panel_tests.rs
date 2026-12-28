@@ -35,7 +35,7 @@ async fn panel_visibility_follows_implementation_not_registry_name() {
 async fn panel_registered_lifecycle_and_validation() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("JCODE_HOME");
+    let old = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     struct Restore(Option<std::ffi::OsString>);
     impl Drop for Restore {

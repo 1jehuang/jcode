@@ -20,7 +20,7 @@ impl App {
         let previews = images
             .iter()
             .filter(|(media_type, data)| {
-                !media_type.is_empty()
+                media_type.starts_with("image/")
                     && !data.is_empty()
                     && !self.remote_side_pane_images.iter().any(|existing| {
                         existing.anchor == anchor

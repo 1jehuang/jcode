@@ -12,8 +12,18 @@ RUN_ID="${1:?usage: watch_release_run.sh <run-id> [max-polls] [sleep-seconds]}"
 MAX_POLLS="${2:-480}"
 SLEEP_S="${3:-30}"
 
+read_errors=0
 for i in $(seq 1 "$MAX_POLLS"); do
-    line="$(gh run view "$RUN_ID" --json status,conclusion -q '"\(.status) \(.conclusion)"' 2>&1)" || line="unknown"
+    if line="$(gh run view "$RUN_ID" --json status,conclusion -q '"\(.status) \(.conclusion)"' 2>/dev/null)"; then
+        read_errors=0
+    else
+        line="unknown"
+        ((read_errors += 1))
+        if ((read_errors >= 5)); then
+            echo "Cannot read release run $RUN_ID after $read_errors consecutive attempts. Check GitHub access and resume this run." >&2
+            exit 2
+        fi
+    fi
     printf 'JCODE_PROGRESS {"message":"run %s: %s","current":%d,"total":%d,"unit":"polls"}\n' \
         "$RUN_ID" "$line" "$i" "$MAX_POLLS"
     case "$line" in

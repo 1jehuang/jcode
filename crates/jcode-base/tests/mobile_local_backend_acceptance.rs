@@ -93,7 +93,7 @@ async fn phone_message_crosses_real_backend_sqlite_and_desktop_runner() {
     } else {
         cwd
     };
-    let backend = std::env::var_os("SOLOSYSTEMS_API_DIR")
+    let backend = jcode_env::var_os("SOLOSYSTEMS_API_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| manifest.join("../../../solosystems-backend/workers/api"));
     assert!(
@@ -101,7 +101,7 @@ async fn phone_message_crosses_real_backend_sqlite_and_desktop_runner() {
         "missing backend at {}",
         backend.display()
     );
-    let mut child = tokio::process::Command::new("node")
+    let mut child = jcode_env::tokio_command("node")
         .arg(manifest.join("tests/fixtures/mobile_local_backend.mjs"))
         .arg(backend)
         .stdout(Stdio::piped())

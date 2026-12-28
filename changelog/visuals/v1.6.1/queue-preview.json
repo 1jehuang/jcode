@@ -1,0 +1,53 @@
+{
+  "before": "v1.6.0",
+  "after": "v1.6.1",
+  "title": "A dedicated preview row",
+  "caption": "The queued prompt moves above the input, leaving the full line for typing.",
+  "alt_before": "The queued message “Write tests” sits on the right side of the empty input.",
+  "alt_after": "Message 2, “Write tests”, sits on a separate line above the third prompt.",
+  "size": [
+    60,
+    31
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix the parser and run the tests."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "keys": "Write tests\u001b[13;5u"
+    },
+    {
+      "wait": "queued"
+    }
+  ],
+  "ready": "Fix the parser and run the tests",
+  "expect": {
+    "before": "^3… +2 ⏳ Write tests",
+    "after": "^2 ⏳ Write tests\\n3…"
+  },
+  "crop": {
+    "first": "Write tests",
+    "last": "^3…"
+  }
+}

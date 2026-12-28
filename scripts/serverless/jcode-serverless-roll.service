@@ -1,0 +1,7 @@
+[Unit]
+Description=Roll new serverless connections to the operator-approved gateway
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/jcode-serverless-roll
+TimeoutStartSec=10min

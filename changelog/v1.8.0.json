@@ -1,0 +1,27 @@
+{
+  "version": "1.8.0",
+  "date": "2026-12-14",
+  "title": "Persistent follow-ups and longer serverless sessions",
+  "highlights": [
+    "Use /poke during an active daemon turn to enable automatic follow-ups without interrupting the agent",
+    "Terminal forks keep your pinned todos, plan and goals without linking back to running tasks in the original session",
+    "Long serverless sessions now shrink conversation history as they approach the context limit or recover from overflow, without rerunning completed tools"
+  ],
+  "visual_ui": [
+    "Automatic todo reminders appear as one-line notices both live and when you resume a session",
+    "Distinct icons identify gateway workers on todo cards even before live status arrives",
+    "Successful fallback retries show a confirmation instead of repeating your prompt",
+    "Sessions managed by a remote provider no longer announce unused local MCP servers"
+  ],
+  "improvements": [
+    "Automatic follow-ups continue while todos are actionable, even if the list stays unchanged or a daemon follow-up fails",
+    "Hosted sessions check model availability at startup and prefer healthy logins",
+    "Hosted workspaces, background tasks, saved progress and usage records are isolated by account"
+  ],
+  "fixes": [
+    "Expired serverless connections can reconnect without blocking later retries, and rejected turns explain the problem instead of retrying in a loop",
+    "Gateway turns wait for swarm workers to finish before counting usage and resuming",
+    "Hosted worker sessions no longer appear in local history, and transcript repairs keep tool results with the right session",
+    "A reload on another server no longer blocks recovery, and cloud sessions can restart correctly with bundled Linux libraries"
+  ]
+}

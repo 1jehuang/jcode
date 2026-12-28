@@ -2,7 +2,7 @@ use super::*;
 
 // Assert actual NTFS ACL semantics, not the spelling/count of inherited ACEs.
 fn powershell(root: &Path, script: &str) {
-    let output = std::process::Command::new("powershell.exe")
+    let output = jcode_env::command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &format!(r#"
 $ErrorActionPreference='Stop'
 function Assert-PrivateAcl($Acl, [string]$ExpectedSid, [string]$Context) {{

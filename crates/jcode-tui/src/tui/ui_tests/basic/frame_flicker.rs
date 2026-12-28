@@ -47,6 +47,8 @@ fn test_reset_available_hint_renders_and_keeps_redrawing_at_deep_idle() {
 
 #[test]
 fn test_redraw_interval_uses_low_frequency_during_remote_startup_phase() {
+    let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     let idle = TestState {
         anim_elapsed: 10.0,
         display_messages: vec![DisplayMessage::system("seed".to_string())],
@@ -68,6 +70,8 @@ fn test_redraw_interval_uses_low_frequency_during_remote_startup_phase() {
 
 #[test]
 fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
+    let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     // Regression: the notification line renders a `🧊 cache cold` warning once
     // the prompt cache TTL expires, but the cache only goes cold long after the
     // 30s deep-idle cutoff. Without a dedicated wakeup the idle loop short-
@@ -169,6 +173,8 @@ fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
 
 #[test]
 fn test_active_swarm_spinner_keeps_redrawing_at_deep_idle() {
+    let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     // Regression: the swarm strip/dock animates a 12.5 fps status spinner for
     // active agents off the wall clock. A coordinator that is just watching
     // its agents goes deep-idle itself, and without a dedicated wakeup the
@@ -273,7 +279,6 @@ fn make_prepared_messages_with_content_bytes(bytes: usize, marker: &str) -> Arc<
     );
     Arc::new(PreparedMessages {
         wrapped_lines: vec![Line::from(content.clone())],
-        wrapped_plain_lines: Arc::new(vec![content.clone()]),
         wrapped_copy_offsets: Arc::new(vec![0]),
         raw_plain_lines: Arc::new(vec![content]),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -290,7 +295,9 @@ fn make_prepared_messages_with_content_bytes(bytes: usize, marker: &str) -> Arc<
 }
 
 fn make_oversized_prepared_messages(marker: &str) -> Arc<PreparedMessages> {
-    make_prepared_messages_with_content_bytes(12 * 1024 * 1024, marker)
+    // One styled span and one logical raw string hold the payload.
+    let bytes = BODY_CACHE_MAX_BYTES.max(FULL_PREP_CACHE_MAX_BYTES) / 2 + 1;
+    make_prepared_messages_with_content_bytes(bytes, marker)
 }
 
 fn make_prepared_chat_frame(prepared: Arc<PreparedMessages>) -> Arc<PreparedChatFrame> {

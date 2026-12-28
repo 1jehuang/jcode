@@ -9,6 +9,7 @@ name = "jcode_provider_antigravity_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 # default-features = false: the top-level binary decides heavy optional base
@@ -25,3 +26,6 @@ tokio-stream = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

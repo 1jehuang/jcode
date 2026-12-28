@@ -6,6 +6,15 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 impl App {
     pub(crate) fn model_picker_preview_filter(input: &str) -> Option<String> {
+        // Enter on the exact consent command must reach SetModel, not try to
+        // select a model named "auto-account" from the preview.
+        if input
+            .trim_start()
+            .strip_prefix("/model ")
+            .is_some_and(|arg| arg.trim() == "auto-account")
+        {
+            return None;
+        }
         slash_command_preview_filter(input, &["/model", "/models"])
     }
 
@@ -204,6 +213,7 @@ impl App {
             return false;
         }
 
+        self.note_picker_command();
         if let Some(ref mut picker) = self.inline_interactive_state {
             picker.preview = false;
         }

@@ -23,7 +23,7 @@ pub(super) fn git_command_repo_dir(app: &App) -> Result<PathBuf, String> {
 }
 
 pub(super) fn run_git_command(repo_dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = jcode_env::command("git")
         .args(args)
         .current_dir(repo_dir)
         .output()

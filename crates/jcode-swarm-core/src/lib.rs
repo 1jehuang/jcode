@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use jcode_plan::PlanItem;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;

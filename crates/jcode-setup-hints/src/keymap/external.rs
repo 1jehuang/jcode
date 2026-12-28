@@ -161,7 +161,7 @@ pub fn parse_omniwm(text: &str) -> Vec<DiscoveredBinding> {
 
 /// Read and parse OmniWM's config, if present.
 pub fn read_omniwm() -> Vec<DiscoveredBinding> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = jcode_env::home_dir() else {
         return Vec::new();
     };
     let path = home.join(".config/omniwm/settings.toml");
@@ -228,7 +228,7 @@ fn aerospace_action_label(value: &toml::Value) -> String {
 
 /// Read and parse AeroSpace's config from either supported location.
 pub fn read_aerospace() -> Vec<DiscoveredBinding> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = jcode_env::home_dir() else {
         return Vec::new();
     };
     for rel in [".aerospace.toml", ".config/aerospace/aerospace.toml"] {
@@ -299,7 +299,7 @@ pub fn parse_skhd(text: &str) -> Vec<DiscoveredBinding> {
 
 /// Read and parse skhd's config from either supported location.
 pub fn read_skhd() -> Vec<DiscoveredBinding> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = jcode_env::home_dir() else {
         return Vec::new();
     };
     for rel in [".config/skhd/skhdrc", ".skhdrc"] {

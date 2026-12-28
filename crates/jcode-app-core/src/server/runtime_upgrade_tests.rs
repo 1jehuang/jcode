@@ -1,10 +1,72 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
+#[test]
+fn packaged_checkpoint_only_covers_existing_messages_on_our_own_idle_exec() {
+    use crate::server::{ReloadPhase, ReloadState};
+    let now = chrono::Utc::now();
+    let owned = ["attached".to_string()];
+    let marker = ReloadState {
+        pid: std::process::id(),
+        phase: ReloadPhase::Starting,
+        request_id: crate::id::new_id("packaged_upgrade"),
+        hash: "packaged".into(),
+        timestamp: now.to_rfc3339(),
+        detail: None,
+    };
+    let capture = |state: &ReloadState| IdleCheckpoint::capture(state, &owned, now);
+    let checkpoint = capture(&marker).unwrap();
+    let prior = Some(now - chrono::Duration::minutes(5));
+    assert!(checkpoint.covers("attached", prior));
+    assert!(!checkpoint.covers("unrelated", prior));
+    assert!(!checkpoint.covers("attached", None));
+    assert!(!checkpoint.covers("attached", Some(now + chrono::Duration::seconds(1))));
+    for ineligible in [
+        ReloadState {
+            timestamp: "invalid".into(),
+            ..marker.clone()
+        },
+        ReloadState {
+            pid: 0,
+            ..marker.clone()
+        },
+        ReloadState {
+            phase: ReloadPhase::Failed,
+            ..marker.clone()
+        },
+        ReloadState {
+            phase: ReloadPhase::SocketReady,
+            ..marker.clone()
+        },
+        ReloadState {
+            hash: "ordinary".into(),
+            ..marker.clone()
+        },
+        ReloadState {
+            request_id: "reload".into(),
+            ..marker.clone()
+        },
+        ReloadState {
+            timestamp: (now - chrono::Duration::seconds(61)).to_rfc3339(),
+            ..marker.clone()
+        },
+        ReloadState {
+            timestamp: (now + chrono::Duration::seconds(1)).to_rfc3339(),
+            ..marker.clone()
+        },
+        ReloadState {
+            timestamp: "invalid".into(),
+            ..marker
+        },
+    ] {
+        assert!(capture(&ineligible).is_none(), "{ineligible:?}");
+    }
+}
+
 struct TestHome(Option<std::ffi::OsString>, tempfile::TempDir);
 impl TestHome {
     fn new() -> Self {
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());
         Self(old, dir)
@@ -172,7 +234,7 @@ fn changed_candidate_after_progress_refuses_exec_and_releases_idle_gate() {
         panic!("expected idle upgrade")
     };
     std::fs::write(&path, b"\x7fELFchanged-after-progress").unwrap();
-    let mut command = std::process::Command::new("/must-not-exec");
+    let mut command = jcode_env::command("/must-not-exec");
     let error = replace_after_delivery_checkpoint(&mut command, 0, &prepared).unwrap_err();
     assert!(error.to_string().contains("candidate changed"));
     drop(prepared);
@@ -192,7 +254,7 @@ fn failed_exec_releases_publication_fence_without_reentrant_logging() {
     let checkpoint = bus.runtime_delivery_checkpoint().unwrap();
     // Never execute a fixture or a real runtime from this unit test. A missing
     // command deterministically exercises exec's error return in this process.
-    let mut command = std::process::Command::new("/jcode-test-missing-runtime/no-exec");
+    let mut command = jcode_env::command("/jcode-test-missing-runtime/no-exec");
     let error = replace_after_delivery_checkpoint(&mut command, checkpoint, &prepared).unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert!(bus.try_runtime_delivery_idle(checkpoint).is_some());

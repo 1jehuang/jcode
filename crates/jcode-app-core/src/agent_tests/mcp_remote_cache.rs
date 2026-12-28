@@ -303,6 +303,9 @@ async fn remote_startup_case(shared: bool) {
         serde_json::to_value(&before).unwrap(),
         serde_json::to_value(agent.tool_definitions().await).unwrap()
     );
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, ServerEvent::McpReady { .. }));
+    }
     slow.release.add_permits(1);
     wait_for_tool(&registry, "mcp__slow__echo").await;
     // Drain the completion event before dropping the sandbox: the background
@@ -320,6 +323,11 @@ async fn remote_startup_case(shared: bool) {
     })
     .await
     .unwrap();
+    assert!(
+        matches!(tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap(),
+        Some(ServerEvent::McpReady {session_id, tool_count: 2, failed_servers}) if session_id == "remote-startup-cache" && failed_servers.is_empty())
+    );
+    assert!(rx.recv().await.is_none());
     pool.disconnect_all().await;
 
     // With the schema cache populated, even explicit eager mode advertises both
@@ -618,5 +626,52 @@ async fn remote_connect_disconnect_reconnect_preserves_prompt_and_cache_baseline
             );
             manager.read().await.disconnect_all().await;
         }
+    }
+}
+
+#[tokio::test]
+async fn mcp_ready_settles_empty_and_failed_discovery() {
+    for failed in [false, true] {
+        let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let config = if failed {
+            json!({"servers": {"unavailable": {"command": "/nonexistent-jcode-mcp-ready-test"}}})
+        } else {
+            json!({"servers": {}})
+        };
+        std::fs::write(sandbox.root().join("mcp.json"), config.to_string()).unwrap();
+        let pool = Arc::new(crate::mcp::SharedMcpPool::new(
+            serde_json::from_value(config).unwrap(),
+        ));
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        Registry::empty()
+            .register_mcp_tools_for_dir(
+                Some(tx),
+                Some(pool),
+                Some("readiness".into()),
+                Some(sandbox.root().into()),
+            )
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = rx.recv().await {
+                if let ServerEvent::McpReady {
+                    session_id,
+                    tool_count,
+                    failed_servers,
+                } = event
+                {
+                    assert_eq!(session_id, "readiness");
+                    assert_eq!(tool_count, 0);
+                    assert_eq!(
+                        failed_servers,
+                        if failed { vec!["unavailable"] } else { vec![] }
+                    );
+                    assert!(rx.recv().await.is_none());
+                    return;
+                }
+            }
+            panic!("discovery ended without readiness");
+        })
+        .await
+        .unwrap();
     }
 }

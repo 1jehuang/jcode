@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -38,6 +39,25 @@ class RuntimeUpdateTests(unittest.TestCase):
         result = subprocess.run(["bash", "-c", install_script(digest)], input=data,
                                 env={**os.environ, "HOME": str(self.home)}, capture_output=True)
         return result, self.root / ("runtime-" + digest)
+
+    @unittest.skipUnless(shutil.which("patchelf") and shutil.which("cc"), "needs patchelf and cc")
+    def test_bundled_runtime_can_respawn_itself(self):
+        binary = self.home / "probe"
+        subprocess.run(["cc", "-x", "c", "-o", str(binary), "-"], check=True, text=True,
+                       input=r"""
+#include <unistd.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc != 2 || strcmp(argv[1], "spawn")) return 0;
+    execl("/proc/self/exe", "jcode", "child", NULL);
+    return 1;
+}
+""")
+        archive, digest = runtime.bundle(binary, self.home)
+        for _ in range(2):
+            result, release = self.run_install(archive.read_bytes(), digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            subprocess.run([release / "jcode", "spawn"], check=True, timeout=5)
 
     def test_stage_is_idempotent_and_does_not_switch_launcher(self):
         data = self.archive()

@@ -229,35 +229,8 @@ fn final_emission_moves_selected_output_storage() {
     }
 }
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-struct CountingAllocator;
-thread_local! {
-    static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
-}
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED.with(|bytes| {
-            if let Some(n) = bytes.get() {
-                bytes.set(Some(n + layout.size()));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCATED.with(|bytes| {
-            if let Some(n) = bytes.get() {
-                bytes.set(Some(n + size));
-            }
-        });
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
 #[test]
 #[ignore = "alternating release CPU and cumulative allocation benchmark"]
@@ -280,15 +253,16 @@ fn normalization_release_benchmark() {
                 let mut nanos = 0;
                 for _ in 0..iterations {
                     let owned = input.clone(); // Exclude fixture construction from both measurements.
-                    ALLOCATED.with(|n| n.set(Some(0)));
                     let start = Instant::now();
-                    let result = if which == 0 {
-                        legacy_reorder_outputs(owned, TOOL_OUTPUT_MISSING_TEXT, |_, _| {})
-                    } else {
-                        reorder_outputs(owned, TOOL_OUTPUT_MISSING_TEXT, |_, _| {})
-                    };
+                    let (result, counts) = jcode_alloc_counter::count_thread(|| {
+                        if which == 0 {
+                            legacy_reorder_outputs(owned, TOOL_OUTPUT_MISSING_TEXT, |_, _| {})
+                        } else {
+                            reorder_outputs(owned, TOOL_OUTPUT_MISSING_TEXT, |_, _| {})
+                        }
+                    });
                     nanos += start.elapsed().as_nanos();
-                    allocations[which] = ALLOCATED.with(|n| n.replace(None).unwrap());
+                    allocations[which] = counts.bytes as usize;
                     black_box(result);
                 }
                 elapsed[which].push(nanos / iterations as u128);

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -8,6 +7,11 @@ from typing import Any
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
+
+if __package__:
+    from .jcode_harbor_usage import load_final_payload as _load_final_payload, usage_counts
+else:
+    from jcode_harbor_usage import load_final_payload as _load_final_payload, usage_counts
 
 IN_CONTAINER_HOME = "/tmp/jcode-home"
 IN_CONTAINER_RUNTIME = "/tmp/jcode-runtime"
@@ -147,43 +151,6 @@ def _benchmark_instruction_preamble() -> str:
     return os.environ.get("JCODE_HARBOR_EXTRA_PREAMBLE", "")
 
 
-def _load_final_payload(output_dir: Path) -> dict[str, Any] | None:
-    result_json_path = output_dir / "result.json"
-    if result_json_path.exists():
-        raw = result_json_path.read_text()
-        if raw.strip():
-            return json.loads(raw)
-
-    events_path = output_dir / "events.ndjson"
-    if not events_path.exists():
-        return None
-
-    final_done: dict[str, Any] | None = None
-    for line in events_path.read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if event.get("type") == "done":
-            final_done = event
-
-    if final_done is None:
-        return None
-
-    payload = {
-        "session_id": final_done.get("session_id"),
-        "provider": final_done.get("provider"),
-        "model": final_done.get("model"),
-        "text": final_done.get("text", ""),
-        "usage": final_done.get("usage") or {},
-    }
-    result_json_path.write_text(json.dumps(payload, indent=2) + "\n")
-    return payload
-
-
 class JcodeClaudeHarborAgent(BaseAgent):
     """Harbor adapter that runs jcode with Opus 4.8.
 
@@ -312,18 +279,11 @@ class JcodeClaudeHarborAgent(BaseAgent):
             "jcode_binary": str(JCODE_BINARY),
         }
 
-        output_dir = self.logs_dir / "jcode-output"
-        payload = _load_final_payload(output_dir)
+        payload = _load_final_payload(self.logs_dir / "jcode-output")
         if payload is not None:
-            usage = payload.get("usage") or {}
-            context.n_input_tokens = usage.get("input_tokens")
-            context.n_output_tokens = usage.get("output_tokens")
-            cache_read = usage.get("cache_read_input_tokens")
-            cache_create = usage.get("cache_creation_input_tokens")
-            if isinstance(cache_read, int) and isinstance(cache_create, int):
-                context.n_cache_tokens = cache_read + cache_create
-            elif isinstance(cache_read, int):
-                context.n_cache_tokens = cache_read
+            context.n_input_tokens, context.n_output_tokens, context.n_cache_tokens = (
+                usage_counts(payload)
+            )
             metadata["jcode_result"] = payload
 
         context.metadata = metadata

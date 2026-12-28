@@ -8,6 +8,7 @@ name = "jcode_provider_bedrock"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 # AWS SDK stack (~20 transitive aws-*/aws-smithy-* crates). Optional so
@@ -53,3 +54,6 @@ aws-sdk = [
     "dep:aws-smithy-types",
     "dep:aws-types",
 ]
+
+[lints]
+workspace = true

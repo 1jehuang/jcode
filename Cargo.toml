@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "1.4.0"
+version = "1.12.0"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -9,7 +9,9 @@ autobins = false
 members = [
     ".",
     "crates/jcode-agent-runtime",
+    "crates/jcode-alloc-counter",
     "crates/jcode-app-core",
+    "crates/jcode-sys",
     "crates/jcode-docs-data",
     "crates/jcode-base",
     "crates/jcode-tui",
@@ -25,9 +27,11 @@ members = [
     "crates/jcode-batch-types",
     "crates/jcode-build-support",
     "crates/jcode-compaction-core",
+    "crates/jcode-compose",
     "crates/jcode-config-types",
     "crates/jcode-command-risk",
     "crates/jcode-core",
+    "crates/jcode-env",
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",
@@ -99,6 +103,7 @@ members = [
     "crates/jcode-telemetry-core",
     "crates/jcode-tui-workspace",
     "crates/jcode-render-core",
+    "vendor/form-mermaid",
     "vendor/ratatui-jcode/ratatui-core",
     "vendor/ratatui-jcode/ratatui-widgets",
 ]
@@ -140,6 +145,8 @@ path = "src/bin/tui_bench.rs"
 required-features = ["dev-bins"]
 
 [dependencies]
+jcode-env = { path = "crates/jcode-env" }
+jcode-sys = { path = "crates/jcode-sys" }
 # Memory allocator (reduces fragmentation for long-running server)
 tikv-jemallocator = { version = "0.6", features = ["unprefixed_malloc_on_supported_platforms"], optional = true }
 
@@ -165,7 +172,6 @@ clap = { version = "4", features = ["derive"] }
 # File operations
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
@@ -246,7 +252,6 @@ bedrock = ["jcode-tui/bedrock"]
 # Internal release feature: build a supported OpenSSL inside the CentOS 7
 # compatibility image while preserving the glibc 2.17 runtime baseline.
 linux-compat-vendored-openssl = ["jcode-tui/linux-compat-vendored-openssl"]
-mmdr-size-api = ["jcode-tui/mmdr-size-api"]
 pdf = ["jcode-tui/pdf"]
 
 # The harness API bridge ships inside the released binary as `jcode api-bridge`.
@@ -300,12 +305,21 @@ objc2-user-notifications = "0.3"
 [profile.release]
 opt-level = 1
 debug = 0
-codegen-units = 256
+# Fewer units avoid duplicate relocatable data in every terminal process.
+# Keep distribution builds parallel without requiring cross-crate LTO.
+codegen-units = 16
 incremental = true
 
 [profile.selfdev]
 inherits = "release"
 opt-level = 0
+# Preserve fine-grained incremental compilation for local iteration.
+codegen-units = 256
+
+# The dashboard installer ships selfdev. Its per-second status decoder and
+# indexes are monomorphized here, not in serde_json or the terminal backend.
+[profile.selfdev.package."jcode-serverless-tui"]
+opt-level = 2
 
 # Full LTO release for stable/distribution builds
 [profile.release-lto]
@@ -369,6 +383,11 @@ opt-level = 3
 
 [profile.release.package."jcode-fuzzy"]
 opt-level = 3
+
+# Keep the Unicode case-folding table in one codegen unit. Otherwise the
+# loader relocates two copies (~69 KiB extra private RAM per process).
+[profile.release.package."regex-syntax"]
+codegen-units = 1
 
 # Keep the terminal render stack optimized even in dev/selfdev/test builds.
 #
@@ -658,3 +677,13 @@ jcode-tui = { path = "crates/jcode-tui", default-features = false, features = ["
 [patch.crates-io]
 ratatui-core = { path = "vendor/ratatui-jcode/ratatui-core" }
 ratatui-widgets = { path = "vendor/ratatui-jcode/ratatui-widgets" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
+
+[lints]
+workspace = true

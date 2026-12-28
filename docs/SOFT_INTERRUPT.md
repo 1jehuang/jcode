@@ -90,7 +90,7 @@ loop {
 
         // ═══════════════════════════════════════════════
         // ✅ INJECTION POINT C: Between tool executions
-        // (only for urgent aborts - must add skipped tool_results first)
+        // (ASAP or urgent interrupt: add skipped tool_results first)
         // ═══════════════════════════════════════════════
     }
 
@@ -117,12 +117,12 @@ This means we CANNOT inject messages:
 | Point | Location | Timing | Use Case |
 |-------|----------|--------|----------|
 | **B** | Turn complete | No tools requested | Safe: no tool_use blocks to pair |
-| **C** | Inside tool loop | Urgent abort only | Must add stub tool_results first |
+| **C** | Inside tool loop | ASAP or urgent interrupt | Must add stub tool_results first |
 | **D** | After all tools | Before next API call | **Default**: safest point for injection |
 
-**Important**: We do NOT inject between tools for non-urgent interrupts. Doing so would
-place user text between tool_results, which could violate API constraints. All non-urgent
-injection is deferred to Point D.
+**Important**: User text never splits a set of tool results. At Point C, fill in
+results for skipped calls before injecting the prompt. Non-urgent system and
+background notifications wait until Point D.
 
 ### Point B: Turn Complete (No Tools)
 
@@ -141,12 +141,12 @@ AI sees: "I finished my response, user has follow-up"
 
 ```
 Timeline:
-  Agent: Execute tool 1 → result 1
+  Agent: Tool 1 running → ASAP prompt → background task ID
+  Agent: Record skipped result for tool 2
   Agent: ──► INJECT HERE ◄──
-  Agent: Execute tool 2 → result 2 (or skip if user said "stop")
   Agent: Next API call
 
-AI sees: "Tool 1 result, user interjection, tool 2 result (or skip message)"
+AI sees: "Tool 1 task ID, tool 2 skipped, user interjection"
 ```
 
 **Best for:**
@@ -257,8 +257,8 @@ loop {
 
     // ... tool execution loop ...
     for (i, tc) in tool_calls.iter().enumerate() {
-        // Check for urgent abort before each tool (except first)
-        if i > 0 && self.has_urgent_interrupt() {
+        // Check for ASAP or urgent input before each tool (except first)
+        if i > 0 && (self.has_urgent_interrupt() || has_user_prompt(&self.soft_interrupt_queue)) {
             // Point C: Urgent abort - MUST add skipped tool_results first
             for skipped in &tool_calls[i..] {
                 self.add_message(Role::User, vec![ContentBlock::ToolResult {
@@ -321,28 +321,18 @@ This allows the TUI to show feedback like "Message injected after tool X".
 
 ## User Experience
 
-### Default Mode (queue_mode = false)
+### ASAP versus queued sends
 
-```
-User presses Enter during processing:
-  → Message queued for soft interrupt
-  → Status shows: "⏳ Will inject at next safe point"
-  → AI continues working...
-  → [ToolDone] → Message injected
-  → Status shows: "✓ Message injected"
-  → AI naturally incorporates it
-```
+An ASAP send is a user interleave, even when the wire `urgent` flag is false.
+Local and serverless agents respond to it without waiting for the foreground
+budget, including when automatic backgrounding is disabled:
 
-### Urgent Mode (Shift+Enter or special flag)
+- A running tool moves to the background. Its result includes the task ID.
+- `bg wait` ends early without cancelling the underlying task or creating a second one.
+- `ask_user` stays attached to the turn that owns the answer channel.
+- Remaining calls in the same batch get skipped results before prompt injection.
 
-```
-User presses Shift+Enter during processing:
-  → Message queued as urgent soft interrupt
-  → Status shows: "⚡ Will inject ASAP (may skip tools)"
-  → AI continues current tool...
-  → [ToolDone] → Remaining tools skipped, message injected
-  → AI sees: tool 1 result + "user interrupted, skipped tools 2-3" + user message
-```
+A queued send waits for the next turn and does not trigger handoff.
 
 ## Comparison
 

@@ -455,7 +455,7 @@ mod tests {
         fn new(config_body: &str) -> Self {
             let temp = tempfile::tempdir().expect("temp dir");
             std::fs::write(temp.path().join("config.toml"), config_body).expect("write config");
-            let previous = std::env::var_os("JCODE_HOME");
+            let previous = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", temp.path());
             crate::config::Config::invalidate_cache();
             Self {

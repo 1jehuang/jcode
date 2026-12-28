@@ -35,7 +35,7 @@ fn startup_slots_keep_changes_at_same_row_as_runtime_then_usage_arrive() {
     runtime.service_tier = Some("priority".into());
     // The first snapshot fills both reserved runtime slots with detail facts.
     // Session names and connection types no longer occupy runtime rows.
-    runtime.tokens_per_second = Some(42.0);
+    runtime.upstream_provider = Some("upstream".into());
     let mut ready = runtime.clone();
     ready.startup_usage_pending = false;
     ready.usage_info = Some(UsageInfo {
@@ -129,9 +129,9 @@ fn startup_runtime_slots_preserve_partial_and_extra_metadata() {
     assert_eq!(model_info_height(&data), 2);
     data.provider_name = Some("openai".into());
     data.service_tier = Some("priority".into());
-    assert_eq!(model_info_height(&data), 3);
+    assert_eq!(model_info_height(&data), 2);
     data.startup_runtime_pending = false;
-    assert_eq!(model_info_height(&data), 3);
+    assert_eq!(model_info_height(&data), 2);
     data.session_name = None;
     data.connection_type = None;
     data.upstream_provider = None;

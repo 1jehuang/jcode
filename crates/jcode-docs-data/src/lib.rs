@@ -3,6 +3,7 @@
 //! Keep the corpus private and access it through a non-inlined function. Docs
 //! edits should not put their contents into the application core's expanded
 //! source or require downstream crates to optimize an accessor again.
+#![deny(unsafe_code)]
 
 include!(concat!(env!("OUT_DIR"), "/jcode_docs.rs"));
 

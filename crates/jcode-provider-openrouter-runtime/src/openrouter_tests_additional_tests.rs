@@ -80,7 +80,7 @@ fn named_openai_compatible_provider_sets_catalog_cache_namespace() {
         .expect("named profile should initialize");
 
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
         Ok("example-compat")
     );
 }

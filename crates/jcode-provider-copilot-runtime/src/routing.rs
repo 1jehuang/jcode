@@ -33,7 +33,42 @@ pub(crate) fn copilot_api_path(uses_responses_api: bool) -> &'static str {
     }
 }
 
+fn model_choice_error(model: &str, code: &str) -> anyhow::Error {
+    let reason = if code == "model_deprecated" {
+        "retired"
+    } else {
+        "unavailable"
+    };
+    anyhow::anyhow!(
+        "GitHub Copilot model `{model}` is {reason} ({code}). Run `/refresh-model-list`, then choose an available Copilot model with `/model`. Update `JCODE_COPILOT_MODEL` or `provider.default_model` if pinned."
+    )
+}
+
+pub(crate) fn validate_copilot_model(model: &str) -> anyhow::Result<()> {
+    if jcode_provider_copilot::is_retired_model(model) {
+        return Err(model_choice_error(model, "model_deprecated"));
+    }
+    Ok(())
+}
+
+pub(crate) fn model_rejection(model: &str, envelope: &serde_json::Value) -> Option<anyhow::Error> {
+    if jcode_provider_core::recovery::error_envelope_stop(envelope).is_some() {
+        return None;
+    }
+    let error = envelope.get("error").unwrap_or(envelope);
+    let code = error.get("code").or_else(|| error.get("type"))?.as_str()?;
+    match code {
+        "model_deprecated" | "model_not_supported" | "model_not_found" => {
+            Some(model_choice_error(model, code))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn is_retryable_error(error_str: &str) -> bool {
+    if jcode_provider_core::recovery::turn_stop(error_str).is_some() {
+        return false;
+    }
     jcode_provider_core::is_transient_transport_error(error_str)
         || error_str.contains("500 internal server error")
         || error_str.contains("502 bad gateway")

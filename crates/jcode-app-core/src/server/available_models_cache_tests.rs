@@ -98,7 +98,7 @@ impl Drop for Release {
 async fn offloaded_catalog_releases_agent_and_validates_selection_before_metadata() {
     let _env = crate::storage::lock_test_env();
     let dir = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
     for scenario in ["unchanged", "changed", "aba", "busy", "catalog-revision"] {
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();

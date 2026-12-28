@@ -126,10 +126,8 @@ pub(crate) fn tool_message_copy_target(
     rendered_line_count: usize,
 ) -> Option<RawCopyTarget> {
     if is_error_copy_content(&msg.content) {
-        return error_copy_target(&msg.content, rendered_line_count);
+        error_copy_target(&msg.content, rendered_line_count)
+    } else {
+        tool_output_copy_target(&msg.content, rendered_line_count)
     }
-    if tools_ui::tool_output_looks_failed(&msg.content) {
-        return tool_output_copy_target(&msg.content, rendered_line_count);
-    }
-    None
 }

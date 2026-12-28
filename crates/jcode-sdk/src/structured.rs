@@ -24,7 +24,7 @@ pub struct RunStructuredOptions {
     pub schema: StructuredOutputSchema,
     /// Corrective retries after the first invalid response. Defaults to two.
     pub max_retries: usize,
-    /// Images attached to every attempt, matching [`RunOptions::images`].
+    /// Images or videos attached to every attempt, matching [`RunOptions::images`].
     pub images: Vec<(String, String)>,
     /// Called for every event in every attempt.
     pub on_event: Option<StructuredEventCallback>,

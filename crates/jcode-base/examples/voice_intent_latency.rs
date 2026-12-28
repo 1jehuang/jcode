@@ -18,7 +18,7 @@ async fn main() -> anyhow::Result<()> {
         client.provider_name(),
         client.model_id()
     );
-    let rounds: usize = std::env::var("ROUNDS")
+    let rounds: usize = jcode_env::var("ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(3);

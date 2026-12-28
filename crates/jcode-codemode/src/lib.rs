@@ -14,6 +14,7 @@
 //! dedicated thread with a current-thread Tokio runtime. Host calls are
 //! spawned back onto the caller's runtime, so host futures only need to be
 //! `Send`.
+#![deny(unsafe_code)]
 
 use futures::future::BoxFuture;
 use serde_json::{Map, Value};

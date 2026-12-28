@@ -1,6 +1,21 @@
 //! Live model discovery and persistent catalog lifecycle.
 
 use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedCatalog {
+    models: Vec<String>,
+    inference_profiles: Vec<String>,
+    #[serde(default)]
+    profile_required_models: Vec<String>,
+    #[serde(default)]
+    inference_profile_routes: HashMap<String, String>,
+    #[serde(default)]
+    legacy_models: Vec<String>,
+    region: Option<String>,
+    fetched_at_rfc3339: String,
+}
 
 #[derive(Serialize)]
 struct BorrowedCatalog<'a> {
@@ -29,7 +44,7 @@ impl BedrockProvider {
         Ok(jcode_storage::app_config_dir()?.join("bedrock_models_cache.json"))
     }
 
-    pub(super) fn load_persisted_catalog() -> Option<PersistedCatalog> {
+    fn load_persisted_catalog() -> Option<PersistedCatalog> {
         // The persisted catalog is an optional warm-start hint. Missing or
         // unreadable configuration/cache data must leave live discovery usable.
         let path = match Self::persisted_catalog_path() {
@@ -55,6 +70,7 @@ impl BedrockProvider {
     // catalogs behave identically in both build modes (and for tests).
     #[cfg_attr(not(feature = "aws-sdk"), allow(dead_code))]
     pub(super) fn persist_catalog(
+        region: Option<String>,
         models: &[String],
         inference_profiles: &[String],
         profile_required_models: &HashSet<String>,
@@ -70,7 +86,7 @@ impl BedrockProvider {
             profile_required_models,
             inference_profile_routes,
             legacy_models,
-            region: Self::configured_region(),
+            region,
             fetched_at_rfc3339: chrono::Utc::now().to_rfc3339(),
         };
         if let Err(err) = jcode_storage::write_json(&path, &payload) {

@@ -16,9 +16,9 @@
 use super::*;
 #[path = "ui_todo_stages_stage_lines.rs"]
 mod stage_lines;
-pub(crate) use stage_lines::push_ordered_stage_lines;
 #[cfg(test)]
 pub(crate) use stage_lines::push_stage_lines;
+pub(crate) use stage_lines::{StageLayout, push_ordered_stage_lines};
 
 pub(super) fn work_rank(items: &[&crate::todo::TodoItem], agents: &[TodoCardAgent]) -> u8 {
     let statuses = lane_item_statuses(items, agents);
@@ -44,6 +44,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TodoCardAgent {
     pub session_id: String,
+    #[serde(skip)]
+    pub(crate) gateway_icon: Option<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<crate::protocol::SwarmLiveStatus>,
     /// Global swarm navigation digit, assigned by session id in display order.
@@ -111,6 +113,7 @@ impl TodoCardAgent {
         .filter(|text| !text.is_empty());
         Self {
             session_id: member.session_id.clone(),
+            gateway_icon: None,
             live_status: member.runtime.live_status.clone(),
             shortcut: None,
             name: member.friendly_name.clone(),
@@ -152,6 +155,9 @@ impl TodoCardAgent {
     }
 
     fn icon(&self) -> String {
+        if let Some(icon) = self.gateway_icon {
+            return icon.to_string();
+        }
         let name = self
             .name
             .as_deref()
@@ -162,6 +168,39 @@ impl TodoCardAgent {
                 .and_then(|name| name.chars().next())
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "◆".to_string()),
+        }
+    }
+}
+
+/// Gateway UUIDs have no animal name. Allocate in plan order (before activity
+/// sorting), so a worker keeps its icon when live member data disappears.
+pub(super) fn assign_gateway_icons(
+    todos: &[crate::todo::TodoItem],
+    agents: &mut Vec<TodoCardAgent>,
+) {
+    const ICONS: &str = "🦊🐼🦉🐙🐢🦋🐬🐝🐧🐸🦁🐳🐞🐰🐯🐨🦄🦀🐌🐶🐱🐘🦒🐮🐥🐟🐲🐍🦇🐺🐴🦔";
+    let mut icons = ICONS.chars().cycle();
+    let mut seen = std::collections::HashSet::new();
+    for id in todos.iter().filter_map(|todo| todo.assigned_to.as_deref()) {
+        if !id.starts_with("gateway-swarm:::") || !seen.insert(id) {
+            continue;
+        }
+        let icon = icons.next();
+        if let Some(agent) = agents.iter_mut().find(|agent| agent.session_id == id) {
+            if !agent
+                .name
+                .as_deref()
+                .is_some_and(|name| crate::id::session_icon(name) != "💫")
+            {
+                agent.gateway_icon = icon;
+            }
+        } else {
+            // A display-only owner, not evidence of running work.
+            agents.push(TodoCardAgent {
+                session_id: id.into(),
+                gateway_icon: icon,
+                ..Default::default()
+            });
         }
     }
 }
@@ -189,6 +228,10 @@ pub(crate) fn agent_roster_spans(
     todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
 ) -> Vec<Span<'static>> {
+    if crate::todo::stages::has_stages(todos.iter().copied()) {
+        // The lane headings already identify all owners.
+        return Vec::new();
+    }
     let mut order: Vec<(String, String)> = Vec::new();
     for todo in todos {
         let Some(assigned) = todo.assigned_to.as_deref() else {
@@ -199,21 +242,19 @@ pub(crate) fn agent_roster_spans(
         }
         // Lane headings carry ownership. Plain lists retain only owners not
         // already represented by an active task row.
-        if todos.iter().any(|item| item.stage.is_some())
-            || todos.iter().any(|item| {
-                (item.status == "in_progress"
-                    || item
-                        .group
-                        .as_deref()
-                        .is_some_and(|group| !group.trim().is_empty()))
-                    && item.assigned_to.as_deref().is_some_and(|owner| {
-                        owner == assigned
-                            || agents
-                                .iter()
-                                .any(|agent| agent.matches(assigned) && agent.matches(owner))
-                    })
-            })
-        {
+        if todos.iter().any(|item| {
+            (item.status == "in_progress"
+                || item
+                    .group
+                    .as_deref()
+                    .is_some_and(|group| !group.trim().is_empty()))
+                && item.assigned_to.as_deref().is_some_and(|owner| {
+                    owner == assigned
+                        || agents
+                            .iter()
+                            .any(|agent| agent.matches(assigned) && agent.matches(owner))
+                })
+        }) {
             continue;
         }
         let agent = agents.iter().find(|agent| agent.matches(assigned));
@@ -238,7 +279,8 @@ pub(crate) fn agent_roster_spans(
                 })
         });
         let status = agent.map(|agent| agent.status.as_str()).unwrap_or("");
-        let finished = matches!(status, "completed" | "done" | "stopped")
+        let finished = (!assigned.starts_with("gateway-swarm:::")
+            && matches!(status, "completed" | "done" | "stopped"))
             || (!owns_open_work && !matches!(status, "failed" | "crashed"));
         if finished {
             done.push(Span::raw(icon));
@@ -294,21 +336,25 @@ fn width_of(spans: &[Span<'static>]) -> usize {
 
 /// Lay out todos with stage lanes ordered consistently: a group keeps the same
 /// relative column order in every stage it appears in.
-fn ordered_layout(todos: &[&crate::todo::TodoItem]) -> Vec<crate::todo::stages::TodoStage> {
+pub(super) fn ordered_layout(
+    todos: &[&crate::todo::TodoItem],
+) -> Vec<crate::todo::stages::TodoStage> {
+    if !crate::todo::stages::has_stages(todos.iter().copied()) {
+        return Vec::new();
+    }
     let mut stages = crate::todo::stages::stage_layout(todos);
-    let mut order: Vec<Option<String>> = Vec::new();
-    for stage in &stages {
+    let mut order = std::collections::HashMap::new();
+    for stage in &mut stages {
         for lane in &stage.lanes {
-            if lane.group.is_some() && !order.contains(&lane.group) {
-                order.push(lane.group.clone());
+            if let Some(group) = &lane.group {
+                let next = order.len();
+                order.entry(group.clone()).or_insert(next);
             }
         }
-    }
-    for stage in &mut stages {
-        stage.lanes.sort_by_key(|lane| {
-            order
-                .iter()
-                .position(|group| lane.group.is_some() && *group == lane.group)
+        stage.lanes.sort_by_cached_key(|lane| {
+            lane.group
+                .as_ref()
+                .and_then(|group| order.get(group).copied())
                 .unwrap_or(usize::MAX)
         });
     }
@@ -395,12 +441,20 @@ pub(crate) fn push_stage_pips(
     todos: &[&crate::todo::TodoItem],
     max_width: usize,
 ) {
-    if !crate::todo::stages::has_stages(todos.iter().copied()) {
+    push_layout_pips(spans, todos, &ordered_layout(todos), max_width);
+}
+
+pub(super) fn push_layout_pips(
+    spans: &mut Vec<Span<'static>>,
+    todos: &[&crate::todo::TodoItem],
+    stages: &[crate::todo::stages::TodoStage],
+    max_width: usize,
+) {
+    if stages.is_empty() {
         push_todo_status_pips(spans, todos.iter().copied(), max_width);
         return;
     }
-    let stages = ordered_layout(todos);
-    let current = current_stage(&stages, todos);
+    let current = current_stage(stages, todos);
     let label_style = |index: usize| phase_style(index, current);
     let exact_variant = |prefix: &str| -> Vec<Span<'static>> {
         let mut out = Vec::new();
@@ -419,10 +473,14 @@ pub(crate) fn push_stage_pips(
         }
         out
     };
-    for candidate in [exact_variant("phase "), exact_variant("")] {
-        if width_of(&candidate) <= max_width {
-            spans.extend(candidate);
-            return;
+    // Each pip takes at least one cell. Huge plans always use compression.
+    if todos.len() <= max_width {
+        for prefix in ["phase ", ""] {
+            let candidate = exact_variant(prefix);
+            if width_of(&candidate) <= max_width {
+                spans.extend(candidate);
+                return;
+            }
         }
     }
 
@@ -621,6 +679,15 @@ fn lane_name_spans(
             name.push(Span::raw(" "));
         }
         name.extend(chip);
+        // During startup the worker can be running before it picks a task.
+        // Animate the owner, leaving all pending task dots untouched.
+        if !lane_todos
+            .iter()
+            .any(|todo| todo_pip_status(todo) == "in_progress")
+            && lane_live_agent(lane_todos, agents).is_some_and(|agent| agent.live_status.is_none())
+        {
+            name.push(Span::styled(LIVE_DOT_SENTINEL, style));
+        }
     }
     name
 }
@@ -688,7 +755,14 @@ fn lane_live_agent<'a>(
 ) -> Option<&'a TodoCardAgent> {
     lane_todos
         .iter()
-        .filter(|todo| todo.status == "in_progress")
+        .filter(|todo| {
+            todo_pip_status(todo) == "in_progress"
+                || (todo_pip_status(todo) == "pending"
+                    && todo
+                        .assigned_to
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("gateway-swarm:::")))
+        })
         .filter_map(|todo| todo.assigned_to.as_deref())
         .filter_map(|assigned| agents.iter().find(|agent| agent.matches(assigned)))
         .find(|agent| is_live_status(&agent.status))
@@ -768,7 +842,15 @@ fn lane_note_spans(
         return vec![Span::styled(note, Style::default().fg(rgb(225, 165, 90)))];
     }
     let Some(agent) = lane_live_agent(lane_todos, agents) else {
-        return Vec::new();
+        // Gateway exit can precede the coordinator closing its own task.
+        return assigned
+            .iter()
+            .filter(|agent| {
+                agent.session_id.starts_with("gateway-swarm:::")
+                    && matches!(agent.status.as_str(), "completed" | "stopped")
+            })
+            .find_map(|agent| agent.activity.clone())
+            .map_or_else(Vec::new, |note| vec![Span::styled(note, meta)]);
     };
     let mut spans = Vec::new();
     if let Some(activity) = agent
@@ -1012,7 +1094,8 @@ fn push_lane_status_lines_inner(
         else {
             continue;
         };
-        if agent.live_status.is_none() && todo.status != "in_progress" {
+        if agent.live_status.is_none() && (agent.status.is_empty() || todo.status != "in_progress")
+        {
             continue;
         }
         if fold_waiting && todo_wait_note(todo, agents).is_some() {
@@ -1101,4 +1184,6 @@ mod tests;
 /// later phases cannot start until it is retried or reassigned.
 #[path = "ui_todo_stages_blocked.rs"]
 mod blocked;
-pub(crate) use blocked::blocked_phase_spans;
+pub(super) use blocked::blocked_layout_spans;
+#[cfg(test)]
+use blocked::blocked_phase_spans;

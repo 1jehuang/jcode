@@ -15,5 +15,9 @@ publish = false
 # patch counter).
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 
 [build-dependencies]
+
+[lints]
+workspace = true

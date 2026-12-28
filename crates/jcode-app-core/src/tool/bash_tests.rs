@@ -26,14 +26,27 @@ pub(super) async fn wait_for_session_env_launch_gate(session_id: &str) {
 #[path = "bash_tests/session_environment.rs"]
 mod session_environment;
 
-#[cfg(not(windows))]
 #[test]
-fn bash_definition_prefers_repository_search_tools() {
+fn bash_definition_directs_searches_to_agentgrep() {
     let definition = BashTool::new().to_definition();
     assert_eq!(definition.name, "bash");
-    assert!(definition.description.contains("Prefer agentgrep/rg"));
-    assert!(definition.description.contains("hidden/ignored"));
-    assert!(definition.description.contains("--hidden --no-ignore"));
+    assert!(definition.description.contains("Use agentgrep"));
+    assert!(!definition.description.contains("/rg"));
+    assert!(!definition.description.contains("--no-ignore"));
+}
+
+#[tokio::test]
+async fn state_search_refuses_custom_home_before_foreground_or_background_dispatch() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let command = format!("grep -R needle '{}' | head", home.root().display());
+    for background in [false, true] {
+        let input = json!({"command": command, "run_in_background": background});
+        let error = BashTool::new()
+            .execute(input, make_ctx(None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("session_search"));
+    }
 }
 
 #[test]
@@ -178,7 +191,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir(repo.join("subdir")).unwrap();
-    let original_home = std::env::var_os("JCODE_HOME");
+    let original_home = jcode_env::var_os("JCODE_HOME");
     struct RestoreHome(Option<std::ffi::OsString>);
     impl Drop for RestoreHome {
         fn drop(&mut self) {
@@ -192,7 +205,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
     crate::env::set_var("JCODE_HOME", &state);
     let name = "CLOUD_TEST_RESOURCE_TOKEN";
     let secret = "opaque-sentinel-do-not-return";
-    let original_value = std::env::var_os(name);
+    let original_value = jcode_env::var_os(name);
     crate::cloud_environment::save_environment(&repo, name, secret).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -238,7 +251,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
         assert!(!output.contains(secret));
     });
     assert_eq!(
-        std::env::var_os(name),
+        jcode_env::var_os(name),
         original_value,
         "daemon environment must not change"
     );
@@ -994,29 +1007,25 @@ fn gate_ctx(working_dir: &str) -> ToolContext {
     }
 }
 
-#[tokio::test]
-async fn bash_refuses_to_delete_the_home_directory() {
-    // The #604 incident, at the real tool boundary.
+fn assert_home_deletion_refused(background: bool) {
+    // The foreground and background cases run in parallel, but HOME is a
+    // process-wide overlay. Keep it stable until the dispatch decision.
+    let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    let previous = std::env::var("HOME").ok();
-    // SAFETY: single-threaded test setup; restored below.
-    unsafe { std::env::set_var("HOME", &home) };
+    let _home = jcode_env::EnvVarGuard::set("HOME", &home);
 
     let canary = temp.path().join("precious.txt");
     std::fs::write(&canary, "user data").expect("write canary");
 
-    let result = BashTool::new()
-        .execute(
-            serde_json::json!({ "command": format!("rm -rf {home}") }),
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(BashTool::new().execute(
+            json!({"command": format!("rm -rf {home}"), "run_in_background": background}),
             gate_ctx("/tmp"),
-        )
-        .await;
-
-    match previous {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
-    }
+        ));
 
     let error = result.expect_err("deleting HOME must be refused");
     assert!(
@@ -1027,6 +1036,12 @@ async fn bash_refuses_to_delete_the_home_directory() {
         canary.exists(),
         "the gate must refuse before the process runs; the file was deleted"
     );
+}
+
+#[test]
+fn bash_refuses_to_delete_the_home_directory() {
+    // The #604 incident, at the real tool boundary.
+    assert_home_deletion_refused(false);
 }
 
 #[tokio::test]
@@ -1098,40 +1113,13 @@ async fn bash_does_not_interfere_with_ordinary_commands() {
     }
 }
 
-#[tokio::test]
-async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
+#[test]
+fn indirect_dispatch_paths_cannot_bypass_the_gate() {
     // batch, and every other caller, dispatch through Tool::execute rather than
     // reimplementing it, so the gate lives at the only chokepoint. Assert that
     // directly: calling execute for a background job (the one path that returns
     // early) is still gated.
-    let temp = tempfile::tempdir().expect("temp home");
-    let home = temp.path().to_string_lossy().to_string();
-    let previous = std::env::var("HOME").ok();
-    // SAFETY: single-threaded test setup; restored below.
-    unsafe { std::env::set_var("HOME", &home) };
-    let canary = temp.path().join("precious.txt");
-    std::fs::write(&canary, "user data").expect("canary");
-
-    let result = BashTool::new()
-        .execute(
-            serde_json::json!({
-                "command": format!("rm -rf {home}"),
-                "run_in_background": true,
-            }),
-            gate_ctx("/tmp"),
-        )
-        .await;
-
-    match previous {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
-    }
-
-    assert!(
-        result.is_err(),
-        "background dispatch must be gated too, not just foreground"
-    );
-    assert!(canary.exists(), "the file must survive a backgrounded call");
+    assert_home_deletion_refused(true);
 }
 
 #[test]

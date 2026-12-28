@@ -8,8 +8,12 @@ name = "jcode_embedding"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "charset", "http2", "system-proxy", "rustls-tls", "rustls-tls-native-roots"] }
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 tract-hir = "0.23"
 tract-onnx = "0.23"
+
+[lints]
+workspace = true

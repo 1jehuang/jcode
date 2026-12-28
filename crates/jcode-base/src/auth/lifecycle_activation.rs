@@ -136,7 +136,7 @@ pub(super) fn sync_process_env_from_saved_credentials(
         else {
             continue;
         };
-        let env_value = match std::env::var(&env_key) {
+        let env_value = match jcode_env::var(&env_key) {
             Ok(value) => Some(value),
             Err(std::env::VarError::NotPresent) => None,
             Err(std::env::VarError::NotUnicode(_)) => {
@@ -203,10 +203,10 @@ pub(super) fn apply_auth_provider_runtime(provider_id: Option<&str>) -> Option<S
                 return None;
             };
             crate::provider_catalog::force_apply_openai_compatible_profile_env(Some(profile));
-            let default_model =
-                crate::provider_catalog::resolve_openai_compatible_profile(profile).default_model;
+            let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+            let model_hint = crate::provider_catalog::profile_model_pin(&resolved);
             if let Err(error) =
-                crate::provider::activation::apply_openai_compatible_runtime(default_model.clone())
+                crate::provider::activation::apply_openai_compatible_runtime(model_hint)
             {
                 let message = error.to_string();
                 crate::logging::auth_event(
@@ -216,7 +216,7 @@ pub(super) fn apply_auth_provider_runtime(provider_id: Option<&str>) -> Option<S
                 );
                 None
             } else {
-                default_model
+                resolved.default_model
             }
         }
         Some(provider_id) => {

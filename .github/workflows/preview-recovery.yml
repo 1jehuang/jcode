@@ -1,13 +1,7 @@
 name: Preview Recovery
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [master]
-  schedule:
-    # Off the hour. Reconcile transient builder failures without another push.
-    - cron: '17,47 * * * *'
+  # v1.0.0 closed this preview channel. No periodic or CI-completion polling.
   workflow_dispatch:
 
 concurrency:
@@ -23,9 +17,7 @@ jobs:
     if: >-
       github.repository == '1jehuang/jcode' &&
       vars.JCODE_V1_PREVIEW_ENABLED != 'false' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+      github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

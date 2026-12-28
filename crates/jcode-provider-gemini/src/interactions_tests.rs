@@ -41,15 +41,61 @@ fn supported_models_are_3_6_and_newer() {
 }
 
 #[test]
+fn deferred_tool_request_keeps_video_distinct_from_images() {
+    let message = Message::user_with_images(
+        "Compare these",
+        vec![
+            ("video/mp4".into(), "+/8=".into()),
+            ("image/png".into(), "aW1n".into()),
+        ],
+    );
+    let body = build_interaction_request(
+        "gemini-4-hydrogen",
+        &[message],
+        &[def("mcp__x__t", true)],
+        None,
+    );
+    assert_eq!(
+        body["input"],
+        json!([{"type":"user_input", "content":[
+            {"type":"video", "mime_type":"video/mp4", "data":"+/8="},
+            {"type":"image", "mime_type":"image/png", "data":"aW1n"},
+            {"type":"text", "text":"Compare these"}
+        ]}])
+    );
+}
+
+#[test]
 fn deferred_tools_add_tool_search_and_defer_loading() {
     let tools = vec![def("bash", false), def("mcp__x__future_tool", true)];
     let built = build_interaction_tools(&tools, &[]);
-    assert_eq!(built[0], json!({"type": "tool_search"}));
-    assert_eq!(built[1]["name"], "bash");
-    assert!(built[1].get("defer_loading").is_none());
+    assert_eq!(built[0]["name"], "bash");
+    assert!(built[0].get("defer_loading").is_none());
+    assert_eq!(built[1], json!({"type": "tool_search"}));
     assert_eq!(built[2]["name"], "mcp__x__future_tool");
     assert_eq!(built[2]["defer_loading"], true);
     assert_eq!(built[2]["type"], "function");
+}
+
+#[test]
+fn eager_prefix_is_stable_when_deferred_tools_change() {
+    let eager_only = build_interaction_tools(&[def("bash", false), def("read", false)], &[]);
+    let mixed = build_interaction_tools(
+        &[
+            def("mcp__a__x", true),
+            def("bash", false),
+            def("mcp__b__y", true),
+            def("read", false),
+        ],
+        &[],
+    );
+    assert_eq!(
+        mixed[..2],
+        eager_only[..],
+        "eager tools must form a stable prefix"
+    );
+    assert_eq!(mixed[2], json!({"type": "tool_search"}));
+    assert!(mixed[3..].iter().all(|t| t["defer_loading"] == true));
 }
 
 #[test]

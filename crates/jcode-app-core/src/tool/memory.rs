@@ -520,7 +520,7 @@ mod tests {
             ];
             let previous = keys
                 .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
+                .map(|key| (key, jcode_env::var_os(key)))
                 .collect();
             crate::env::set_var("JCODE_HOME", home);
             for key in &keys[1..] {
@@ -690,7 +690,7 @@ mod tests {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().expect("home");
         let project = tempfile::tempdir().expect("project");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
 
         let tool = MemoryTool::new();
@@ -744,7 +744,7 @@ mod tests {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().expect("home");
         let project = tempfile::tempdir().expect("project");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
 
         // The session that spawns a worker records something project-scoped.

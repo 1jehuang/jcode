@@ -96,6 +96,73 @@ pub(crate) struct SwarmMutationRuntime {
     sync: Arc<RwLock<SwarmMutationSync>>,
 }
 
+// Mutation replay records expire after 30 seconds and are keyed by the caller.
+// An await can outlive that window or belong to a different swarm member.
+// Keep explicit stop evidence keyed by the resolved target until it rejoins.
+const STOPPED_DIR: &str = "jcode-swarm-stopped";
+
+fn stop_key(swarm: &str, target: &str) -> String {
+    request_key("stop", swarm, &[target.to_owned()])
+}
+
+pub(super) fn record_explicit_stop(swarm: &str, target: &str, name: Option<&str>) {
+    save_json_state(
+        STOPPED_DIR,
+        &stop_key(swarm, target),
+        &(swarm, target, name),
+        "explicit stop",
+    );
+}
+
+pub(super) fn explicit_stop(swarm: &str, target: &str) -> Option<Option<String>> {
+    let (s, id, name): (String, String, Option<String>) =
+        load_json_state(STOPPED_DIR, &stop_key(swarm, target), |_| false)?;
+    (s == swarm && id == target).then_some(name)
+}
+
+pub(super) fn clear_explicit_stop(swarm: &str, target: &str) {
+    let path = super::durable_state::state_path(STOPPED_DIR, &stop_key(swarm, target));
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::warn(&format!(
+            "Failed to clear explicit stop for {target}: {err}"
+        ));
+    }
+}
+
+// Terminal status of a member that left the live registry without an explicit
+// stop (crash or client close), so awaits resolve instead of reporting unknown.
+const DEPARTED_DIR: &str = "jcode-swarm-departed";
+
+fn departed_key(swarm: &str, target: &str) -> String {
+    request_key("departed", swarm, &[target.to_owned()])
+}
+
+pub(super) fn record_departure(swarm: &str, target: &str, name: Option<&str>, status: &str) {
+    save_json_state(
+        DEPARTED_DIR,
+        &departed_key(swarm, target),
+        &(swarm, target, name, status),
+        "member departure",
+    );
+}
+
+pub(super) fn departure(swarm: &str, target: &str) -> Option<(Option<String>, String)> {
+    let (s, id, name, status): (String, String, Option<String>, String) =
+        load_json_state(DEPARTED_DIR, &departed_key(swarm, target), |_| false)?;
+    (s == swarm && id == target).then_some((name, status))
+}
+
+pub(super) fn clear_departure(swarm: &str, target: &str) {
+    let path = super::durable_state::state_path(DEPARTED_DIR, &departed_key(swarm, target));
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::warn(&format!("Failed to clear departure for {target}: {err}"));
+    }
+}
+
 fn is_stale(state: &PersistedSwarmMutationState) -> bool {
     if state.final_response.is_some() {
         elapsed_exceeds(state.created_at_unix_ms, FINAL_STATE_TTL)

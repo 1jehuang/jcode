@@ -402,7 +402,7 @@ fn redact_secrets_redacts_env_style_assignments() {
 #[test]
 fn redact_secrets_redacts_runtime_key_assignment() {
     let key_var = "JCODE_OPENAI_COMPAT_API_KEY_NAME";
-    let prev = std::env::var(key_var).ok();
+    let prev = jcode_env::var(key_var).ok();
     crate::env::set_var(key_var, "GROQ_API_KEY");
 
     let input = "GROQ_API_KEY=my_secret_token_value";
@@ -851,6 +851,23 @@ fn description_token_estimate_uses_chars_per_token_heuristic() {
 }
 
 #[test]
+fn parse_background_task_notification_keeps_paragraphs_inside_the_fence() {
+    let preview = "building\n\n_Failure:_ example from a test\n\n_Full output:_ `not a command`\n\n[stderr] error: bad input";
+    let body = format!(
+        "**Background task** `id` · `bash` · ✗ failed · 1.0s · exit 1\n\n_Failure:_ bad input\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"id\"`"
+    );
+    for body in [body.clone(), body.replace('\n', "\r\n")] {
+        let parsed = parse_background_task_notification_markdown(&body).unwrap();
+        assert_eq!(parsed.failure_summary.as_deref(), Some("bad input"));
+        assert_eq!(parsed.preview.as_deref(), Some(preview));
+        assert_eq!(
+            parsed.full_output_command,
+            "bg action=\"output\" task_id=\"id\""
+        );
+    }
+}
+
+#[test]
 fn parse_background_task_notification_markdown_extracts_fields() -> Result<()> {
     let rendered = format_background_task_notification_markdown(&BackgroundTaskCompleted {
         task_id: "abc123".to_string(),
@@ -884,6 +901,52 @@ fn parse_background_task_notification_markdown_extracts_fields() -> Result<()> {
         "bg action=\"output\" task_id=\"abc123\""
     );
     Ok(())
+}
+
+#[test]
+fn streamed_claude_thinking_keeps_unsigned_and_incomplete_blocks_history_only() {
+    let mut reasoning = StreamedReasoning::new("Claude", true);
+    let mut items = provider_native::ProviderNativeItems::default();
+    reasoning.push_text("unsigned");
+    reasoning.end_block(0, &mut items);
+    items.push(
+        0,
+        "anthropic".into(),
+        serde_json::json!({"type":"server_tool_use"}),
+    );
+    reasoning.push_text("signed");
+    reasoning.push_signature("complete");
+    reasoning.end_block(0, &mut items);
+    reasoning.push_text("partial");
+    reasoning.push_signature("incomplete");
+    let mut blocks = items.interleave("");
+    reasoning.append_remaining(&mut blocks);
+    assert!(matches!(blocks.as_slice(), [
+        ContentBlock::ReasoningTrace { text: first },
+        ContentBlock::ProviderNative { .. },
+        ContentBlock::AnthropicThinking { thinking, signature },
+        ContentBlock::ReasoningTrace { text: last },
+    ] if first == "unsigned" && thinking == "signed" && signature == "complete" && last == "partial"));
+    assert_eq!(reasoning.text(), "unsignedsignedpartial");
+}
+
+#[test]
+fn streamed_thinking_leaves_other_routes_and_replay_opt_out_unchanged() {
+    for (provider, replay) in [("Claude", false), ("openai", true), ("openrouter", true)] {
+        let mut reasoning = StreamedReasoning::new(provider, replay);
+        let mut items = provider_native::ProviderNativeItems::default();
+        for text in ["first", "second"] {
+            reasoning.push_text(text);
+            reasoning.push_signature("ignored");
+            reasoning.end_block(0, &mut items);
+        }
+        assert!(items.is_empty());
+        let mut actual = Vec::new();
+        reasoning.append_remaining(&mut actual);
+        let mut expected = Vec::new();
+        push_reasoning_blocks(&mut expected, provider, "firstsecond", None, replay);
+        assert_eq!(actual, expected, "{provider}");
+    }
 }
 
 #[test]

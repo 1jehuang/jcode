@@ -1,7 +1,6 @@
 //! System prompt management
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Default system prompt for jcode (embedded at compile time)
 pub const DEFAULT_SYSTEM_PROMPT: &str = include_str!("prompt/system_prompt.md");
@@ -749,7 +748,7 @@ fn get_git_info(working_dir: Option<&Path>) -> Option<String> {
 }
 
 fn get_git_info_uncached(working_dir: Option<&Path>) -> Option<String> {
-    let mut command = Command::new("git");
+    let mut command = jcode_env::command("git");
     if let Some(dir) = working_dir {
         command.current_dir(dir);
     }
@@ -768,7 +767,7 @@ fn get_git_info_uncached(working_dir: Option<&Path>) -> Option<String> {
     let mut info = vec!["Git:".to_string()];
 
     // Current branch
-    let mut branch_command = Command::new("git");
+    let mut branch_command = jcode_env::command("git");
     if let Some(dir) = working_dir {
         branch_command.current_dir(dir);
     }
@@ -782,7 +781,7 @@ fn get_git_info_uncached(working_dir: Option<&Path>) -> Option<String> {
     }
 
     // Short status (modified files count)
-    let mut status_command = Command::new("git");
+    let mut status_command = jcode_env::command("git");
     if let Some(dir) = working_dir {
         status_command.current_dir(dir);
     }
@@ -891,7 +890,7 @@ fn memory_summary() -> Option<String> {
 }
 
 fn gpu_summary() -> Option<String> {
-    let output = Command::new("lspci").output().ok()?;
+    let output = jcode_env::command("lspci").output().ok()?;
     if !output.status.success() {
         return None;
     }

@@ -5,6 +5,71 @@ use super::*;
     clippy::await_holding_lock,
     reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
 )]
+async fn serverless_startup_leaves_local_headless_workers_for_their_owner() -> Result<()> {
+    use super::super::reload_recovery;
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+        ServerlessGatewayProvider,
+    };
+
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let mut worker = crate::session::Session::create(None, Some("local".into()));
+    worker.save()?;
+    let mut pending = crate::session::Session::create(None, Some("pending".into()));
+    pending.save()?;
+    reload_recovery::persist_intent(
+        "reload-local",
+        &pending.id,
+        reload_recovery::ReloadRecoveryRole::Headless,
+        crate::tool::selfdev::ReloadRecoveryDirective {
+            reconnect_notice: None,
+            continuation_message: "Continue local work".into(),
+        },
+        "interrupted before shutdown",
+    )?;
+    let swarm_id = "swarm-local-workers";
+    // A load attempt on this missing transcript would mark it failed, even
+    // if the relay deferred publishing agents until after the hosted check.
+    let missing = crate::id::new_id("missing");
+    persist_swarm_state_snapshot(
+        swarm_id,
+        None,
+        None,
+        &[
+            persisted_headless_member(&worker.id, swarm_id, "running", "local work"),
+            persisted_headless_member(&pending.id, swarm_id, "ready", "aborted turn"),
+            persisted_headless_member(&missing, swarm_id, "running", "missing transcript"),
+        ],
+    );
+
+    let _relay_env = [
+        ScopedEnvVar::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+        ScopedEnvVar::set(SERVERLESS_TENANT_ENV, "test-relay"),
+        ScopedEnvVar::set(SERVERLESS_GRANT_ENV, "test-grant"),
+        ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "openai"),
+    ];
+    let relay = Server::new(Arc::new(ServerlessGatewayProvider::from_env()?));
+    relay.recover_headless_sessions_on_startup().await;
+
+    assert!(relay.sessions.read().await.is_empty());
+    assert!(relay.mcp_pool.get().is_none());
+    assert!(relay.shutdown_signals.read().await.is_empty());
+    assert!(relay.soft_interrupt_queues.read().await.is_empty());
+    assert!(reload_recovery::has_pending_for_session(&pending.id));
+    let members = relay.swarm_state.members.read().await;
+    assert_eq!(members[&worker.id].status, "crashed");
+    assert_eq!(members[&pending.id].status, "stopped");
+    assert_eq!(members[&missing].status, "crashed");
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
 async fn startup_recovery_resumes_interrupted_headless_sessions_after_reload() -> Result<()> {
     let _storage_guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new()?;
@@ -372,6 +437,7 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
     let server = Server::new(provider);
 
     let mut ready_fds = [0; 2];
+    // SAFETY: `ready_fds` is a live `[c_int; 2]`, which is exactly what pipe(2) writes.
     let pipe_rc = unsafe { libc::pipe(ready_fds.as_mut_ptr()) };
     assert_eq!(pipe_rc, 0, "pipe() should succeed");
     let read_fd = ready_fds[0];
@@ -387,6 +453,8 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
             .await
     });
 
+    // SAFETY: `read_fd` is the read end freshly created by pipe() above and nothing
+    // else owns or closes it, so the File becomes its sole owner.
     let read_file = unsafe { std::fs::File::from_raw_fd(read_fd) };
     let mut async_read = tokio::fs::File::from_std(read_file);
     let mut ready = [0u8; 1];

@@ -59,7 +59,7 @@ impl App {
 /// Start the login process, returning its OAuth URL and a channel for the
 /// pasted code. Completion is published on the bus as `LoginCompleted`.
 fn spawn(cli: &std::path::Path) -> anyhow::Result<(String, mpsc::Sender<String>)> {
-    let mut child = std::process::Command::new(cli)
+    let mut child = jcode_env::command(cli)
         .args(["acp", "--login"])
         .env("BROWSER", "true")
         .stdin(std::process::Stdio::piped())

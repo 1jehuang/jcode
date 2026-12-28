@@ -4,7 +4,7 @@ struct HomeGuard(Option<std::ffi::OsString>);
 
 impl HomeGuard {
     fn set(path: &std::path::Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self(previous)
     }
@@ -73,6 +73,44 @@ fn leftover_streaming_marker_means_interrupted() {
     );
 
     crate::env::remove_var("JCODE_HOME");
+}
+
+#[test]
+fn crash_hint_excludes_idle_sessions_of_the_same_dead_owner() -> Result<()> {
+    let _guard = storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+
+    // Reap a real process instead of assuming a platform PID limit.
+    let mut child = jcode_env::command(std::env::current_exe()?)
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+    child.wait()?;
+
+    let idle = "session_idle_1770000000000";
+    let busy = "session_busy_1770000000001";
+    for id in [idle, busy] {
+        let mut session = Session::create_with_id(id.into(), None, None);
+        session.mark_active_with_pid(pid);
+        // Crash detection needs both snapshots. Ordinary save skips an empty
+        // session unless the caller happens to run with JCODE_TEST_SESSION.
+        session.save_prepared()?;
+    }
+    let markers = storage::streaming_pids_dir().expect("test marker directory");
+    std::fs::create_dir_all(&markers)?;
+    std::fs::write(markers.join(busy), pid.to_string())?;
+
+    let hints = find_recent_crashed_sessions();
+    assert!(matches!(Session::load(idle)?.status, SessionStatus::Closed));
+    assert!(matches!(
+        Session::load(busy)?.status,
+        SessionStatus::Crashed { .. }
+    ));
+    assert_eq!(hints, vec![(busy.into(), "busy".into())]);
+    assert!(find_recent_crashed_sessions().is_empty());
+    Ok(())
 }
 
 #[test]
@@ -156,7 +194,7 @@ fn benchmark_exact_resume_resolution_real_corpus() -> anyhow::Result<()> {
     // Run alone with --local and --ignored --nocapture. Never save, restore,
     // clear caches, or call the full loader (which may recover a backup).
     // This measures resolution helpers only, NOT end-to-end TUI startup.
-    let ids = std::env::var("JCODE_RESUME_BENCH_IDS")?;
+    let ids = jcode_env::var("JCODE_RESUME_BENCH_IDS")?;
     for id in ids.split(',') {
         let path = session_path(id)?;
         let before = std::fs::metadata(&path)?;
@@ -244,7 +282,7 @@ fn short_resume_ignores_unrelated_snapshot_contents() -> anyhow::Result<()> {
 #[test]
 #[ignore = "local corpus benchmark, writes disposable lookup cache, requires JCODE_RESUME_BENCH_NAME"]
 fn benchmark_short_resume_resolution_real_corpus() -> anyhow::Result<()> {
-    let name = std::env::var("JCODE_RESUME_BENCH_NAME")?;
+    let name = jcode_env::var("JCODE_RESUME_BENCH_NAME")?;
     for _ in 0..5 {
         let start = std::time::Instant::now();
         let baseline = find_session_by_metadata_impl(&name, false)?;

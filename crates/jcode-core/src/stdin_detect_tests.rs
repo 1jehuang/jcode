@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(target_os = "linux")]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[test]
 fn test_own_process_not_reading_stdin() {
@@ -18,7 +18,7 @@ fn test_nonexistent_pid() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_blocked_process_detected() {
-    let mut child = Command::new("cat")
+    let mut child = jcode_env::command("cat")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -42,7 +42,7 @@ fn test_blocked_process_detected() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_running_process_not_reading() {
-    let mut child = Command::new("sleep")
+    let mut child = jcode_env::command("sleep")
         .arg("10")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -68,7 +68,7 @@ fn test_running_process_not_reading() {
 #[test]
 fn test_child_process_tree_detection() {
     // bash -c "cat" spawns bash which spawns cat - cat is the one reading stdin
-    let mut child = Command::new("bash")
+    let mut child = jcode_env::command("bash")
         .arg("-c")
         .arg("cat")
         .stdin(Stdio::piped())
@@ -101,7 +101,7 @@ fn test_grandchild_process_tree_detection() {
     // direct children (issue #373). A trailing `; true` keeps each bash from
     // exec-optimizing itself away so the nesting (outer bash -> inner bash ->
     // cat) is preserved.
-    let mut child = Command::new("bash")
+    let mut child = jcode_env::command("bash")
         .arg("-c")
         .arg("bash -c 'cat; true'; true")
         .stdin(Stdio::piped())
@@ -132,7 +132,7 @@ fn test_direct_children_lists_immediate_children() {
     // scanning all of /proc.
     // Use a compound command so bash does NOT exec-optimize itself away and
     // actually stays alive as the parent of a `sleep` child.
-    let mut child = Command::new("bash")
+    let mut child = jcode_env::command("bash")
         .arg("-c")
         .arg("sleep 5; true")
         .stdin(Stdio::null())
@@ -177,7 +177,7 @@ fn test_direct_children_lists_immediate_children() {
 fn test_process_that_reads_then_exits() {
     use std::io::Write;
 
-    let mut child = Command::new("head")
+    let mut child = jcode_env::command("head")
         .arg("-n1")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -219,7 +219,7 @@ fn test_process_that_reads_then_exits() {
 #[test]
 fn test_process_with_closed_stdin_not_reading() {
     // Spawn a process with stdin completely closed (null)
-    let mut child = Command::new("cat")
+    let mut child = jcode_env::command("cat")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -244,7 +244,7 @@ fn test_multiple_sequential_reads() {
     use std::io::Write;
 
     // Use a program that reads multiple lines
-    let mut child = Command::new("head")
+    let mut child = jcode_env::command("head")
         .arg("-n2")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -296,7 +296,7 @@ fn direct_children_of_childless_process_does_not_scan_proc() {
     // here, but we can assert the interface itself reports readable-and-empty
     // for a leaf process we control, which is the branch condition the fix
     // keys on.
-    let mut child = std::process::Command::new("sleep")
+    let mut child = jcode_env::command("sleep")
         .arg("5")
         .spawn()
         .expect("spawn sleep");

@@ -35,7 +35,7 @@ fn repository_root(path: &Path) -> Result<PathBuf> {
         root.is_dir() && root.parent().is_some(),
         "invalid repository"
     );
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         anyhow::ensure!(root != home, "home is not a project");
     }
     anyhow::ensure!(
@@ -94,7 +94,7 @@ fn collect(root: &Path, request: &Request, source: Source) -> Result<Payload> {
                 vec![bytes]
             }
             Resource::EnvVar { name } => {
-                let value = match std::env::var(name) {
+                let value = match jcode_env::var(name) {
                     Ok(value) => value,
                     Err(std::env::VarError::NotPresent) => env::load_environment(root)?
                         .get(name)
@@ -106,7 +106,7 @@ fn collect(root: &Path, request: &Request, source: Source) -> Result<Payload> {
                 vec![value.into_bytes()]
             }
             Resource::Credential { name } => {
-                let home = dirs::home_dir().context("home unavailable")?;
+                let home = jcode_env::home_dir().context("home unavailable")?;
                 let mut found = Vec::new();
                 for (slot, path) in env::credential_paths(name)?.iter().enumerate() {
                     let full = env::checked_path(&home, Path::new(path))?;
@@ -154,12 +154,12 @@ fn exchange_bounded(
     }
     #[cfg(unix)]
     {
-        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        use std::os::unix::process::CommandExt;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let own_process_group = std::env::var_os("JCODE_CLOUD_ENV_SESSION").is_none();
+        let own_process_group = jcode_env::var_os("JCODE_CLOUD_ENV_SESSION").is_none();
         // Keep fulfillment inside the TUI-owned disconnect cancellation group.
         if own_process_group {
             command.process_group(0);
@@ -170,14 +170,13 @@ fn exchange_bounded(
         let result = (|| -> Result<Vec<u8>> {
             let mut stdin = child.stdin.take();
             let mut stdout = child.stdout.take().context("stdout")?;
-            for fd in [
-                stdin.as_ref().context("stdin")?.as_raw_fd(),
-                stdout.as_raw_fd(),
-            ] {
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            let stdin_fd = {
+                use std::os::fd::AsFd;
+                stdin.as_ref().context("stdin")?.as_fd()
+            };
+            for fd in [stdin_fd, std::os::fd::AsFd::as_fd(&stdout)] {
                 anyhow::ensure!(
-                    flags >= 0
-                        && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
+                    jcode_sys::set_nonblocking(fd).is_ok(),
                     "cannot configure private pipe"
                 );
             }
@@ -239,14 +238,11 @@ fn exchange_bounded(
             }
         })();
         if result.is_err() {
-            if own_process_group {
-                unsafe {
-                    if libc::kill(-(child.id() as i32), libc::SIGKILL) != 0
-                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-                    {
-                        crate::logging::warn("private transport process group cleanup failed");
-                    }
-                }
+            if own_process_group
+                && let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn("private transport process group cleanup failed");
             }
             match child.kill() {
                 Ok(()) => {}
@@ -297,7 +293,7 @@ fn send(root: &Path, target: &Target, request: &Request, source: Source) -> Resu
 }
 
 fn callback_target(host: String) -> Result<Target> {
-    let remote_binary = match std::env::var("JCODE_SSH_BINARY") {
+    let remote_binary = match jcode_env::var("JCODE_SSH_BINARY") {
         Ok(binary) => Some(binary).filter(|binary| !binary.trim().is_empty()),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => bail!("remote binary encoding invalid"),
@@ -311,11 +307,11 @@ fn callback_target(host: String) -> Result<Target> {
 
 fn fulfill(session: &str, request: Request) -> Result<Status> {
     anyhow::ensure!(
-        std::env::var_os("JCODE_CLOUD_ENV_SESSION").as_deref()
+        jcode_env::var_os("JCODE_CLOUD_ENV_SESSION").as_deref()
             == Some(std::ffi::OsStr::new(session)),
         "no handoff grant"
     );
-    let host = std::env::var("JCODE_SSH_REMOTE").context("no target grant")?;
+    let host = jcode_env::var("JCODE_SSH_REMOTE").context("no target grant")?;
     let lease = storage::read_session_lease(session).context("no lease")?;
     let root = repository_root(&env::validate_lease(
         &lease,
@@ -404,7 +400,7 @@ fn validate_payload(payload: &Payload) -> Result<(PathBuf, Vec<Vec<u8>>)> {
                 let paths = env::credential_paths(name)?;
                 let path = paths.get(entry.slot).context("invalid credential slot")?;
                 env::checked_path(
-                    &dirs::home_dir().context("home unavailable")?,
+                    &jcode_env::home_dir().context("home unavailable")?,
                     Path::new(path),
                 )?;
             }
@@ -454,7 +450,7 @@ fn receive(payload: Payload) -> Result<Status> {
                 env::save_environment(&root, name, std::str::from_utf8(&bytes)?)?
             }
             Resource::Credential { name } => env::publish_private(
-                &dirs::home_dir().context("home unavailable")?,
+                &jcode_env::home_dir().context("home unavailable")?,
                 Path::new(env::credential_paths(name)?[entry.slot]),
                 &bytes,
             )?,
@@ -543,7 +539,7 @@ mod tests {
     fn callback_rejects_non_unicode_binary_without_leaking_it() {
         use std::os::unix::ffi::OsStringExt;
         let _lock = storage::lock_test_env();
-        let previous = std::env::var_os("JCODE_SSH_BINARY");
+        let previous = jcode_env::var_os("JCODE_SSH_BINARY");
         crate::env::set_var(
             "JCODE_SSH_BINARY",
             std::ffi::OsString::from_vec(b"secret\xff".to_vec()),
@@ -682,7 +678,7 @@ mod tests {
             ("sleep 10", vec![0; 1024 * 1024]),
             ("sleep 10 & exit 0", Vec::new()),
         ] {
-            let mut command = Command::new("sh");
+            let mut command = jcode_env::command("sh");
             command.args(["-c", script]);
             let start = std::time::Instant::now();
             assert!(
@@ -695,7 +691,7 @@ mod tests {
     #[cfg(unix)]
     fn bounded_transport_success() {
         let _lock = storage::lock_test_env();
-        let mut command = Command::new("sh");
+        let mut command = jcode_env::command("sh");
         command.args(["-c", "cat >/dev/null; printf 'safe-status'"]);
         assert_eq!(
             exchange_bounded(
@@ -721,9 +717,9 @@ mod tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_CLOUD_ENV_SESSION"));
+        let _restore = Restore(jcode_env::var_os("JCODE_CLOUD_ENV_SESSION"));
         crate::env::set_var("JCODE_CLOUD_ENV_SESSION", "test-session");
-        let mut command = Command::new("sh");
+        let mut command = jcode_env::command("sh");
         command.args(["-c", "ps -o pgid= -p $$"]);
         let output =
             exchange_bounded(command, Vec::new(), std::time::Duration::from_secs(3)).unwrap();
@@ -732,7 +728,7 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert_eq!(group, unsafe { libc::getpgrp() });
+        assert_eq!(group, jcode_sys::getpgrp());
     }
     #[test]
     fn callback_honors_remote_binary() {
@@ -747,7 +743,7 @@ mod tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_SSH_BINARY"));
+        let _restore = Restore(jcode_env::var_os("JCODE_SSH_BINARY"));
         crate::env::set_var("JCODE_SSH_BINARY", "/custom/remote-jcode");
         let target = callback_target("test-host".into()).unwrap();
         assert_eq!(

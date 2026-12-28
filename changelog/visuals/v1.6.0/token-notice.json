@@ -1,0 +1,41 @@
+{
+  "before": "v1.5.0",
+  "after": "v1.6.0",
+  "title": "Context cost at a glance",
+  "caption": "Token counts change color as the cost of added context grows.",
+  "alt_before": "The costs of project memory, tool definitions and the workspace index appear in the same color.",
+  "alt_after": "The costs of 120, 1,100 and 18,400 tokens have distinct colors.",
+  "size": [
+    48,
+    26
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Review the open changes."
+      },
+      {
+        "role": "system",
+        "content": "Project memory loaded · ~120 tok"
+      },
+      {
+        "role": "system",
+        "content": "New tool definitions · ~1.1k tok"
+      },
+      {
+        "role": "system",
+        "content": "Workspace index loaded · ~18.4k tok"
+      }
+    ]
+  },
+  "ready": "Review the open changes",
+  "expect": {
+    "before": "18.4k tok",
+    "after": "18.4k tok"
+  },
+  "crop": {
+    "first": "Project memory loaded",
+    "last": "Workspace index loaded"
+  }
+}

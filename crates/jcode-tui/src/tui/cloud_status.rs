@@ -233,24 +233,24 @@ pub(crate) fn gather(session_id: Option<String>) -> Option<CloudStatusInfo> {
     }
     static CACHE: OnceLock<Arc<Mutex<CloudStatusInfo>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
-        let remote_dir = std::env::var("JCODE_SSH_WORKING_DIR").unwrap_or_default();
+        let remote_dir = jcode_env::var("JCODE_SSH_WORKING_DIR").unwrap_or_default();
         let cache = Arc::new(Mutex::new(CloudStatusInfo {
             host: host.clone(),
             remote_dir: remote_dir.clone(),
-            local_dir: std::env::var("JCODE_SSH_LOCAL_WORKING_DIR").ok(),
-            local_is_source: std::env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() == Ok("1"),
+            local_dir: jcode_env::var("JCODE_SSH_LOCAL_WORKING_DIR").ok(),
+            local_is_source: jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() == Ok("1"),
             started_at: SystemTime::now(),
             last_success: None,
             probe_duration_ms: None,
             state: CloudProbeState::Loading,
             machine: None,
-            last_transfer_at: std::env::var("JCODE_SSH_LAST_TRANSFER_AT").ok(),
+            last_transfer_at: jcode_env::var("JCODE_SSH_LAST_TRANSFER_AT").ok(),
             directories: None,
             directories_stale: false,
         }));
         let output = cache.clone();
         let current_session = hint.clone();
-        let config = std::env::var_os("JCODE_SSH_CONFIG").map(std::path::PathBuf::from);
+        let config = jcode_env::var_os("JCODE_SSH_CONFIG").map(std::path::PathBuf::from);
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

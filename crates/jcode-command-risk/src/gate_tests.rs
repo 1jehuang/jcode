@@ -122,3 +122,23 @@ fn reflection_prompt_names_the_specific_path() {
         "the model needs to see what it was about to destroy: {prompt}"
     );
 }
+
+#[test]
+fn reflection_opt_out_only_skips_confirm() {
+    let command = r#"d="$JCODE_SCRATCH_DIR/arch-race"; mkdir -p "$d"; for f in bounce.py ALL-RUNS.md; do git show HEAD:$f > "$d/$f"; done"#;
+    let assessment = assess(command, &ctx());
+    assert!(matches!(
+        gate(&assessment, &none()),
+        GateOutcome::Reflect { .. }
+    ));
+    assert_eq!(
+        gate_with_reflection(&assessment, &none(), false),
+        GateOutcome::Allow
+    );
+    for command in ["rm -rf ~", "echo bad > /etc/passwd"] {
+        assert!(matches!(
+            gate_with_reflection(&assess(command, &ctx()), &none(), false),
+            GateOutcome::Deny { .. }
+        ));
+    }
+}

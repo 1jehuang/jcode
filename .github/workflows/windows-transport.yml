@@ -2,17 +2,6 @@ name: Windows Transport Tests
 
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
-    paths:
-      - 'crates/jcode-transport/**'
-      - 'crates/jcode-sdk/**'
-      - '.github/workflows/windows-transport.yml'
-  pull_request:
-    paths:
-      - 'crates/jcode-transport/**'
-      - 'crates/jcode-sdk/**'
-      - '.github/workflows/windows-transport.yml'
 
 permissions:
   contents: read

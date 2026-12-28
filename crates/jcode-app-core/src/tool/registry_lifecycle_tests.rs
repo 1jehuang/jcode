@@ -102,16 +102,7 @@ fn lifecycle_size_efficiency_probe() {
 
     #[cfg(unix)]
     fn cpu_ns() -> u128 {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // The process CPU clock excludes time waiting for a contended build host.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) },
-            0
-        );
-        time.tv_sec as u128 * 1_000_000_000 + time.tv_nsec as u128
+        jcode_sys::process_cpu_time().expect("cpu clock").as_nanos()
     }
     #[cfg(not(unix))]
     fn cpu_ns() -> u128 {

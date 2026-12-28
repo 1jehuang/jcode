@@ -406,6 +406,7 @@ fn candidate_priority_prefers_opening_then_intent_and_preserves_ties() {
             working_dir: None,
             server_name: None,
             cloud: false,
+            recency: 0,
         }),
         missing_tokens: Vec::new(),
         exact_field: false,
@@ -770,7 +771,7 @@ fn native_picker_finds_middle_omitted_from_real_list_index() {
             super::super::loading::invalidate_session_list_cache();
         }
     }
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", temp.path());
     super::super::loading::invalidate_session_list_cache();
     let id = "session_middleprobe_1770000000000_aaaaaaaaaaaaaaaa";

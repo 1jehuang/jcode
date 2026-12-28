@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn external_default_edit_syncs_pool_without_reordering_on_unrelated_reload() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();

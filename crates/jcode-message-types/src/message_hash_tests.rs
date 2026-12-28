@@ -1,36 +1,9 @@
 use super::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hint::black_box;
 use std::time::Instant;
 
-thread_local! {
-    static ALLOCATIONS: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-}
-struct CountingAllocator;
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.with(|count| {
-            if let Some((calls, bytes)) = count.get() {
-                count.set(Some((calls + 1, bytes + layout.size())));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, old: Layout, size: usize) -> *mut u8 {
-        ALLOCATIONS.with(|count| {
-            if let Some((calls, bytes)) = count.get() {
-                count.set(Some((calls + 1, bytes + size)));
-            }
-        });
-        unsafe { System.realloc(ptr, old, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
 fn legacy(message: &Message) -> u64 {
     let metadata = match serde_json::to_vec(&message.metadata_only()) {
@@ -192,6 +165,8 @@ fn cpu_ns() -> u128 {
         seconds: 0,
         nanos: 0,
     };
+    // SAFETY: `clock_gettime` only writes one `Timespec` through the pointer, which
+    // points at a live, `#[repr(C)]` local matching the C layout on Linux.
     assert_eq!(unsafe { clock_gettime(3, &mut time) }, 0); // CLOCK_THREAD_CPUTIME_ID
     time.seconds as u128 * 1_000_000_000 + time.nanos as u128
 }
@@ -249,9 +224,9 @@ fn benchmark_message_hash() {
         let mut allocations = [(0, 0); 2];
         for index in 0..2 {
             let message = cold(&template);
-            ALLOCATIONS.with(|counter| counter.set(Some((0, 0))));
-            black_box(functions[index](&message));
-            allocations[index] = ALLOCATIONS.with(|counter| counter.replace(None).unwrap());
+            let (_, c) =
+                jcode_alloc_counter::count_thread(|| black_box(functions[index](&message)));
+            allocations[index] = (c.calls as usize, c.bytes as usize);
         }
         let n = (count * 20) as u128;
         println!(

@@ -377,22 +377,7 @@ fn find_session_file(session_id: &str) -> Result<PathBuf> {
 
 #[path = "import/content_conversion.rs"]
 mod content_conversion;
-use content_conversion::convert_content_blocks;
-fn truncate_import_text(text: String, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let suffix = format!(
-        "\n[... {} bytes omitted from imported history]",
-        text.len() - max_bytes
-    );
-    let prefix_budget = max_bytes.saturating_sub(suffix.len());
-    format!(
-        "{}{}",
-        jcode_core::util::truncate_str(&text, prefix_budget),
-        suffix
-    )
-}
+use content_conversion::{convert_content_blocks, truncate_import_text};
 
 fn imported_message_text(blocks: &[ContentBlock], truncate_blocks: bool) -> (String, bool) {
     let mut parts = Vec::new();
@@ -442,6 +427,10 @@ fn imported_message_text(blocks: &[ContentBlock], truncate_blocks: bool) -> (Str
             ContentBlock::Image { media_type, .. } => {
                 changed = true;
                 format!("[Imported image: {media_type}]")
+            }
+            ContentBlock::Video { media_type, .. } => {
+                changed = true;
+                format!("[Imported video: {media_type}]")
             }
         };
 

@@ -279,6 +279,24 @@ pub(super) async fn set_global_agent_model(
     }
 }
 
+fn send_setting_result(
+    id: u64,
+    result: anyhow::Result<()>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let event = match result {
+        Ok(()) => ServerEvent::Done { id },
+        Err(error) => ServerEvent::Error {
+            id,
+            message: crate::util::format_error_chain(&error),
+            retry_after_secs: None,
+        },
+    };
+    if client_event_tx.send(event).is_err() {
+        crate::logging::debug("Client disconnected before receiving the setting result");
+    }
+}
+
 pub(super) async fn handle_set_subagent_model(
     id: u64,
     model: Option<String>,
@@ -286,18 +304,8 @@ pub(super) async fn handle_set_subagent_model(
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     let mut agent_guard = agent.lock().await;
-    match agent_guard.set_subagent_model(model) {
-        Ok(()) => {
-            let _ = client_event_tx.send(ServerEvent::Done { id });
-        }
-        Err(error) => {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: crate::util::format_error_chain(&error),
-                retry_after_secs: None,
-            });
-        }
-    }
+    let result = agent_guard.set_subagent_model(model);
+    send_setting_result(id, result, client_event_tx);
 }
 
 pub(super) fn handle_run_subagent(
@@ -484,33 +492,13 @@ pub(super) async fn handle_set_feature(
         }
         FeatureToggle::Autoreview => {
             let mut agent_guard = agent.lock().await;
-            match agent_guard.set_autoreview_enabled(enabled) {
-                Ok(()) => {
-                    let _ = client_event_tx.send(ServerEvent::Done { id });
-                }
-                Err(error) => {
-                    let _ = client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: crate::util::format_error_chain(&error),
-                        retry_after_secs: None,
-                    });
-                }
-            }
+            let result = agent_guard.set_autoreview_enabled(enabled);
+            send_setting_result(id, result, client_event_tx);
         }
         FeatureToggle::Autojudge => {
             let mut agent_guard = agent.lock().await;
-            match agent_guard.set_autojudge_enabled(enabled) {
-                Ok(()) => {
-                    let _ = client_event_tx.send(ServerEvent::Done { id });
-                }
-                Err(error) => {
-                    let _ = client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: crate::util::format_error_chain(&error),
-                        retry_after_secs: None,
-                    });
-                }
-            }
+            let result = agent_guard.set_autojudge_enabled(enabled);
+            send_setting_result(id, result, client_event_tx);
         }
         FeatureToggle::Swarm => {
             if *swarm_enabled == enabled {
@@ -749,6 +737,7 @@ pub(super) use client_memory_extraction::handle_trigger_memory_extraction;
 
 #[path = "session_transfer_snapshot.rs"]
 mod session_transfer_snapshot;
+pub(super) use session_transfer_snapshot::fork_mobile_session;
 pub use session_transfer_snapshot::fork_session;
 use session_transfer_snapshot::*;
 
@@ -940,6 +929,12 @@ mod tests;
 /// model-visible message is a user/tool turn the assistant never answered
 /// (e.g. the turn errored or the process was interrupted mid-generation).
 fn live_session_owes_continuation(agent: &Agent) -> bool {
+    // A local interruption does not permit a second hosted model turn.
+    if agent.session_for_history().has_serverless_route()
+        || agent.provider_handle().name() == "serverless"
+    {
+        return false;
+    }
     // Never continue an empty/fresh session.
     if agent.visible_conversation_message_count() == 0 {
         return false;

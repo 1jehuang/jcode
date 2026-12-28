@@ -313,6 +313,16 @@ pub fn render_completion_report(todos: &[TodoItem], plan: &TodoPlan, goals: &[To
             todo.confidence_history.iter().map(|v| v.as_str()),
         );
     }
+    if !plan.future_work.is_empty() {
+        out.push_str("\n## Future directions\n\n");
+        for direction in &plan.future_work {
+            text(
+                &mut out,
+                direction.relevance.as_str(),
+                Some(&direction.name),
+            );
+        }
+    }
     out.push_str(&format!("\n## Goals ({})\n\n", goals.len()));
     if goals.is_empty() {
         out.push_str("No goal assessments recorded.\n");

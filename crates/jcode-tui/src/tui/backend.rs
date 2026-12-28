@@ -12,6 +12,8 @@ use poll_policy::{
 };
 
 mod debug_events;
+mod focus;
+mod model_requests;
 #[path = "backend_screen.rs"]
 mod screen;
 mod ssh_sessions;
@@ -37,6 +39,15 @@ fn subscribe_history_base(base: Option<HistoryBase>, ssh_remote: bool) -> Option
     } else {
         base
     }
+}
+
+// The SSH adapter uses a local socket too. A TUI launched inside an SSH
+// login shell is also someone else's terminal, even with a local daemon.
+fn local_terminal() -> bool {
+    !super::is_ssh_remote()
+        && ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
+            .into_iter()
+            .all(|key| jcode_env::var_os(key).is_none())
 }
 
 /// Events emitted by backends during message processing
@@ -161,12 +172,14 @@ pub struct RemoteConnection {
     outbound_pending: Arc<std::sync::atomic::AtomicUsize>,
     _dummy_peer: Option<Stream>,
     session_id: Option<String>,
+    local_terminal: bool,
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
-    pub(crate) local_tools_request: Option<u64>,
+    // Remember the submitted mode, not the possibly changed preference at ack time.
+    pub(crate) local_tools_request: Option<(u64, bool)>,
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
-    client_instance_id: Option<String>,
+    pub(super) client_instance_id: Option<String>,
     next_request_id: u64,
     pending_runtime_commands: std::collections::HashSet<u64>,
     // Bootstrap Done is not turn completion. Retain ids for duplicate acks.
@@ -178,6 +191,8 @@ pub struct RemoteConnection {
     /// `next_event` calls so a future cancelled by a `tokio::select!` peer
     /// branch never loses partially-read bytes.
     read_buffer: Vec<u8>,
+    /// History and other bootstrap events read while confirming a CLI pin.
+    bootstrap_events: std::collections::VecDeque<Box<ServerEvent>>,
     /// First byte in `read_buffer` that has not yet been checked for a newline.
     ///
     /// Large History events can be tens of megabytes and arrive over thousands
@@ -191,8 +206,12 @@ pub struct RemoteConnection {
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
+    /// A hot-reloaded composer can still be talking to an image-only daemon.
+    server_accepts_video: Option<bool>,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
+    /// None until History for the current attachment. Only real edits check it.
+    composer_focus_after: Option<Instant>,
     last_account_usage_poll: Option<Instant>,
     call_output_tokens_seen: u64,
 }
@@ -200,6 +219,8 @@ pub struct RemoteConnection {
 const DETACHED_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest a request send waits for its own write result before returning.
 const OUTBOUND_RESULT_WAIT: Duration = Duration::from_millis(250);
+// Shorter than the hosted dial's final 15s renewal window, even for long drafts.
+const COMPOSER_FOCUS_INTERVAL: Duration = Duration::from_secs(10);
 type OutboundWrite = (
     Vec<u8>,
     tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
@@ -209,15 +230,10 @@ const MAX_STRAY_REMOTE_PROTOCOL_LINES: usize = 32;
 /// because they may contain images, but an authenticated or compromised peer
 /// must not be able to grow the client process without bound.
 const MAX_REMOTE_PROTOCOL_FRAME_BYTES: usize = 256 * 1024 * 1024;
-/// Capacity above which the persistent `read_buffer` is considered oversized
-/// once its backlog drains. A single multi-megabyte protocol line (e.g. a
-/// `History` event with embedded images) would otherwise pin that capacity
-/// for the lifetime of the connection.
-const READ_BUFFER_SHRINK_THRESHOLD: usize = 256 * 1024;
-/// Capacity retained after shrinking an oversized `read_buffer`. Comfortably
-/// above typical streaming line sizes so steady-state traffic never causes
-/// grow/shrink thrash.
-const READ_BUFFER_RETAIN_CAPACITY: usize = 64 * 1024;
+/// Keep room for ordinary catalog and streaming events. A single long reply
+/// can push the buffer to 128 KiB even without a multi-megabyte History.
+const READ_BUFFER_RETAIN_CAPACITY: usize = 32 * 1024;
+const READ_BUFFER_SHRINK_THRESHOLD: usize = 4 * READ_BUFFER_RETAIN_CAPACITY;
 
 /// Caller id attached to a TUI soft interrupt, derived from its request id.
 pub(crate) fn soft_interrupt_client_id(request_id: u64) -> String {
@@ -232,8 +248,13 @@ const ACCOUNT_USAGE_POLL: Duration = Duration::from_secs(30);
 const ACCOUNT_USAGE_POLL_UNFOCUSED: Duration = Duration::from_secs(300);
 
 pub(crate) trait RemoteEventState {
-    fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> bool {
-        false
+    /// Replayed events have no live connection and cannot request a refresh.
+    fn connected_session_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> Option<bool> {
+        None
     }
     /// Replay has no outstanding control requests. Live connections track IDs.
     fn finish_runtime_command(&mut self, _id: u64) -> bool {
@@ -245,6 +266,8 @@ pub(crate) trait RemoteEventState {
     fn get_tool_input(&self, id: &str) -> serde_json::Value;
     fn handle_tool_exec(&mut self, id: &str, name: &str);
     fn handle_tool_done(&mut self, id: &str, name: &str, output: &str) -> String;
+    /// Drop just this call's state without reading files or rendering a local diff.
+    fn discard_tool(&mut self, id: &str);
     // Replays deliberately do not use wall-clock time: playback speed is arbitrary.
     fn take_tool_duration(&mut self, _id: &str) -> Option<f32> {
         None
@@ -269,41 +292,24 @@ mod auth;
 mod cloud;
 
 impl RemoteConnection {
-    async fn verify_ssh_ready(&mut self, deadline: Duration) -> Result<()> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        tokio::time::timeout(deadline, async {
-            self.send_request(Request::Ping { id }).await?;
-            // Before Subscribe, only our Pong is valid. Bound the frame and
-            // preserve bytes buffered after its newline for the event reader.
-            let mut frame = Vec::new();
-            loop {
-                let available = self.reader.fill_buf().await?;
-                if available.is_empty() {
-                    anyhow::bail!("SSH transport closed before the remote daemon was ready");
-                }
-                let newline = available.iter().position(|byte| *byte == b'\n');
-                let count = newline.map_or(available.len(), |index| index + 1);
-                if frame.len() + count > 8192 {
-                    anyhow::bail!("SSH readiness reply exceeds 8192 bytes");
-                }
-                frame.extend_from_slice(&available[..count]);
-                self.reader.consume(count);
-                if newline.is_some() {
-                    break;
-                }
-            }
-            match serde_json::from_slice::<ServerEvent>(&frame)? {
-                ServerEvent::Pong {
-                    id: reply_id,
-                    native_ssh_protocol: Some(1),
-                    ..
-                } if reply_id == id => Ok(()),
-                _ => anyhow::bail!("invalid SSH daemon readiness reply"),
-            }
-        })
-        .await
-        .map_err(|_| anyhow::anyhow!("SSH daemon readiness timed out"))?
+    // Never upgrade a remote connection if the environment later changes.
+    fn mobile_close_client_name(&self) -> Option<&'static str> {
+        (self.local_terminal && local_terminal()).then_some("jcode-tui/mobile_session_close_v1")
+    }
+
+    pub(super) fn mobile_close_ready(&self, session_id: &str, client_instance_id: &str) -> bool {
+        self.mobile_close_client_name().is_some()
+            && self.client_instance_id.as_deref() == Some(client_instance_id)
+            && self.session_id() == Some(session_id)
+            // ResumeSession clears this before the old session ID changes.
+            && self.has_loaded_history()
+            // A buffered frame may contain a transcript or a new attachment.
+            && self.bootstrap_events.is_empty()
+            && !self.has_buffered_inbound_frame()
+            && self.outbound_pending.load(std::sync::atomic::Ordering::Acquire) == 0
+            && self.pending_runtime_commands.is_empty()
+            && self.local_tools_request.is_none()
+            && self.cloud_callbacks.iter().all(|task| task.is_finished())
     }
 
     /// Connect to the server
@@ -323,12 +329,59 @@ impl RemoteConnection {
         allow_session_takeover: bool,
         remote_working_dir: Option<&str>,
     ) -> Result<Self> {
+        Self::connect_inner(
+            resume_session,
+            client_instance_id,
+            client_has_local_history,
+            history_base,
+            allow_session_takeover,
+            remote_working_dir,
+            None,
+        )
+        .await
+    }
+
+    /// Perform this one-shot Subscribe *before* App startup takes the saved
+    /// composer. No reconnect, bootstrap request or local fallback on failure.
+    #[cfg(target_os = "linux")]
+    pub async fn connect_relay_handoff(sid: &str, digest: [u8; 32]) -> Result<Box<Self>> {
+        let instance = crate::id::new_id("client");
+        let connection = Self::connect_inner(
+            Some(sid),
+            Some(&instance),
+            false,
+            None,
+            false,
+            None,
+            Some(digest),
+        );
+        let conn = tokio::time::timeout(Duration::from_secs(30), connection)
+            .await
+            .map_err(|_| anyhow::anyhow!(crate::serverless_client::UNVERIFIED))??;
+        Ok(Box::new(conn))
+    }
+
+    async fn connect_inner(
+        resume_session: Option<&str>,
+        client_instance_id: Option<&str>,
+        client_has_local_history: bool,
+        history_base: Option<crate::protocol::HistoryBase>,
+        allow_session_takeover: bool,
+        remote_working_dir: Option<&str>,
+        relay_handoff: Option<[u8; 32]>,
+    ) -> Result<Self> {
         let mut timing = super::cloud_latency::Span::new("connect");
         timing.operation("socket_connect");
         let connect_start = Instant::now();
         let socket_connect_start = Instant::now();
         let socket_path = server::socket_path();
         let stream = Stream::connect(&socket_path).await?;
+        if relay_handoff.is_some() {
+            #[cfg(target_os = "linux")]
+            crate::serverless_client::daemon_pool::verify_reload_destination(&stream)?;
+            #[cfg(not(target_os = "linux"))]
+            anyhow::bail!(crate::serverless_client::UNVERIFIED);
+        }
         let socket_connect_ms = socket_connect_start.elapsed().as_millis();
         let (reader, writer) = stream.into_split();
         let quota_setup_start = Instant::now();
@@ -353,6 +406,7 @@ impl RemoteConnection {
             outbound_pending: Default::default(),
             _dummy_peer: None,
             session_id: None,
+            local_terminal: local_terminal(),
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
@@ -366,12 +420,15 @@ impl RemoteConnection {
             request_timings: Default::default(),
             tool_diff: RemoteDiffTracker::default(),
             read_buffer: Vec::new(),
+            bootstrap_events: Default::default(),
             read_buffer_scan_start: 0,
             #[cfg(test)]
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         };
@@ -392,13 +449,16 @@ impl RemoteConnection {
         let (working_dir, selfdev) = super::subscribe_metadata(remote_working_dir);
         let resume_target = resume_session
             .filter(|session_id| {
-                super::is_ssh_remote()
+                relay_handoff.is_some()
+                    || super::is_ssh_remote()
                     || crate::session::session_exists(session_id)
                     || crate::session::has_reload_handoff(session_id)
             })
             .map(|session_id| session_id.to_string());
+        let subscribe_id = conn.next_request_id;
         conn.send_request(Request::Subscribe {
             system_prompt: None,
+            tool_allowlist: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_server_failover: false,
@@ -407,6 +467,8 @@ impl RemoteConnection {
             working_dir,
             selfdev,
             target_session_id: resume_target.clone(),
+            require_live: false,
+            relay_handoff,
             client_instance_id: conn.client_instance_id.clone(),
             client_has_local_history: client_has_local_history && !super::is_ssh_remote(),
             history_base: subscribe_history_base(history_base, super::is_ssh_remote()),
@@ -418,11 +480,16 @@ impl RemoteConnection {
             } else {
                 crate::terminal_launch::snapshot_client_terminal_env()
             },
-            client_name: None,
+            client_name: conn.mobile_close_client_name().map(str::to_owned),
         })
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();
         conn.next_request_id += 1;
+        if relay_handoff.is_some() {
+            let sid = resume_session
+                .ok_or_else(|| anyhow::anyhow!(crate::serverless_client::UNVERIFIED))?;
+            conn.confirm_relay_handoff(subscribe_id, sid).await?;
+        }
 
         // If resuming a session, the target-aware Subscribe attaches directly to
         // that session and returns History, so avoid a second bootstrap request.
@@ -445,7 +512,7 @@ impl RemoteConnection {
         // draw stalls during scrolling. The TUI hydrates the persisted remote
         // catalog cache for normal `/model` use; explicit refresh paths still
         // request fresh catalog data when needed.
-        if std::env::var_os("JCODE_REMOTE_BOOTSTRAP_MODEL_CATALOG").is_some() {
+        if jcode_env::var_os("JCODE_REMOTE_BOOTSTRAP_MODEL_CATALOG").is_some() {
             conn.send_request(Request::GetModelCatalog {
                 subscribe_usage_updates: true,
                 id: conn.next_request_id,
@@ -472,6 +539,38 @@ impl RemoteConnection {
         timing.operation("complete");
         timing.finish("ok");
         Ok(conn)
+    }
+
+    async fn confirm_relay_handoff(&mut self, request: u64, sid: &str) -> Result<()> {
+        use crate::serverless_client::UNVERIFIED;
+        let mut events = std::collections::VecDeque::new();
+        while events.len() < 1024 {
+            let RemoteRead::Event(event) = self.next_event().await else {
+                anyhow::bail!(UNVERIFIED);
+            };
+            let confirmed = match &event {
+                ServerEvent::History {
+                    id,
+                    session_id,
+                    messages_base_count,
+                    ..
+                } => {
+                    anyhow::ensure!(
+                        *id == request && session_id == sid && messages_base_count.is_none(),
+                        UNVERIFIED
+                    );
+                    true
+                }
+                ServerEvent::Error { .. } => anyhow::bail!(UNVERIFIED),
+                _ => false,
+            };
+            events.push_back(Box::new(event));
+            if confirmed {
+                self.bootstrap_events = events;
+                return Ok(());
+            }
+        }
+        anyhow::bail!(UNVERIFIED)
     }
 
     /// Advisory disk snapshots must not delay Subscribe/History or block the
@@ -637,6 +736,7 @@ impl RemoteConnection {
 
     /// Clear the server-side conversation and replace it with a fresh session.
     pub async fn clear(&mut self) -> Result<u64> {
+        self.composer_focus_after = None;
         let had_cloud_authority = self.cloud_authority.is_some()
             || self.jarvis_tools_configured
             || self.local_tools_request.is_some();
@@ -677,7 +777,7 @@ impl RemoteConnection {
         system_reminder: Option<String>,
         active_skill: Option<String>,
     ) -> Result<u64> {
-        self.send_message_with_origin(content, images, system_reminder, active_skill, false)
+        self.send_message_with_origin(content, images, system_reminder, active_skill, false, None)
             .await
     }
 
@@ -688,6 +788,7 @@ impl RemoteConnection {
         system_reminder: Option<String>,
         active_skill: Option<String>,
         jarvis_voice: bool,
+        reconcile_turn: Option<String>,
     ) -> Result<u64> {
         // Output token usage snapshots are cumulative within a single API call.
         // Reset per-call watermark before sending the next user request.
@@ -702,6 +803,7 @@ impl RemoteConnection {
             system_reminder,
             active_skill,
             no_reply: false,
+            reconcile_turn,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -783,6 +885,13 @@ impl RemoteConnection {
     /// Record the capability list from a Pong. Stream keepalive Pongs carry
     /// none and must not clear what the server already advertised.
     pub fn note_server_capabilities(&mut self, capabilities: &[String]) {
+        if !capabilities.is_empty() {
+            self.server_accepts_video = Some(
+                capabilities
+                    .iter()
+                    .any(|capability| capability == crate::protocol::VIDEO_INPUT_CAPABILITY),
+            );
+        }
         if capabilities
             .iter()
             .any(|capability| capability == crate::protocol::CLIENT_FOCUS_CAPABILITY)
@@ -791,28 +900,21 @@ impl RemoteConnection {
         }
     }
 
-    /// Tell the server whether this window has focus, and whether an
-    /// unfocused window is out of sight, once per change, so it can batch
-    /// streamed text for sessions nobody is looking at. A no-op until the
-    /// server has advertised support.
-    pub async fn sync_focus(&mut self, focused: bool, hidden: bool) {
-        let hidden = hidden && !focused;
-        if !self.server_accepts_focus || self.reported_focus == Some((focused, hidden)) {
-            return;
-        }
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        if self
-            .send_request(Request::ClientFocus {
-                id,
-                focused,
-                hidden,
-            })
-            .await
-            .is_ok()
+    pub(crate) fn video_send_error(&self, images: &[(String, String)]) -> Option<&'static str> {
+        if self.server_accepts_video == Some(true)
+            || !images.iter().any(|(mime, _)| mime.starts_with("video/"))
         {
-            self.reported_focus = Some((focused, hidden));
+            return None;
         }
+        Some(if self.server_accepts_video.is_none() {
+            "Waiting for the Jcode server to confirm video support. Try again once connected."
+        } else {
+            "This Jcode server cannot receive video. Update it and reconnect, or run /server-reload."
+        })
+    }
+
+    pub(crate) fn video_capability_pending(&self) -> bool {
+        self.server_accepts_video.is_none()
     }
 
     /// Ask the server for the fully route-expanded model catalog.
@@ -875,7 +977,7 @@ impl RemoteConnection {
             client_instance_id: self.client_instance_id.clone(),
             client_has_local_history: false,
             allow_session_takeover: false,
-            client_name: None,
+            client_name: self.mobile_close_client_name().map(str::to_owned),
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -931,98 +1033,6 @@ impl RemoteConnection {
         // session. Allow that payload to replace the current display state.
         self.has_loaded_history = false;
         self.send_request(Request::RewindUndo { id }).await?;
-        Ok(id)
-    }
-
-    /// Cycle the active model on the server
-    pub async fn cycle_model(&mut self, direction: i8) -> Result<()> {
-        let request = Request::CycleModel {
-            id: self.next_request_id,
-            direction,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Trigger a background refresh of available models on the server.
-    pub async fn refresh_models(&mut self) -> Result<()> {
-        let request = Request::RefreshModels {
-            id: self.next_request_id,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set the active model on the server
-    pub async fn set_model(&mut self, model: &str) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetModel {
-            id,
-            model: model.to_string(),
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    pub async fn set_route_selection(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetRoute {
-            id,
-            selection,
-            automatic_failover: false,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Apply an automatic target only if the daemon still approves its pool membership.
-    pub async fn set_route_selection_for_failover(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        self.send_request(Request::SetRoute {
-            id,
-            selection,
-            automatic_failover: true,
-        })
-        .await?;
-        Ok(id)
-    }
-
-    /// Set or clear the session-scoped subagent model on the server.
-    pub async fn set_subagent_model(&mut self, model: Option<String>) -> Result<()> {
-        let request = Request::SetSubagentModel {
-            id: self.next_request_id,
-            model,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set a worker model on the server, for this session or (with `global`)
-    /// as the server's own default.
-    pub async fn set_agent_model(
-        &mut self,
-        target: String,
-        model: Option<String>,
-        global: bool,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetAgentModel {
-            id,
-            target,
-            model,
-            global,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
         Ok(id)
     }
 
@@ -1299,44 +1309,6 @@ impl RemoteConnection {
             .await
     }
 
-    /// Split off the next complete newline-delimited line (without the trailing
-    /// `\n`) from the persistent read buffer, leaving any partial remainder in
-    /// place for the next read.
-    fn take_buffered_line(&mut self) -> Option<Vec<u8>> {
-        // Only inspect bytes appended since the previous unsuccessful scan.
-        // Without this cursor, a 27 MB History line delivered in 8 KB chunks
-        // causes roughly 45 GB of redundant memory scanning.
-        let scan_start = self.read_buffer_scan_start.min(self.read_buffer.len());
-        let unscanned = &self.read_buffer[scan_start..];
-        let relative_newline = unscanned.iter().position(|&b| b == b'\n');
-        #[cfg(test)]
-        {
-            self.protocol_bytes_scanned += relative_newline.map_or(unscanned.len(), |i| i + 1);
-        }
-        let Some(relative_newline) = relative_newline else {
-            self.read_buffer_scan_start = self.read_buffer.len();
-            return None;
-        };
-        let newline = scan_start + relative_newline;
-        let mut line: Vec<u8> = self.read_buffer.drain(..=newline).collect();
-        line.pop(); // drop trailing '\n'
-        // `position` stopped at the first newline, so none of the remaining
-        // bytes have been inspected yet.
-        self.read_buffer_scan_start = 0;
-        // A single oversized line (e.g. a multi-megabyte `History` event)
-        // permanently grows this persistent buffer. Once the line has been
-        // split off, release the excess so each connection returns to a small
-        // steady-state footprint. The mostly-unused check (len < cap/4) plus
-        // the retain floor keep normal streaming from ever reallocating.
-        if self.read_buffer.capacity() > READ_BUFFER_SHRINK_THRESHOLD
-            && self.read_buffer.len() < self.read_buffer.capacity() / 4
-        {
-            self.read_buffer
-                .shrink_to(self.read_buffer.len().max(READ_BUFFER_RETAIN_CAPACITY));
-        }
-        Some(line)
-    }
-
     /// Get writer for sending requests
     pub fn writer(&self) -> Arc<Mutex<WriteHalf>> {
         Arc::clone(&self.writer)
@@ -1360,6 +1332,7 @@ impl RemoteConnection {
             outbound_pending: Default::default(),
             _dummy_peer: Some(b),
             session_id: None,
+            local_terminal: local_terminal(),
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
@@ -1372,12 +1345,15 @@ impl RemoteConnection {
             request_timings: Default::default(),
             tool_diff: RemoteDiffTracker::default(),
             read_buffer: Vec::new(),
+            bootstrap_events: Default::default(),
             read_buffer_scan_start: 0,
             #[cfg(test)]
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         }
@@ -1396,6 +1372,7 @@ impl RemoteConnection {
     /// Set session ID
     pub fn set_session_id(&mut self, id: String) {
         if self.session_id.as_deref() != Some(id.as_str()) {
+            self.composer_focus_after = None;
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
             self.local_tools_request = None;
@@ -1419,6 +1396,8 @@ impl RemoteConnection {
     /// Mark history as loaded
     pub fn mark_history_loaded(&mut self) {
         self.has_loaded_history = true;
+        self.composer_focus_after
+            .get_or_insert_with(|| Instant::now() + COMPOSER_FOCUS_INTERVAL);
     }
 
     /// Handle tool start - begin tracking for diff generation

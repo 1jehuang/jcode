@@ -10,24 +10,20 @@
 //! retryable failure the loop can then emit [`StreamEvent::RetryRollback`] so
 //! consumers discard the partial output before the replay streams in.
 //!
-//! This is safe for jcode's HTTP providers because tools are only executed by
-//! the agent loop *after* the stream completes; a partially streamed attempt
-//! has no side effects. The Claude CLI path is the exception (the CLI executes
-//! tools live mid-stream) and keeps its no-retry-after-output guard instead.
+//! Tool drafts are not executed until the agent receives a complete response.
+//! Generated files, native actions, and tool receipts are different: replay is
+//! unsafe once any of those has escaped the provider.
 
 use anyhow::Result;
 use jcode_message_types::StreamEvent;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 /// Whether an event renders as content on the consumer side, such that
 /// replaying the request after it was emitted would visibly duplicate output.
 ///
-/// Status-style events (connection phases, token usage snapshots, transport
-/// labels) are excluded: consumers overwrite rather than accumulate them, so a
-/// replay is harmless.
+/// Transient connection labels can be overwritten safely. Usage snapshots,
+/// prices, and response attributes instead accumulate within an attempt.
 fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
     match event {
         StreamEvent::TextDelta(_)
@@ -41,6 +37,7 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
         | StreamEvent::ToolUseEnd
         | StreamEvent::ToolUseSignature(_)
         | StreamEvent::ToolResult { .. }
+        | StreamEvent::SoftInterruptRelayed { .. }
         | StreamEvent::GeneratedImage { .. }
         | StreamEvent::ThinkingDelta(_)
         | StreamEvent::ThinkingSignatureDelta(_)
@@ -51,37 +48,110 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
         | StreamEvent::ProviderNative { .. }
         // Attribution must be rolled back even if no text arrived, otherwise
         // an attempt lacking model metadata can inherit the failed model ID.
-        | StreamEvent::ResolvedModel { .. } => true,
+        | StreamEvent::ResolvedModel { .. }
+        | StreamEvent::TokenUsage { .. }
+        | StreamEvent::MeteredCost(_)
+        | StreamEvent::CacheWriteTtls(_)
+        | StreamEvent::ServiceTier { .. } => true,
         StreamEvent::ThinkingStart
         | StreamEvent::ThinkingEnd
         | StreamEvent::ThinkingDone { .. }
         | StreamEvent::RetryRollback { .. }
-        | StreamEvent::TokenUsage { .. }
+        | StreamEvent::CacheObservation(_)
+        | StreamEvent::InputIncludesCache(_)
         | StreamEvent::ConnectionType { .. }
         | StreamEvent::ConnectionPhase { .. }
         | StreamEvent::StatusDetail { .. }
-        | StreamEvent::ServiceTier { .. }
+        | StreamEvent::ServingAccount { .. }
+        | StreamEvent::ServingRoute { .. }
         | StreamEvent::Error { .. }
         | StreamEvent::SessionId(_)
         | StreamEvent::UpstreamProvider { .. } => false,
     }
 }
 
-/// Handle returned by [`track_attempt_output`]. Await [`AttemptGuard::finish`]
-/// after the attempt completes (and after dropping the attempt sender) to
-/// drain in-flight events and learn whether the attempt streamed output.
+/// Provider searches, clock observations and message phases are read-only.
+/// Roll them back with draft text. Unknown native actions fail closed.
+pub fn stream_event_commits_work(event: &StreamEvent) -> bool {
+    match event {
+        StreamEvent::GeneratedImage { .. }
+        | StreamEvent::NativeToolCall { .. }
+        | StreamEvent::ToolResult { .. } => true,
+        StreamEvent::ProviderNative { provider, item } => {
+            use jcode_message_types::provider_native::{
+                OPENAI_MESSAGE_PHASE, is_openai_timing_item,
+            };
+            match (provider.as_str(), item["type"].as_str()) {
+                ("openai", _) if is_openai_timing_item(item) => false,
+                ("openai", Some("web_search_call" | OPENAI_MESSAGE_PHASE))
+                | ("anthropic", Some("web_search_tool_result")) => false,
+                ("anthropic", Some("server_tool_use")) => item["name"] != "web_search",
+                _ => true,
+            }
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct AttemptReport {
+    visible: bool,
+    committed: bool,
+    forwarded_error: bool,
+}
+
+/// Dropping the guard aborts the attempt's forwarder. A single task owns the
+/// report, so waiting for it also orders all events before any retry decision.
 pub struct AttemptGuard {
-    saw_output: Arc<AtomicBool>,
-    forwarder: JoinHandle<()>,
+    forwarder: JoinHandle<AttemptReport>,
 }
 
 impl AttemptGuard {
-    /// Wait for all events the attempt buffered to be forwarded to the outer
-    /// sender (preserving ordering relative to any subsequent rollback event),
-    /// then report whether any replay-visible output was emitted.
-    pub async fn finish(mut self) -> bool {
-        let _ = (&mut self.forwarder).await;
-        self.saw_output.load(Ordering::SeqCst)
+    async fn drain(mut self) -> Result<AttemptReport, tokio::task::JoinError> {
+        (&mut self.forwarder).await
+    }
+
+    /// Drain a successful attempt. Use [`Self::finish_checked`] on any path that can replay.
+    pub async fn finish(self) -> bool {
+        match self.drain().await {
+            Ok(report) => report.visible,
+            Err(error) => {
+                jcode_logging::warn(&format!("Provider event forwarding failed: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Drain before *any* retry or transport/model fallback. None means stop:
+    /// the consumer left, it already got the failure, or we reported a terminal
+    /// error here. Some(true) means the draft needs a rollback before replay.
+    pub async fn finish_checked(
+        self,
+        outer: &mpsc::Sender<Result<StreamEvent>>,
+        failure: Option<&str>,
+    ) -> Option<bool> {
+        use crate::recovery::{INFERENCE_NO_REPLAY, turn_stop};
+        let terminal = match self.drain().await {
+            Err(_) => anyhow::anyhow!("{INFERENCE_NO_REPLAY}: provider event forwarding failed"),
+            Ok(report) => {
+                if outer.is_closed() || report.forwarded_error {
+                    return None;
+                }
+                match failure {
+                    Some(message) if turn_stop(message).is_some() => {
+                        anyhow::Error::msg(message.to_owned())
+                    }
+                    Some(message) if report.committed => {
+                        anyhow::anyhow!("{INFERENCE_NO_REPLAY}: {message}")
+                    }
+                    _ => return Some(report.visible),
+                }
+            }
+        };
+        if outer.send(Err(terminal)).await.is_err() {
+            jcode_logging::debug("Provider consumer closed before terminal delivery");
+        }
+        None
     }
 }
 
@@ -103,9 +173,8 @@ pub fn track_attempt_output(
     outer: mpsc::Sender<Result<StreamEvent>>,
 ) -> (mpsc::Sender<Result<StreamEvent>>, AttemptGuard) {
     let (attempt_tx, mut attempt_rx) = mpsc::channel::<Result<StreamEvent>>(32);
-    let saw_output = Arc::new(AtomicBool::new(false));
-    let saw_output_writer = Arc::clone(&saw_output);
     let forwarder = tokio::spawn(async move {
+        let mut report = AttemptReport::default();
         loop {
             let item = tokio::select! {
                 biased;
@@ -115,10 +184,17 @@ pub fn track_attempt_output(
                     None => break,
                 },
             };
-            if let Ok(event) = &item
-                && stream_event_is_replay_visible(event)
-            {
-                saw_output_writer.store(true, Ordering::SeqCst);
+            match &item {
+                Err(_) | Ok(StreamEvent::Error { .. }) => report.forwarded_error = true,
+                Ok(event) => {
+                    report.visible |= stream_event_is_replay_visible(event);
+                    report.committed |= stream_event_commits_work(event)
+                        || matches!(
+                            event,
+                            StreamEvent::MessageEnd { .. }
+                                | StreamEvent::SoftInterruptRelayed { .. }
+                        );
+                }
             }
             if outer.send(item).await.is_err() {
                 // Consumer hung up; closing the attempt channel lets the
@@ -126,14 +202,34 @@ pub fn track_attempt_output(
                 break;
             }
         }
+        report
     });
-    (
-        attempt_tx,
-        AttemptGuard {
-            saw_output,
-            forwarder,
-        },
-    )
+    (attempt_tx, AttemptGuard { forwarder })
+}
+
+/// Only race cancellable work against consumer closure. A credential rotation
+/// already in flight must finish persistence before entering this boundary.
+pub async fn while_consumer_open<T>(
+    outer: &mpsc::Sender<Result<StreamEvent>>,
+    operation: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = outer.closed() => None,
+        result = operation => Some(result),
+    }
+}
+
+/// Backoff belongs to the request. Stop must not leave a sleeping retry
+/// task that opens a new connection after its consumer has gone away.
+pub async fn wait_to_retry(
+    outer: &mpsc::Sender<Result<StreamEvent>>,
+    delay: std::time::Duration,
+) -> bool {
+    while_consumer_open(outer, tokio::time::sleep(delay))
+        .await
+        .is_some()
+        && !outer.is_closed()
 }
 
 /// Exponential backoff with +/-20% jitter for provider retry loops.
@@ -152,6 +248,114 @@ pub fn retry_backoff_delay(attempt: u32, base_ms: u64) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_effects_stop_replay_after_forwarding_in_order() {
+        for event in [
+            StreamEvent::GeneratedImage {
+                id: "image".into(),
+                path: "test".into(),
+                metadata_path: None,
+                output_format: "png".into(),
+                revised_prompt: None,
+            },
+            StreamEvent::NativeToolCall {
+                request_id: "n".into(),
+                tool_name: "write".into(),
+                input: serde_json::json!({}),
+            },
+            StreamEvent::ToolResult {
+                tool_use_id: "x".into(),
+                content: "already ran".into(),
+                is_error: true,
+            },
+            StreamEvent::ProviderNative {
+                provider: "new".into(),
+                item: serde_json::json!({"type":"action"}),
+            },
+            StreamEvent::MessageEnd { stop_reason: None },
+        ] {
+            let (outer, mut rx) = mpsc::channel(4);
+            let (attempt, guard) = track_attempt_output(outer.clone());
+            attempt.send(Ok(event)).await.unwrap();
+            drop(attempt);
+            assert_eq!(
+                guard
+                    .finish_checked(&outer, Some("503 connection reset"))
+                    .await,
+                None
+            );
+            assert!(rx.recv().await.unwrap().is_ok());
+            let error = rx.recv().await.unwrap().unwrap_err();
+            assert_eq!(
+                crate::recovery::turn_stop(&error.to_string()),
+                Some(crate::recovery::TurnStop::CommittedWork)
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn draft_and_search_output_can_rollback_but_terminal_delivery_cannot() {
+        let (outer, mut rx) = mpsc::channel(12);
+        for event in [
+            StreamEvent::TextDelta("draft".into()),
+            StreamEvent::ToolUseStart {
+                id: "unexecuted".into(),
+                name: "write".into(),
+            },
+            StreamEvent::ProviderNative {
+                provider: "openai".into(),
+                item: serde_json::json!({"type":"web_search_call"}),
+            },
+            StreamEvent::ProviderNative {
+                provider: "anthropic".into(),
+                item: serde_json::json!({"type":"server_tool_use","name":"web_search"}),
+            },
+        ] {
+            let (attempt, guard) = track_attempt_output(outer.clone());
+            attempt.send(Ok(event)).await.unwrap();
+            drop(attempt);
+            assert_eq!(
+                guard.finish_checked(&outer, Some("connection reset")).await,
+                Some(true)
+            );
+            assert!(rx.recv().await.unwrap().is_ok());
+        }
+        let (attempt, guard) = track_attempt_output(outer.clone());
+        attempt
+            .send(Ok(StreamEvent::Error {
+                message: "already sent".into(),
+                retry_after_secs: None,
+            }))
+            .await
+            .unwrap();
+        drop(attempt);
+        assert_eq!(
+            guard.finish_checked(&outer, Some("stream error")).await,
+            None
+        );
+        assert!(matches!(
+            rx.recv().await,
+            Some(Ok(StreamEvent::Error { .. }))
+        ));
+        assert!(rx.try_recv().is_err(), "do not report twice");
+    }
+
+    #[tokio::test]
+    async fn backoff_ends_on_consumer_drop() {
+        use std::time::Duration;
+        let (outer, rx) = mpsc::channel(1);
+        let wait = wait_to_retry(&outer, Duration::from_secs(60));
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        drop(rx);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), wait)
+                .await
+                .unwrap()
+        );
+    }
 
     #[tokio::test]
     async fn tracker_cancellation_consumer_drop_closes_idle_attempt() {
@@ -225,12 +429,6 @@ mod tests {
                 phase: jcode_message_types::ConnectionPhase::Connecting,
             }
         ));
-        assert!(!stream_event_is_replay_visible(&StreamEvent::TokenUsage {
-            input_tokens: Some(1),
-            output_tokens: Some(2),
-            cache_read_input_tokens: None,
-            cache_creation_input_tokens: None,
-        }));
         assert!(!stream_event_is_replay_visible(
             &StreamEvent::StatusDetail {
                 detail: "https".into(),
@@ -239,6 +437,27 @@ mod tests {
         assert!(!stream_event_is_replay_visible(
             &StreamEvent::RetryRollback { attempt: 1, max: 3 }
         ));
+    }
+
+    #[test]
+    fn usage_without_text_requires_an_attempt_boundary_but_is_safe_to_retry() {
+        for event in [
+            StreamEvent::TokenUsage {
+                input_tokens: Some(1),
+                output_tokens: Some(2),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            },
+            StreamEvent::MeteredCost(None),
+            StreamEvent::ServiceTier {
+                tier: "priority".into(),
+                requested: None,
+            },
+            StreamEvent::CacheWriteTtls(Default::default()),
+        ] {
+            assert!(stream_event_is_replay_visible(&event));
+            assert!(!stream_event_commits_work(&event));
+        }
     }
 
     #[tokio::test]

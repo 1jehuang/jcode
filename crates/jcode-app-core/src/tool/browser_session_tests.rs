@@ -17,8 +17,8 @@ impl BrowserFixture {
     }
 
     fn with_temp(guard: std::sync::MutexGuard<'static, ()>, temp: tempfile::TempDir) -> Self {
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_session = std::env::var_os("BROWSER_SESSION");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_session = jcode_env::var_os("BROWSER_SESSION");
         // macOS temp paths can start with /var, a symlink to /private/var.
         // Private cloud environment state deliberately rejects symlink ancestors,
         // so pass the real fixture root rather than weakening that guard.
@@ -95,13 +95,11 @@ else:
 
 impl Drop for BrowserFixture {
     fn drop(&mut self) {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        let runtime = jcode_env::var_os("XDG_RUNTIME_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "/tmp".into());
         for (name, pid) in self.starts() {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
+            let _ = jcode_sys::kill(pid, libc::SIGTERM);
             for extension in ["pid", "sock"] {
                 let _ = std::fs::remove_file(
                     runtime.join(format!("browser-session-{name}.{extension}")),
@@ -131,7 +129,7 @@ async fn browser_session_bash_uses_canonical_fixture_home() {
     assert_ne!(temp.path(), temp.path().canonicalize().unwrap());
     let fixture = BrowserFixture::with_temp(guard, temp);
     let ctx = fixture.context("symlink-home");
-    let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap());
+    let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap());
     assert_eq!(home, home.canonicalize().unwrap());
     assert!(
         crate::cloud_environment::load_environment(ctx.working_dir.as_deref().unwrap())

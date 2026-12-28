@@ -28,30 +28,23 @@ pub(super) fn should_retry_recoverable_rate_limit(
     retry_after: Option<std::time::Duration>,
     enabled: bool,
 ) -> bool {
-    enabled
-        && !jcode_provider_core::failover::is_definitive_usage_exhaustion(error)
-        && (error.contains("429 too many requests")
-            || error.contains("rate limit")
-            || error.contains("rate_limit"))
-        && retry_after.is_none_or(|delay| delay <= std::time::Duration::from_secs(5))
+    jcode_provider_core::retry_after::should_retry_recoverable_rate_limit(
+        error,
+        retry_after,
+        enabled,
+    )
 }
 
 /// Check if an error is transient and should be retried
 pub(super) fn is_retryable_error(error_str: &str) -> bool {
-    jcode_provider_core::is_transient_transport_error(error_str)
-        // Server errors (5xx)
-        || error_str.contains("500 internal server error")
-        || error_str.contains("502 bad gateway")
-        || error_str.contains("503 service unavailable")
-        || error_str.contains("504 gateway timeout")
-        || error_str.contains("overloaded")
+    if jcode_provider_core::recovery::turn_stop(error_str).is_some() {
+        return false;
+    }
+    jcode_provider_core::transport::is_transient_provider_error(error_str)
         // Rate limiting (429)
         || error_str.contains("429 too many requests")
         || error_str.contains("rate limit")
         || error_str.contains("rate_limit")
-        // API-level server errors (SSE error events)
-        || error_str.contains("api_error")
-        || error_str.contains("internal server error")
 }
 
 /// Whether the retry loop should run another attempt after `attempt` (0-based)
@@ -147,37 +140,35 @@ pub(super) fn anthropic_model_is_retired(model: &str) -> bool {
         .any(|marker| normalized.contains(marker))
 }
 
-/// Quality rank for an Anthropic model id: lower is better. Uses the curated
-/// flagship-first `ALL_CLAUDE_MODELS` order (Opus > Sonnet > Haiku > older), so
-/// fallback never silently downgrades to a cheaper tier when a stronger model is
-/// available. Unknown/uncurated ids sort after every curated one but before
-/// retired models, which sort last.
+/// Lower is better. Promote newly discovered Opus releases using the same
+/// generation order as routing. Unknown IDs still sort just ahead of retired IDs.
 pub(super) fn anthropic_model_quality_rank(model: &str) -> usize {
     if anthropic_model_is_retired(model) {
         return usize::MAX;
     }
-    let normalized = jcode_provider_core::model_id::strip_date_suffix(
-        &jcode_provider_core::model_id::canonical(model),
-    )
-    .to_string();
-    jcode_provider_core::ALL_CLAUDE_MODELS
-        .iter()
-        .position(|candidate| {
-            jcode_provider_core::model_id::strip_date_suffix(
-                &jcode_provider_core::model_id::canonical(candidate),
-            ) == normalized
-        })
-        // Curated models keep their position; unknown-but-not-retired models sort
-        // just after the curated list so they only win when nothing curated is
-        // available.
-        .unwrap_or(jcode_provider_core::ALL_CLAUDE_MODELS.len())
+    if !AnthropicProvider::normalized_model_key(model).starts_with("claude-") {
+        return usize::MAX - 1;
+    }
+    jcode_provider_core::model_generation_rank(model).min(usize::MAX - 1)
 }
 
 /// Parse a server-recommended replacement model from a 404 body, e.g.
 /// "Claude Fable 5 is not available. Please use Opus 4.8." -> the catalog id
 /// `claude-opus-4-8`. Returns the best matching known catalog id, if any.
 /// `error_str` is expected to already be lowercased.
-pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<String> {
+pub(super) fn anthropic_recommended_model_from_error(
+    error_str: &str,
+    scope: &str,
+) -> Option<String> {
+    recommended_model_from_catalog(error_str, || {
+        jcode_base::provider::known_anthropic_model_ids_for_scope(scope)
+    })
+}
+
+fn recommended_model_from_catalog(
+    error_str: &str,
+    candidates: impl FnOnce() -> Vec<String>,
+) -> Option<String> {
     // Look for the phrase after "please use" / "use " and try to match it against
     // the known catalog by collapsing it to a comparable token form. The server
     // phrases the recommendation in prose ("Opus 4.8"), so compare on the digits
@@ -211,7 +202,7 @@ pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<
         return None;
     }
     // Score each known catalog model by how many hint tokens it contains.
-    jcode_base::provider::known_anthropic_model_ids()
+    candidates()
         .into_iter()
         .filter(|candidate| !anthropic_model_is_retired(candidate))
         .map(|candidate| {
@@ -242,17 +233,64 @@ pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<
         .map(|(candidate, _)| candidate)
 }
 
+/// An implicit tenant default may use one known replacement. The local catalog
+/// accessor can resolve saved credentials, so use only the offline quality order.
+pub(super) fn tenant_model_replacement(
+    model: &str,
+    status: u16,
+    error: &str,
+    is_oauth: bool,
+) -> Option<String> {
+    let untried = |candidate: &str| {
+        !strip_1m_suffix(model).eq_ignore_ascii_case(strip_1m_suffix(candidate))
+            && !anthropic_model_is_retired(candidate)
+    };
+    let mut candidates = jcode_provider_core::ALL_CLAUDE_MODELS
+        .iter()
+        .copied()
+        .filter(|candidate| untried(candidate));
+    if status == 404
+        && is_model_not_found_error(error)
+        && (error.contains("model") || error.contains("claude"))
+        && !jcode_base::provider::is_transient_model_access_message(error)
+    {
+        return recommended_model_from_catalog(error, || {
+            candidates.clone().map(str::to_owned).collect()
+        })
+        .or_else(|| candidates.next().map(str::to_owned));
+    }
+    // Do not escape account-wide quota or a generic weekly throttle. Those
+    // belong to the gateway, just like auth, refresh and transport retries.
+    if status == 429
+        && is_oauth
+        && error.contains("fable")
+        && ["weekly", "week limit", "7-day", "7 day"]
+            .iter()
+            .any(|marker| error.contains(marker))
+        && is_fable_scoped_limit_error(model, error)
+    {
+        return candidates
+            .find(|candidate| candidate.starts_with("claude-opus-"))
+            .map(str::to_owned);
+    }
+    None
+}
+
 /// Pick the next Anthropic model to try after a "model not found" failure.
 ///
 /// Strategy (most authoritative first):
 ///   1. Honor any server "Please use X" recommendation parsed from the error.
-///   2. Otherwise pick the highest-quality untried model from the curated
-///      flagship-first catalog, skipping retired families so we never downgrade
+///   2. Otherwise pick the highest-quality untried model from this credential's
+///      catalog, skipping retired families so we never downgrade
 ///      to a cheaper tier (e.g. Haiku) while a stronger model is available.
 ///
 /// Returns `None` once every viable candidate is exhausted so the caller can
 /// surface the original error.
-pub(super) fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Option<String> {
+pub(super) fn anthropic_fallback_model(
+    tried: &[String],
+    error_str: &str,
+    scope: &str,
+) -> Option<String> {
     let already_tried = |candidate: &str| {
         tried.iter().any(|model| {
             AnthropicProvider::normalized_model_key(model)
@@ -262,15 +300,15 @@ pub(super) fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Opt
 
     // 1. Server recommendation wins when it points at an untried, non-retired
     //    model.
-    if let Some(recommended) = anthropic_recommended_model_from_error(error_str)
+    if let Some(recommended) = anthropic_recommended_model_from_error(error_str, scope)
         && !already_tried(&recommended)
         && !anthropic_model_is_retired(&recommended)
     {
         return Some(recommended);
     }
 
-    // 2. Best available by curated quality order, skipping retired and tried.
-    jcode_base::provider::known_anthropic_model_ids()
+    // 2. Best available by generation and quality, skipping retired and tried.
+    jcode_base::provider::known_anthropic_model_ids_for_scope(scope)
         .into_iter()
         .filter(|candidate| !already_tried(candidate) && !anthropic_model_is_retired(candidate))
         .min_by_key(|candidate| anthropic_model_quality_rank(candidate))
@@ -303,6 +341,15 @@ mod transport_retry_tests {
     const ROAM_ERROR: &str = "failed to send request to anthropic api: error sending request for url \
         (https://api.anthropic.com/v1/messages?beta=true): client error (sendrequest): http2 error: \
         stream error received: unspecific protocol error detected";
+
+    #[test]
+    fn terminal_receipt_wins_over_rate_limit_words() {
+        assert!(!should_retry_transient(
+            "inference already performed work: rate limit",
+            0,
+            Duration::ZERO
+        ));
+    }
 
     #[test]
     fn transport_faults_outlast_the_default_budget() {

@@ -264,11 +264,57 @@ fn all_official_outcomes_are_handled_and_unknown_codes_are_not_success() {
         let outcome: OpenAiUsageResetOutcome =
             serde_json::from_value(json!({"code": code, "windows_reset": 2})).unwrap();
         assert!(outcome.message().contains(text));
+        assert_eq!(outcome.redeemed_now(), code == "reset");
+        assert_eq!(
+            outcome.restored(),
+            matches!(code, "reset" | "already_redeemed")
+        );
     }
     assert!(
         serde_json::from_value::<OpenAiUsageResetOutcome>(json!({"code": "future_outcome"}))
             .is_err()
     );
+}
+
+#[test]
+fn delayed_reset_notifications_and_receipts_cannot_move_recovery_past_a_denial() {
+    use crate::provider;
+    use futures::executor::block_on;
+
+    let _home = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let label = "delayed-reset-notification";
+    let key = openai_usage_cache_key("", Some(label));
+    let original = openai_quota::persist(key.clone(), openai_quota::Observation::redeemed(), None);
+    let recovered = original.recovery_unix_ms().unwrap();
+    provider::record_provider_unavailable_for_account_label(
+        "openai",
+        Some(label),
+        "quota exhausted again",
+    );
+    block_on(apply_openai_usage_reset_notification(Some(label)));
+    assert_eq!(openai_routing_quota(label).1, Some(recovered));
+    assert!(!block_on(apply_shared_reset(Some(label), None)));
+    assert!(
+        provider::provider_unavailability_detail_for_account_label("openai", Some(label))
+            .unwrap()
+            .starts_with("quota exhausted again")
+    );
+
+    // A subsequent durable wall wins too, even if the daemon gets a duplicate
+    // notification from a caller that saw the original redemption.
+    let until = chrono::Utc::now().timestamp_millis() as u64 + 60_000;
+    record_openai_quota_denial(label, until, Instant::now());
+    block_on(apply_openai_usage_reset_notification(Some(label)));
+    assert_eq!(openai_quota::load()[&key].deadline(), Some(until));
+    assert!(
+        provider::provider_unavailability_detail_for_account_label("openai", Some(label)).is_some()
+    );
+    provider::clear_openai_provider_unavailability_for_account_label(Some(label));
+    openai_usage_cache()
+        .lock()
+        .unwrap()
+        .observations
+        .remove(&key);
 }
 
 #[tokio::test]

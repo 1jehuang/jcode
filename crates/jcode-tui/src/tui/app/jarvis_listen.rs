@@ -20,7 +20,7 @@ fn play_trigger_sound() -> Option<std::process::Child> {
         return None;
     }
     for player in ["pw-play", "paplay"] {
-        if let Ok(child) = std::process::Command::new(player)
+        if let Ok(child) = jcode_env::command(player)
             .arg(&sound)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

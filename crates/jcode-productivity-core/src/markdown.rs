@@ -15,6 +15,23 @@ pub fn human(n: u64) -> String {
     }
 }
 
+pub(crate) fn token_label(label: &str, complete: bool) -> String {
+    if complete {
+        label.into()
+    } else {
+        format!("{label} (partial)")
+    }
+}
+
+pub(crate) fn token_value(n: u64, complete: bool) -> String {
+    // Partial usage records may contain zero placeholders for missing counters.
+    if !complete && n == 0 {
+        "n/a".into()
+    } else {
+        human(n)
+    }
+}
+
 fn hour_label(h: u8) -> String {
     let suffix = if h < 12 { "am" } else { "pm" };
     let display = match h % 12 {
@@ -62,13 +79,15 @@ pub fn render_markdown(r: &ProductivityReport) -> String {
     ));
     o.push_str(&format!("| ✍️ Code edits | {} |\n", human(r.code_edits)));
     o.push_str(&format!(
-        "| 🧠 Tokens out / in | {} / {} |\n",
-        human(r.output_tokens),
-        human(r.input_tokens)
+        "| 🧠 {} | {} / {} |\n",
+        token_label("Tokens out / in", r.token_usage_complete),
+        token_value(r.output_tokens, r.token_usage_complete),
+        token_value(r.prompt_tokens, r.token_usage_complete)
     ));
     o.push_str(&format!(
-        "| ♻️ Cache reads | {} |\n",
-        human(r.cache_read_tokens)
+        "| ♻️ {} | {} |\n",
+        token_label("Cache reads", r.cache_reads_complete),
+        token_value(r.cache_read_tokens, r.cache_reads_complete)
     ));
     o.push_str(&format!(
         "| 📅 Active days | {} (of {} day span) |\n",

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 pub mod color;
 pub mod harmony;
 pub mod palette;

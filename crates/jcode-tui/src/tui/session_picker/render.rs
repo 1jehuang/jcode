@@ -326,6 +326,21 @@ impl SessionPicker {
                 Style::default().fg(rgb(120, 210, 255)),
             ));
         }
+        if let Some(runtime) = session
+            .server_name
+            .as_deref()
+            .filter(|name| name.to_ascii_lowercase().starts_with("serverless"))
+        {
+            // Same palette as the overscroll line's serverless badge.
+            line1_spans.push(Span::styled(
+                "  ☁ ",
+                Style::default().fg(rgb(142, 134, 178)),
+            ));
+            line1_spans.push(Span::styled(
+                runtime.to_string(),
+                Style::default().fg(rgb(162, 154, 194)),
+            ));
+        }
         if in_batch_restore {
             line1_spans.push(Span::styled(
                 "  [BATCH]",
@@ -419,31 +434,47 @@ impl SessionPicker {
         }
         let label_style = Style::default().fg(rgb(130, 140, 155));
         let text_style = Style::default().fg(rgb(155, 165, 180));
-        if let Some(intention) = session.user_intention.as_deref() {
-            let lower = intention.to_lowercase();
-            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
-                let compact = intention.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut spans = vec![Span::styled("  intent: ", label_style)];
-                spans.extend(Self::highlight_spans(
-                    &compact,
-                    highlight_tokens,
-                    text_style,
-                ));
-                return (Some(Line::from(spans)), false);
+        // The user's own words come first. Generated intent is only a fallback.
+        let loaded_prompts = session
+            .messages_preview
+            .iter()
+            .filter(|msg| msg.role == "user")
+            .map(|msg| msg.content.as_str());
+        let prompts: Vec<&str> = session
+            .first_user_prompt
+            .as_deref()
+            .into_iter()
+            .chain(loaded_prompts)
+            .collect();
+        let matching = |text: &str, all: bool| {
+            let lower = text.to_lowercase();
+            let hit = |t: &String| lower.contains(t.as_str());
+            if all {
+                highlight_tokens.iter().all(hit)
+            } else {
+                highlight_tokens.iter().any(hit)
             }
-        }
-        if let Some(prompt) = session.first_user_prompt.as_deref() {
-            let lower = prompt.to_lowercase();
-            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
-                let compact = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut spans = vec![Span::styled("  prompt: ", label_style)];
-                spans.extend(Self::highlight_spans(
-                    &compact,
-                    highlight_tokens,
-                    text_style,
-                ));
-                return (Some(Line::from(spans)), false);
-            }
+        };
+        let best_prompt = prompts
+            .iter()
+            .find(|text| matching(text, true))
+            .or_else(|| prompts.iter().find(|text| matching(text, false)));
+        let candidates = best_prompt.map(|text| ("  prompt: ", *text)).or_else(|| {
+            session
+                .user_intention
+                .as_deref()
+                .filter(|text| matching(text, false))
+                .map(|text| ("  intent: ", text))
+        });
+        if let Some((label, text)) = candidates {
+            let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut spans = vec![Span::styled(label, label_style)];
+            spans.extend(Self::highlight_spans(
+                &compact,
+                highlight_tokens,
+                text_style,
+            ));
+            return (Some(Line::from(spans)), false);
         }
         (None, true)
     }
@@ -994,7 +1025,7 @@ impl SessionPicker {
 pub(super) fn compact_dir(dir: &str) -> String {
     const MAX: usize = 28;
     let dir = dir.trim_end_matches('/');
-    let dir = match dirs::home_dir() {
+    let dir = match jcode_env::home_dir() {
         Some(home) => {
             let home = home.to_string_lossy();
             match dir.strip_prefix(home.as_ref()) {

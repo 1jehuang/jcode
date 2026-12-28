@@ -4,6 +4,7 @@ import {
   JcodeClient,
   HarnessError,
   NdjsonDecoder,
+  type MediaAttachment,
   unixSocketTransport,
 } from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
@@ -150,7 +151,25 @@ test("run() collects a full turn and auto-approves permissions", async (t) => {
   });
 });
 
-test("softInterrupt preserves images and the legacy text-only wire shape", async () => {
+test("run sends mixed images and video on the existing images field", async (t) => {
+  const images: MediaAttachment[] = [["image/png", "aW1hZ2U="], ["video/webm", "GkXfow=="]];
+  let received: unknown;
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req !== "send_message") return;
+      received = request.images;
+      send({ v: 1, ev: "message_accepted", session_id: "s1" });
+      send({ v: 1, ev: "turn_done", session_id: "s1" });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  await client.run("s1", "Compare", { images });
+  assert.deepEqual(received, images);
+});
+
+test("softInterrupt preserves images, videos and the legacy text-only wire shape", async () => {
   const received: any[] = [];
   const server = await startMockHarness({
     onRequest(request, send) {
@@ -160,12 +179,13 @@ test("softInterrupt preserves images and the legacy text-only wire shape", async
   });
   const client = await JcodeClient.connect({ socketPath: server.socketPath });
   try {
-    await client.softInterruptWithImages("s1", "look", [["image/png", "aW1hZ2U="]], true);
+    const images: MediaAttachment[] = [["image/png", "aW1hZ2U="], ["video/webm", "GkXfow=="]];
+    await client.softInterruptWithImages("s1", "look", images, true);
     await client.softInterrupt("s1", "text only");
     assert.deepEqual(received.map(({ v, id, ...request }) => request), [
       {
         req: "soft_interrupt", session_id: "s1", content: "look",
-        images: [["image/png", "aW1hZ2U="]], urgent: true,
+        images, urgent: true,
       },
       { req: "soft_interrupt", session_id: "s1", content: "text only", urgent: false },
     ]);
@@ -175,14 +195,15 @@ test("softInterrupt preserves images and the legacy text-only wire shape", async
   }
 });
 
-test("run() includes the effective context budget from token usage", async (t) => {
+test("run() preserves cache creation, its TTL breakdown and the effective context budget", async (t) => {
   const server = await startMockHarness({
     onRequest(request, send) {
       if (request.req !== "send_message") return;
       send({ v: 1, reply_to: request.id, ev: "ok" });
       send({ v: 1, ev: "message_accepted", session_id: "s1" });
       send({ v: 1, ev: "token_usage", session_id: "s1", input: 10, output: 4,
-        cache_read_input: 5, effective_budget: 90_000 });
+        cache_read_input: 5, cache_creation_input: 42,
+        cache_write_ttls: { five_minutes: 12, one_hour: 30 }, effective_budget: 90_000 });
       send({ v: 1, ev: "turn_done", session_id: "s1" });
     },
   });
@@ -191,8 +212,31 @@ test("run() includes the effective context budget from token usage", async (t) =
   t.after(() => client.close());
   const turn = await client.run("s1", "hi");
   assert.deepEqual(turn.usage, {
-    input: 10, output: 4, cacheReadInput: 5, effectiveBudget: 90_000,
+    input: 10, output: 4, cacheReadInput: 5, cacheCreationInput: 42,
+    cacheWriteTtls: { fiveMinutes: 12, oneHour: 30 }, effectiveBudget: 90_000,
   });
+});
+
+test("run() replaces usage snapshots and distinguishes missing cache writes from zero", async (t) => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req !== "send_message") return;
+      send({ v: 1, reply_to: request.id, ev: "ok" });
+      send({ v: 1, ev: "message_accepted", session_id: "s1" });
+      send({ v: 1, ev: "token_usage", session_id: "s1", input: 10, output: 4,
+        cache_read_input: 5, cache_creation_input: 42,
+        cache_write_ttls: { five_minutes: 42, one_hour: 0 } });
+      send({ v: 1, ev: "token_usage", session_id: "s1", input: 20, output: 6,
+        cache_creation_input: request.content === "zero" ? 0 : undefined });
+      send({ v: 1, ev: "turn_done", session_id: "s1" });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const latest = { input: 20, output: 6, cacheReadInput: undefined, effectiveBudget: undefined };
+  assert.deepEqual((await client.run("s1", "zero")).usage, { ...latest, cacheCreationInput: 0 });
+  assert.deepEqual((await client.run("s1", "unknown")).usage, latest);
 });
 
 test("soft interrupt ids: tag, cancel by id, and background result", async () => {

@@ -132,6 +132,23 @@ pub fn recent(limit: usize) -> Result<Vec<RecentSessionMetadata>> {
     with_connection(|connection| recent_with(connection, limit))
 }
 
+/// The TUI's terminal title precedence, without reading a transcript. A saved
+/// bookmark label is used by the picker, not by the terminal window.
+#[cfg(target_os = "linux")]
+pub(crate) fn terminal_title(session_id: &str) -> Result<Option<String>> {
+    with_connection(|connection| {
+        Ok(connection
+            .query_row(
+                "SELECT COALESCE(custom_title, todo_title, generated_title)
+                 FROM recent_sessions WHERE session_id = ?1",
+                [session_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    })
+}
+
 fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessionMetadata>> {
     let mut statement = connection.prepare(
         "SELECT session_id, working_dir, generated_title, custom_title,

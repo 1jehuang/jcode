@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn reasoning_summary_parts_preserve_boundaries_without_splitting_chunks() {
-    let mut saw_text = false;
+    let mut response_text = Default::default();
     let mut saw_thinking = false;
     let mut tools = HashMap::new();
     let mut completed = HashSet::new();
@@ -20,7 +20,7 @@ fn reasoning_summary_parts_preserve_boundaries_without_splitting_chunks() {
     ] {
         let event = parse_openai_response_event(
             &value.to_string(),
-            &mut saw_text,
+            &mut response_text,
             &mut saw_thinking,
             &mut tools,
             &mut completed,
@@ -40,7 +40,7 @@ fn summary_boundary_without_streamed_text_does_not_create_reasoning() {
     for summary_index in [None, Some(0), Some(1)] {
         let event = parse_openai_response_event(
             &serde_json::json!({"type":"response.reasoning_summary_part.added","summary_index":summary_index}).to_string(),
-            &mut false,
+            &mut Default::default(),
             &mut false,
             &mut HashMap::new(),
             &mut HashSet::new(),
@@ -52,7 +52,7 @@ fn summary_boundary_without_streamed_text_does_not_create_reasoning() {
 
 #[test]
 fn output_item_completion_frames_messages_not_reasoning_or_text_chunks() {
-    let mut saw_text = false;
+    let mut response_text = Default::default();
     let mut saw_thinking = false;
     let mut tools = HashMap::new();
     let mut completed = HashSet::new();
@@ -70,7 +70,7 @@ fn output_item_completion_frames_messages_not_reasoning_or_text_chunks() {
     ] {
         events.extend(parse_openai_response_event(
             &value.to_string(),
-            &mut saw_text,
+            &mut response_text,
             &mut saw_thinking,
             &mut tools,
             &mut completed,
@@ -94,7 +94,7 @@ fn web_search_call_item_is_emitted_verbatim() {
     let mut pending = VecDeque::new();
     let event = parse_openai_response_event(
         &serde_json::json!({"type": "response.output_item.done", "item": item}).to_string(),
-        &mut false,
+        &mut Default::default(),
         &mut false,
         &mut HashMap::new(),
         &mut HashSet::new(),

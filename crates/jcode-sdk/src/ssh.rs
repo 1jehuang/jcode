@@ -39,6 +39,8 @@ pub struct SshConnectOptions {
     pub client_name: String,
     /// Desktop inline response rendering capability, false for other clients.
     pub supports_user_response: bool,
+    /// Opt in only with an isolated inline HTML renderer.
+    pub supports_inline_html: bool,
     pub request_timeout: Option<Duration>,
     /// Private key used exclusively for this connection (`IdentitiesOnly`).
     /// Managed hosts authorize a fresh key per connection, so agent and
@@ -63,6 +65,7 @@ impl Default for SshConnectOptions {
             connect_timeout: Duration::from_secs(30),
             client_name: defaults.client_name,
             supports_user_response: false,
+            supports_inline_html: false,
             request_timeout: defaults.request_timeout,
             identity_file: None,
             known_hosts_file: None,
@@ -231,7 +234,7 @@ impl SshConnectOptions {
         remote: &str,
     ) -> Result<Command> {
         self.validate()?;
-        let mut command = Command::new("ssh");
+        let mut command = jcode_env::command("ssh");
         crate::process::no_console_window(&mut command);
         if self.isolated_config {
             command.args(["-F", "/dev/null"]);
@@ -567,8 +570,10 @@ impl SshProcess {
         {
             // A dedicated process group also closes ProxyCommand helpers.
             #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            if let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                eprintln!("jcode SDK could not terminate the SSH process group: {error}");
             }
             let _ = child.kill();
             if let Ok(status) = child.wait()
@@ -719,7 +724,7 @@ mod tests {
     use std::time::Instant;
 
     fn fake(script: &str) -> (SshTransport, u32) {
-        let mut command = Command::new("/bin/sh");
+        let mut command = jcode_env::command("/bin/sh");
         command.env_clear().args(["-c", script]);
         let transport = SshTransport::spawn_command(command).unwrap();
         let pid = transport
@@ -742,12 +747,8 @@ mod tests {
     }
 
     fn assert_reaped(pid: u32) {
-        let result = unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
-        assert_eq!(result, -1, "SSH child was not reaped");
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ECHILD)
-        );
+        let error = jcode_sys::waitpid_nohang(pid as i32).expect_err("SSH child was not reaped");
+        assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
     }
 
     fn hello() -> String {
@@ -858,7 +859,7 @@ mod tests {
         assert_eq!(args[args.len() - 2], "fake-host");
         assert!(args.last().unwrap().ends_with(" --no-update api --stdio"));
         let quoted = shell_quote(&opts.remote_binary);
-        let output = Command::new("/bin/sh")
+        let output = jcode_env::command("/bin/sh")
             .args(["-c", &format!("printf '%s' {quoted}")])
             .output()
             .unwrap();

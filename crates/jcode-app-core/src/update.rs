@@ -104,7 +104,7 @@ fn source_build_repo_dir() -> Result<PathBuf> {
 
 pub fn should_auto_update() -> bool {
     should_auto_update_with(
-        std::env::var("JCODE_NO_AUTO_UPDATE").is_ok(),
+        jcode_env::var("JCODE_NO_AUTO_UPDATE").is_ok(),
         is_release_build(),
         || std::env::current_exe().ok(),
         crate::logging::info,
@@ -132,7 +132,7 @@ fn should_auto_update_with(
 }
 
 pub fn run_git_pull_ff_only(repo_dir: &Path, quiet: bool) -> Result<()> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = jcode_env::command("git");
     cmd.arg("pull").arg("--ff-only");
     if quiet {
         cmd.arg("-q");
@@ -181,7 +181,7 @@ pub const UPDATE_RELEASE_URL_OVERRIDE_ENV: &str = "JCODE_UPDATE_RELEASE_URL";
 /// variable can never redirect a real install to an arbitrary download.
 fn release_url_override() -> Option<String> {
     release_url_override_with(
-        std::env::var(UPDATE_RELEASE_URL_OVERRIDE_ENV).ok(),
+        jcode_env::var(UPDATE_RELEASE_URL_OVERRIDE_ENV).ok(),
         storage::running_with_sandboxed_home(),
     )
 }
@@ -696,7 +696,7 @@ fn main_source_build_allowed() -> bool {
 
 /// Check if cargo is available on the system
 fn has_cargo() -> bool {
-    std::process::Command::new("cargo")
+    jcode_env::command("cargo")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -714,7 +714,7 @@ fn build_from_source() -> Result<PathBuf> {
     if repo_dir.join(".git").exists() {
         // Pull latest
         crate::logging::info("Main channel: pulling latest from main...");
-        let output = std::process::Command::new("git")
+        let output = jcode_env::command("git")
             .args(["pull", "--ff-only", "origin", "main"])
             .current_dir(&repo_dir)
             .output()
@@ -724,7 +724,7 @@ fn build_from_source() -> Result<PathBuf> {
             // If pull fails (e.g. diverged), reset to origin/main
             let summary = summarize_git_pull_failure(&output.stderr);
             crate::logging::warn(&format!("{}, trying reset", summary));
-            let output = std::process::Command::new("git")
+            let output = jcode_env::command("git")
                 .args(["fetch", "origin", "main"])
                 .current_dir(&repo_dir)
                 .output()
@@ -735,7 +735,7 @@ fn build_from_source() -> Result<PathBuf> {
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
-            let output = std::process::Command::new("git")
+            let output = jcode_env::command("git")
                 .args(["reset", "--hard", "origin/main"])
                 .current_dir(&repo_dir)
                 .output()
@@ -751,7 +751,7 @@ fn build_from_source() -> Result<PathBuf> {
         // Clone
         crate::logging::info("Main channel: cloning repository...");
         let clone_url = format!("https://github.com/{}.git", GITHUB_REPO);
-        let output = std::process::Command::new("git")
+        let output = jcode_env::command("git")
             .args([
                 "clone", "--depth", "1", "--branch", "main", &clone_url, "jcode",
             ])
@@ -769,7 +769,7 @@ fn build_from_source() -> Result<PathBuf> {
 
     // Build
     crate::logging::info("Main channel: building with cargo...");
-    let output = std::process::Command::new("cargo")
+    let output = jcode_env::command("cargo")
         .args(["build", "--release"])
         .current_dir(&repo_dir)
         .env("JCODE_RELEASE_BUILD", "1")

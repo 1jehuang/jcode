@@ -6,7 +6,7 @@ use super::*;
 #[ignore = "set JCODE_AUTH_TEST_BINARY to an installed CLI for compatibility validation"]
 fn installed_cli_begin_cancel_isolated() {
     let binary =
-        PathBuf::from(std::env::var_os("JCODE_AUTH_TEST_BINARY").expect("explicit CLI path"));
+        PathBuf::from(jcode_env::var_os("JCODE_AUTH_TEST_BINARY").expect("explicit CLI path"));
     for provider in ["claude", "openai"] {
         let home = tempfile::tempdir().unwrap();
         let client = AuthClient::new(AuthOptions {
@@ -259,7 +259,7 @@ sys.exit(1 if mode in ('warning', 'legacy-warning') else 0)
         flow.cancel().unwrap();
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(task.join().unwrap().is_err());
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
         assert!(
             dir.path()
                 .join(format!("cancel-{}", flow.0.flow_id))
@@ -279,7 +279,7 @@ sys.exit(1 if mode in ('warning', 'legacy-warning') else 0)
         let err = flow.complete_device().unwrap_err();
         assert_eq!(err.kind, ErrorKind::Timeout);
         let pid = wait_for_pid(dir.path());
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
         flow.cancel().unwrap();
         assert!(
             !dir.path()

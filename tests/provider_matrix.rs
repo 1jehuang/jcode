@@ -162,7 +162,7 @@ impl TestEnv {
         let saved = tracked_env_vars()
             .into_iter()
             .map(|key| {
-                let value = std::env::var(&key).ok();
+                let value = jcode_env::var(&key).ok();
                 (key, value)
             })
             .collect::<Vec<_>>();
@@ -324,13 +324,34 @@ fn write_profile_api_key_file(
     Ok(())
 }
 
+fn installed_local_model(profile: OpenAiCompatibleProfile) -> Option<&'static str> {
+    match profile.id {
+        "lmstudio" => Some("matrix-studio-42b"),
+        "ollama" => Some("matrix-ollama:42b"),
+        _ => None,
+    }
+}
+
 fn write_profile_login_material(
     env: &TestEnv,
     profile: OpenAiCompatibleProfile,
     label: &str,
 ) -> Result<()> {
     let resolved = resolve_openai_compatible_profile(profile);
-    if resolved.id == "muse-subscription" {
+    if let Some(model) = installed_local_model(profile) {
+        // Local logins have neither a required key nor a universal model.
+        // Supply the installation's own catalog, not a process-wide model pin.
+        let cache = env.temp.path().join("cache");
+        std::fs::create_dir_all(&cache)?;
+        std::fs::write(
+            cache.join(format!("{}_models.json", resolved.id)),
+            serde_json::to_vec(&serde_json::json!({
+                "cached_at": chrono::Utc::now().timestamp(),
+                "source_api_base": resolved.api_base,
+                "models": [{"id": model}],
+            }))?,
+        )?;
+    } else if resolved.id == "muse-subscription" {
         // Native Muse login reads its JSON credential store, not a profile env file.
         jcode::env::set_var(muse::EXPERIMENTAL_ENV_VAR, "1");
         muse::save_credentials(&muse::MuseCredentials {
@@ -401,31 +422,31 @@ fn apply_competing_compatible_state(
 fn assert_runtime_profile_env(profile: OpenAiCompatibleProfile, context: &str) {
     let resolved = resolve_openai_compatible_profile(profile);
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some(resolved.api_base.as_str()),
         "runtime api base mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some(resolved.api_key_env.as_str()),
         "runtime api key env mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
         Some(resolved.env_file.as_str()),
         "runtime env file mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
             .ok()
             .as_deref(),
         Some(resolved.id.as_str()),
         "runtime cache namespace mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+        jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
             .ok()
             .as_deref(),
         (!resolved.requires_api_key).then_some("1"),
@@ -447,9 +468,9 @@ fn assert_no_compatible_runtime_profile_env(context: &str) {
         "JCODE_NAMED_PROVIDER_PROFILE",
     ] {
         assert!(
-            std::env::var_os(key).is_none(),
+            jcode_env::var_os(key).is_none(),
             "{key} should be cleared for {context}; value={:?}",
-            std::env::var_os(key)
+            jcode_env::var_os(key)
         );
     }
 }
@@ -460,9 +481,9 @@ fn assert_no_active_compatible_profile_lock(context: &str) {
         "JCODE_PROVIDER_PROFILE_NAME",
     ] {
         assert!(
-            std::env::var_os(key).is_none(),
+            jcode_env::var_os(key).is_none(),
             "{key} should not stay locked for {context}; value={:?}",
-            std::env::var_os(key)
+            jcode_env::var_os(key)
         );
     }
 }
@@ -501,6 +522,14 @@ fn assert_model_picker_has_profile_route(
     let resolved = resolve_openai_compatible_profile(profile);
     let expected_api_method = format!("openai-compatible:{}", resolved.id);
     let routes = provider.model_routes();
+    if let Some(model) = installed_local_model(profile) {
+        let local: Vec<_> = routes
+            .iter()
+            .filter(|route| route.available && route.api_method == expected_api_method)
+            .map(|route| route.model.as_str())
+            .collect();
+        assert_eq!(local, [model], "wrong installed model for {context}");
+    }
     assert!(
         routes.iter().any(|route| {
             route.available
@@ -509,6 +538,36 @@ fn assert_model_picker_has_profile_route(
         }),
         "model picker missing selected compatible provider route for {context}; expected_api_method={expected_api_method}, routes={routes:?}"
     );
+}
+
+#[tokio::test]
+async fn provider_matrix_empty_local_login_does_not_invent_a_model() -> Result<()> {
+    use jcode::provider_catalog::{LMSTUDIO_LOGIN_PROVIDER, OLLAMA_LOGIN_PROVIDER};
+
+    for login in [LMSTUDIO_LOGIN_PROVIDER, OLLAMA_LOGIN_PROVIDER] {
+        let profile = login_provider_profile(login);
+        let method = format!("openai-compatible:{}", profile.id);
+        for choice in [
+            ProviderChoice::Auto,
+            choice_for_login_provider(login).expect("local provider choice"),
+        ] {
+            let env = TestEnv::new()?;
+            env.clear_profile_keys();
+            apply_login_provider_profile_env(login);
+            let runtime = init_provider_for_validation(&choice, None).await?;
+            assert_runtime_profile_env(profile, login.id);
+            assert!(
+                !runtime
+                    .model_routes()
+                    .iter()
+                    .any(|r| r.available && r.api_method == method),
+                "{} advertised a model before discovery for {}",
+                login.id,
+                choice.as_arg_value()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -782,24 +841,24 @@ fn provider_matrix_openai_compatible_auth_state_space_material_states_preserve_l
                     apply_openai_compatible_profile_env(Some(OPENAI_COMPAT_PROFILE));
                     AuthStatus::invalidate_cache();
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+                        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
                         Some(resolved.api_base.as_str()),
                         "runtime api base mismatch for {state_label}"
                     );
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+                        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
                             .ok()
                             .as_deref(),
                         Some(resolved.api_key_env.as_str()),
                         "runtime api key env mismatch for {state_label}"
                     );
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+                        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
                         Some(resolved.env_file.as_str()),
                         "runtime env file mismatch for {state_label}"
                     );
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+                        jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
                             .ok()
                             .as_deref(),
                         (base_state == OpenAiCompatibleBaseState::SavedLocal).then_some("1"),
@@ -865,27 +924,27 @@ fn provider_matrix_env_credentials_activate_openrouter_runtime() -> Result<()> {
         AuthStatus::invalidate_cache();
 
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+            jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
             Some(resolved.api_base.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+            jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
                 .ok()
                 .as_deref(),
             Some(resolved.api_key_env.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+            jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
             Some(resolved.env_file.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+            jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
                 .ok()
                 .as_deref(),
             Some(resolved.id.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_PROVIDER_FEATURES")
+            jcode_env::var("JCODE_OPENROUTER_PROVIDER_FEATURES")
                 .ok()
                 .as_deref(),
             Some("0")
@@ -967,17 +1026,17 @@ fn provider_matrix_custom_compat_overrides_flow_into_runtime() -> Result<()> {
     assert_eq!(resolved.api_key_env, "GROQ_API_KEY");
     assert_eq!(resolved.env_file, "groq.env");
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some("https://api.groq.com/openai/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some("GROQ_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
         Some("groq.env")
     );
     assert!(jcode::provider::openrouter::has_credentials());
@@ -1006,7 +1065,7 @@ fn provider_matrix_custom_local_compat_without_api_key_activates_openrouter_runt
     assert_eq!(resolved.api_base, "http://localhost:11434/v1");
     assert!(!resolved.requires_api_key);
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+        jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
             .ok()
             .as_deref(),
         Some("1")

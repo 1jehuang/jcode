@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Local IPC transport, one API across platforms.
 //!
 //! A Unix socket on Unix, a named pipe on Windows, both exposed as `Listener`

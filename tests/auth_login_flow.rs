@@ -76,7 +76,7 @@ impl TestEnv {
         let saved = tracked_env_vars()
             .into_iter()
             .map(|key| {
-                let value = std::env::var(&key).ok();
+                let value = jcode_env::var(&key).ok();
                 (key, value)
             })
             .collect::<Vec<_>>();

@@ -1,0 +1,14 @@
+{
+  "version": "1.11.4",
+  "date": "2026-12-19",
+  "highlights": [
+    "Preserve cache write counts and TTLs through the harness and both SDKs",
+    "Keep usage accounts, cost caveats and key status visible on narrow terminals",
+    "feat(telemetry): value bounded v2 usage at current rates without D1 writes",
+    "Keep CLI usage JSON aligned with text when provider quotas fail",
+    "Keep OAuth usage backup recovery read-only until a locked ledger update",
+    "Calculate sync coverage from disjoint v2 usage and require every used rate",
+    "Normalize inclusive input by transport for contexts, usage reports, and mixed-provider session totals",
+    "Repair stale base-model price guesses on explicit telemetry variants"
+  ]
+}

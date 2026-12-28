@@ -51,8 +51,9 @@ pub(super) struct RetrySettings {
 impl RetrySettings {
     pub(super) fn from_provider(provider: &AnthropicProvider) -> Self {
         Self {
-            effort: provider.stored_reasoning_effort(),
-            show_thinking: jcode_base::config::config().display.show_thinking,
+            effort: provider.request_reasoning_effort(),
+            show_thinking: provider.tenant.is_none()
+                && jcode_base::config::config().display.show_thinking,
             max_tokens_override: provider.max_tokens_override,
             service_tier: provider
                 .service_tier
@@ -213,7 +214,7 @@ mod tests {
 
     #[test]
     fn always_on_rejection_keeps_bound_summaries_and_retries_only_once() {
-        for model in ["claude-opus-5-5", "claude-fable-5-1"] {
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1"] {
             for oauth in [false, true] {
                 let mut request = request();
                 settings(Some("high")).reshape(&mut request, model, oauth);

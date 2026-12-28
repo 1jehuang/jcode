@@ -265,7 +265,7 @@ pub fn pinned_mode_for(
 
 /// Read `JCODE_RUNTIME_PROVIDER` and return the dual-auth route it pins, if any.
 pub fn runtime_env_auth_route() -> Option<AuthRoute> {
-    let value = std::env::var("JCODE_RUNTIME_PROVIDER").ok()?;
+    let value = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok()?;
     AuthRoute::parse(&value)
 }
 
@@ -274,7 +274,7 @@ pub fn runtime_env_auth_route() -> Option<AuthRoute> {
 pub fn runtime_env_pinned_mode(provider: DualAuthProvider) -> Option<AuthMode> {
     pinned_mode_for(
         provider,
-        std::env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
     )
 }
 

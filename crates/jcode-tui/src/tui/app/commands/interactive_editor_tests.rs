@@ -12,7 +12,7 @@ fn handoff_waits_for_editor_before_resuming_terminal() {
     crate::tui::set_editor_terminal_ownership(false);
     let events = Rc::new(RefCell::new(Vec::new()));
     let child_events = Rc::clone(&events);
-    let mut command = std::process::Command::new("sh");
+    let mut command = jcode_env::command("sh");
     command.args(["-c", "sleep 0.05"]);
 
     let started = std::time::Instant::now();
@@ -44,7 +44,7 @@ fn handoff_resumes_terminal_after_editor_failure_status() {
     crate::tui::set_editor_terminal_ownership(false);
     let resumed = Rc::new(RefCell::new(false));
     let resumed_after = Rc::clone(&resumed);
-    let mut command = std::process::Command::new("sh");
+    let mut command = jcode_env::command("sh");
     command.args(["-c", "exit 7"]);
 
     let status = run_interactive_editor_with(
@@ -67,7 +67,7 @@ fn handoff_clears_editor_terminal_ownership_when_command_fails_to_launch() {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     crate::tui::set_editor_terminal_ownership(false);
-    let mut command = std::process::Command::new("/definitely/missing/jcode-editor-test");
+    let mut command = jcode_env::command("/definitely/missing/jcode-editor-test");
 
     let result = run_interactive_editor_with(&mut command, || {}, || {});
 
@@ -111,7 +111,7 @@ fn handoff_publishes_ownership_only_while_editor_runs() {
         }
     });
 
-    let mut command = std::process::Command::new("sh");
+    let mut command = jcode_env::command("sh");
     command
         .env("JCODE_OWNERSHIP_SENTINEL", &sentinel)
         .args([
@@ -167,7 +167,7 @@ fn reclaim_resume_does_not_reenable_modes_after_termination_started() {
     crate::tui::record_termination_started();
 
     let resumed = Rc::new(RefCell::new(false));
-    let mut command = std::process::Command::new("sh");
+    let mut command = jcode_env::command("sh");
     command.args(["-c", "exit 0"]);
     let resumed_after = Rc::clone(&resumed);
     let status = run_interactive_editor_with(

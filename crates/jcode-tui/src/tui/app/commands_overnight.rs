@@ -6,7 +6,7 @@ use crate::overnight::{OvernightCommand, OvernightRunStatus, OvernightStartOptio
 use crate::provider::Provider;
 use chrono::Utc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const OVERNIGHT_STALL_LIMIT: u8 = 3;
 const OVERNIGHT_ERROR_LIMIT: u8 = 2;
@@ -97,21 +97,9 @@ fn start_visible_overnight_turn(app: &mut App, content: String) {
     app.thinking_buffer.clear();
     app.streaming_tool_calls.clear();
     app.batch_progress = None;
-    app.streaming.streaming_input_tokens = 0;
-    app.streaming.streaming_output_tokens = 0;
-    app.streaming.streaming_cache_read_tokens = None;
-    app.streaming.streaming_cache_creation_tokens = None;
-    app.kv_cache.current_api_usage_recorded = false;
-    app.upstream_provider = None;
-    app.status_detail = None;
-    app.streaming.streaming_tps_start = None;
-    app.streaming.streaming_tps_elapsed = Duration::ZERO;
-    app.streaming.streaming_tps_collect_output = false;
-    app.streaming.streaming_total_output_tokens = 0;
-    app.streaming.streaming_tps_observed_output_tokens = 0;
-    app.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
+    app.begin_inline_turn_usage();
     app.processing_started = Some(Instant::now());
-    app.visible_turn_started = Some(Instant::now());
+    app.start_visible_turn();
     app.pending_turn = true;
 }
 
@@ -244,6 +232,7 @@ fn cancel_overnight(app: &mut App) {
 
 impl App {
     pub(super) fn cancel_overnight_for_interrupt(&mut self) -> bool {
+        self.stop_timed_loop();
         if self.overnight_auto_poke.is_none()
             && !self
                 .queued_messages
@@ -414,7 +403,7 @@ impl App {
     }
 }
 
-fn is_overnight_auto_poke_message(message: &str) -> bool {
+pub(super) fn is_overnight_auto_poke_message(message: &str) -> bool {
     message.starts_with("Overnight auto-poke for run `")
 }
 

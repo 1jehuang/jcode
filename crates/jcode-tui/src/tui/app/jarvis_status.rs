@@ -28,19 +28,19 @@ pub(super) struct CaptureStatus {
 
 impl CaptureStatus {
     pub(super) fn new() -> Result<Self> {
-        let root = if std::env::var_os("JCODE_TEST_SESSION").is_some() {
+        let root = if jcode_env::var_os("JCODE_TEST_SESSION").is_some() {
             PathBuf::from(
-                std::env::var_os("JCODE_HOME")
+                jcode_env::var_os("JCODE_HOME")
                     .context("Test voice requires isolated JCODE_HOME")?,
             )
             .join("runtime")
         } else {
             PathBuf::from(
-                std::env::var_os("XDG_RUNTIME_DIR")
+                jcode_env::var_os("XDG_RUNTIME_DIR")
                     .context("Always-on voice requires XDG_RUNTIME_DIR")?,
             )
         };
-        if std::env::var_os("JCODE_TEST_SESSION").is_some() {
+        if jcode_env::var_os("JCODE_TEST_SESSION").is_some() {
             fs::create_dir_all(&root)?;
         }
         Self::in_directory(&root.join("jcode-jarvis"))
@@ -58,7 +58,7 @@ impl CaptureStatus {
             let metadata = fs::symlink_metadata(directory)?;
             anyhow::ensure!(
                 metadata.is_dir()
-                    && metadata.uid() == unsafe { libc::geteuid() }
+                    && metadata.uid() == jcode_sys::geteuid()
                     && metadata.mode() & 0o077 == 0,
                 "Unsafe Jarvis runtime directory"
             );
@@ -70,10 +70,9 @@ impl CaptureStatus {
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(directory.join("capture.lock"))?;
-            use std::os::fd::AsRawFd;
-            // SAFETY: the descriptor is owned here and retained for the lease lifetime.
+            // The descriptor is retained for the lease lifetime.
             anyhow::ensure!(
-                unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+                jcode_sys::flock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_ok(),
                 "Another always-on Jarvis client already owns the microphone"
             );
             let pid = std::process::id();
@@ -387,7 +386,7 @@ mod tests {
         // Exercise the installed helper protocol end-to-end against an isolated runtime.
         let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/waybar/jarvis-voice-status.py");
-        let output = std::process::Command::new("python3")
+        let output = jcode_env::command("python3")
             .arg(helper)
             .arg("--toggle")
             .env("XDG_RUNTIME_DIR", temp.path())

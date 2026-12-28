@@ -1,4 +1,5 @@
 use super::*;
+use jcode_base::live_tests::LiveVerificationStage;
 use jcode_base::provider_catalog::resolve_openai_compatible_profile;
 use jcode_provider_metadata::{GEMINI_OPENAI_COMPAT_PROFILE, OPENAI_NATIVE_OPENAI_COMPAT_PROFILE};
 
@@ -145,4 +146,250 @@ fn parallel_tool_use_replays_every_signature_in_one_assistant_message() {
         })
         .collect();
     assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
+}
+
+async fn synthetic_stream(
+    probe: &mut Probe<'_>,
+    transport: &str,
+    events: Vec<StreamEvent>,
+) -> anyhow::Result<NativeClaudeStreamOutcome> {
+    drain_native_events(
+        probe,
+        transport,
+        Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+        || None,
+        std::time::Duration::from_secs(1),
+    )
+    .await
+}
+
+fn native_usage(
+    input: Option<u64>,
+    output: Option<u64>,
+    read: Option<u64>,
+    write: Option<u64>,
+) -> StreamEvent {
+    StreamEvent::TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_input_tokens: read,
+        cache_creation_input_tokens: write,
+    }
+}
+
+#[tokio::test]
+async fn synthetic_native_stale_snapshots_cannot_rewind_or_reclassify_usage() {
+    use StreamEvent::*;
+    let mut run = crate::DoctorSpend::default();
+    let mut probe = run.probe();
+    synthetic_stream(
+        &mut probe,
+        "bedrock:api-key",
+        vec![
+            native_usage(Some(20), Some(6), Some(7), Some(4)),
+            // Output advanced. The input zero is a placeholder, the cache correction is real.
+            native_usage(Some(0), Some(8), Some(3), Some(0)),
+            MessageEnd { stop_reason: None },
+            InputIncludesCache(true),
+            native_usage(Some(19), Some(8), Some(19), Some(1)),
+            native_usage(None, Some(5), Some(0), None),
+            native_usage(Some(0), Some(0), None, None),
+        ],
+    )
+    .await
+    .unwrap();
+    let stage = probe.attach(LiveVerificationStage::passed("fixture"));
+    let usage = &stage.evidence["usage"];
+    assert_eq!(usage["input_tokens"], 20);
+    assert_eq!(usage["output_tokens"], 8);
+    assert_eq!(usage["cache_read_input_tokens"], 3);
+    assert_eq!(usage["cache_creation_input_tokens"], 0);
+    assert_eq!(usage["prompt_tokens"], 23);
+    assert_eq!(usage["total_tokens"], 31);
+    assert_eq!(stage.evidence["spend"], run.to_json());
+    assert_eq!(run.complete_token_calls, 1);
+}
+
+#[tokio::test]
+async fn synthetic_native_explicit_cache_layout_is_scoped_to_each_attempt() {
+    use StreamEvent::*;
+    for (transport, inclusive, prompt) in [("anthropic", true, 17), ("openai", false, 19)] {
+        let mut run = crate::DoctorSpend::default();
+        synthetic_stream(
+            &mut run.probe(),
+            transport,
+            vec![
+                InputIncludesCache(inclusive),
+                native_usage(Some(10), Some(2), Some(4), Some(1)),
+                InputIncludesCache(!inclusive),
+                native_usage(Some(10), Some(1), None, None),
+                RetryRollback { attempt: 1, max: 2 },
+                // Without a new declaration this attempt uses the transport's layout.
+                native_usage(Some(4), Some(1), Some(2), Some(1)),
+                MessageEnd { stop_reason: None },
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.billable_calls, 2);
+        assert_eq!(run.complete_token_calls, 2);
+        assert_eq!(run.prompt_tokens, prompt, "{transport}");
+        assert_eq!(run.total_tokens, prompt + 3);
+    }
+}
+
+#[tokio::test]
+async fn synthetic_native_ambiguous_receipts_preserve_other_attempts_partial_evidence() {
+    use StreamEvent::*;
+    let mut run = crate::DoctorSpend::default();
+    let mut probe = run.probe();
+    synthetic_stream(
+        &mut probe,
+        "openai",
+        vec![
+            native_usage(Some(4), None, None, Some(0)),
+            MeteredCost(Some(7)),
+            RetryRollback { attempt: 1, max: 3 },
+            MeteredCost(None),
+            MeteredCost(Some(9)),
+            RetryRollback { attempt: 2, max: 3 },
+            MeteredCost(Some(10)),
+            MessageEnd { stop_reason: None },
+            MeteredCost(Some(10)),
+        ],
+    )
+    .await
+    .unwrap();
+    let stage = probe.attach(LiveVerificationStage::passed("fixture"));
+    let usage = &stage.evidence["usage"];
+    assert_eq!(usage["input_tokens"], 4);
+    assert!(usage["output_tokens"].is_null());
+    assert!(usage["completion_tokens"].is_null());
+    assert!(usage["cache_read_input_tokens"].is_null());
+    assert_eq!(usage["cache_creation_input_tokens"], 0);
+    assert_eq!(stage.evidence["spend"], run.to_json());
+    assert_eq!(run.billable_calls, 3);
+    assert_eq!(run.complete_token_calls, 0);
+    assert_eq!(run.metered_calls, 3);
+    assert_eq!(run.unpriced_calls, 2);
+    assert_eq!(run.metered_cost_nanos, Some(7));
+    assert_eq!(run.reported_cost_calls, 0);
+    assert_eq!(run.reported_cost_usd, None);
+}
+
+#[tokio::test]
+async fn synthetic_native_retries_and_tool_turns_accumulate_without_rebilling() {
+    use StreamEvent::*;
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut run = crate::DoctorSpend::default();
+    let mut probe = run.probe();
+    let counts = native_usage(Some(10), None, Some(3), Some(2));
+    let final_counts = native_usage(None, Some(4), None, None);
+    let outcome = synthetic_stream(
+        &mut probe,
+        "anthropic",
+        vec![
+            RetryRollback { attempt: 1, max: 3 }, // setup only, no paid response
+            TextDelta("discard".into()),
+            counts.clone(),
+            MeteredCost(None),
+            RetryRollback { attempt: 2, max: 3 },
+            TextDelta("answer".into()),
+            counts.clone(),
+            counts.clone(),
+            MessageEnd { stop_reason: None },
+            final_counts.clone(),
+            MeteredCost(Some(123)),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.text, "answer");
+    synthetic_stream(
+        &mut probe,
+        "bedrock",
+        vec![
+            counts.clone(),
+            final_counts.clone(),
+            MeteredCost(Some(5)),
+            MessageEnd { stop_reason: None },
+        ],
+    )
+    .await
+    .unwrap();
+    let stage = probe.attach(LiveVerificationStage::passed("tool_call_parse"));
+    assert_eq!(stage.evidence["spend"], run.to_json());
+    let usage = &stage.evidence["usage"];
+    assert_eq!(usage["input_tokens"], 30);
+    assert_eq!(usage["prompt_tokens"], 45);
+    assert_eq!(usage["total_tokens"], 53);
+    assert_eq!(usage["cache_read_input_tokens"], 9);
+    assert_eq!(usage["cache_creation_input_tokens"], 6);
+    assert_eq!(run.billable_calls, 3);
+    assert_eq!(run.complete_token_calls, 2);
+    assert_eq!(run.reported_cost_usd, None);
+    assert_eq!(run.metered_cost_nanos, Some(128));
+    assert_eq!(run.unpriced_calls, 1);
+    assert_eq!(run.metered_calls, 3);
+    assert!(
+        run.human_summary()
+            .contains("local API-key estimate $0.000000128")
+    );
+    for source in ["claude:api-key", "bedrock"] {
+        assert!(jcode_base::provider_activity::spend_snapshot(source).is_none());
+    }
+    // A subscription served through an inclusive-input transport reports no
+    // API-key receipt, even if the model happens to be Claude.
+    synthetic_stream(
+        &mut run.probe(),
+        "antigravity",
+        vec![counts, final_counts, MessageEnd { stop_reason: None }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.total_tokens, 67);
+    assert_eq!(run.metered_calls, 3);
+    assert_eq!(run.billable_calls, 4);
+}
+
+#[tokio::test]
+async fn synthetic_native_errors_preserve_cache_only_and_zero_reports() {
+    use StreamEvent::*;
+    let mut run = crate::DoctorSpend::default();
+    let error = Error {
+        message: "fixture".to_owned(),
+        retry_after_secs: None,
+    };
+    assert!(
+        synthetic_stream(&mut run.probe(), "anthropic", vec![error.clone()])
+            .await
+            .is_err()
+    );
+    assert_eq!(run.billable_calls, 0);
+    assert!(
+        synthetic_stream(
+            &mut run.probe(),
+            "anthropic",
+            vec![native_usage(None, None, Some(12), Some(3)), error]
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(run.total_tokens, 15);
+    assert_eq!(run.complete_token_calls, 0);
+    assert!(run.has_token_data);
+    synthetic_stream(
+        &mut run.probe(),
+        "openai",
+        vec![
+            native_usage(Some(0), Some(0), None, None),
+            MeteredCost(Some(0)),
+            MessageEnd { stop_reason: None },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.billable_calls, 2);
+    assert_eq!(run.complete_token_calls, 1);
+    assert_eq!(run.metered_cost_nanos, Some(0));
 }

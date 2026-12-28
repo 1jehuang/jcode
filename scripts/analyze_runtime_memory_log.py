@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import statistics
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 DEFAULT_LOG_GLOB = "*runtime-memory-*.jsonl"
+ARCHIVE_SUFFIX = ".gz.jsonl"
 DEFAULT_TOP_N = 8
 
 
@@ -121,7 +123,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Analyze jcode runtime memory JSONL logs for growth, spikes, attribution, and optimization hints"
     )
-    parser.add_argument("paths", nargs="*", help="Specific JSONL files or directories to analyze")
+    parser.add_argument("paths", nargs="*", help="Specific .jsonl or .gz.jsonl files or directories to analyze")
     parser.add_argument(
         "--log-dir",
         help="Directory containing runtime memory JSONL logs (default: ~/.jcode/logs/memory or $JCODE_HOME/logs/memory)",
@@ -173,39 +175,43 @@ def resolve_paths(args: argparse.Namespace) -> list[Path]:
             files.append(raw)
             continue
         if raw.is_dir():
-            files.extend(sorted(raw.glob(DEFAULT_LOG_GLOB)))
-    files = sorted(dict.fromkeys(path.resolve() for path in files))
+            files.extend(raw.glob(DEFAULT_LOG_GLOB))
+    candidates = {path.resolve() for path in files}
+    # Interrupted archive publication can leave both copies. Prefer the original.
+    shadowed_archives = {path.with_suffix(ARCHIVE_SUFFIX) for path in candidates if path.suffix == ".jsonl"}
+    files = sorted(candidates - shadowed_archives)
     if args.days is not None and args.days > 0:
-        selected_dates = []
-        for path in reversed(files):
-            date = extract_log_date(path)
-            if date is None or date in selected_dates:
-                continue
-            selected_dates.append(date)
-            if len(selected_dates) >= args.days:
-                break
-        files = [path for path in files if extract_log_date(path) in selected_dates]
+        by_path = {path: extract_log_date(path) for path in files}
+        dates = sorted({day for day in by_path.values() if day is not None})
+        selected_dates = set(dates[-args.days:])
+        files = [path for path, day in by_path.items() if day in selected_dates]
     return files
 
 
 def extract_log_date(path: Path) -> str | None:
-    name = path.name
-    if not name.endswith('.jsonl'):
+    if path.suffix != ".jsonl":
         return None
-    stem = name[:-len('.jsonl')]
-    if '-' not in stem:
+    candidate = "-".join(path.stem.removesuffix(".gz").rsplit("-", 3)[-3:])
+    try:
+        parsed = date.fromisoformat(candidate)
+    except ValueError:
         return None
-    return stem.rsplit('-', 3)[-3] + '-' + stem.rsplit('-', 3)[-2] + '-' + stem.rsplit('-', 3)[-1]
+    return candidate if parsed.isoformat() == candidate else None
+
+
+def iter_log_lines(path: Path) -> Iterable[str]:
+    opener = gzip.open if path.name.endswith(ARCHIVE_SUFFIX) else open
+    try:
+        with opener(path, "rt") as stream:
+            yield from stream
+    except FileNotFoundError:
+        return
 
 
 def load_samples(paths: Iterable[Path]) -> list[Sample]:
     samples: list[Sample] = []
     for path in paths:
-        try:
-            lines = path.read_text().splitlines()
-        except FileNotFoundError:
-            continue
-        for idx, line in enumerate(lines, start=1):
+        for idx, line in enumerate(iter_log_lines(path), start=1):
             line = line.strip()
             if not line:
                 continue

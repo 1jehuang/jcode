@@ -1,0 +1,31 @@
+{
+  "version": "1.6.0",
+  "date": "2026-12-10",
+  "title": "Live serverless streaming and reliable API bridge sessions",
+  "highlights": [
+    "Serverless turns stream assistant text and token counts live, and the status line matches local sessions",
+    "API bridge clients can wait for MCP discovery to settle, restrict a session to read-only or allowlisted tools, and read each turn's outcome from turn_done",
+    "Headless runs accept --effort to pick a reasoning level, and the CLI lists the levels each model supports"
+  ],
+  "visual_ui": [
+    "Context notices color-code their token cost by severity",
+    "Queued follow-up messages appear beside the prompt instead of above it",
+    "Swarm waits show which workers are still running instead of reporting a timeout, and departed workers show their final status",
+    "Auto-poke explains why it skipped a nudge and counts down the remaining unchanged-work retries",
+    "Credential and quota failures show the masked account router inline"
+  ],
+  "improvements": [
+    "Bridge clients can opt into lossless tool output fragments instead of receiving large results in one line",
+    "Bridge jobs can cancel and archive their session when they close stdin",
+    "Downstream decoders can test against published NDJSON fixtures checked against the stdio bridge",
+    "The default serverless OpenAI model works with ChatGPT logins",
+    "A new usage command exposes the account router to harness clients",
+    "Switching to Antigravity carries recent conversation into the first turn"
+  ],
+  "fixes": [
+    "Serverless turns re-upload your local accounts and retry when the selected account is missing, instead of failing",
+    "Hosted turns orphaned by a local server reload are superseded instead of returning a conflict error",
+    "ACP sessions keep tool progress, usage and live sessions when the provider returns a 503",
+    "Tool restrictions chosen at session creation persist across sessions and cannot be bypassed through delegated execution"
+  ]
+}

@@ -173,6 +173,7 @@ struct ProviderMessageMemoryStats {
     tool_use_input_json_bytes: usize,
     tool_result_bytes: usize,
     image_data_bytes: usize,
+    video_data_bytes: usize,
     openai_compaction_bytes: usize,
     large_blob_count: usize,
     large_blob_bytes: usize,
@@ -234,6 +235,10 @@ impl ProviderMessageMemoryStats {
                     self.image_data_bytes += data.len();
                     self.record_bytes(data.len());
                 }
+                ContentBlock::Video { data, .. } => {
+                    self.video_data_bytes += data.len();
+                    self.record_bytes(data.len());
+                }
                 ContentBlock::OpenAICompaction { encrypted_content } => {
                     self.openai_compaction_bytes += encrypted_content.len();
                     self.record_bytes(encrypted_content.len());
@@ -255,6 +260,7 @@ impl ProviderMessageMemoryStats {
             + self.reasoning_bytes
             + self.tool_result_bytes
             + self.image_data_bytes
+            + self.video_data_bytes
             + self.openai_compaction_bytes
     }
 }

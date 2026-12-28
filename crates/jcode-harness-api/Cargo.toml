@@ -6,6 +6,7 @@ publish = false
 description = "Stable, versioned client API for the jcode harness (agent runtime)"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-session-types = { path = "../jcode-session-types" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -16,3 +17,6 @@ jcode-applet-types = { path = "../jcode-applet-types" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }
 
 [dev-dependencies]
+
+[lints]
+workspace = true

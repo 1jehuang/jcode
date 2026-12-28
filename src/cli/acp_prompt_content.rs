@@ -20,6 +20,22 @@ pub(super) fn format_model_catalog(current: Option<&str>, models: &[String]) -> 
     output
 }
 
+fn mime_type(block: &Value) -> Option<&str> {
+    block
+        .get("mimeType")
+        .or_else(|| block.get("mime_type"))
+        .and_then(Value::as_str)
+}
+
+fn video_mime_type(resource: &Value) -> Option<String> {
+    let mime = mime_type(resource)?
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    mime.starts_with("video/").then_some(mime)
+}
+
 pub(super) fn prompt_from_params(
     params: &Value,
 ) -> std::result::Result<(String, Vec<(String, String)>), String> {
@@ -38,10 +54,7 @@ pub(super) fn prompt_from_params(
                 }
             }
             Some("image") => {
-                let mime_type = block
-                    .get("mimeType")
-                    .or_else(|| block.get("mime_type"))
-                    .and_then(Value::as_str)
+                let mime_type = mime_type(block)
                     .ok_or_else(|| "Image content block missing mimeType".to_string())?;
                 let data = block
                     .get("data")
@@ -51,7 +64,19 @@ pub(super) fn prompt_from_params(
             }
             Some("resource") => {
                 if let Some(resource) = block.get("resource") {
-                    text_parts.push(format_resource_block(resource));
+                    // ACP represents video as an embedded resource, not an image
+                    // block. Only use the supplied blob, never open its URI.
+                    if let Some(mime) = video_mime_type(resource) {
+                        let blob = resource
+                            .get("blob")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| "Embedded video resource missing blob".to_string())?;
+                        crate::message::video::validate(&mime, blob)
+                            .map_err(|err| format!("Invalid embedded video: {err}"))?;
+                        images.push((mime, blob.to_owned()));
+                    } else {
+                        text_parts.push(format_resource_block(resource));
+                    }
                 }
             }
             Some("resource_link") => {
@@ -79,11 +104,7 @@ pub(super) fn format_resource_block(resource: &Value) -> String {
     if let Some(text) = resource.get("text").and_then(Value::as_str) {
         format!("[Embedded resource: {uri}]\n{text}")
     } else if let Some(blob) = resource.get("blob").and_then(Value::as_str) {
-        let mime = resource
-            .get("mimeType")
-            .or_else(|| resource.get("mime_type"))
-            .and_then(Value::as_str)
-            .unwrap_or("application/octet-stream");
+        let mime = mime_type(resource).unwrap_or("application/octet-stream");
         format!(
             "[Embedded binary resource: {uri} ({mime}, {} base64 bytes)]",
             blob.len()

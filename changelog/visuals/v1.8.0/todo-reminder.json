@@ -1,0 +1,77 @@
+{
+  "before": "v1.7.0",
+  "after": "v1.8.0",
+  "title": "Shorter planning reminders",
+  "caption": "An automatic reminder takes one line and no longer looks like a user prompt.",
+  "alt_before": "An automatic instruction to start a plan appears as four lines of user input.",
+  "alt_after": "A single system notice says the agent was asked to start a plan.",
+  "size": [
+    62,
+    34
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix the parser and run the tests."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "soft_interrupt_injected",
+          "point": "D",
+          "content": "[auto] This session has no todo plan yet. Use the todo tool now to record the user's intent and a plan, then keep it current as you continue the work. Do not reply or wait for the user."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "text_delta",
+          "text": "I’ll write a plan before editing."
+        }
+      }
+    },
+    {
+      "wait": "write a plan"
+    }
+  ],
+  "ready": "Fix the parser and run the tests",
+  "expect": {
+    "before": "no todo plan yet",
+    "after": "Todo reminder: asked the agent"
+  },
+  "crop": {
+    "first": "check the parser first",
+    "last": "for the user[.]|Todo reminder:"
+  }
+}

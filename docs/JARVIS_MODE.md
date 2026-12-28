@@ -1,11 +1,24 @@
 # Experimental Jarvis mode
 
-Start the interactive terminal client with `jcode --jarvis`, optionally with
-`--resume <session>`. Ordinary sessions do not advertise the `speak` tool.
+Type `/jarvis` or `/jarvis on` in the interactive terminal to enable spoken
+replies without starting a new conversation. If a turn is already running,
+registration waits until it finishes. Check `/jarvis status` for readiness.
+Use `/voice` or the voice key to talk. `/jarvis` alone does not start a
+continuous microphone or observe windows. `/jarvis off` stops playback and
+disables Jarvis, including any continuous capture and window feed. Switching
+conversations also clears a slash-command opt-in.
+
+To start the whole terminal in Jarvis mode, use `jcode --jarvis`, optionally
+with `--resume <session>`. Ordinary sessions do not advertise the `speak` tool.
 Screen capture and wake-word detection are not implemented. For the separate
 opt-in continuous-listening variant and Waybar meter, see
 [JARVIS_ALWAYS_ON.md](JARVIS_ALWAYS_ON.md). `--jarvis-screen` opts in to passive
 local window metadata, without screenshots.
+
+For an authorized local debug connection, `client:jarvis:on:<session_id>`
+requests spoken replies only if that exact conversation is connected and idle.
+It leaves drafts and attachments alone. Check `client:state` for `jarvis_ready`
+after registration. The request by itself does not confirm playback.
 
 ## Session prompting
 
@@ -71,11 +84,16 @@ Microphone -> existing transcription -> existing agent session -> `speak` tool
 -> owner-scoped client callback -> bounded speech queue -> configured API
 -> WAV bytes -> local speakers.
 
-The CLI registers `speak` through the existing session-tool callback protocol,
+The terminal registers `speak` through the existing session-tool callback protocol,
 not a second agent or a global daemon tool. Only the client calls the configured
 speech endpoint, even when the agent runs remotely. A localhost endpoint keeps
 speech synthesis on the client computer. A remote endpoint receives the spoken
 text. The text is also retained in the conversation and tool result.
+
+On hosted turns, the gateway needs `jarvis.v1`. Only the fixed voice policy
+is selected for that turn. Speech requests return through the submitting
+client's execution worker, not the selected workspace or a swarm child. The
+gateway does not receive the speech service configuration or synthesized audio.
 
 The agent is instructed to speak concise conversational replies and important
 updates, keeping code, logs, and detailed explanations on screen.

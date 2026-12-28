@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::ContentBlock;
 use crate::tui::app::tests::create_test_app;
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {

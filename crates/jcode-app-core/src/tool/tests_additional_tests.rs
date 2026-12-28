@@ -19,6 +19,54 @@ fn base_tools_exclude_replace_and_keep_other_editing_tools() {
 }
 
 #[tokio::test]
+async fn hosted_feedback_requires_consent_and_records_only_explicit_scores() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = jcode_serverless::TenantStore::for_tenant(
+        dir.path(),
+        jcode_serverless::TenantId::remote("test").unwrap(),
+    )
+    .unwrap();
+    let tool = feedback::MaintainerFeedbackTool::hosted(&store);
+    let ctx = mcp_test_context(dir.path());
+    let mut input = serde_json::json!({
+        "category":"usability", "origin":"user", "user_confirmed":false,
+        "summary":"Easy setup", "rating":4,
+    });
+    assert!(tool.execute(input.clone(), ctx.clone()).await.is_err());
+    input["user_confirmed"] = true.into();
+    input["rating"] = 6.into();
+    assert!(tool.execute(input.clone(), ctx.clone()).await.is_err());
+    assert!(!store.root().join("onboarding.json").exists());
+    input["rating"] = 4.into();
+    tool.execute(input.clone(), ctx.clone()).await.unwrap();
+    let saved = || {
+        serde_json::from_slice::<serde_json::Value>(&store.read_scoped("onboarding.json").unwrap())
+            .unwrap()["feedback"]
+            .clone()
+    };
+    assert_eq!(
+        saved(),
+        serde_json::json!({"comment":"Easy setup", "rating":4})
+    );
+    input.as_object_mut().unwrap().remove("rating");
+    tool.execute(input, ctx).await.unwrap();
+    assert!(saved()["rating"].is_null());
+}
+
+#[tokio::test]
+async fn maintainer_feedback_tool_is_registered() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let registry = Registry::new(provider).await;
+    assert!(
+        registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|name| name == "maintainer_feedback")
+    );
+}
+
+#[tokio::test]
 async fn mcp_list_remains_available_while_background_connect_is_handshaking() {
     let _env_lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().expect("create isolated JCODE_HOME");

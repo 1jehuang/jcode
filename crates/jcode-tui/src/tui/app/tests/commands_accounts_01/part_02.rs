@@ -2,7 +2,7 @@
 fn test_fast_default_on_saves_config_and_updates_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_fast_test_app();
@@ -31,7 +31,7 @@ fn test_fast_default_on_saves_config_and_updates_session() {
 fn test_fast_default_off_persists_explicit_off() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::config::Config::set_openai_service_tier(Some("priority")).expect("save fast default");
 
@@ -59,7 +59,7 @@ fn test_fast_default_off_persists_explicit_off() {
 fn test_fast_status_shows_saved_default() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::config::Config::set_openai_service_tier(Some("priority")).expect("save fast default");
 

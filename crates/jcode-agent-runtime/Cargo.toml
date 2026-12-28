@@ -13,3 +13,6 @@ tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "time", "macros"] }
+
+[lints]
+workspace = true

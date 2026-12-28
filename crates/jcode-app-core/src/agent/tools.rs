@@ -30,9 +30,10 @@ pub(super) fn cap_sdk_tool_content_for_history(tool_name: &str, content: String)
     )
 }
 
-/// Build rendered side-pane images from a tool output's attached images.
+/// Build live media for the session. Each connection filters out videos unless
+/// it opted in, since the same turn can have both terminal and mobile viewers.
 ///
-/// This mirrors how `render_messages_and_images` derives images from persisted
+/// This mirrors how `render_messages_and_media` derives media from persisted
 /// session history (source = ToolResult), so live-streamed images match what a
 /// later History reload would produce. `tool_name` and `tool_input` provide the
 /// label fallback (e.g. the `read` tool's `file_path`); `tool_call_id` anchors
@@ -52,9 +53,13 @@ pub(super) fn tool_output_side_pane_images(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+    let mut videos = crate::session::RenderedVideoBudget::default();
     output
         .images
         .iter()
+        .filter(|img| {
+            !img.media_type.starts_with("video/") || videos.accept(&img.media_type, &img.data)
+        })
         .map(|img| jcode_session_types::RenderedImage {
             history_message_index: None,
             media_type: img.media_type.clone(),
@@ -96,6 +101,28 @@ pub(crate) fn tool_output_references(output: &ToolOutput) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Build the same failed receipt for blocking, streaming and inline turns.
+/// Keep completed batch siblings in the transcript, not in the outer error
+/// that may travel back through a provider or be written to diagnostic logs.
+pub fn tool_error_result(id: &str, error: &mut anyhow::Error) -> (String, Vec<ContentBlock>) {
+    let message = format!("Error: {error}");
+    let output = if let Some(mut partial) = error
+        .downcast_mut::<crate::tool::remote_exec::UnknownToolOutcome>()
+        .and_then(|e| e.take_partial())
+    {
+        partial.output = format!("{message}\n\n{}", partial.output);
+        cap_tool_output_for_history("partial result", partial)
+    } else {
+        ToolOutput::new(message)
+    };
+    let text = output.output.clone();
+    let mut blocks = tool_output_to_content_blocks(id.into(), output);
+    if let Some(ContentBlock::ToolResult { is_error, .. }) = blocks.first_mut() {
+        *is_error = Some(true);
+    }
+    (text, blocks)
+}
+
 pub(super) fn tool_output_to_content_blocks(
     tool_use_id: String,
     output: ToolOutput,
@@ -107,10 +134,12 @@ pub(super) fn tool_output_to_content_blocks(
         is_error: None,
     }];
     for img in output.images {
-        blocks.push(ContentBlock::Image {
-            media_type: img.media_type,
-            data: img.data,
-        });
+        let attachment = ContentBlock::attachment(img.media_type, img.data);
+        let is_video = matches!(attachment, ContentBlock::Video { .. });
+        blocks.push(attachment);
+        if is_video {
+            continue;
+        }
         if let Some(label) = img.label.filter(|label| !label.trim().is_empty()) {
             blocks.push(ContentBlock::Text {
                 text: format!(
@@ -212,6 +241,41 @@ mod tests {
 #[cfg(test)]
 mod image_anchor_tests {
     use super::*;
+
+    #[test]
+    fn invalid_video_is_not_displayed_and_model_input_is_unchanged() {
+        let output = ToolOutput::new("Video: screen.mp4").with_image("video/mp4", "bytes");
+        assert!(
+            tool_output_side_pane_images("call", "read", &serde_json::Value::Null, &output)
+                .is_empty()
+        );
+        let blocks = tool_output_to_content_blocks("call".into(), output);
+        assert!(
+            matches!(&blocks[..], [ContentBlock::ToolResult { .. }, ContentBlock::Video { data, .. }] if data == "bytes")
+        );
+    }
+
+    #[test]
+    fn live_video_budget_never_suppresses_photos_or_model_blocks() {
+        let mut output = ToolOutput::new("batch");
+        for _ in 0..5 {
+            output = output.with_image("video/webm", "GkXfow==");
+        }
+        let output = output.with_image("image/png", "photo");
+        let media =
+            tool_output_side_pane_images("call", "batch", &serde_json::Value::Null, &output);
+        assert_eq!(media.len(), 5);
+        assert!(media[..4].iter().all(|item| item.data == "GkXfow=="));
+        assert_eq!(media[4].data, "photo");
+        let blocks = tool_output_to_content_blocks("call".into(), output);
+        assert_eq!(
+            blocks
+                .iter()
+                .filter(|b| matches!(b, ContentBlock::Video { .. }))
+                .count(),
+            5
+        );
+    }
 
     #[test]
     fn live_batch_images_anchor_to_parent_and_have_no_history_boundary() {

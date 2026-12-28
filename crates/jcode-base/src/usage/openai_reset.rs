@@ -30,11 +30,8 @@ pub(crate) async fn auto_reset_weekly_usage(account_label: Option<String>) -> Re
     ));
     let now = chrono::Utc::now().timestamp();
     if let Some(restored) = recent_auto_reset(&receipt_path, now)? {
-        // Waiting agents may still hold a pre-reset error or cooldown.
-        if restored {
-            invalidate_openai_usage_reset_state(account_label.as_deref()).await;
-        }
-        return Ok(restored);
+        // A receipt suppresses another spend, not a later denial.
+        return Ok(restored && apply_shared_reset(account_label.as_deref(), None).await);
     }
     invalidate_openai_usage_cache(account_label.as_deref()).await;
     let report = fetch_openai_usage_for_account(
@@ -55,7 +52,7 @@ pub(crate) async fn auto_reset_weekly_usage(account_label: Option<String>) -> Re
     write_auto_reset_receipt(&receipt_path, now, false)?;
     let outcome = consume_openai_usage_reset(&pending).await?;
     crate::logging::info(&format!("Automatic banked reset: {}", outcome.message()));
-    let restored = matches!(outcome.code, ResetCode::Reset | ResetCode::AlreadyRedeemed);
+    let restored = outcome.redeemed_now();
     write_auto_reset_receipt(&receipt_path, now, restored)?;
     Ok(restored)
 }
@@ -269,6 +266,15 @@ pub struct OpenAiUsageResetOutcome {
 }
 
 impl OpenAiUsageResetOutcome {
+    /// A replay acknowledges an earlier spend but cannot establish fresh headroom.
+    pub fn redeemed_now(&self) -> bool {
+        self.code == ResetCode::Reset
+    }
+
+    pub fn restored(&self) -> bool {
+        matches!(self.code, ResetCode::Reset | ResetCode::AlreadyRedeemed)
+    }
+
     pub fn message(&self) -> String {
         match self.code {
             ResetCode::Reset => format!(
@@ -388,9 +394,10 @@ pub async fn prepare_openai_usage_reset_for_account(
         .as_deref()
         .and_then(auth::codex::extract_email);
     let account_display = match (account_label.as_deref(), email) {
-        (Some(label), Some(email)) => format!("{} ({})", display_text(label), display_text(&email)),
-        (Some(label), None) => display_text(label),
-        (None, Some(email)) => display_text(&email),
+        (_, Some(email)) => display_text(&crate::auth::account_store::mask_email(&email)),
+        (Some(label), None) => display_text(&crate::auth::account_store::provider_account_name(
+            "openai", label,
+        )),
         (None, None) => credentials
             .account_id
             .as_deref()
@@ -466,28 +473,86 @@ async fn prepare_with_credentials(
 pub async fn consume_openai_usage_reset(
     pending: &PendingOpenAiUsageReset,
 ) -> Result<OpenAiUsageResetOutcome> {
+    // Date both native and durable recovery at the start, not after the POST:
+    // another request can encounter a new denial before our response arrives.
+    let started = Instant::now();
+    let redemption = openai_quota::Observation::redeemed();
     let result = consume_with_client(&reset_client()?, RESET_CREDITS_URL, pending).await;
-    // Invalidate even on uncertain errors: a timed-out POST may have reset usage.
-    super::cache::invalidate_openai_usage_after_reset(
-        &pending.credentials.access_token,
-        pending.account_label.as_deref(),
-    );
-    invalidate_openai_usage_reset_state(pending.account_label.as_deref()).await;
+    // Recheck even after a timeout, but don't assume an uncertain or refused
+    // redemption restored headroom before the next authoritative observation.
+    let label = pending.account_label.as_deref();
+    let reset = result
+        .as_ref()
+        .is_ok_and(OpenAiUsageResetOutcome::redeemed_now)
+        .then_some(redemption);
+    super::cache::invalidate_openai_report(&pending.credentials.access_token, label, reset);
+    if reset.is_some() {
+        crate::provider::models::clear_quota_unavailability_after_reset("openai", label, started);
+    }
+    clear_active_usage_cell(label).await;
     result
 }
 
-/// Drop cached quota and temporary unavailability for this account after a reset.
-/// Also used by the daemon: its process-local caches are independent of the TUI.
-/// This only invalidates local state, never redeems or purchases anything.
+/// Explicitly invalidate quota for this login, never unrelated cooldowns.
 pub async fn invalidate_openai_usage_reset_state(account_label: Option<&str>) {
-    invalidate_openai_usage_cache(account_label).await;
-    crate::provider::clear_openai_provider_unavailability_for_account_label(account_label);
+    let started = Instant::now();
+    super::cache::invalidate_openai_usage_after_reset("", account_label);
+    crate::provider::models::clear_quota_unavailability_after_reset(
+        "openai",
+        account_label,
+        started,
+    );
+    clear_active_usage_cell(account_label).await;
+}
+
+/// A daemon notification can arrive after another denial. Prefer the original
+/// shared observation, not the time this process received the notification.
+pub async fn apply_openai_usage_reset_notification(account_label: Option<&str>) {
+    apply_shared_reset(account_label, Some(Instant::now())).await;
+}
+
+async fn apply_shared_reset(account_label: Option<&str>, received: Option<Instant>) -> bool {
+    let key = openai_usage_cache_key("", account_label);
+    let shared = openai_quota::saved_key(&key)
+        .then(|| openai_quota::load().remove(&key))
+        .flatten();
+    let recovery = if let Some(observation) = shared {
+        super::cache::invalidate_openai_report("", account_label, Some(observation));
+        // Re-read the merged result: either process may have seen a later wall.
+        account_label.and_then(super::cache::openai_recovery_started)
+    } else if received.is_some() {
+        // Compatibility with unlabelled logins and clients predating shared evidence.
+        super::cache::invalidate_openai_usage_after_reset("", account_label);
+        received
+    } else {
+        // A cached receipt alone cannot establish that quota is still available.
+        super::cache::invalidate_openai_report("", account_label, None);
+        None
+    };
+    if let Some(started) = recovery {
+        crate::provider::models::clear_quota_unavailability_after_reset(
+            "openai",
+            account_label,
+            started,
+        );
+    }
+    clear_active_usage_cell(account_label).await;
+    recovery.is_some()
+        && crate::provider::provider_unavailability_detail_for_account_label(
+            "openai",
+            account_label,
+        )
+        .is_none()
 }
 
 /// Force the next read-only quota check to fetch fresh data after a hard limit.
 /// Unlike reset completion, this deliberately preserves provider cooldowns.
 pub async fn invalidate_openai_usage_cache(account_label: Option<&str>) {
-    super::cache::invalidate_openai_usage_after_reset("", account_label);
+    super::cache::invalidate_openai_report("", account_label, None);
+    clear_active_usage_cell(account_label).await;
+}
+
+async fn clear_active_usage_cell(account_label: Option<&str>) {
     if auth::codex::active_account_label().as_deref() == account_label {
         *get_openai_usage_cell().await.write().await = OpenAIUsageData::default();
     }

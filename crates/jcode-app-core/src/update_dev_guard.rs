@@ -85,7 +85,7 @@ fn local_comparison(repo: &Path, release_tag: &str, current_hash: &str) -> Optio
 }
 
 fn git(repo: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = jcode_env::command("git");
     command.current_dir(repo).env("GIT_NO_REPLACE_OBJECTS", "1");
     command
 }

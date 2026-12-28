@@ -39,6 +39,23 @@
   test, and integrate that contribution regardless of author status. Do not pull
   in unrelated branches or merge a PR without user authorization.
 
+## Deploy every hosted change as you go
+
+- **A hosted change is not done until it is live and verified.** After testing
+  and pushing each change, deploy it to every affected production service,
+  including the gateway at `runtime.jcode.sh`, auth proxy, and workers. This
+  includes changes in shared crates. You have standing permission to deploy.
+  Do not wait for a release, a separate request, or the end of the task.
+- Use rolling updates. For the gateway, follow `docs/SERVERLESS.md`: health-check
+  the new generation before routing new connections to it, then drain the old
+  generation. Never interrupt in-flight turns or destroy durable data.
+- Verify the live revision contains the change and the service is healthy.
+  Exercise the changed behavior when feasible. If another rollout already
+  shipped the change, verify it rather than deploying an older build.
+- Report the live revision and checks. If deployment fails, work through the
+  failure or roll back safely. If still blocked, report the specific blocker
+  and what is live. Do not call an undeployed fix complete.
+
 ## Provider model discovery
 
 - Model arrays are offline fallbacks, not release allowlists. Providers with a

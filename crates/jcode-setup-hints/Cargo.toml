@@ -9,8 +9,8 @@ name = "jcode_setup_hints"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
-dirs = "5"
 jcode-build-meta = { path = "../jcode-build-meta" }
 jcode-config-types = { path = "../jcode-config-types" }
 jcode-core = { path = "../jcode-core" }
@@ -20,12 +20,14 @@ jcode-terminal-launch = { path = "../jcode-terminal-launch" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+jcode-sys = { path = "../jcode-sys" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.7"
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

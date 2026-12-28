@@ -9,6 +9,7 @@ name = "jcode_provider_openrouter_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 futures = "0.3"
@@ -35,3 +36,6 @@ jcode-base = { path = "../jcode-base", default-features = false, features = ["te
 jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 tempfile = "3"
 toml = "0.8"
+
+[lints]
+workspace = true

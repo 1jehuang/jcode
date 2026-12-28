@@ -39,6 +39,12 @@ pub enum ApiRequest {
         /// Opt in only when this client renders user_response tool calls.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_user_response: bool,
+        /// Opt in only when this client can sandbox inline_html previews.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_inline_html: bool,
+        /// Accept tool_output_delta prefixes before a final tool_done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_tool_output_delta: bool,
     },
 
     /// List sessions visible to this client.
@@ -46,7 +52,8 @@ pub enum ApiRequest {
         /// Include sessions the user archived through this API.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_archived: bool,
-        /// Return at most this many most-recently modified persisted sessions.
+        /// Select at most this many persisted sessions, prioritizing bookmarks
+        /// and then recency. Connected user sessions are included separately.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
@@ -72,6 +79,10 @@ pub enum ApiRequest {
         /// An empty string is an explicit empty override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_allowlist: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_only: bool,
     },
 
     /// Attach to an existing session and subscribe to its event stream.
@@ -94,7 +105,7 @@ pub enum ApiRequest {
         /// Hidden recovery/context instruction, not a user transcript message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_reminder: Option<String>,
-        /// (media_type, base64_data) pairs.
+        /// Images and videos as `(MIME type, standard base64)` pairs, without data URL prefixes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         /// Persist the message as context without starting a model turn.
@@ -127,7 +138,7 @@ pub enum ApiRequest {
     SoftInterrupt {
         session_id: String,
         content: String,
-        /// (media_type, base64_data) pairs.
+        /// Images and videos as `(MIME type, standard base64)` pairs, without data URL prefixes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default)]

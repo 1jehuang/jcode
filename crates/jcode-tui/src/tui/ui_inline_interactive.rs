@@ -38,31 +38,25 @@ fn pad_left_display(text: &str, width: usize) -> String {
 }
 
 fn api_method_display(raw: &str) -> String {
-    let method = crate::provider::ModelRouteApiMethod::parse(raw).display_label();
-    match jcode_provider_core::oauth_account_label(raw) {
-        Some(label) => format!("{method} · {label}"),
-        None => method,
-    }
+    crate::provider::ModelRouteApiMethod::parse(raw).display_label()
 }
 
 fn route_method_display(route: &crate::tui::PickerOption) -> String {
-    let Some(label) = jcode_provider_core::oauth_account_label(&route.api_method) else {
-        return api_method_display(&route.api_method);
-    };
-    // Only the catalog identity prefix is authoritative, not later diagnostics.
-    let identity = format!("account {label} · ");
-    let detail = route
+    let method = api_method_display(&route.api_method);
+    if jcode_provider_core::oauth_account_label(&route.api_method).is_none() {
+        return method;
+    }
+    // Only the catalog identity prefix is authoritative, never later diagnostics.
+    let email = route
         .detail
         .trim_start_matches("[global] ")
-        .trim_start_matches("[session] ");
-    let email = detail
-        .strip_prefix(&identity)
-        .and_then(|rest| rest.split(" · ").next())
-        .filter(|email| email.contains('@') && !email.chars().any(char::is_whitespace));
-    match email {
-        Some(email) => format!("oauth · {email}"),
-        None => api_method_display(&route.api_method),
-    }
+        .trim_start_matches("[session] ")
+        .strip_prefix("account ")
+        .and_then(|rest| rest.split(" · ").next());
+    format!(
+        "{method} · {}",
+        crate::auth::account_store::masked_account_name(email)
+    )
 }
 
 fn route_provider_display(provider: &str, api_method: &str) -> String {
@@ -240,7 +234,7 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
         Some(
-            " keys: Ctrl+O set default · Ctrl+N favorite · Shift+Tab switch active model to next favorite",
+            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
         )
     } else {
         None
@@ -473,7 +467,9 @@ pub(super) fn model_suggestion_lines(
     }
     let dim = Style::default().fg(dim_color());
     if picker.filtered.is_empty() {
-        let message = if picker.filter.is_empty() {
+        let message = if picker.is_loading_model_picker() {
+            "Loading models…".to_string()
+        } else if picker.filter.is_empty() {
             "No matching models".to_string()
         } else {
             format!("No matching models for {}", picker.filter)
@@ -486,7 +482,13 @@ pub(super) fn model_suggestion_lines(
     let hint = model_picker_top_hint(picker);
     let hint_rows = usize::from(available_rows > 1);
     let notice_rows = usize::from(notice.is_some() && available_rows > hint_rows + 1);
-    let visible = crate::tui::app::COMMAND_SUGGESTION_VISIBLE_LIMIT
+    const MODEL_SUGGESTION_VISIBLE_LIMIT: usize = 16;
+    let limit = if matches!(selected_entry.action, crate::tui::PickerAction::Model) {
+        MODEL_SUGGESTION_VISIBLE_LIMIT
+    } else {
+        crate::tui::app::COMMAND_SUGGESTION_VISIBLE_LIMIT
+    };
+    let visible = limit
         .min(available_rows - hint_rows - notice_rows)
         .min(picker.filtered.len());
     let start = selected.saturating_sub(visible - 1);
@@ -836,7 +838,11 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
 
     if picker.filtered.is_empty() {
         lines.push(Line::from(Span::styled(
-            "   no matches",
+            if picker.is_loading_model_picker() {
+                "   Loading models…"
+            } else {
+                "   no matches"
+            },
             Style::default().fg(dim_color()).italic(),
         )));
         frame.render_widget(Paragraph::new(lines), inner);

@@ -1,3 +1,7 @@
+// Build scripts read cargo-provided env directly; the jcode_env overlay is a
+// runtime concept and is not a dependency here.
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,6 +73,32 @@ fn main() {
             .unwrap_or(false),
     };
 
+    // Whether HEAD is contained in the upstream default branch, so source
+    // builds can report "built from a main commit" versus a side branch.
+    let on_main = match std::env::var("JCODE_BUILD_GIT_ON_MAIN") {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        ),
+        Err(_) => metadata_value("git_on_main")
+            .map(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                )
+            })
+            .unwrap_or_else(|| {
+                ["origin/master", "origin/main", "master", "main"]
+                    .iter()
+                    .find(|r| {
+                        git_output(&repo_root, ["rev-parse", "--verify", "--quiet", r]).is_some()
+                    })
+                    .is_some_and(|r| {
+                        git_output(&repo_root, ["merge-base", "--is-ancestor", "HEAD", r]).is_some()
+                    })
+            }),
+    };
+
     // Get git tag (e.g., "v0.1.2" if HEAD is tagged, or "v0.1.2-3-gabc1234" if ahead)
     let git_tag = env_or_metadata_or_git(
         &repo_root,
@@ -128,6 +158,8 @@ fn main() {
     // Set environment variables for compilation
     println!("cargo:rustc-env=JCODE_GIT_HASH={}", git_hash);
     println!("cargo:rustc-env=JCODE_GIT_DATE={}", git_date);
+    println!("cargo:rustc-env=JCODE_GIT_DIRTY={}", u8::from(dirty));
+    println!("cargo:rustc-env=JCODE_GIT_ON_MAIN={}", u8::from(on_main));
     println!("cargo:rustc-env=JCODE_VERSION={}", version);
     println!("cargo:rustc-env=JCODE_SEMVER={}", build_semver);
     println!("cargo:rustc-env=JCODE_BASE_SEMVER={}", base_semver);
@@ -176,6 +208,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_HASH");
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_DATE");
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_DIRTY");
+    println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_ON_MAIN");
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_TAG");
     let metadata_path = std::env::var_os("JCODE_BUILD_METADATA_FILE");
     for directive in build_inputs::metadata_rerun_inputs(metadata_path.as_deref()) {

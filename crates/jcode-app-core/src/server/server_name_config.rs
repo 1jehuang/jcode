@@ -10,7 +10,7 @@ pub(super) fn configured_server_name(cli_name: Option<String>) -> Option<String>
 pub(super) fn configured_server_name_from_env() -> Option<String> {
     [SERVER_NAME_ENV, SERVER_DISPLAY_NAME_ENV]
         .into_iter()
-        .find_map(|key| match std::env::var(key) {
+        .find_map(|key| match jcode_env::var(key) {
             Ok(value) => normalize_configured_server_name(&value),
             Err(std::env::VarError::NotPresent) => None,
             Err(error) => {

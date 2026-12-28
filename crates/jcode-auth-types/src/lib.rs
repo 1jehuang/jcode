@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
 
 /// State of a single auth credential

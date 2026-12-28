@@ -1,0 +1,33 @@
+{
+  "version": "1.5.0",
+  "date": "2026-12-07",
+  "title": "Serverless sessions with your own provider accounts",
+  "highlights": [
+    "Choose serverless or local execution during onboarding, and sign in without an email code when an existing provider login verifies your address",
+    "Serverless Claude and OpenAI turns stream through their native providers and respect your selected model, reasoning effort, saved account and automatic failover preferences",
+    "The serverless dashboard shows which sessions are working, how long others have been idle and when past sessions closed"
+  ],
+  "visual_ui": [
+    "The header identifies the account that served the turn by masked email and shows whether credentials are local, serverless or synced",
+    "The dashboard separates estimated EC2 compute costs from tag-scoped AWS billing totals and shows gateway disk usage",
+    "Running tools stay visible during long calls, and the status line names the remaining work instead of saying ‘finalizing’",
+    "Lean code blocks and .lean files now have syntax highlighting",
+    "Scroll through runtime metrics in one dashboard and see each session’s working directory",
+    "See the API-rate equivalent beside each response’s token count, so you can compare usage without mistaking the estimate for a charge"
+  ],
+  "improvements": [
+    "Name execution environments and switch between them or wait for a worker to attach",
+    "Eligible signed-in accounts get mobile sync automatically, and mobile clients can stop a turn running on the gateway",
+    "Serverless usage guidance explains the monthly allowance of 50 free session hours and what to do when it runs out",
+    "On-demand MCP tool exposure can keep large tool catalogs out of the prompt until needed",
+    "Context compaction uses reported token usage to refine its estimates and reserves hard compaction for conversations nearing the model’s context window"
+  ],
+  "fixes": [
+    "Forks, reloads and resumes keep the current runtime, including when opening imported Claude Code and Codex sessions. Serverless submissions are not replayed when their outcome is uncertain",
+    "Serverless reconnects preserve renewed credentials and account health, so a failed account is not offered as its own fallback",
+    "Windows users can install or repair Jcode from PowerShell without replacing a working binary if validation fails, and terminal key releases and mouse movement no longer insert stray escape text",
+    "Transient model-access checks no longer change your selected model, and Anthropic requests can recover from an early HTTP/2 failure over HTTP/1.1",
+    "Resume search results stay visible during refresh, and the macOS menu bar helper starts even when only Desktop is running",
+    "Cancelling a worker hook on Unix stops its subprocesses without interrupting other requests"
+  ]
+}

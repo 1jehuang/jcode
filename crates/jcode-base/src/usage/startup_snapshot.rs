@@ -77,7 +77,7 @@ fn cache_path(socket: &Path) -> PathBuf {
 fn socket_identity(socket: &Path) -> Option<SocketIdentity> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let metadata = std::fs::symlink_metadata(socket).ok()?;
-    if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
+    if !metadata.file_type().is_socket() || metadata.uid() != jcode_sys::geteuid() {
         return None;
     }
     Some(SocketIdentity {
@@ -177,7 +177,7 @@ impl AccountUsageStartupPublisher {
 fn read_private(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let uid = unsafe { libc::geteuid() };
+    let uid = jcode_sys::geteuid();
     let parent = std::fs::symlink_metadata(path.parent()?).ok()?;
     if !parent.is_dir() || parent.uid() != uid || parent.mode() & 0o077 != 0 {
         return None;
@@ -287,8 +287,9 @@ fn discard_expired_windows(accounts: &mut [AccountUsageSnapshot], now_ms: u64) {
             .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
             .is_some_and(|reset| i128::from(reset.timestamp_millis()) <= i128::from(now_ms));
         if expired {
-            // The compact wire snapshot carries only one reset timestamp, not
-            // a timestamp per window. Conservatively discard both ratios.
+            // Conservatively invalidate the pair, including legacy snapshots.
+            account.five_hour_resets_at = None;
+            account.seven_day_resets_at = None;
             account.five_hour_ratio = None;
             account.seven_day_ratio = None;
             account.exhausted = false;
@@ -369,6 +370,8 @@ mod tests {
             primary_label: None,
             five_hour_ratio: Some(0.3),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,
@@ -458,6 +461,8 @@ mod tests {
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(1.0),
             secondary_label: Some("7d".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(0.5),
             resets_at: Some("2026-01-01T00:00:00Z".into()),
             error: Some("Usage unavailable".into()),

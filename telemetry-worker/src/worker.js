@@ -697,6 +697,11 @@ export default {
   // database inside its paid-plan storage budget. Aggregate signal is preserved
   // in the daily_active_users rollup and in long-retention lifecycle events.
   async scheduled(event, env, ctx) {
+    // Never fan a receipt tick out to pricing, event retention or DB_BULK.
+    if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(pruneUsageReceipts(env.DB, event.scheduledTime));
+      return;
+    }
     ctx.waitUntil(
       (async () => {
         if (event.cron === "17 4 * * *") {
@@ -713,20 +718,7 @@ export default {
             console.warn("private OAuth account retention failed");
           }
           // Price recently seen labels so new models are not silently valued at $0.
-          // Runs before the ledger retention loop: pricing is three small reads
-          // and a few batches, and it stopped on 2026-11-03, the first night the
-          // ledger had rows past its 8-day window, because it sat behind that loop.
           await syncModelPricesWithRetry(env);
-          try {
-            for (let batch = 0; batch < 100; batch++) {
-              const result = await env.DB.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
-                SELECT receipt_key FROM usage_report_ledger WHERE created_at < unixepoch('now', '-8 days') LIMIT 10000
-              )`).run();
-              if ((result.meta?.changes || 0) < 10000) break;
-            }
-          } catch (err) {
-            console.warn("usage ledger retention failed", err?.message || err);
-          }
           await repairDailyActivityYesterday(env);
         }
         await pruneOldEvents(env);
@@ -1048,7 +1040,7 @@ const PRUNE_BATCH_LIMIT = 2000;
 // reduce D1 CPU bursts while leaving room for both stores and emergency passes.
 const PRUNE_MAX_BATCHES_PER_FAMILY = 2;
 
-async function runRetentionStatement(statement) {
+async function runRetentionStatement(statement, deadline = Infinity) {
   try {
     return await statement.run();
   } catch (err) {
@@ -1056,7 +1048,31 @@ async function runRetentionStatement(statement) {
     // D1's overload protection uses a ten-second resource window. Retry only
     // this idempotent retention statement, once, after that window clears.
     await new Promise((resolve) => setTimeout(resolve, 11000));
+    if (Date.now() >= deadline) throw err;
     return statement.run();
+  }
+}
+
+// Receipt keys are scattered across the primary index. At capacity, 500
+// deletions every 3s can touch 2,000 keys in D1's ten-second resource window,
+// then leave a minute with no space for inserts. Spread smaller batches over
+// the tick (at most 6 x 250 keys per window), including during catch-up.
+// Keep eight full days even under pressure: clients can replay for seven.
+async function pruneUsageReceipts(db, scheduledTime = Date.now()) {
+  const limit = 250;
+  // Anchor to the scheduled tick, not delivery: a delayed start must not
+  // spill into the next pass. Reserve 20 seconds for the last in-flight query.
+  const deadline = Math.min(scheduledTime, Date.now()) + 280_000;
+  if (Date.now() >= deadline) return;
+  const statement = db.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
+    SELECT receipt_key FROM usage_report_ledger INDEXED BY idx_usage_report_ledger_created
+    WHERE created_at < unixepoch('now', '-8 days') ORDER BY created_at LIMIT ?
+  )`).bind(limit);
+  for (let batch = 0; batch < 160; batch++) {
+    if (batch) await new Promise((resolve) => setTimeout(resolve, 1700));
+    if (Date.now() >= deadline) break;
+    const result = await runRetentionStatement(statement, deadline);
+    if ((result.meta?.changes ?? 0) < limit) break;
   }
 }
 
@@ -1197,6 +1213,16 @@ async function insertConcurrencyDetails(env, body) {
     console.warn("concurrency detail write failed", err?.message || err);
     return false;
   }
+}
+
+// Bind NULL explicitly: omitting a column would apply D1's DEFAULT 0. Lifecycle
+// counts may span many responses, so do not apply the per-report limit or infer
+// a total from potentially partial buckets. Each table filters to its columns.
+function lifecycleTokenEntries(body) {
+  return USAGE_TOKEN_FIELDS.map((name) => {
+    const value = body[name];
+    return [name, Number.isSafeInteger(value) && value >= 0 ? value : null];
+  });
 }
 
 async function insertEvent(env, body) {
@@ -1462,11 +1488,7 @@ async function insertEvent(env, body) {
       ["turn_active_duration_ms", body.turn_active_duration_ms ?? null],
       ["idle_before_turn_ms", body.idle_before_turn_ms ?? null],
       ["idle_after_turn_ms", body.idle_after_turn_ms ?? null],
-      ["input_tokens", body.input_tokens || 0],
-      ["output_tokens", body.output_tokens || 0],
-      ["cache_read_input_tokens", body.cache_read_input_tokens || 0],
-      ["cache_creation_input_tokens", body.cache_creation_input_tokens || 0],
-      ["total_tokens", body.total_tokens || 0],
+      ...lifecycleTokenEntries(body),
       ["turn_success", boolToInt(body.turn_success)],
       ["turn_abandoned", boolToInt(body.turn_abandoned)],
       ["turn_end_reason", body.turn_end_reason || null],
@@ -1512,11 +1534,7 @@ async function insertEvent(env, body) {
       ["file_write_calls", body.file_write_calls || 0],
       ["tests_run", body.tests_run || 0],
       ["tests_passed", body.tests_passed || 0],
-      ["input_tokens", body.input_tokens || 0],
-      ["output_tokens", body.output_tokens || 0],
-      ["cache_read_input_tokens", body.cache_read_input_tokens || 0],
-      ["cache_creation_input_tokens", body.cache_creation_input_tokens || 0],
-      ["total_tokens", body.total_tokens || 0],
+      ...lifecycleTokenEntries(body),
       ["feature_memory_used", boolToInt(body.feature_memory_used)],
       ["feature_swarm_used", boolToInt(body.feature_swarm_used)],
       ["feature_web_used", boolToInt(body.feature_web_used)],
@@ -1609,9 +1627,7 @@ async function insertTurnDetails(env, body, columns) {
     ["turn_success", boolToInt(body.turn_success)],
     ["turn_abandoned", boolToInt(body.turn_abandoned)],
     ["turn_end_reason", body.turn_end_reason || null],
-    ["input_tokens", body.input_tokens || 0],
-    ["output_tokens", body.output_tokens || 0],
-    ["total_tokens", body.total_tokens || 0],
+    ...lifecycleTokenEntries(body),
     ["assistant_responses", body.assistant_responses || 0],
     ["first_assistant_response_ms", body.first_assistant_response_ms ?? null],
     ["first_tool_call_ms", body.first_tool_call_ms ?? null],

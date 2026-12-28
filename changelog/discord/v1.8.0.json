@@ -1,0 +1,10 @@
+{
+  "changelog_sha256": "a7475f8a0c23e3755bca960234429338a8817c73a2dea94687d3de58d1142897",
+  "messages": [
+    "# jcode v1.8.0: Persistent follow-ups and longer serverless sessions\n\n### Highlights\n- Use /poke during an active daemon turn to enable automatic follow-ups without interrupting the agent\n- Terminal forks keep your pinned todos, plan and goals without linking back to running tasks in the original session\n- Long serverless sessions now shrink conversation history as they approach the context limit or recover from overflow, without rerunning completed tools\n\n### Visual & UI\n- Automatic todo reminders appear as one-line notices both live and when you resume a session\n- Distinct icons identify gateway workers on todo cards even before live status arrives\n- Successful fallback retries show a confirmation instead of repeating your prompt\n- Sessions managed by a remote provider no longer announce unused local MCP servers",
+    "### Improvements\n- Automatic follow-ups continue while todos are actionable, even if the list stays unchanged or a daemon follow-up fails\n- Hosted sessions check model availability at startup and prefer healthy logins\n- Hosted workspaces, background tasks, saved progress and usage records are isolated by account\n\n### Fixes\n- Expired serverless connections can reconnect without blocking later retries, and rejected turns explain the problem instead of retrying in a loop\n- Gateway turns wait for swarm workers to finish before counting usage and resuming\n- Hosted worker sessions no longer appear in local history, and transcript repairs keep tool results with the right session\n- A reload on another server no longer blocks recovery, and cloud sessions can restart correctly with bundled Linux libraries\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.8.0>"
+  ],
+  "attachments": [
+    "v1.8.0-before-after.png"
+  ]
+}

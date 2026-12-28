@@ -16,6 +16,8 @@ name = "jcode_base"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 # Memory allocator (reduces fragmentation for long-running server)
 tikv-jemalloc-ctl = { version = "0.6", optional = true }
 tikv-jemalloc-sys = { version = "0.6", optional = true }
@@ -155,6 +157,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 global-hotkey = "0.7"
 
 [dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The browserless login integration test installs the real terminal presenter.
 jcode-terminal-prompt = { path = "../jcode-terminal-prompt" }
 # Dev-only cycle (cargo permits dev-dependencies on dependents): base's
@@ -164,3 +167,6 @@ jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runti
 # Paused-time (auto-advancing virtual clock) tests for the background stall watchdog.
 tokio = { version = "1", features = ["test-util"] }
 
+
+[lints]
+workspace = true

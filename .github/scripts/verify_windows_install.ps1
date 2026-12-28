@@ -51,6 +51,14 @@ $env:JCODE_WINDOWS_SETUP_SKIP_PROCESS_LIFECYCLE = '1'
 
 $installScript = Join-Path $repoRoot 'scripts\install.ps1'
 
+# Simulate a previous CLI update that populated current before reinstall.
+$buildsDir = Join-Path $localAppData 'jcode\builds'
+$currentDir = Join-Path $buildsDir 'current'
+$currentPath = Join-Path $currentDir 'jcode.exe'
+New-Item -ItemType Directory -Force -Path $currentDir | Out-Null
+Set-Content -Path $currentPath -Value 'stale client'
+Set-Content -Path (Join-Path $buildsDir 'current-version') -Value '0.0.1'
+
 & $installScript `
     -InstallDir $installDir `
     -Version $Version `
@@ -60,10 +68,15 @@ $launcherPath = Join-Path $installDir 'jcode.exe'
 $versionDir = Join-Path $localAppData ('jcode\builds\versions\' + $Version.TrimStart('v') + '\jcode.exe')
 $stablePath = Join-Path $localAppData 'jcode\builds\stable\jcode.exe'
 
-foreach ($path in @($launcherPath, $versionDir, $stablePath)) {
+foreach ($path in @($launcherPath, $versionDir, $stablePath, $currentPath)) {
     if (-not (Test-Path -LiteralPath $path)) {
         throw "Expected installed file missing: $path"
     }
+}
+
+if ((Get-FileHash $currentPath).Hash -ne (Get-FileHash $resolvedArtifact).Hash -or
+    (Get-Content (Join-Path $buildsDir 'current-version') -Raw).Trim() -ne $Version.TrimStart('v')) {
+    throw 'Session resume/reload would use a stale current channel after installation'
 }
 
 $hotkeyDir = Join-Path $jcodeHome 'hotkey'

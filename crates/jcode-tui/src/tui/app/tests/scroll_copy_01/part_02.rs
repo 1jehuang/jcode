@@ -711,7 +711,8 @@ fn test_local_escape_with_pending_prompt_redirects_to_it() {
     app.is_processing = true;
     app.auto_poke_incomplete_todos = true;
     app.interleave_message = Some("do this instead".to_string());
-    app.interleave_images = vec![("image/png".to_string(), "aGk=".to_string())];
+    let image = ("image/png".to_string(), "aGk=".to_string());
+    app.interleave_images = vec![image.clone()];
 
     app.handle_key(KeyCode::Esc, KeyModifiers::empty()).unwrap();
 
@@ -722,7 +723,9 @@ fn test_local_escape_with_pending_prompt_redirects_to_it() {
     );
     assert_eq!(app.queued_messages(), &["do this instead"]);
     assert!(app.interleave_message.is_none());
-    assert_eq!(app.pending_images.len(), 1, "staged images are not dropped");
+    assert_eq!(app.queued_images, [image]);
+    assert!(app.interleave_images.is_empty());
+    assert!(app.pending_images.is_empty());
     assert_eq!(
         app.status_notice(),
         Some("Interrupting... sending your next prompt".to_string())
@@ -731,6 +734,27 @@ fn test_local_escape_with_pending_prompt_redirects_to_it() {
     // The turn loop's cancel path then schedules queued dispatch.
     app.schedule_queued_dispatch_after_interrupt();
     assert!(app.pending_queued_dispatch);
+}
+
+#[test]
+fn local_escape_redirect_preserves_mixed_attachment_order() {
+    let mut app = create_test_app();
+    app.is_processing = true;
+    let image = ("image/png".to_string(), "aGk=".to_string());
+    let video = ("video/mp4".to_string(), "Y2xpcA==".to_string());
+    app.interleave_message = Some("first [image 1]".to_string());
+    app.interleave_images.push(image.clone());
+    app.queued_messages.push("later [video 1]".to_string());
+    app.queued_images.push(video.clone());
+
+    app.handle_key(KeyCode::Esc, KeyModifiers::empty()).unwrap();
+
+    assert_eq!(
+        app.queued_messages(),
+        &["first [image 1]", "later [video 2]"]
+    );
+    assert_eq!(app.queued_images, [image, video]);
+    assert!(app.pending_images.is_empty());
 }
 
 /// Esc with nothing pending still means "stop everything".

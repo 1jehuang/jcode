@@ -45,7 +45,7 @@ pub(super) async fn fetch_models_from_api(
     models_cache: Arc<RwLock<ModelsCache>>,
     cache_namespace: Option<String>,
 ) -> Result<Vec<ModelInfo>> {
-    let url = muse_catalog_url(&api_base, cache_namespace.as_deref());
+    let url = muse_catalog_url(&api_base, cache_namespace.as_deref())?;
     let request = auth.apply_catalog(client.get(&url), &api_base).await?;
     let response = apply_kimi_coding_agent_headers(request, &api_base, None)
             .send()
@@ -111,15 +111,15 @@ pub(super) async fn fetch_models_from_api(
 }
 
 /// Pure helper so the native route guard can be unit-tested without I/O.
-pub(crate) fn muse_catalog_url(api_base: &str, cache_namespace: Option<&str>) -> String {
+pub(crate) fn muse_catalog_url(api_base: &str, cache_namespace: Option<&str>) -> Result<String> {
     if is_native_muse_catalog_request(api_base, cache_namespace) {
         let base_no_v1 = api_base
             .trim_end_matches('/')
             .strip_suffix("/v1")
             .unwrap_or(api_base.trim_end_matches('/'));
-        format!("{}/muse-code/models", base_no_v1)
+        Ok(format!("{base_no_v1}/muse-code/models"))
     } else {
-        format!("{}/models", api_base)
+        endpoint_url(api_base, "models")
     }
 }
 
@@ -180,28 +180,37 @@ mod tests {
     #[test]
     fn native_catalog_url_is_locked_to_official_base() {
         assert_eq!(
-            muse_catalog_url("https://api.meta.ai/v1", Some("muse-subscription")),
+            muse_catalog_url("https://api.meta.ai/v1", Some("muse-subscription")).unwrap(),
             "https://api.meta.ai/muse-code/models"
         );
         assert_eq!(
-            muse_catalog_url("https://api.meta.ai/v1/", Some("muse-subscription")),
+            muse_catalog_url("https://api.meta.ai/v1/", Some("muse-subscription")).unwrap(),
             "https://api.meta.ai/muse-code/models"
         );
         assert_eq!(
-            muse_catalog_url("https://custom.example.test/v1", Some("muse-subscription")),
+            muse_catalog_url("https://custom.example.test/v1", Some("muse-subscription")).unwrap(),
             "https://custom.example.test/v1/models"
         );
         assert_eq!(
-            muse_catalog_url("https://api.meta.ai/v1", Some("openrouter")),
+            muse_catalog_url("https://api.meta.ai/v1", Some("openrouter")).unwrap(),
             "https://api.meta.ai/v1/models"
         );
         assert_eq!(
-            muse_catalog_url("https://api.meta.ai/v1", None),
+            muse_catalog_url("https://api.meta.ai/v1", None).unwrap(),
+            "https://api.meta.ai/v1/models"
+        );
+        assert_eq!(
+            muse_catalog_url(
+                "https://api.meta.ai/v1/chat/completions",
+                Some("muse-subscription")
+            )
+            .unwrap(),
             "https://api.meta.ai/v1/models"
         );
         // Official binary strings evidence: the literal must exist.
         assert!(
             muse_catalog_url("https://api.meta.ai/v1", Some("muse-subscription"))
+                .unwrap()
                 .contains("/muse-code/models")
         );
     }
@@ -262,11 +271,9 @@ mod tests {
             jcode_provider_openrouter::ModelsCache::default(),
         ));
         let tmp = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         // SAFETY: test-only env mutation, serialized by single-threaded test runner.
-        unsafe {
-            std::env::set_var("JCODE_HOME", tmp.path());
-        }
+        jcode_env::set_var("JCODE_HOME", tmp.path());
         let models = fetch_models_from_api(
             client,
             api_base.clone(),
@@ -280,12 +287,8 @@ mod tests {
         .await
         .expect("loopback fetch");
         match prev_home {
-            Some(value) => unsafe {
-                std::env::set_var("JCODE_HOME", value);
-            },
-            None => unsafe {
-                std::env::remove_var("JCODE_HOME");
-            },
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
         assert_eq!(models[0].id, "muse-spark-1.3");
         // Loopback base is not the pinned official base, so it must not use the native route.
@@ -312,10 +315,11 @@ mod tests {
         // and an unauth live GET to https://api.meta.ai/muse-code/models
         // returned 401 proving the route exists (no network call in tests,
         // just the URL helper contract).
-        let url = muse_catalog_url("https://api.meta.ai/v1", Some("muse-subscription"));
+        let url = muse_catalog_url("https://api.meta.ai/v1", Some("muse-subscription")).unwrap();
         assert_eq!(url, "https://api.meta.ai/muse-code/models");
         assert!(
             !muse_catalog_url("https://custom.example.test/v1", Some("muse-subscription"))
+                .unwrap()
                 .contains("/muse-code/models")
         );
     }

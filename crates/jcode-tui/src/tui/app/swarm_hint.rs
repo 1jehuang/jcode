@@ -67,6 +67,20 @@ pub(super) fn hint_message() -> String {
 }
 
 impl App {
+    /// Per-tool bookkeeping when a tool starts executing: experimental feature
+    /// usage and the swarm-config hint.
+    pub(in crate::tui::app) fn note_tool_exec_features(
+        &mut self,
+        tool_call: &crate::message::ToolCall,
+    ) {
+        if let Some(key) = Self::experimental_feature_key_for_tool(tool_call) {
+            self.note_experimental_feature_use(key);
+        }
+        if tool_call.name == "swarm" {
+            self.maybe_surface_swarm_config_hint();
+        }
+    }
+
     /// Surface the swarm-config hint the first few times the user's session
     /// invokes the `swarm` tool. No-op after the lifetime cap or once shown
     /// this session. Rendered in the learn-hint pop-out slot.
@@ -110,7 +124,7 @@ mod tests {
     fn state_persists_show_count() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
-        let prev = std::env::var_os("JCODE_HOME");
+        let prev = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let mut state = load_state();

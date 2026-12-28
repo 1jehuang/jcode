@@ -22,6 +22,21 @@ fn test_stream() -> OpenRouterStream {
 }
 
 #[test]
+fn only_error_frames_promote_nested_terminal_causes() {
+    let mut stream = test_stream();
+    stream.buffer = concat!(
+        "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"hosted turn explicitly cancelled\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"503 overloaded\",\"details\":[{\"cause\":\"tool outcome unknown\\u003a missing receipt\"}]}}\n\n",
+    ).into();
+    assert!(
+        matches!(stream.parse_next_event(), Some(StreamEvent::TextDelta(text)) if text == "hosted turn explicitly cancelled")
+    );
+    assert!(
+        matches!(stream.parse_next_event(), Some(StreamEvent::Error { message, retry_after_secs: None }) if message == jcode_tool_types::recovery::HOSTED_UNKNOWN)
+    );
+}
+
+#[test]
 fn resolved_model_reports_actual_alias_target_once_per_attempt() {
     for _attempt in 0..2 {
         let mut stream = test_stream();
@@ -90,6 +105,27 @@ fn resolved_model_reports_changed_actual_model() {
         matches!(stream.parse_next_event(), Some(StreamEvent::ResolvedModel { model }) if model == "actual-b")
     );
     assert!(stream.parse_next_event().is_none());
+}
+
+#[test]
+fn nested_cache_writes_are_a_single_subset_of_prompt_tokens() {
+    for extra in ["", ",\"cache_creation_input_tokens\":7"] {
+        let mut stream = test_stream();
+        stream.buffer = format!(
+            r#"data: {{"usage":{{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{{"cached_tokens":30,"cache_write_tokens":7}}{extra}}}}}
+
+"#
+        );
+        assert!(matches!(
+            stream.parse_next_event(),
+            Some(StreamEvent::TokenUsage {
+                input_tokens: Some(100),
+                output_tokens: Some(10),
+                cache_read_input_tokens: Some(30),
+                cache_creation_input_tokens: Some(7),
+            })
+        ));
+    }
 }
 
 #[test]

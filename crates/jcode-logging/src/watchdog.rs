@@ -112,7 +112,7 @@ fn now_ms() -> u64 {
 }
 
 fn env_secs(key: &str, default: u64) -> u64 {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(default)
@@ -227,7 +227,7 @@ fn read_trimmed(path: std::path::PathBuf) -> Option<String> {
 /// Disable entirely with `JCODE_WATCHDOG=0`. Tune with
 /// `JCODE_WATCHDOG_STALL_SECS` and `JCODE_WATCHDOG_HEARTBEAT_SECS`.
 pub fn start() {
-    if std::env::var("JCODE_WATCHDOG").is_ok_and(|value| value == "0" || value == "off") {
+    if jcode_env::var("JCODE_WATCHDOG").is_ok_and(|value| value == "0" || value == "off") {
         return;
     }
     if STARTED.swap(true, Ordering::SeqCst) {

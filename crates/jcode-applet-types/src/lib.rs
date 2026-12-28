@@ -14,6 +14,7 @@
 //! Everything a host receives must pass [`validate::validate_document`] before
 //! rendering. Unknown future node types deserialize to [`NodeKind::Unknown`]
 //! and render their fallback text, so older hosts degrade gracefully.
+#![deny(unsafe_code)]
 
 pub mod agent;
 pub mod asset;

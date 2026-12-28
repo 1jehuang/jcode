@@ -1,8 +1,8 @@
 name: V1 preview
 
 on:
-  push:
-    branches: [master]
+  # The preview window closed at v1.0.0. Do not start a sleeping runner on
+  # every master push. Manual runs still enforce the stable-tag cutoff.
   workflow_dispatch:
     inputs:
       expedite:
@@ -10,13 +10,11 @@ on:
         type: boolean
         default: false
 
-# Automatic runs debounce master and discard obsolete builds. Explicit expedited
-# dispatches pin their master snapshot in a separate, non-cancelling group so
-# ongoing development cannot starve publication. All validation still applies.
+# Expedited dispatches pin their master snapshot in a separate group.
 # No tag/release/workflow_run trigger, and only GITHUB_TOKEN may publish.
 concurrency:
   group: v1-preview-${{ github.event_name == 'workflow_dispatch' && inputs.expedite && 'pinned' || 'master' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

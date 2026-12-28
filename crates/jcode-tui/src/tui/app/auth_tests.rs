@@ -7,7 +7,7 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _env_guard = crate::storage::lock_test_env();
     let _provider_env = super::super::tests::ProviderEnvGuard::clear();
     let temp = tempfile::tempdir().expect("tempdir");
-    let saved_env = ["JCODE_HOME"].map(|key| (key, std::env::var_os(key)));
+    let saved_env = ["JCODE_HOME"].map(|key| (key, jcode_env::var_os(key)));
 
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -104,7 +104,7 @@ fn tui_openai_compatible_key_save_persists_key_for_current_session() -> anyhow::
             Some("sk-test-tui-login")
         );
         assert!(
-            std::env::var_os(&resolved.api_key_env).is_none(),
+            jcode_env::var_os(&resolved.api_key_env).is_none(),
             "saving must not poison the process env (issue #1386)"
         );
         Ok(())
@@ -131,11 +131,11 @@ fn tui_api_key_logout_clears_saved_key_and_process_env() -> anyhow::Result<()> {
             .as_deref(),
             Some("sk-test-tui-login")
         );
-        assert!(std::env::var_os(&resolved.api_key_env).is_none());
+        assert!(jcode_env::var_os(&resolved.api_key_env).is_none());
 
         App::clear_api_key_login(&resolved.api_key_env, &resolved.env_file)?;
 
-        assert!(std::env::var_os(&resolved.api_key_env).is_none());
+        assert!(jcode_env::var_os(&resolved.api_key_env).is_none());
         assert!(
             crate::provider_catalog::load_api_key_from_env_or_config(
                 &resolved.api_key_env,
@@ -173,13 +173,13 @@ fn tui_jcode_subscription_logout_clears_credentials_and_preserves_api_base() -> 
 
         crate::subscription_catalog::clear_account_credentials()?;
 
-        assert!(std::env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV).is_none());
+        assert!(jcode_env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV).is_none());
         assert_eq!(
-            std::env::var(crate::subscription_catalog::JCODE_API_BASE_ENV).as_deref(),
+            jcode_env::var(crate::subscription_catalog::JCODE_API_BASE_ENV).as_deref(),
             Ok("https://subscription.example/v1")
         );
-        assert!(std::env::var_os(crate::subscription_catalog::JCODE_ACCOUNT_ID_ENV).is_none());
-        assert!(std::env::var_os(crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV).is_none());
+        assert!(jcode_env::var_os(crate::subscription_catalog::JCODE_ACCOUNT_ID_ENV).is_none());
+        assert!(jcode_env::var_os(crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV).is_none());
         assert!(crate::subscription_catalog::configured_api_key().is_none());
         for env_key in [
             crate::subscription_catalog::JCODE_ACCOUNT_ID_ENV,
@@ -329,7 +329,7 @@ fn muse_subscription_stale_events_after_cancel_are_ignored() {
 fn muse_subscription_canonical_success_publishes_untagged_event_and_updates_local_state()
 -> anyhow::Result<()> {
     with_temp_jcode_home(|| {
-        let prev_opt_in = std::env::var(crate::auth::muse::EXPERIMENTAL_ENV_VAR).ok();
+        let prev_opt_in = jcode_env::var(crate::auth::muse::EXPERIMENTAL_ENV_VAR).ok();
         crate::env::set_var(crate::auth::muse::EXPERIMENTAL_ENV_VAR, "1");
         struct RestoreOptIn(Option<String>);
         impl Drop for RestoreOptIn {
@@ -586,7 +586,7 @@ fn muse_subscription_accumulating_backoff_increases_interval() {
 fn muse_subscription_old_success_arriving_after_new_attempt_leaves_new_pending_intact()
 -> anyhow::Result<()> {
     with_temp_jcode_home(|| {
-        let prev_opt_in = std::env::var(crate::auth::muse::EXPERIMENTAL_ENV_VAR).ok();
+        let prev_opt_in = jcode_env::var(crate::auth::muse::EXPERIMENTAL_ENV_VAR).ok();
         crate::env::set_var(crate::auth::muse::EXPERIMENTAL_ENV_VAR, "1");
         struct RestoreOptIn(Option<String>);
         impl Drop for RestoreOptIn {
@@ -746,7 +746,7 @@ fn muse_subscription_old_failure_does_not_clear_newer_pending_attempt() {
 fn muse_subscription_approval_clears_leftover_login_input_for_the_finished_attempt()
 -> anyhow::Result<()> {
     with_temp_jcode_home(|| {
-        let prev_opt_in = std::env::var(crate::auth::muse::EXPERIMENTAL_ENV_VAR).ok();
+        let prev_opt_in = jcode_env::var(crate::auth::muse::EXPERIMENTAL_ENV_VAR).ok();
         crate::env::set_var(crate::auth::muse::EXPERIMENTAL_ENV_VAR, "1");
         struct RestoreOptIn(Option<String>);
         impl Drop for RestoreOptIn {

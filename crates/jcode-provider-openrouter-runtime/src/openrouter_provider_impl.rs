@@ -54,8 +54,22 @@ impl Provider for OpenRouterProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        let model = self.model_for_request(messages, resume_session_id).await;
+        if model.is_empty() && local_profile(self.profile_id.as_deref()) {
+            anyhow::bail!(jcode_provider_core::models::LOCAL_CHAT_MODEL_REQUIRED);
+        }
+        // Direct callers can bypass MultiProvider. Check the exact model this
+        // request will use before dispatching to Azure or a Responses adapter.
+        if messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block, ContentBlock::Video { .. }))
+            && !self.model_supports_video_input(&model)
+        {
+            return Err(jcode_base::message::video::unsupported(&model));
+        }
         if self.profile_id.as_deref() == Some("muse-subscription") {
             jcode_base::auth::muse::ensure_enabled()?;
             let client = jcode_base::auth::muse::http_client()?;
@@ -64,7 +78,6 @@ impl Provider for OpenRouterProvider {
         if self.builtin_azure {
             return self.complete_azure_responses(messages, tools, system).await;
         }
-        let model = self.model.read().await.clone();
         let responses_api =
             model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
         let reasoning_effort = self.reasoning_effort();
@@ -302,6 +315,7 @@ impl Provider for OpenRouterProvider {
         let client = self.client.clone();
         let api_base = self.api_base.clone();
         let auth = (self.auth)()?;
+        let destination = self.usage_destination(&auth);
         let send_openrouter_headers = self.send_openrouter_headers;
         let conversation_id = self.conversation_id.clone();
         let request_for_retries = request;
@@ -330,6 +344,7 @@ impl Provider for OpenRouterProvider {
                 provider_pin,
                 model_for_stream,
                 responses_api,
+                destination,
             )
             .await;
         });
@@ -349,7 +364,19 @@ impl Provider for OpenRouterProvider {
         self.model
             .try_read()
             .map(|m| m.clone())
-            .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+            .unwrap_or_else(|_| placeholder_model(self.profile_id.as_deref()))
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        self.catalog_default.pending()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if let Ok(current) = self.model.try_read()
+            && *current == model
+        {
+            self.catalog_default.set_pending(true);
+        }
     }
 
     fn supports_image_input(&self) -> bool {
@@ -382,7 +409,7 @@ impl Provider for OpenRouterProvider {
         // honour that before falling back to a per-provider guess. Without this
         // a vision-capable model on the native OpenRouter route is clamped to
         // text even though the provider advertised image input for it.
-        if self.catalog_declares_image_input(&model_id) {
+        if self.catalog_input_support(&model_id, "image") == Some(true) {
             return true;
         }
 
@@ -393,6 +420,10 @@ impl Provider for OpenRouterProvider {
         // Keep the legacy OpenRouter aggregator behavior unchanged here because
         // image availability is model/provider-route dependent there.
         !self.supports_provider_features
+    }
+
+    fn supports_video_input(&self) -> bool {
+        self.model_supports_video_input(&self.model())
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
@@ -439,6 +470,7 @@ impl Provider for OpenRouterProvider {
             );
         }
         if let Ok(mut current) = self.model.try_write() {
+            self.catalog_default.set_pending(false);
             *current = model_id.clone();
         } else {
             return Err(anyhow::anyhow!(
@@ -838,6 +870,7 @@ impl Provider for OpenRouterProvider {
             model: Arc::new(RwLock::new(
                 self.model.try_read().map(|m| m.clone()).unwrap_or_default(),
             )),
+            catalog_default: self.catalog_default.clone(),
             reasoning_effort: Arc::new(RwLock::new(self.reasoning_effort())),
             api_base: self.api_base.clone(),
             auth: self.auth.clone(),
@@ -933,6 +966,7 @@ impl OpenRouterProvider {
             &[],
         );
         let auth = (self.auth)()?;
+        let destination = self.usage_destination(&auth);
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
         let client = self.client.clone();
         let api_base = self.api_base.clone();
@@ -960,6 +994,7 @@ impl OpenRouterProvider {
                 provider_pin,
                 model,
                 false,
+                destination,
             )
             .await;
         });
@@ -976,12 +1011,13 @@ impl OpenRouterProvider {
     /// path already passes an explicit namespace; the foreground paths did not.
     /// See issue #607.
     ///
-    /// Standard/direct OpenRouter and built-in profiles keep the existing
-    /// env-var-driven `cache_path()` semantics.
+    /// Built-in profiles also outlive changes to the process-wide active
+    /// namespace. Keep their reads and writes in the original namespace.
     pub(crate) fn foreground_cache_namespace(&self) -> Option<String> {
-        (self.is_user_named_profile() || self.profile_id.as_deref() == Some("grok-build"))
-            .then(|| self.profile_id.clone())
-            .flatten()
+        self.profile_id.clone().or_else(|| {
+            (self.supports_provider_features && self.api_base == DEFAULT_API_BASE)
+                .then(|| "openrouter".to_owned())
+        })
     }
 
     /// The disk cache entry usable for this provider, i.e. its own namespace
@@ -1045,8 +1081,35 @@ impl OpenRouterProvider {
         self.supports_provider_features || self.profile_id.is_none() || self.is_user_named_profile()
     }
 
-    /// Whether the model catalog declares `image` as an accepted input modality
-    /// for this model.
+    fn model_supports_video_input(&self, model: &str) -> bool {
+        // `name()` is always "openrouter" and routing features can be forced
+        // on for arbitrary compatible endpoints. Neither proves this is the
+        // actual OpenRouter service, which owns the video_url wire contract.
+        if self.api_base != DEFAULT_API_BASE
+            || self.builtin_azure
+            || self
+                .profile_id
+                .as_deref()
+                .is_some_and(|id| id != "openrouter")
+        {
+            return false;
+        }
+        let model = model.trim();
+        self.catalog_input_support(model, "video")
+            .unwrap_or_else(|| {
+                // No catalog yet: allow only Google Gemini chat models, including
+                // OpenRouter's floating ~google aliases and :variant suffixes.
+                model
+                    .trim_start_matches('~')
+                    .strip_prefix("google/")
+                    .is_some_and(|id| {
+                        let id = id.split_once(':').map_or(id, |(base, _)| base);
+                        jcode_base::provider::gemini::model_supports_video_input(id)
+                    })
+            })
+    }
+
+    /// `None` when the catalog has no declared input modalities for this model.
     ///
     /// Memory decides whenever it holds an opinion about the model, so a freshly
     /// fetched catalog is never overruled by a stale copy on disk. Only when
@@ -1056,38 +1119,37 @@ impl OpenRouterProvider {
     /// previous run, so memory alone would keep clamping images until the first
     /// refresh completed.
     ///
-    /// `supports_image_input` is a sync trait method, so the in-memory read uses
+    /// Input capability checks are synchronous, so the in-memory read uses
     /// `try_read` rather than awaiting the tokio lock; a busy lock defers to the
     /// disk copy instead of blocking.
-    pub(crate) fn catalog_declares_image_input(&self, model_id: &str) -> bool {
+    pub(crate) fn catalog_input_support(&self, model_id: &str, modality: &str) -> Option<bool> {
         if !self.supports_model_catalog {
-            return false;
+            return None;
         }
+        let declares = |model: &ModelInfo| {
+            (!model.input.is_empty()).then(|| {
+                model
+                    .input
+                    .iter()
+                    .any(|input| input.eq_ignore_ascii_case(modality))
+            })
+        };
         if let Ok(cache) = self.models_cache.try_read()
             && let Some(model) = cache
                 .models
                 .iter()
                 .find(|model| model.id.trim().eq_ignore_ascii_case(model_id))
         {
-            return declares_image_input(model);
+            return declares(model);
         }
-        self.load_usable_model_disk_cache_entry()
-            .is_some_and(|entry| {
-                entry
-                    .models
-                    .iter()
-                    .find(|model| model.id.trim().eq_ignore_ascii_case(model_id))
-                    .is_some_and(declares_image_input)
-            })
+        self.load_usable_model_disk_cache_entry().and_then(|entry| {
+            entry
+                .models
+                .iter()
+                .find(|model| model.id.trim().eq_ignore_ascii_case(model_id))
+                .and_then(declares)
+        })
     }
-}
-
-/// Whether one catalog entry declares `image` as an accepted input modality.
-fn declares_image_input(model: &jcode_provider_openrouter::ModelInfo) -> bool {
-    model
-        .input
-        .iter()
-        .any(|modality| modality.eq_ignore_ascii_case("image"))
 }
 
 #[cfg(test)]

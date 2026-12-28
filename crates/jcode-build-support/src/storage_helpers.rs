@@ -6,8 +6,8 @@ use std::path::PathBuf;
 /// Get path to builds directory
 pub fn builds_dir() -> Result<PathBuf> {
     let dir = resolve_builds_dir(
-        std::env::var_os("JCODE_HOME").map(PathBuf::from),
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        jcode_env::var_os("JCODE_HOME").map(PathBuf::from),
+        jcode_env::var_os("LOCALAPPDATA").map(PathBuf::from),
         storage::jcode_dir()?,
         cfg!(windows),
     );

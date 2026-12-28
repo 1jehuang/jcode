@@ -31,6 +31,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             system_reminder: system_reminder.clone(),
             active_skill: None,
             no_reply: rng.random_bool(0.5),
+            reconcile_turn: None,
         };
         let decoded = parse_request_json(&serde_json::to_string(&req)?)?;
         let Request::Message {
@@ -67,6 +68,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
         let continue_on_disconnect = rng.random_bool(0.5);
         let req = Request::Subscribe {
             system_prompt: None,
+            tool_allowlist: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_server_failover: false,
@@ -75,6 +77,8 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             working_dir: working_dir.clone(),
             selfdev,
             target_session_id: target_session_id.clone(),
+            require_live: false,
+            relay_handoff: None,
             client_instance_id: client_instance_id.clone(),
             client_has_local_history,
             history_base: None,
@@ -87,6 +91,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
         let decoded = parse_request_json(&serde_json::to_string(&req)?)?;
         let Request::Subscribe {
             system_prompt: _,
+            tool_allowlist: _,
             supports_pdf_panels: _,
             supports_user_response: _,
             supports_server_failover: _,
@@ -95,6 +100,8 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             working_dir: decoded_working_dir,
             selfdev: decoded_selfdev,
             target_session_id: decoded_target_session_id,
+            require_live: false,
+            relay_handoff: None,
             client_instance_id: decoded_client_instance_id,
             client_has_local_history: decoded_client_has_local_history,
             history_base: _,

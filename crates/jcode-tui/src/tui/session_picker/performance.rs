@@ -43,6 +43,34 @@ impl PreviewReuse {
 }
 
 impl PreviewRenderCache {
+    /// Where a search should scroll the preview. The user's own prompts come
+    /// first: a prompt with every query word, then a prompt with any word.
+    /// Only without a matching prompt fall back to any transcript line.
+    pub(super) fn match_line(&self, tokens: &[String]) -> Option<usize> {
+        if tokens.is_empty() {
+            return None;
+        }
+        let prompt = |all: bool| {
+            self.user_prompt_markers.iter().find_map(|(line, _, text)| {
+                let lower = text.to_lowercase();
+                let hit = |token: &String| lower.contains(token.as_str());
+                let found = if all {
+                    tokens.iter().all(hit)
+                } else {
+                    tokens.iter().any(hit)
+                };
+                found.then_some(*line)
+            })
+        };
+        prompt(true).or_else(|| prompt(false)).or_else(|| {
+            self.wrapped_lines.iter().position(|line| {
+                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                let lower = text.to_lowercase();
+                tokens.iter().any(|token| lower.contains(token.as_str()))
+            })
+        })
+    }
+
     pub(super) fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.key.search_query.capacity()
@@ -63,11 +91,11 @@ impl PreviewRenderCache {
                 })
                 .sum::<usize>()
             + self.image_regions.capacity() * std::mem::size_of::<jcode_tui_messages::ImageRegion>()
-            + self.user_prompt_markers.capacity() * std::mem::size_of::<(usize, usize, String)>()
+            + self.user_prompt_markers.capacity() * std::mem::size_of::<(usize, usize, Arc<str>)>()
             + self
                 .user_prompt_markers
                 .iter()
-                .map(|(_, _, text)| text.capacity())
+                .map(|(_, _, text)| 2 * std::mem::size_of::<usize>() + text.len())
                 .sum::<usize>()
     }
 }
@@ -112,15 +140,7 @@ impl SessionPicker {
         }
         cache.key.search_query = query.to_string();
         let tokens = loading::search_query_tokens(query);
-        cache.first_match_line = cache.wrapped_lines.iter().position(|line| {
-            let text: String = line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect();
-            let lower = text.to_lowercase();
-            tokens.iter().any(|token| lower.contains(token.as_str()))
-        });
+        cache.first_match_line = cache.match_line(&tokens);
     }
 
     pub(super) fn install_preview(&mut self, cache: PreviewRenderCache) {

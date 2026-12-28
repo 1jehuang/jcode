@@ -43,21 +43,20 @@ impl PickerKind {
                     .unwrap_or("");
                 format!("{} {} {} {}", entry.name, status, window, detail)
             }
-            Self::Model => {
-                let route = entry.active_option();
-                let provider = route.map(|option| option.provider.as_str()).unwrap_or("");
-                let method = route.map(|option| option.api_method.as_str()).unwrap_or("");
-                let detail = route.map(|option| option.detail.as_str()).unwrap_or("");
-                // Include the pretty name so a query like "opus 4.8" matches
-                // the row even though the underlying id is `claude-opus-4-8`.
-                let pretty =
-                    crate::tui::app::helpers::model_names::pretty_known_model_family(&entry.name)
-                        .unwrap_or_default();
-                format!(
-                    "{} {} {} {} {}",
-                    entry.name, pretty, provider, method, detail
-                )
-            }
+            Self::Model => entry.model_filter_text(&entry.name),
         }
+    }
+}
+
+impl PickerEntry {
+    pub(super) fn model_filter_text(&self, name: &str) -> String {
+        let route = self.active_option();
+        let provider = route.map(|option| option.provider.as_str()).unwrap_or("");
+        let method = route.map(|option| option.api_method.as_str()).unwrap_or("");
+        let detail = route.map(|option| option.detail.as_str()).unwrap_or("");
+        // Include the pretty name so "opus 4.8" finds `claude-opus-4-8`.
+        let pretty = crate::tui::app::helpers::model_names::pretty_known_model_family(name)
+            .unwrap_or_default();
+        format!("{name} {pretty} {provider} {method} {detail}")
     }
 }

@@ -31,7 +31,7 @@ fn browser_tool_description_text() -> &'static str {
 /// Handoff requires explicit opt-in. Keep the legacy benchmark kill switch
 /// authoritative even when the config or enable environment variable opts in.
 fn browser_handoff_disabled() -> bool {
-    std::env::var("JCODE_BROWSER_HANDOFF_DISABLED").is_ok_and(|value| value == "1")
+    jcode_env::var("JCODE_BROWSER_HANDOFF_DISABLED").is_ok_and(|value| value == "1")
         || !crate::config::Config::load().tools.browser_handoff
 }
 
@@ -826,7 +826,7 @@ async fn firefox_run_bridge_command(
 
     let params_json = serde_json::to_string(&params)?;
     // jcode manages the session daemon unless the user pinned BROWSER_SESSION.
-    let managed_session = cfg!(not(windows)) && std::env::var("BROWSER_SESSION").is_err();
+    let managed_session = cfg!(not(windows)) && jcode_env::var("BROWSER_SESSION").is_err();
     // A session bound to its own window scopes untargeted listings to that
     // window, which hid every tab the user already had open (and logged in)
     // from the agent (#1743). List all windows instead. Explicit tab_id
@@ -979,7 +979,7 @@ async fn run_bridge_cli(
     use_session: bool,
     ctx: &ToolContext,
 ) -> Result<std::result::Result<String, String>> {
-    let mut command = tokio::process::Command::new(bin);
+    let mut command = jcode_env::tokio_command(bin);
     command.arg(action).arg(params_json);
     command.kill_on_drop(true);
     command.stdin(std::process::Stdio::null());

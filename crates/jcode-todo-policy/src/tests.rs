@@ -579,7 +579,7 @@ fn confidence_spikes_ignore_normal_validation_gains_and_stale_history() {
 fn real_user_prompts_are_not_detected_as_pokes() {
     assert!(!is_auto_poke_message("fix the login bug"));
     assert!(!is_auto_poke_message(
-        "You have 2 incomplete todos. Continue working, or update the todo tool.\n\nalso please fix the tests"
+        "You have 2 incomplete todos. Keep working on them.\n\nalso please fix the tests"
     ));
     assert!(!is_auto_poke_message(""));
 }
@@ -1122,4 +1122,26 @@ fn plan_title_beats_lane_name_and_intention() {
         derive_session_title(&todos, &blank).as_deref(),
         Some("implementation")
     );
+}
+
+#[test]
+fn incomplete_poke_is_tagged_as_system_reminder() {
+    let todo: TodoItem = serde_json::from_value(serde_json::json!({
+        "content": "Ship it", "status": "pending", "priority": "high", "id": "1"
+    }))
+    .unwrap();
+    for message in [
+        build_auto_poke_message(2),
+        build_actionable_poke_message(&[todo]),
+    ] {
+        assert!(message.starts_with("<system-reminder>\n"));
+        assert!(message.ends_with("\n</system-reminder>"));
+        assert!(message.contains(AUTO_POKE_AUTOMATED_NOTE));
+        assert!(is_auto_poke_message(&message));
+        assert!(unwrap_auto_poke_reminder(&message).starts_with("You have "));
+    }
+    // Legacy untagged transcripts still classify.
+    assert!(is_auto_poke_message(
+        "You have 1 incomplete todo. Keep working on them."
+    ));
 }

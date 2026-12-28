@@ -1,6 +1,7 @@
 //! Local speech callback. The daemon receives text and queue status, never audio.
 use super::*;
 use crate::tui::backend::RemoteConnection;
+use crate::tui::jarvis as mode;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,6 +27,69 @@ fn speech_text(input: serde_json::Value) -> anyhow::Result<String> {
 }
 
 impl App {
+    pub(super) fn handle_jarvis_command(&mut self, input: &str, ready: Option<bool>) -> bool {
+        let mut words = input.split_whitespace();
+        if words.next() != Some("/jarvis") {
+            return false;
+        }
+        let message = match (words.next(), words.next()) {
+            (Some("status"), None) => match (mode::enabled(), ready) {
+                (false, _) => "Jarvis is off. Use /jarvis to enable spoken replies.",
+                (true, Some(true)) => {
+                    "Jarvis voice replies ready. Use /voice to talk or /jarvis off to stop."
+                }
+                (true, _) => "Jarvis is waiting for the session to be connected and idle.",
+            },
+            (Some("off"), None) => {
+                self.disable_jarvis();
+                "Jarvis is off."
+            }
+            (None | Some("on"), None) if mode::enabled() => {
+                if ready == Some(true) {
+                    "Jarvis voice replies already enabled. Use /voice to talk or /jarvis off to stop."
+                } else {
+                    "Jarvis is waiting for the session to be connected and idle."
+                }
+            }
+            (None | Some("on"), None) => {
+                if ready.is_none() || self.remote_session_id.is_none() {
+                    self.push_display_message(DisplayMessage::error(
+                        "Jarvis needs a connected interactive session. Retry /jarvis after connecting.",
+                    ));
+                    return true;
+                }
+                match mode::create_speech_player() {
+                    Ok(player) => self.jarvis_speech = Some(player),
+                    Err(error) => {
+                        self.push_display_message(DisplayMessage::error(format!(
+                            "Cannot enable Jarvis: {error}"
+                        )));
+                        return true;
+                    }
+                }
+                mode::enable_for_session();
+                if self.is_processing {
+                    "Jarvis will enable spoken replies after this turn. Use /voice to talk."
+                } else {
+                    "Jarvis mode: preparing spoken replies. Use /voice to talk or /jarvis off to stop."
+                }
+            }
+            _ => {
+                self.push_display_message(DisplayMessage::error("Usage: /jarvis [on|off|status]"));
+                return true;
+            }
+        };
+        self.push_display_message(DisplayMessage::system(message));
+        true
+    }
+
+    pub(super) fn disable_jarvis(&mut self) {
+        mode::disable();
+        self.cancel_jarvis_speech();
+        self.jarvis_listener = Default::default();
+        self.jarvis_speech = None;
+    }
+
     pub(super) async fn prepare_local_tools(
         &mut self,
         remote: &mut RemoteConnection,
@@ -37,14 +101,15 @@ impl App {
             ));
         }
         self.prepare_cloud_environment(remote).await?;
-        if crate::tui::jarvis::enabled()
-            && !remote.jarvis_tools_configured
+        if mode::enabled() != remote.jarvis_tools_configured
             && remote.local_tools_request.is_none()
             && self.remote_session_id.is_some()
             && remote.has_loaded_history()
             && !self.is_processing
         {
-            remote.configure_cloud_tools(Default::default()).await?;
+            remote
+                .configure_cloud_tools(self.active_cloud_tools())
+                .await?;
         }
         remote.prepare_screen_context().await?;
         Ok(())
@@ -74,6 +139,9 @@ impl App {
         if self.remote_session_id.as_deref() != Some(next) {
             self.cancel_jarvis_speech();
             self.jarvis_listener.detach();
+            if self.remote_session_id.is_some() && mode::session_only() {
+                self.disable_jarvis();
+            }
         }
     }
 

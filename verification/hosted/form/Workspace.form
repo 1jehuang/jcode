@@ -1,0 +1,140 @@
+import Gates
+import Registry
+
+# Each decision checks two immutable references against ONE snapshot.
+# Never resolve an old handle again by public name, session or ticket.
+def wsAt (s : LsState) (o : Nat) (turn target : WsRef) (guard : Bit) : Bit :=
+  wsBound (wsPin s o turn) (wsPin s o target) guard
+
+def WsAllowed (s : LsState) (o : Nat) (turn target : WsRef) (guard : Bit) : Prop :=
+  And (WsValid s o turn) (And (WsValid s o target) (Holds guard))
+
+theorem ws_at (s : LsState) (o : Nat) (turn target : WsRef) (guard : Bit)
+    (h : Holds (wsAt s o turn target guard)) : WsAllowed s o turn target guard :=
+  ws_required (wsPin s o turn) (wsPin s o target) guard h (WsAllowed s o turn target guard)
+    (fun (a : Holds (wsPin s o turn)) (b : And (Holds (wsPin s o target)) (Holds guard)) =>
+      and_intro (ws_pin_valid s o turn a)
+        (and_intro (ws_pin_valid s o target (and_left b)) (and_right b)))
+
+# Same registration at both endpoints implies no intervening write to
+# either slot (ws_changed), not just equality of the public identifiers.
+def wsAcross (s t : LsState) (o : Nat) (turn target : WsRef) (first last : Bit) : Bit :=
+  andB (wsAt s o turn target first) (wsAt t o turn target last)
+
+def WsStable (s t : LsState) (turn target : WsRef) : Prop :=
+  And (Not (WsChanged s t turn)) (Not (WsChanged s t target))
+def WsAcross (s t : LsState) (o : Nat) (turn target : WsRef) (first last : Bit) : Prop :=
+  And (WsStable s t turn target)
+    (And (WsAllowed s o turn target first) (WsAllowed t o turn target last))
+
+theorem ws_turn_pin (s : LsState) (o : Nat) (turn target : WsRef) (g : Bit) :
+    WsAllowed s o turn target g -> WsValid s o turn :=
+  @and_left (WsValid s o turn) (And (WsValid s o target) (Holds g))
+theorem ws_target_pin (s : LsState) (o : Nat) (turn target : WsRef) (g : Bit)
+    (h : WsAllowed s o turn target g) : WsValid s o target :=
+  and_left (@and_right (WsValid s o turn) (And (WsValid s o target) (Holds g)) h)
+
+theorem ws_stable (s t : LsState) (o : Nat) (turn target : WsRef) (first last : Bit)
+    (a : WsAllowed s o turn target first) (b : WsAllowed t o turn target last) :
+    WsAcross s t o turn target first last :=
+  and_intro (and_intro
+    (ws_unchanged s t o turn (ws_turn_pin s o turn target first a) (ws_turn_pin t o turn target last b))
+    (ws_unchanged s t o target (ws_target_pin s o turn target first a) (ws_target_pin t o turn target last b)))
+    (and_intro a b)
+
+theorem ws_across (s t : LsState) (o : Nat) (turn target : WsRef) (first last : Bit)
+    (h : Holds (wsAcross s t o turn target first last)) :
+    WsAcross s t o turn target first last :=
+  ws_stable s t o turn target first last
+    (ws_at s o turn target first (ws_first (wsAt s o turn target first) (wsAt t o turn target last) h))
+    (ws_at t o turn target last (ws_second (wsAt s o turn target first) (wsAt t o turn target last) h))
+
+# Laptop: an actual selection (not enumeration) precedes dispatch. The
+# request/env permit is checked at selection, device authority at dispatch.
+def wsLaptop (picked now : LsState) (o : Nat) (turn link : WsRef)
+    (explicit active env current live scope online : Bit) : Bit :=
+  wsAcross picked now o turn link
+    (andB explicit (wsSelection active env current)) (wsDevice live scope online)
+
+theorem ws_laptop (picked now : LsState) (o : Nat) (turn link : WsRef)
+    (explicit active env current live scope online : Bit) :
+    Holds (wsLaptop picked now o turn link explicit active env current live scope online) ->
+    WsAcross picked now o turn link
+      (andB explicit (wsSelection active env current)) (wsDevice live scope online) :=
+  ws_across picked now o turn link
+    (andB explicit (wsSelection active env current)) (wsDevice live scope online)
+
+# Git: the trusted proxy observation is independent of the ticket. A single
+# address can identify an account but not a particular session within it.
+def wsPeer (proxy present : Bit) (peer address : Nat) : Bit :=
+  andB (wsSource proxy present) (beq peer address)
+
+theorem ws_peer_owner (leases : Heap) (proxy present : Bit) (peer address : Nat)
+    (h : Holds (wsPeer proxy present peer address)) :
+    And (And (Holds proxy) (Holds present)) (Eq Nat (leases peer) (leases address)) :=
+  and_intro
+    (ws_source proxy present (ws_first (wsSource proxy present) (beq peer address) h))
+    (@eq_congr Nat Nat peer address leases
+      (beq_sound peer address (ws_second (wsSource proxy present) (beq peer address) h)))
+
+# Issue captures the private broker channel. Both lookups use this same
+# immutable guest binding and saved source, but get independent live bits.
+# The weak command originates at admission. At forwarding it must still match.
+def wsIssue (private active owner session : Bit) : Bit :=
+  andB private (wsGuest active owner session)
+def wsLookup (active owner session same source : Bit) : Bit :=
+  wsGit (wsGuest active owner session) same source
+
+def wsUpload (issue begin send : LsState) (o : Nat) (turn cmd : WsRef)
+    (private owner session initial live stillLive same source : Bit) : Bit :=
+  andB (wsAt issue o turn cmd (wsIssue private initial owner session))
+    (wsAcross begin send o turn cmd
+      (wsLookup live owner session yes source) (wsLookup stillLive owner session same source))
+
+theorem ws_upload (issue begin send : LsState) (o : Nat) (turn cmd : WsRef)
+    (private owner session initial live stillLive same source : Bit)
+    (h : Holds (wsUpload issue begin send o turn cmd private owner session initial live stillLive same source)) :
+    And (WsAllowed issue o turn cmd (andB private (wsGuest initial owner session)))
+      (WsAcross begin send o turn cmd
+        (wsGit (wsGuest live owner session) yes source)
+        (wsGit (wsGuest stillLive owner session) same source)) :=
+  and_split (wsAt issue o turn cmd (wsIssue private initial owner session))
+    (wsAcross begin send o turn cmd
+      (wsLookup live owner session yes source) (wsLookup stillLive owner session same source)) h
+    (And (WsAllowed issue o turn cmd (wsIssue private initial owner session))
+      (WsAcross begin send o turn cmd
+        (wsLookup live owner session yes source) (wsLookup stillLive owner session same source)))
+    (fun (issued : Holds (wsAt issue o turn cmd (wsIssue private initial owner session)))
+         (used : Holds (wsAcross begin send o turn cmd
+           (wsLookup live owner session yes source) (wsLookup stillLive owner session same source))) =>
+      and_intro (ws_at issue o turn cmd (wsIssue private initial owner session) issued)
+        (ws_across begin send o turn cmd
+          (wsLookup live owner session yes source) (wsLookup stillLive owner session same source) used))
+
+theorem ws_guard (s : LsState) (o : Nat) (turn target : WsRef) (g : Bit)
+    (h : Holds (wsAt s o turn target g)) : Holds g :=
+  ws_second (wsPin s o target) g
+    (ws_second (wsPin s o turn) (andB (wsPin s o target) g) h)
+
+theorem ws_upload_source (issue begin send : LsState) (o : Nat) (turn cmd : WsRef)
+    (private owner session initial live stillLive same source : Bit)
+    (h : Holds (wsUpload issue begin send o turn cmd private owner session initial live stillLive same source)) :
+    Holds source :=
+  ws_second same source (ws_second (wsGuest stillLive owner session) (andB same source)
+    (ws_guard send o turn cmd (wsLookup stillLive owner session same source)
+      (ws_second (wsAt begin o turn cmd (wsLookup live owner session yes source))
+        (wsAt send o turn cmd (wsLookup stillLive owner session same source))
+        (ws_second (wsAt issue o turn cmd (wsIssue private initial owner session))
+          (wsAcross begin send o turn cmd
+            (wsLookup live owner session yes source) (wsLookup stillLive owner session same source)) h))))
+
+# Link the independent ingress observation to the entire accepted upload.
+# leases is a function only under the deployment's exclusive-egress premise.
+theorem ws_upload_origin (leases : Heap) (issue begin send : LsState) (o : Nat) (turn cmd : WsRef)
+    (private owner session initial live stillLive same proxy present : Bit) (peer address : Nat)
+    (h : Holds (wsUpload issue begin send o turn cmd private owner session initial live stillLive same
+      (wsPeer proxy present peer address))) :
+    And (And (Holds proxy) (Holds present)) (Eq Nat (leases peer) (leases address)) :=
+  ws_peer_owner leases proxy present peer address
+    (ws_upload_source issue begin send o turn cmd private owner session initial live stillLive same
+      (wsPeer proxy present peer address) h)

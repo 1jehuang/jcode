@@ -49,6 +49,10 @@ pub fn is_auto_api_key_login_alias(input: &str) -> bool {
 /// Normalize a pasted API key by trimming whitespace, stripping an optional
 /// leading `Bearer ` header prefix, and removing matching surrounding quotes.
 pub fn normalize_pasted_api_key(raw: &str) -> String {
+    pasted_key(raw).to_owned()
+}
+
+fn pasted_key(raw: &str) -> &str {
     let mut key = raw.trim();
     if let Some(stripped) = key
         .strip_prefix("Bearer ")
@@ -63,7 +67,99 @@ pub fn normalize_pasted_api_key(raw: &str) -> String {
     {
         key = key[1..key.len() - 1].trim();
     }
-    key.to_string()
+    key
+}
+
+/// Unlike login, chat must not treat a prefix alone, a short identifier or a
+/// sentence about a key as a credential. Never validate or save a chat paste.
+pub fn is_standalone_api_key(input: &str) -> bool {
+    let key = pasted_key(input);
+    let Some(prefix) = api_key_prefix(key) else {
+        return false;
+    };
+    let tail = &key[prefix.len()..];
+    tail.len() >= 16
+        && tail
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || (prefix != "hf_" && b"_.-+/=".contains(&b)))
+}
+
+/// A chat paste is never consent to import a key or change billing routes.
+pub fn chat_key_warning(input: &str) -> Option<&'static str> {
+    if !is_standalone_api_key(input) {
+        return None;
+    }
+    let key = pasted_key(input);
+    Some(if key.starts_with("jck_") {
+        "This looks like a Jcode key. It was not sent to a model. Use /login jcode to sign in instead."
+    } else if key.starts_with("hf_") {
+        "This looks like a Hugging Face token. It was not sent to a model. Use /login key and paste the token only when prompted."
+    } else {
+        "This looks like an API key. It was not sent to a model. Use /login key and paste the key only when prompted."
+    })
+}
+
+fn api_key_prefix(word: &str) -> Option<&'static str> {
+    UNAMBIGUOUS_KEY_PREFIXES
+        .iter()
+        .map(|&(prefix, _)| prefix)
+        .chain(["sk-", "jck_"])
+        .find(|prefix| word.starts_with(prefix))
+}
+
+/// Best-effort masking for diagnostics, including key-shaped tokens embedded
+/// in prose, shell assignments and JSON. No allocation on the common path.
+/// Never use this to rewrite a request or an authentication payload.
+pub fn redact_key_tokens(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let word_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let mut rest = text;
+    let mut out = String::new();
+    let mut copied = 0;
+    while let Some(start) = rest.find(word_char) {
+        rest = &rest[start..];
+        let at = text.len() - rest.len();
+        let end = rest.find(|c| !word_char(c)).unwrap_or(rest.len());
+        let word = &rest[..end];
+        // Also cover operator credentials and common non-model tokens.
+        let prefix = [
+            "jck_live_",
+            "sess-",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "AKIA",
+        ]
+        .into_iter()
+        .find(|p| word.starts_with(p))
+        .or_else(|| api_key_prefix(word));
+        let Some(prefix) = prefix else {
+            rest = &rest[end..];
+            continue;
+        };
+        // Match the chat guard's extended alphabet too. A word-only match
+        // can leave half of a base64 credential in the diagnostic.
+        let token_end = rest
+            .find(|c| !word_char(c) && !matches!(c, '+' | '/' | '.' | '='))
+            .unwrap_or(rest.len());
+        let token = rest[..token_end].trim_end_matches('.');
+        if token.len() < 15 || (prefix == "hf_" && word.len() < 19) {
+            rest = &rest[end..];
+            continue;
+        }
+        out.push_str(&text[copied..at]);
+        out.push_str(prefix);
+        out.push_str("[redacted]");
+        copied = at + token.len();
+        rest = &text[copied..];
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 /// Whether `provider` can be authenticated by saving an API key directly.
@@ -167,6 +263,52 @@ pub fn format_api_key_candidates(candidates: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_keys_are_masked_in_context_without_eating_adjacent_text() {
+        let text = "日 HF_TOKEN=hf_0123456789abcdef\n{\"key\":\"sk-proj-0123456789abcdef\"} gsk_0123456789abcdef!";
+        let masked = redact_key_tokens(text);
+        assert_eq!(
+            masked,
+            "日 HF_TOKEN=hf_[redacted]\n{\"key\":\"sk-proj-[redacted]\"} gsk_[redacted]!"
+        );
+        assert_eq!(redact_key_tokens(&masked), masked);
+        assert_eq!(
+            redact_key_tokens("token=ABSKa/b+cd.0123456789abcd==. Next"),
+            "token=ABSK[redacted]. Next"
+        );
+        let safe = "task-sk-0123456789abcdef sk-short hf_hub_download";
+        assert!(matches!(
+            redact_key_tokens(safe),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn chat_only_intercepts_standalone_key_shaped_pastes() {
+        for key in [
+            "hf_0123456789abcdefghijABCDEFGHIJ",
+            "  Bearer 'sk-proj-0123456789abcdef'\n",
+            "jck_live_0123456789abcdef",
+            "sk-0123456789abcdef",
+            "AIza0123456789abcdef",
+        ] {
+            assert!(is_standalone_api_key(key));
+        }
+        for text in [
+            "hi",
+            "hf_hub_download",
+            "hf_hub_download_cache_dir",
+            "task-0123456789abcdef",
+            "sk-<redacted>",
+            "Why does hf_0123456789abcdef fail?",
+            "hf_0123456789abcdef\nmore text",
+            "/login key",
+            "hf_0123456789abcdef()",
+        ] {
+            assert!(!is_standalone_api_key(text));
+        }
+    }
 
     #[test]
     fn detects_unambiguous_vendor_prefixes() {

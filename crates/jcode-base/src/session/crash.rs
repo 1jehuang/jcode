@@ -127,13 +127,13 @@ fn recover_loaded_crashed_sessions(mut crashed: Vec<Session>) -> Result<Vec<Stri
             Session::create_with_id(new_id.clone(), Some(old.id.clone()), old.title.clone());
         new_session.custom_title = old.custom_title.clone();
         new_session.working_dir = old.working_dir.clone();
-        new_session.provider_key = old.provider_key.clone();
-        new_session.route_api_method = old.route_api_method.clone();
+        new_session.inherit_provider_route(&old);
         new_session.model = old.model.clone();
         new_session.improve_mode = old.improve_mode;
         new_session.is_canary = old.is_canary;
         new_session.is_debug = old.is_debug;
         new_session.testing_build = old.testing_build.clone();
+        new_session.runtime = old.runtime.clone();
         new_session.saved = old.saved;
         new_session.save_label = old.save_label.clone();
         new_session.provider_session_id = None;
@@ -302,8 +302,8 @@ impl SessionHeader {
 ///
 /// Uses a fast O(n) scan of `~/.jcode/active_pids/` (typically 0-5 files)
 /// instead of scanning the full sessions directory (tens of thousands).
-/// Each file in active_pids/ contains a PID; if that PID is dead, the
-/// session crashed. We then load only those specific session files.
+/// A dead owner may have had idle as well as streaming sessions. Close the
+/// idle ones and report only interrupted sessions to the startup hint.
 ///
 /// Falls back to the legacy directory scan if active_pids/ doesn't exist
 /// (first run after upgrade).
@@ -369,6 +369,9 @@ fn find_crashed_via_pid_files() -> Option<Vec<(String, String)>> {
                     session.mark_closed();
                 }
                 let _ = session.save();
+                if !matches!(session.status, SessionStatus::Crashed { .. }) {
+                    continue;
+                }
                 let ts = session.last_active_at.unwrap_or(session.updated_at);
                 if ts <= cutoff {
                     continue;

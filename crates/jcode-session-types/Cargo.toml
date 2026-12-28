@@ -11,4 +11,10 @@ memchr = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "0.2"
+jcode-sys = { path = "../jcode-sys" }
+
+[dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+
+[lints]
+workspace = true

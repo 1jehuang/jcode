@@ -238,6 +238,20 @@ fn test_auto_default_prefers_copilot_when_zero_premium_mode_enabled() {
 }
 
 #[test]
+fn nested_terminal_cause_blocks_account_rotation_and_usage_reset() {
+    for cause in [
+        jcode_provider_core::recovery::INFERENCE_NO_REPLAY,
+        jcode_tool_types::UnknownToolOutcome::MARKER,
+    ] {
+        let error = anyhow::anyhow!(cause).context("429 Too Many Requests: quota exhausted");
+        assert_eq!(
+            MultiProvider::classify_failover_error(&error),
+            FailoverDecision::None
+        );
+    }
+}
+
+#[test]
 fn test_should_failover_on_403_forbidden() {
     let err = anyhow::anyhow!(
         "Copilot token exchange failed (HTTP 403 Forbidden): not accessible by integration"
@@ -290,9 +304,8 @@ fn test_should_not_failover_on_generic_error() {
     assert!(!MultiProvider::classify_failover_error(&err).should_failover());
 }
 
-#[test]
-fn test_no_provider_error_mentions_tokens_and_details() {
-    let provider = MultiProvider {
+fn failover_provider_without_runtimes(active: ActiveProvider) -> MultiProvider {
+    MultiProvider {
         anthropic: RwLock::new(None),
         openai: RwLock::new(None),
         copilot_api: RwLock::new(None),
@@ -304,21 +317,104 @@ fn test_no_provider_error_mentions_tokens_and_details() {
         openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
         active_openai_compatible_profile: RwLock::new(None),
         session_id: RwLock::new(None),
-        active: RwLock::new(ActiveProvider::OpenAI),
+        active: RwLock::new(active),
         startup_notices: RwLock::new(Vec::new()),
         initial_provider: None,
         catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-    };
-    let err = provider.no_provider_available_error(&[
-        "OpenAI: rate limited".to_string(),
-        "GitHub Copilot: not configured".to_string(),
-    ]);
-    let text = err.to_string();
-    assert!(text.contains("No tokens/providers left"));
-    assert!(text.contains("OpenAI: rate limited"));
-    assert!(text.contains("GitHub Copilot: not configured"));
+    }
+}
+
+#[test]
+fn test_failover_missing_runtime_guides_login_in_both_completion_modes() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            let provider = failover_provider_without_runtimes(ActiveProvider::Claude);
+            for split in [false, true] {
+                let result = if split {
+                    provider
+                        .complete_split(&[], &[], "static", "dynamic", None)
+                        .await
+                } else {
+                    provider.complete(&[], &[], "system", None).await
+                };
+                let text = result
+                    .err()
+                    .expect("no runtime can serve the request")
+                    .to_string();
+                assert!(
+                    text.starts_with("No model provider configured for this request."),
+                    "{text}"
+                );
+                assert!(text.contains("/login") && text.contains("/model"));
+                assert!(!text.contains("No tokens/providers left"));
+                assert!(!text.contains("exhausted") && !text.contains("/usage"));
+            }
+        });
+    });
+}
+
+#[test]
+fn test_failover_missing_runtime_still_offers_approved_route() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            let provider = failover_provider_without_runtimes(ActiveProvider::Claude);
+            *provider.cursor.write().unwrap() = Some(Arc::new(StubExternalRuntime::new(
+                "cursor",
+                "Cursor",
+                "cursor",
+                &["gpt-5.4"],
+            )));
+            crate::auth::account_pool::AccountPool {
+                members: vec!["anthropic-api".into(), "cursor".into()],
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+
+            let err = provider
+                .complete(&[], &[], "system", None)
+                .await
+                .err()
+                .expect("prompt first");
+            let prompt = parse_failover_prompt_message(&err.to_string()).expect("approved route");
+            assert_eq!(prompt.target_route.as_deref(), Some("cursor:gpt-5.4"));
+            assert_eq!(provider.active_provider(), ActiveProvider::Claude);
+        });
+    });
+}
+
+#[test]
+fn test_failover_configured_runtime_does_not_infer_missing_login_from_error_text() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            let provider = test_multi_provider_with_cursor();
+            for reason in ["not configured", "401 Unauthorized", "429 usage exhausted"] {
+                record_provider_unavailable_for_account("cursor", reason);
+                let result = provider.complete(&[], &[], "system", None).await;
+                clear_provider_unavailable_for_account("cursor");
+                let text = result.err().expect("cached failure").to_string();
+                assert!(!text.starts_with("No model provider configured for this request."));
+                assert!(text.contains(reason), "{text}");
+            }
+        });
+    });
+}
+
+#[test]
+fn test_no_provider_error_mentions_tokens_and_details() {
+    with_clean_provider_test_env(|| {
+        let provider = failover_provider_without_runtimes(ActiveProvider::OpenAI);
+        let err = provider.no_provider_available_error(&[
+            "OpenAI: rate limited".to_string(),
+            "GitHub Copilot: not configured".to_string(),
+        ]);
+        let text = err.to_string();
+        assert!(text.contains("No tokens/providers left"));
+        assert!(text.contains("OpenAI: rate limited"));
+        assert!(text.contains("GitHub Copilot: not configured"));
+    });
 }
 
 /// Regression for issue #358: after switching to a direct OpenAI-compatible

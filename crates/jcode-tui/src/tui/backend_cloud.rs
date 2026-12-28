@@ -23,7 +23,8 @@ impl RemoteConnection {
         &mut self,
         tools: crate::protocol::SessionToolConfig,
     ) -> Result<()> {
-        let tools = if crate::tui::jarvis::enabled() {
+        let jarvis = crate::tui::jarvis::enabled();
+        let tools = if jarvis {
             crate::tui::jarvis::with_speech(tools)
         } else {
             tools
@@ -32,7 +33,7 @@ impl RemoteConnection {
         self.next_request_id += 1;
         self.send_request(Request::ConfigureTools { id, tools })
             .await?;
-        self.local_tools_request = Some(id);
+        self.local_tools_request = Some((id, jarvis));
         self.jarvis_tools_configured = false;
         Ok(())
     }
@@ -51,13 +52,12 @@ impl RemoteConnection {
         Ok(())
     }
 
-    pub(crate) fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> bool {
-        if self.local_tools_request != Some(id) {
-            return false;
-        }
-        self.local_tools_request = None;
-        self.jarvis_tools_configured = accepted && crate::tui::jarvis::enabled();
-        true
+    pub(crate) fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> Option<bool> {
+        let (_, jarvis) = self
+            .local_tools_request
+            .take_if(|(pending, _)| *pending == id)?;
+        self.jarvis_tools_configured = accepted && jarvis;
+        Some(jarvis)
     }
 
     pub(crate) fn cloud_callback_sender(

@@ -1,11 +1,13 @@
 //! Incremental fuzzy and full-transcript search without typing delays.
 //! All matching, including literal metadata and identity fields, runs on
 //! cancellable workers. The UI only consumes bounded batches of rank evidence.
-use super::loading::search_query_tokens;
+use super::loading::{search_query_tokens, transcript_paths};
 #[path = "transcript_search_shard_search.rs"]
 mod shard_search;
 
-use super::{ResumeTarget, SessionInfo};
+#[cfg(test)]
+use super::ResumeTarget;
+use super::SessionInfo;
 use serde::de::DeserializeSeed;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -30,12 +32,12 @@ use source::Source;
 #[cfg(test)]
 const IMMEDIATE_METADATA_BYTES: usize = 1024 * 1024;
 
-/// A close contiguous opening request outranks incidental transcript evidence.
-/// Otherwise literal evidence outranks typo-only evidence, then metadata and
-/// whole words break ties instead of unrelated session recency.
+/// Keep a retyped user message separate from generated summaries. A title
+/// must never satisfy or suppress the follow-up prompt search.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct SearchRank {
     opening_prompt: usize,
+    summary_phrase: usize,
     /// Sum of per-token origin weights scaled by word rarity: user prompts
     /// beat replies, which beat tool calls, tool output, and reasoning, and a
     /// rare word outweighs ones found in most sessions. Ranked above literal
@@ -81,6 +83,7 @@ pub(super) fn literal_metadata_rank(index: &str, tokens: &[String]) -> SearchRan
     }
     SearchRank {
         opening_prompt: 0,
+        summary_phrase: 0,
         source_weight: 0,
         literal: metadata_terms == tokens.len(),
         user_mentions: source::user_mentions(index, tokens),
@@ -174,6 +177,8 @@ pub(super) struct Entry {
     working_dir: Option<String>,
     server_name: Option<String>,
     cloud: bool,
+    /// Resume time, so cold disk scans reach recent sessions first.
+    recency: i64,
 }
 
 /// Bytes compared at each end of an index to detect an in-place refresh.
@@ -191,6 +196,7 @@ impl Entry {
             working_dir: session.working_dir.clone(),
             server_name: session.server_name.clone(),
             cloud: session.server_icon.as_deref() == Some("☁"),
+            recency: super::session_resume_time(session).timestamp(),
             has_prompt: session.first_user_prompt.is_some(),
             opening_prompt: session
                 .first_user_prompt
@@ -348,18 +354,24 @@ fn prioritize_candidates(
         }
         let mut rank = literal_metadata_rank(&candidate.search_index, tokens)
             .with_exact_field(candidate.exact_field);
-        rank.opening_prompt = phrase.map_or(0, |phrase| {
-            phrase
-                .rank(&candidate.opening_prompt)
-                .max(phrase.rank(&candidate.user_intention))
-                .max(phrase.rank(&candidate.title))
-        });
+        if let Some(phrase) = phrase {
+            rank.opening_prompt = phrase.prompt_rank(&candidate.opening_prompt);
+            rank.summary_phrase = phrase
+                .rank(&candidate.user_intention)
+                .max(phrase.rank(&candidate.title));
+        }
         let intent = lowercase_field(&candidate.intent_text);
         rank.intent_terms = tokens
             .iter()
             .filter(|token| intent.contains(token.as_str()))
             .count();
-        let prior = source::metadata_sources(&[&intent], &candidate.search_index, tokens);
+        let opening = lowercase_field(&candidate.opening_prompt);
+        let mut prior = source::metadata_sources(&[&opening], &candidate.search_index, tokens);
+        for (origin, token) in prior.iter_mut().zip(tokens) {
+            if intent.contains(token.as_str()) {
+                *origin = source::stronger(*origin, Some(Source::Intent));
+            }
+        }
         drop(intent);
         let mut candidate = candidate;
         candidate.prior = prior;
@@ -375,7 +387,7 @@ fn prioritize_candidates(
 // words without requiring every short function word to match literally.
 #[cfg(test)]
 fn opening_prompt_rank(prompt: &str, query: &str) -> usize {
-    PhraseQuery::new(query).map_or(0, |phrase| phrase.rank(prompt))
+    PhraseQuery::new(query).map_or(0, |phrase| phrase.prompt_rank(prompt))
 }
 
 fn phrase_words(text: &str, limit: usize) -> Vec<String> {
@@ -410,14 +422,22 @@ impl PhraseQuery {
     }
 
     fn rank(&self, prompt: &str) -> usize {
+        self.rank_text(prompt, false)
+    }
+
+    fn prompt_rank(&self, prompt: &str) -> usize {
+        self.rank_text(prompt, true)
+    }
+
+    fn rank_text(&self, prompt: &str, user: bool) -> usize {
         let prompt = phrase_words(prompt, 2048);
         let last_idx = self.words.len() - 1;
-        if self.words.len() < 4 {
+        let contains_keywords = |prompt: &[String]| {
             // Short keyword queries need all words in one user message, not
             // necessarily adjacent or in the order the user remembers them.
             // Allow prefix matching on the last token so mid-word typing keeps
             // the phrase rank stable.
-            return if self.words.iter().enumerate().all(|(i, word)| {
+            self.words.iter().enumerate().all(|(i, word)| {
                 let needed = self.words[..=i].iter().filter(|w| *w == word).count();
                 let is_last = i == last_idx;
                 prompt
@@ -428,7 +448,10 @@ impl PhraseQuery {
                     .take(needed)
                     .count()
                     == needed
-            }) {
+            })
+        };
+        if self.words.len() < 4 {
+            return if contains_keywords(&prompt) {
                 self.words.len()
             } else {
                 0
@@ -441,7 +464,7 @@ impl PhraseQuery {
         if self.compact.chars().count() >= 16 && prompt.concat().contains(&self.compact) {
             return self.words.len();
         }
-        prompt
+        let contiguous = prompt
             .windows(self.words.len())
             .filter_map(|window| {
                 let matched = self
@@ -463,7 +486,20 @@ impl PhraseQuery {
                 (matched * 5 >= self.words.len() * 4).then_some(matched)
             })
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        // A remembered cluster of keywords in one real message is still
+        // stronger than a generated title, but weaker than a retyped phrase.
+        if contiguous == 0
+            && user
+            && self.words.len() <= 8
+            && contains_keywords(&prompt)
+            && prompt
+                .windows(prompt.len().min(self.words.len() + 2))
+                .any(contains_keywords)
+        {
+            return 1;
+        }
+        contiguous
     }
 }
 
@@ -486,7 +522,7 @@ fn user_prompt_phrase_rank(paths: &[PathBuf], phrase: &PhraseQuery, cancel: &Ato
                     return 0;
                 }
                 if source == Source::User {
-                    sink.best = sink.best.max(phrase.rank(text));
+                    sink.best = sink.best.max(phrase.prompt_rank(text));
                     if sink.best == phrase.words.len() {
                         return sink.best;
                     }
@@ -511,7 +547,7 @@ impl source::Sink for PhraseSink<'_> {
             return Err("search cancelled");
         }
         if source == Source::User {
-            self.best = self.best.max(self.phrase.rank(text));
+            self.best = self.best.max(self.phrase.prompt_rank(text));
             if self.best == self.phrase.words.len() {
                 return Err("search complete");
             }
@@ -574,6 +610,17 @@ pub(super) struct TranscriptSearch {
     /// Per-token rarity weights, computed by the worker before any rank.
     idf: Arc<std::sync::OnceLock<Vec<u32>>>,
     identities: Arc<std::sync::OnceLock<IdentityRanks>>,
+    /// Results of the same query against the previous session list. Shown
+    /// until the restarted worker reports, so a background list refresh does
+    /// not blank the results the user is already looking at.
+    inherited: Option<Inherited>,
+    inherited_identities: Option<IdentityRanks>,
+}
+
+struct Inherited {
+    query: String,
+    ranks: HashMap<String, SearchRank>,
+    identities: Option<IdentityRanks>,
 }
 
 impl Drop for TranscriptSearch {
@@ -583,6 +630,25 @@ impl Drop for TranscriptSearch {
 }
 
 impl TranscriptSearch {
+    /// Start over for a refreshed session list, keeping this query's results
+    /// visible until the new search reports.
+    pub(super) fn restart_for_refreshed_list(&mut self) {
+        let previous = std::mem::take(self);
+        if previous.query.is_empty() || previous.ranks.is_empty() {
+            return;
+        }
+        let identities = previous
+            .identities
+            .get()
+            .cloned()
+            .or_else(|| previous.inherited_identities.clone());
+        self.inherited = Some(Inherited {
+            query: previous.query.clone(),
+            ranks: previous.ranks.clone(),
+            identities,
+        });
+    }
+
     pub(super) fn reset<'a>(
         &mut self,
         query: &str,
@@ -591,6 +657,10 @@ impl TranscriptSearch {
         if self.query == query {
             return;
         }
+        let inherited = self
+            .inherited
+            .take()
+            .filter(|inherited| inherited.query == query);
         // Reuse every unchanged entry. Only a new or refreshed session copies
         // its metadata index, so typing costs no per-keystroke megabytes.
         let mut previous = std::mem::take(&mut self.corpus).into_iter();
@@ -603,6 +673,10 @@ impl TranscriptSearch {
         *self = Self::default();
         self.corpus = corpus;
         self.query = query.to_string();
+        if let Some(inherited) = inherited {
+            self.ranks = inherited.ranks;
+            self.inherited_identities = inherited.identities;
+        }
         if query.is_empty() {
             return;
         }
@@ -632,6 +706,7 @@ impl TranscriptSearch {
     pub(super) fn identity_rank(&self, id: &str) -> (bool, bool, bool) {
         self.identities
             .get()
+            .or(self.inherited_identities.as_ref())
             .and_then(|identities| identities.get(id).copied())
             .unwrap_or((false, false, false))
     }
@@ -681,39 +756,6 @@ pub(super) fn prefetch_recent<'a>(sessions: impl Iterator<Item = &'a SessionInfo
         .flat_map(|session| transcript_paths(session).into_iter().take(1))
         .collect();
     warmup::prefetch(paths);
-}
-
-fn transcript_paths(session: &SessionInfo) -> Vec<PathBuf> {
-    match &session.resume_target {
-        ResumeTarget::JcodeSession { session_id } => {
-            // IDs must remain filename stems, not arbitrary paths.
-            if session_id.contains(['/', '\\', '\0']) {
-                return Vec::new();
-            }
-            let home = match crate::storage::jcode_dir() {
-                Ok(home) => home,
-                Err(error) => {
-                    crate::logging::debug(&format!(
-                        "Cannot locate transcripts for session {session_id}: {error}"
-                    ));
-                    return Vec::new();
-                }
-            };
-            let dir = home.join("sessions");
-            vec![
-                // JSONL records use serde's fast slice parser, while snapshots
-                // require its streaming reader. Search the journal first and
-                // retain the snapshot fallback for compacted/legacy sessions.
-                dir.join(format!("{session_id}.journal.jsonl")),
-                dir.join(format!("{session_id}.json")),
-            ]
-        }
-        ResumeTarget::ClaudeCodeSession { session_path, .. }
-        | ResumeTarget::CodexSession { session_path, .. }
-        | ResumeTarget::PiSession { session_path }
-        | ResumeTarget::OpenCodeSession { session_path, .. }
-        | ResumeTarget::CursorSession { session_path, .. } => vec![PathBuf::from(session_path)],
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

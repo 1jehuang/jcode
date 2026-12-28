@@ -9,6 +9,8 @@ mod idle_hibernation;
 mod inline_tail;
 mod interrupts;
 mod messages;
+mod mobile_receipts;
+pub(crate) use mobile_receipts::MobileReceipts;
 #[cfg(test)]
 mod model_usage_tests;
 mod prompting;
@@ -19,6 +21,10 @@ mod status;
 mod streaming;
 #[cfg(test)]
 mod swarm_reminder_tests;
+mod tool_snapshot;
+mod tool_transcript;
+use tool_snapshot::ToolSnapshot;
+pub use tool_snapshot::enable_daemon_tool_sharing;
 mod tools;
 mod turn_execution;
 mod turn_loops;
@@ -27,8 +33,9 @@ pub(crate) use turn_ownership::{
     RuntimeMutationLease, TurnLease, TurnObserver, TurnPublicationPin,
 };
 mod turn_streaming_mpsc;
+pub use tools::tool_error_result;
+pub use turn_streaming_mpsc::{JCODE_NATIVE_TOOLS, take_relayed_round};
 mod utils;
-
 use self::streaming::{send_stream_keepalive_mpsc, stream_keepalive_ticker};
 use self::tools::{
     cap_sdk_tool_content_for_history, cap_tool_output_for_history, print_tool_summary,
@@ -64,7 +71,6 @@ pub use jcode_agent_runtime::{
     SoftInterruptQueue, SoftInterruptSource, StreamError,
 };
 
-const JCODE_NATIVE_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "communicate"];
 static JCODE_REPO_SOURCE_STATE: LazyLock<(Option<String>, Option<bool>)> = LazyLock::new(|| {
     crate::build::get_repo_dir()
         .map(|repo_dir| {
@@ -79,51 +85,14 @@ static WORKING_GIT_STATE_CACHE: LazyLock<StdMutex<HashMap<PathBuf, Option<GitSta
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
 
-#[path = "agent/cache_request.rs"]
 mod cache_request;
 use cache_request::kv_cache_request_event;
 
-#[path = "agent/cache_monitor.rs"]
 mod cache_monitor;
 
-fn log_agent_provider_stream_lifecycle(
-    level: logging::LogLevel,
-    agent: &Agent,
-    phase: &str,
-    api_start: Instant,
-    fields: Vec<(&str, String)>,
-) {
-    let mut owned = vec![
-        ("phase".to_string(), phase.to_string()),
-        ("provider".to_string(), agent.provider.name().to_string()),
-        ("model".to_string(), agent.provider.model()),
-        ("session_id".to_string(), agent.session.id.clone()),
-        (
-            "provider_session_id".to_string(),
-            agent
-                .provider_session_id
-                .clone()
-                .unwrap_or_else(|| "none".to_string()),
-        ),
-        (
-            "connection_type".to_string(),
-            agent
-                .last_connection_type
-                .clone()
-                .unwrap_or_else(|| "unknown".to_string()),
-        ),
-        (
-            "elapsed_ms".to_string(),
-            api_start.elapsed().as_millis().to_string(),
-        ),
-    ];
-    owned.extend(
-        fields
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value)),
-    );
-    logging::event(level, "AGENT_PROVIDER_STREAM_LIFECYCLE", owned);
-}
+#[path = "agent/stream_lifecycle.rs"]
+mod stream_lifecycle;
+use stream_lifecycle::log_agent_provider_stream_lifecycle;
 
 /// Token usage from the last API request
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -132,6 +101,10 @@ pub struct TokenUsage {
     pub output_tokens: u64,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_creation_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<crate::protocol::UsagePricingStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -142,12 +115,23 @@ struct RewindUndoSnapshot {
     visible_message_count: usize,
 }
 
+/// Runtime-only. Never retain an error, prompt, task output or credential.
+struct ElapsedReviewDenial {
+    scope: [u8; 32],
+    at: tokio::time::Instant,
+}
+
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
+    /// Only this runtime's idle receipt checks can borrow its reopen watcher.
+    /// The last viewer leaving must still release the hosted reservation.
+    pub(crate) hosted_watch: std::sync::Weak<crate::serverless_client::continuity::RecoverySlot>,
     provider: Arc<dyn Provider>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
+    auto_poke_guard: crate::todo::AutoPokeGuard,
+    elapsed_review_denial: Option<ElapsedReviewDenial>,
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
@@ -184,10 +168,12 @@ pub struct Agent {
     kv_cache_monitor: crate::kv_cache_monitor::KvCacheMonitor,
     /// Last token usage from API request (for debug socket queries)
     last_usage: TokenUsage,
+    /// Only published daemon sessions need live receipt observations.
+    mobile_receipts: std::sync::OnceLock<MobileReceipts>,
     /// Locked tool list: once the first API request is sent, freeze the tool list
     /// to avoid cache invalidation when MCP tools arrive asynchronously.
     /// Cleared on compaction/reset.
-    locked_tools: Option<Vec<ToolDefinition>>,
+    locked_tools: Option<ToolSnapshot>,
     /// One-shot guard for the async MCP-registration race (#206).
     ///
     /// MCP servers connect on a background task and register `mcp__*` tools
@@ -254,12 +240,62 @@ pub struct Agent {
     reasoning_effort_user_override: bool,
     /// Whether the Jarvis default reasoning effort (`none`) has already been applied to this session.
     jarvis_default_effort_applied: bool,
+    /// Per-turn gateway policy. Never stored in the conversation or given to children.
+    pub(crate) hosted_jarvis: Option<jcode_serverless::gateway::JarvisMode>,
     /// One logical runtime session, independent of the process-global legacy
     /// telemetry slot and of any TUI clients viewing this agent.
     concurrency_session: Option<crate::telemetry::ConcurrencySession>,
 }
 
 impl Agent {
+    fn elapsed_review_scope(&self, task_id: &str) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let tail = self.session.messages.last()?;
+        if self.provider.name() != "serverless"
+            || task_id.is_empty()
+            || tail.id.is_empty()
+            || tail.role != Role::User
+            || tail.display_role != Some(StoredDisplayRole::System)
+        {
+            return None;
+        }
+        // A later turn, a changed transcript (including rewind), a route selection
+        // or renewed credentials must allow another independent review.
+        let mut hash = Sha256::new();
+        for id in [self.session.id.as_str(), task_id, tail.id.as_str()] {
+            hash.update((id.len() as u64).to_le_bytes());
+            hash.update(id);
+        }
+        hash.update(self.server_turn_observer().snapshot().0.to_le_bytes());
+        hash.update(self.provider_model_selection_generation().to_le_bytes());
+        hash.update(crate::auth::auth_status_generation().to_le_bytes());
+        Some(hash.finalize().into())
+    }
+
+    pub(crate) fn record_elapsed_review_denial(&mut self, task_id: &str, initial_auth: u64) {
+        // Auth can change outside the agent lock. Compare *after* computing
+        // the scope so an intervening login cannot inherit an old rejection.
+        if let Some(scope) = self.elapsed_review_scope(task_id)
+            && crate::auth::auth_status_generation() == initial_auth
+        {
+            self.elapsed_review_denial = Some(ElapsedReviewDenial {
+                scope,
+                at: tokio::time::Instant::now(),
+            });
+        }
+    }
+
+    pub(crate) fn elapsed_review_denied(&self, task_id: &str) -> bool {
+        // Another device may have repaired the hosted login without notifying us.
+        const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+        self.elapsed_review_denial.as_ref().is_some_and(|denial| {
+            denial.at.elapsed() < MAX_AGE
+                && self.pending_alerts.is_empty()
+                && !self.has_soft_interrupts()
+                && self.elapsed_review_scope(task_id) == Some(denial.scope)
+        })
+    }
+
     pub(crate) fn server_turn_observer(&self) -> TurnObserver {
         self.turn_ownership.observer()
     }
@@ -269,7 +305,11 @@ impl Agent {
     }
 
     pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
-        self.turn_ownership.claim()
+        let hosted =
+            crate::serverless_client::continuity::admit(&self.session, self.provider.name())?;
+        let mut lease = self.turn_ownership.claim()?;
+        lease.hosted = hosted;
+        Ok(lease)
     }
 
     pub(crate) fn validate_server_turn(&self, lease: &TurnLease) -> Result<()> {
@@ -310,13 +350,10 @@ impl Agent {
     }
 
     fn should_track_client_cache(&self) -> bool {
-        match std::env::var("JCODE_TRACK_CLIENT_CACHE") {
-            Ok(value) => {
-                let value = value.trim();
-                !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
-            }
-            Err(_) => false,
-        }
+        jcode_env::var("JCODE_TRACK_CLIENT_CACHE").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        })
     }
 
     fn build_base(
@@ -341,12 +378,16 @@ impl Agent {
             allowed_tools.clone(),
             disabled_tools.clone(),
         );
+        crate::tool::install_creation_ceiling(&session.id, session.tool_allowlist.as_deref());
         let mut agent = Self {
             turn_ownership: Default::default(),
+            hosted_watch: Default::default(),
             provider,
             registry,
             skills,
             session,
+            auto_poke_guard: Default::default(),
+            elapsed_review_denial: None,
             active_skill: None,
             allowed_tools,
             disabled_tools,
@@ -366,6 +407,7 @@ impl Agent {
             cache_tracker: CacheTracker::new(),
             kv_cache_monitor: Default::default(),
             last_usage: TokenUsage::default(),
+            mobile_receipts: Default::default(),
             locked_tools: None,
             mcp_late_register_resolved: false,
             last_recovery_compaction: None,
@@ -386,6 +428,7 @@ impl Agent {
             telemetry_session_deferred: false,
             reasoning_effort_user_override: false,
             jarvis_default_effort_applied: false,
+            hosted_jarvis: None,
             concurrency_session: None,
         };
         let t = Instant::now();
@@ -493,6 +536,7 @@ impl Agent {
         mark("mark_active", &mut lap);
         agent.session.model = Some(agent.provider_model());
         agent.session.provider_key = agent.provider_key_for_new_session();
+        agent.session.capture_route(agent.provider.as_ref());
         agent.reconcile_explicit_provider_pin_route();
         mark("provider", &mut lap);
         // A provisional Agent is usually replaced by a resumed session (every
@@ -688,6 +732,7 @@ impl Agent {
     }
 
     fn reset_runtime_state_for_session_change(&mut self) {
+        self.reset_mobile_receipts();
         self.active_skill = None;
         self.last_upstream_provider = None;
         self.last_connection_type = None;
@@ -888,7 +933,8 @@ impl Agent {
         }
 
         let all_messages = self.session.provider_messages();
-        let messages = all_messages.to_vec();
+        let mut messages = all_messages.to_vec();
+        crate::compaction::compact_request_images(&mut messages);
         let user_count = messages
             .iter()
             .filter(|message| matches!(message.role, Role::User))
@@ -948,114 +994,6 @@ impl Agent {
                 violation.reason, violation.turn, violation.message_count
             ));
         }
-    }
-
-    fn repair_missing_tool_outputs(&mut self) -> usize {
-        if self.tool_output_scan_index > self.session.messages.len() {
-            self.reset_tool_output_tracking();
-        }
-
-        let scan_start = self.tool_output_scan_index;
-        let mut new_result_ids = Vec::new();
-        let mut assistant_tool_uses: Vec<(usize, Vec<String>)> = Vec::new();
-
-        for (index, msg) in self.session.messages.iter().enumerate().skip(scan_start) {
-            match msg.role {
-                Role::User => {
-                    for block in &msg.content {
-                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                            new_result_ids.push(tool_use_id.clone());
-                        }
-                    }
-                }
-                Role::Assistant => {
-                    let tool_uses = msg
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::ToolUse { id, .. } => Some(id.clone()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    if !tool_uses.is_empty() {
-                        assistant_tool_uses.push((index, tool_uses));
-                    }
-                }
-            }
-        }
-
-        self.tool_result_ids.extend(new_result_ids);
-
-        let mut missing_repairs: Vec<(usize, Vec<String>)> = Vec::new();
-        for (index, tool_uses) in assistant_tool_uses {
-            let mut missing_for_message = Vec::new();
-            for id in tool_uses {
-                self.tool_call_ids.insert(id.clone());
-                if self.tool_result_ids.contains(&id) {
-                    continue;
-                }
-                // A tool that is still executing is not an interrupted tool:
-                // its real result is on the way, and synthesizing a
-                // placeholder now produces a duplicate tool_result that
-                // Anthropic rejects outright. See `tool::inflight`.
-                if crate::tool::inflight::is_tool_in_flight(&id) {
-                    logging::info(&format!(
-                        "Skipping missing tool-output repair for {id}: tool is still executing"
-                    ));
-                    continue;
-                }
-                missing_for_message.push(id);
-            }
-            if !missing_for_message.is_empty() {
-                missing_repairs.push((index, missing_for_message));
-            }
-        }
-
-        self.tool_output_scan_index = self.session.messages.len();
-
-        let mut repaired = 0usize;
-        let mut inserted = 0usize;
-        for (index, missing_for_message) in missing_repairs {
-            for (offset, id) in missing_for_message.iter().enumerate() {
-                let tool_block = ContentBlock::ToolResult {
-                    tool_use_id: id.clone(),
-                    content: TOOL_OUTPUT_MISSING_TEXT.to_string(),
-                    is_error: Some(true),
-                };
-                let stored_message = StoredMessage {
-                    id: id::new_id("message"),
-                    role: Role::User,
-                    content: vec![tool_block].into(),
-                    display_role: None,
-                    timestamp: Some(chrono::Utc::now()),
-                    tool_duration_ms: None,
-                    token_usage: None,
-                };
-                self.session
-                    .insert_message(index + 1 + inserted + offset, stored_message);
-                self.tool_result_ids.insert(id.clone());
-                repaired += 1;
-            }
-            inserted += missing_for_message.len();
-        }
-
-        self.tool_output_scan_index = self.session.messages.len();
-
-        if repaired > 0 {
-            self.persist_session_best_effort("missing tool-output repair");
-            self.cache_tracker.reset();
-            self.kv_cache_monitor.reset();
-            self.locked_tools = None;
-            self.mcp_late_register_resolved = false;
-        }
-
-        repaired
-    }
-
-    fn reset_tool_output_tracking(&mut self) {
-        self.tool_call_ids.clear();
-        self.tool_result_ids.clear();
-        self.tool_output_scan_index = 0;
     }
 
     pub fn session_id(&self) -> &str {
@@ -1122,11 +1060,7 @@ impl Agent {
 
     fn mark_closed_with_reason(&mut self, end_reason: crate::telemetry::SessionEndReason) {
         self.finish_concurrency_tracking();
-        self.persist_soft_interrupt_snapshot();
-        self.session.mark_closed();
-        if !self.session.messages.is_empty() {
-            self.persist_session_best_effort("session close state");
-        }
+        self.persist_session_exit(SessionStatus::Closed);
         self.upload_transcript_telemetry(end_reason);
         // A deferred (never begun) session has nothing to end. Ending anyway
         // would close whichever session currently owns the process slot.
@@ -1158,11 +1092,7 @@ impl Agent {
 
     pub fn mark_crashed(&mut self, message: Option<String>) {
         self.finish_concurrency_tracking();
-        self.persist_soft_interrupt_snapshot();
-        self.session.mark_crashed(message);
-        if !self.session.messages.is_empty() {
-            self.persist_session_best_effort("session crash state");
-        }
+        self.persist_session_exit(SessionStatus::Crashed { message });
         self.upload_transcript_telemetry(crate::telemetry::SessionEndReason::Unknown);
         crate::telemetry::record_crash(
             self.provider.name(),
@@ -1180,12 +1110,16 @@ impl Agent {
 
     /// Commit a provisional Agent to logical session ownership exactly once.
     pub(crate) fn activate_concurrency_tracking(&mut self) {
+        self.activate_concurrency_with_presence(false);
+    }
+
+    fn activate_concurrency_with_presence(&mut self, preclaimed: bool) {
         if self.concurrency_session.is_some() {
             return;
         }
         // Provisional agents defer their presence markers, telemetry session,
         // and context message until committed.
-        if self.session.status == crate::session::SessionStatus::Active {
+        if !preclaimed && self.session.status == crate::session::SessionStatus::Active {
             self.session.register_presence_markers();
         }
         if self.telemetry_session_deferred {

@@ -43,11 +43,13 @@ def bundle(binary, directory):
             loader = path.name
     if loader is None:
         raise RuntimeError("binary must have a Linux dynamic loader")
-    (payload / "jcode").write_text(
-        '#!/bin/sh\nset -eu\np=$(readlink -f "$0")\nd=$(dirname "$p")\n'
-        f'exec "$d/{loader}" --library-path "$d" "$p.bin" "$@"\n'
-    )
-    (payload / "jcode").chmod(0o755)
+    # Running ld-linux directly makes /proc/self/exe point at the loader.
+    # Jcode re-execs itself to start the API's owned server, so install a
+    # real ELF entrypoint once the absolute destination is known.
+    patcher = shutil.which("patchelf")
+    if not patcher:
+        raise RuntimeError("install a cloud-compatible patchelf (prefer a static build)")
+    shutil.copy2(patcher, payload / "patchelf")
     archive = Path(directory) / "runtime.tar.gz"
     with tarfile.open(archive, "w:gz", compresslevel=1) as tar:
         for member in sorted(payload.iterdir()):
@@ -71,6 +73,16 @@ printf '%s  %s\n' CHECKSUM "$upload/runtime.tar.gz" | sha256sum --check --status
 release="$root/runtime-CHECKSUM"
 mkdir "$upload/payload"
 tar xzf "$upload/runtime.tar.gz" --no-same-owner --no-same-permissions -C "$upload/payload"
+payload="$upload/payload"
+if [ -f "$payload/jcode.bin" ]; then
+  set -- "$payload"/ld-linux*.so.*
+  [ "$#" = 1 ] && [ -x "$1" ] || exit 1
+  loader=${1##*/}
+  # Probe inside staging before binding the interpreter to the final path.
+  "$payload/patchelf" --set-interpreter "$payload/$loader" --force-rpath \
+    --set-rpath '$ORIGIN' "$payload/jcode.bin"
+  mv "$payload/jcode.bin" "$payload/jcode"
+fi
 probe() {
   env -u JCODE_RUNTIME_RELEASE_SEMVER -u JCODE_RUNTIME_RELEASE_GIT_HASH \
     -u JCODE_RUNTIME_RELEASE_GIT_DATE -u JCODE_RUNTIME_RELEASE_GIT_TAG \
@@ -80,6 +92,10 @@ probe "$upload/payload/jcode"
 for command in receive credentials router-credentials cancel-return replace-receive group-protocol; do
   "$upload/payload/jcode" --no-update --no-selfdev cloud "$command" --help >/dev/null
 done
+if [ -f "$payload/patchelf" ]; then
+  "$payload/patchelf" --set-interpreter "$release/$loader" "$payload/jcode"
+  rm "$payload/patchelf"
+fi
 # Serialize publication/activation. A stale lock requires manual inspection,
 # never delete a lock that may belong to another live deployment.
 lock="$root/.runtime-update-lock"

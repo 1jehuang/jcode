@@ -27,6 +27,8 @@
 use std::time::{Duration, Instant};
 
 use jcode_harness_api::{ApiEvent, ErrorCode, TurnStopReason};
+pub use jcode_tool_types::recovery::model_access_check_failed_lowercase;
+use jcode_tool_types::recovery::{turn_stop, turn_stop_lowercase};
 
 /// Hidden instruction sent to resume a turn after a transient failure.
 pub const CONTINUATION_REMINDER: &str = "[auto] The previous model request failed with a transient error and was retried automatically. Continue the task from where you left off. Do not repeat tool calls or edits that already completed.";
@@ -52,13 +54,20 @@ pub const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(5 * 60);
 /// connection closed" is a credential failure, not a network drop.
 pub fn classify_failure(message: &str, retry_after: Option<Duration>) -> FailureKind {
     let lower = message.to_ascii_lowercase();
-    // A failover offer requires consent even if its embedded reason is transient.
-    if lower.trim_start().starts_with("[jcode-provider-failover]") {
+    // Neither a terminal receipt nor a consent prompt permits a continuation,
+    // even when its nested provider error looks transient or has Retry-After.
+    if turn_stop_lowercase(&lower).is_some()
+        || lower.trim_start().starts_with("[jcode-provider-failover]")
+    {
         return FailureKind::Permanent;
     }
-    if PERMANENT_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
+    // The access check itself can fail with 403. Only exempt that status,
+    // never a separate credential, policy, cancellation or billing failure.
+    let access_check_failed = model_access_check_failed_lowercase(&lower);
+    if (lower.contains("403 forbidden") && !access_check_failed)
+        || PERMANENT_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
     {
         return FailureKind::Permanent;
     }
@@ -74,9 +83,10 @@ pub fn classify_failure(message: &str, retry_after: Option<Duration>) -> Failure
             retry_after: retry_after.or_else(|| parse_retry_after(&lower)),
         };
     }
-    if TRANSIENT_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
+    if access_check_failed
+        || TRANSIENT_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
         || TRANSIENT_CODES
             .iter()
             .any(|code| contains_code(&lower, code))
@@ -93,7 +103,6 @@ const PERMANENT_MARKERS: &[&str] = &[
     "unauthorized",
     "status 401",
     "error 401",
-    "403 forbidden",
     "permission_denied",
     "authentication_error",
     "invalid api key",
@@ -158,6 +167,7 @@ const PERMANENT_MARKERS: &[&str] = &[
     "invalid image",
     "image too large",
     // Policy.
+    "cyber_policy",
     "content_policy_violation",
     "safety_violation",
     "guardrail",
@@ -424,21 +434,28 @@ impl TurnRetry {
     /// The retry could not be sent (for example the connection is down).
     /// Reschedule it rather than losing it.
     pub fn send_failed(&mut self, now: Instant) {
-        self.due = Some(now + self.policy.base_delay);
+        // A late delivery notification must not resurrect a stopped turn.
+        if !self.suppressed {
+            self.due = Some(now + self.policy.base_delay);
+        }
     }
 
     /// Observe one event from the session's stream.
     pub fn observe(&mut self, event: &ApiEvent, now: Instant) -> RetryDecision {
         match event {
-            ApiEvent::TurnStopped { reason, .. } => {
+            ApiEvent::TurnStopped {
+                reason, message, ..
+            } => {
                 self.stop = Some(*reason);
-                if matches!(
-                    reason,
-                    TurnStopReason::Interrupted
-                        | TurnStopReason::Crash
-                        | TurnStopReason::ProviderGuardrail
-                        | TurnStopReason::LimitReached
-                ) {
+                if turn_stop(message).is_some()
+                    || matches!(
+                        reason,
+                        TurnStopReason::Interrupted
+                            | TurnStopReason::Crash
+                            | TurnStopReason::ProviderGuardrail
+                            | TurnStopReason::LimitReached
+                    )
+                {
                     self.suppressed = true;
                     return self.cancel_pending();
                 }
@@ -447,7 +464,7 @@ impl TurnRetry {
             // A completed turn proves the session works again. The API
             // bridge also closes a failed turn with TurnDone right after its
             // Error. That close neither cancels the retry nor resets the
-            // budget. Real new work cancels a retry through MessageAccepted.
+            // budget. New input cancels a retry, including a peer's prompt.
             ApiEvent::TurnDone { .. } => {
                 if std::mem::take(&mut self.awaiting_close) {
                     return RetryDecision::None;
@@ -466,7 +483,9 @@ impl TurnRetry {
             {
                 self.user_cancelled()
             }
-            // Another client (or the server) started work in this session.
+            // A peer starts a new request without acknowledging a local send.
+            ApiEvent::PeerUserMessage { .. } => self.user_sent(),
+            // Local acceptance can also be for our own retry. Keep its budget.
             ApiEvent::MessageAccepted { .. } => {
                 self.suppressed = false;
                 self.cancel_pending()
@@ -478,6 +497,13 @@ impl TurnRetry {
 
     fn observe_error(&mut self, code: ErrorCode, message: &str, now: Instant) -> RetryDecision {
         let stop = self.stop.take();
+        // The API bridge may convey the receipt on either TurnStopped or
+        // Error. Keep it latched across TurnDone and late transport errors.
+        if turn_stop(message).is_some() {
+            self.suppressed = true;
+            self.due = None;
+            self.awaiting_close = false;
+        }
         if self.suppressed {
             return RetryDecision::GaveUp {
                 attempts: self.attempts,

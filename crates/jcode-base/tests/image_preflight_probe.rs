@@ -3,8 +3,6 @@
 //! --release --test image_preflight_probe isolated_probe -- --ignored --nocapture
 #![cfg(target_os = "linux")]
 use base64::Engine as _;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hint::black_box;
 
 pub use jcode_base::image_normalize;
@@ -12,46 +10,10 @@ pub use jcode_base::image_normalize;
 #[allow(dead_code)]
 mod image_clamp;
 
-thread_local! {
-    static COUNT: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
-}
-struct Counting;
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-fn record(bytes: usize) {
-    let _ = COUNT.try_with(|count| {
-        if let Some((calls, total)) = count.get() {
-            count.set(Some((calls + 1, total + bytes as u64)));
-        }
-    });
-}
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        record(size);
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 fn cpu_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
-        0
-    );
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
 }
 fn fixture(width: u32, height: u32, noise: bool) -> String {
     let mut state = 42u32;
@@ -85,11 +47,12 @@ fn isolated_probe() {
         let check = |baseline| image_clamp::preflight_probe("image/png", black_box(data), baseline);
         for baseline in [true, false] {
             assert_eq!(check(baseline), expected, "{name}: frozen oracle");
-            COUNT.with(|c| c.set(Some((0, 0))));
-            for _ in 0..10 {
-                black_box(check(baseline));
-            }
-            let counts = COUNT.with(|c| c.replace(None).unwrap());
+            let ((), c) = jcode_alloc_counter::count_thread(|| {
+                for _ in 0..10 {
+                    black_box(check(baseline));
+                }
+            });
+            let counts = (c.calls, c.bytes);
             let expected_calls = if data.is_none() {
                 0
             } else if baseline {

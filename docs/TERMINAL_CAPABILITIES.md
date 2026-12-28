@@ -127,9 +127,11 @@ With `display.theme = "auto"` (the default), jcode queries the terminal's
 background using OSC 11 at startup, every five seconds during the session, and
 when focus returns (rate limited). This also runs while waiting for a model,
 streaming output, and executing tools, so day/night terminal changes do not
-require restarting jcode or submitting another message. Background replies are
-consumed before shortcuts, pickers, and the composer see them. Full-frame
-repainting replaces cached animation frames when the theme changes.
+require restarting jcode or submitting another message. The interactive client
+enables paste before its first query and does not wait for a reply. The same
+reader handles keys, pastes, and background replies, so a paste can arrive
+while the query is pending. When the theme changes, a full repaint replaces
+cached animation frames.
 
 `JCODE_THEME=light|dark` or `display.theme = "light"|"dark"` disables live
 detection. Terminals that do not answer retain the current theme. Background

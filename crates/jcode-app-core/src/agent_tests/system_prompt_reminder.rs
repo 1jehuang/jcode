@@ -111,6 +111,74 @@ async fn turn_system_reminder_does_not_change_the_system_prompt() {
 }
 
 #[tokio::test]
+async fn local_resume_reminder_continues_the_original_turn_without_echo() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let capture = SystemPromptCaptureProvider::default();
+    let mut agent = Agent::new(Arc::new(capture.clone()), Registry::empty());
+    agent
+        .append_user_context_message("finish the report", vec![])
+        .unwrap();
+    let original = agent.session.model_usage_turn_id.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    agent
+        .run_once_streaming_mpsc("", vec![], Some(Agent::LOCAL_RESUME_REMINDER.into()), tx)
+        .await
+        .unwrap();
+    assert_eq!(agent.session.model_usage_turn_id, original);
+    assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
+        ServerEvent::SoftInterruptInjected { content, .. } if content.contains("Continue the user's latest request")
+    )));
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let error = agent
+        .run_once_streaming_mpsc("", vec![], Some(Agent::LOCAL_RESUME_REMINDER.into()), tx)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already continued"));
+    let requests = capture.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let model_input = requests[0]
+        .1
+        .iter()
+        .map(|m| content_text(&m.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(model_input.matches("finish the report").count(), 1);
+    assert_eq!(model_input.matches(Agent::LOCAL_RESUME_REMINDER).count(), 1);
+    let (messages, _) = agent.get_history_and_rendered_images();
+    assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1);
+    assert!(
+        !messages
+            .iter()
+            .any(|m| m.content.contains("Continue the user's latest request"))
+    );
+}
+
+#[tokio::test]
+async fn local_resume_requires_a_new_human_request_not_just_a_reminder() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let capture = SystemPromptCaptureProvider::default();
+    let mut agent = Agent::new(Arc::new(capture.clone()), Registry::empty());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let reminder = || Some(Agent::LOCAL_RESUME_REMINDER.to_owned());
+    assert!(
+        agent
+            .run_once_streaming_mpsc("", vec![], reminder(), tx.clone())
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        agent
+            .append_user_context_message("identical text, distinct request", vec![])
+            .unwrap();
+        agent
+            .run_once_streaming_mpsc("", vec![], reminder(), tx.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(capture.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn pending_alerts_and_reminder_only_turn_publish_context_entries() {
     let _guard = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(SystemPromptCaptureProvider::default());

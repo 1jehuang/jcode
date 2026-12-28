@@ -1,0 +1,11 @@
+[package]
+name = "jcode-alloc-counter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared counting global allocator for jcode allocation tests, benches, and probes."
+
+[dependencies]
+
+[lints]
+workspace = true

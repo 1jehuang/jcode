@@ -1,6 +1,21 @@
 use super::*;
 
 impl MultiProvider {
+    /// Resolve the concrete runtime, including a named profile occupying the
+    /// OpenRouter slot, so media checks and prewarming use the same route.
+    pub(super) fn active_execution_provider(&self) -> Option<Arc<dyn Provider>> {
+        match self.active_provider() {
+            ActiveProvider::Claude => self.anthropic_provider(),
+            ActiveProvider::OpenAI => self.openai_provider(),
+            ActiveProvider::Copilot => self.copilot_provider(),
+            ActiveProvider::Antigravity => self.antigravity_provider(),
+            ActiveProvider::Gemini => self.gemini_provider(),
+            ActiveProvider::Cursor => self.cursor_provider(),
+            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
+            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
+        }
+    }
+
     pub(super) fn anthropic_provider(&self) -> Option<Arc<dyn Provider>> {
         self.anthropic
             .read()

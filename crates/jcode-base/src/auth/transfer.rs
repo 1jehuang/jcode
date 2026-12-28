@@ -479,7 +479,6 @@ fn secure_publish(_: &Path, _: &str, _: &[u8]) -> Result<(), TransferError> {
 fn secure_directory(home: &Path, create: bool) -> Result<std::fs::File, TransferError> {
     use std::ffi::CString;
     use std::fs::File;
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;
@@ -488,11 +487,7 @@ fn secure_directory(home: &Path, create: bool) -> Result<std::fs::File, Transfer
     // Publication remains anchored even if a parent path is renamed concurrently.
     let start = if home.is_absolute() { c"/" } else { c"." };
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    let fd = unsafe { libc::open(start.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(TransferError::Io);
-    }
-    let mut directory = unsafe { File::from_raw_fd(fd) };
+    let mut directory: File = jcode_sys::open(start, flags, 0).map_err(|_| TransferError::Io)?;
     let mut saw_component = false;
     for component in home.components() {
         let component = match component {
@@ -503,37 +498,31 @@ fn secure_directory(home: &Path, create: bool) -> Result<std::fs::File, Transfer
         saw_component = true;
         let component =
             CString::new(component.as_bytes()).map_err(|_| TransferError::UnsafePath)?;
-        let mut fd = unsafe { libc::openat(directory.as_raw_fd(), component.as_ptr(), flags) };
+        let mut opened = jcode_sys::openat(&directory, &component, flags, 0);
         if create
-            && fd < 0
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound
+            && let Err(error) = &opened
+            && error.kind() == std::io::ErrorKind::NotFound
         {
-            let created =
-                unsafe { libc::mkdirat(directory.as_raw_fd(), component.as_ptr(), 0o700) };
-            if created < 0
-                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists
+            if let Err(error) = jcode_sys::mkdirat(&directory, &component, 0o700)
+                && error.kind() != std::io::ErrorKind::AlreadyExists
             {
                 return Err(TransferError::Io);
             }
-            fd = unsafe { libc::openat(directory.as_raw_fd(), component.as_ptr(), flags) };
+            opened = jcode_sys::openat(&directory, &component, flags, 0);
         }
-        if fd < 0 {
-            return Err(
-                if !create && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound
-                {
-                    TransferError::Unavailable
-                } else {
-                    TransferError::UnsafePath
-                },
-            );
-        }
-        directory = unsafe { File::from_raw_fd(fd) };
+        directory = match opened {
+            Ok(next) => next,
+            Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(TransferError::Unavailable);
+            }
+            Err(_) => return Err(TransferError::UnsafePath),
+        };
     }
     if !saw_component {
         return Err(TransferError::UnsafePath);
     }
     let metadata = directory.metadata().map_err(|_| TransferError::Io)?;
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.uid() != jcode_sys::geteuid() {
         return Err(TransferError::UnsafePath);
     }
     Ok(directory)
@@ -555,28 +544,15 @@ fn publish_in(
     use std::ffi::CString;
     use std::fs::File;
     use std::io::Write;
-    use std::os::fd::{AsRawFd, FromRawFd};
     let target = CString::new(name).map_err(|_| TransferError::UnsafePath)?;
     // lstat-style check rejects dangling symlinks, directories and malformed files
     // without reading any existing credentials. linkat below is the race guard.
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    let exists = unsafe {
-        libc::fstatat(
-            directory.as_raw_fd(),
-            target.as_ptr(),
-            stat.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if exists == 0 && !replace {
+    let exists =
+        jcode_sys::exists_at_nofollow(directory, &target).map_err(|_| TransferError::Io)?;
+    if exists && !replace {
         return Err(TransferError::ExistingStore);
     }
-    if exists != 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound {
-        return Err(TransferError::Io);
-    }
-    if unsafe { libc::fchmod(directory.as_raw_fd(), 0o700) } != 0 {
-        return Err(TransferError::Io);
-    }
+    jcode_sys::fchmod(directory, 0o700).map_err(|_| TransferError::Io)?;
 
     struct Staged<'a> {
         directory: &'a File,
@@ -584,69 +560,49 @@ fn publish_in(
     }
     impl Drop for Staged<'_> {
         fn drop(&mut self) {
-            unsafe {
-                libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0);
+            if let Err(error) = jcode_sys::unlinkat(self.directory, &self.name, 0)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::warn("Could not remove staged credential transfer");
             }
         }
     }
     let temporary = CString::new(format!(".oauth-transfer-{}", uuid::Uuid::new_v4()))
         .map_err(|_| TransferError::Io)?;
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            temporary.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(TransferError::Io);
-    }
+    let mut file = jcode_sys::openat(
+        directory,
+        &temporary,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0o600,
+    )
+    .map_err(|_| TransferError::Io)?;
     let staged = Staged {
         directory,
         name: temporary,
     };
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    if unsafe { libc::fchmod(file.as_raw_fd(), 0o600) } != 0 {
-        return Err(TransferError::Io);
-    }
+    jcode_sys::fchmod(&file, 0o600).map_err(|_| TransferError::Io)?;
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| TransferError::Io)?;
     // Hard-link creation is atomic and cannot replace an existing destination.
     let result = if replace {
-        unsafe {
-            libc::renameat(
-                directory.as_raw_fd(),
-                staged.name.as_ptr(),
-                directory.as_raw_fd(),
-                target.as_ptr(),
-            )
-        }
+        jcode_sys::renameat(directory, &staged.name, directory, &target)
     } else {
-        unsafe {
-            libc::linkat(
-                directory.as_raw_fd(),
-                staged.name.as_ptr(),
-                directory.as_raw_fd(),
-                target.as_ptr(),
-                0,
-            )
-        }
+        jcode_sys::linkat(directory, &staged.name, directory, &target)
     };
-    if result != 0 {
-        return Err(
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
-                TransferError::ExistingStore
-            } else {
-                TransferError::Io
-            },
-        );
+    if let Err(error) = result {
+        return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
+            TransferError::ExistingStore
+        } else {
+            TransferError::Io
+        });
     }
     drop(staged);
     // Publication has already committed. A directory sync failure must not imply
     // the credential was not installed, encouraging a retry or exposing a token.
-    let _ = directory.sync_all();
+    if directory.sync_all().is_err() {
+        crate::logging::warn("Credential installed but directory sync failed");
+    }
     Ok(())
 }
 
@@ -1029,7 +985,6 @@ fn import_cloud_inner(
     }
     #[cfg(unix)]
     {
-        use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
         let directory = secure_directory(home, true)?;
         if directory.metadata().map_err(|_| TransferError::Io)?.mode() & 0o022 != 0 {
@@ -1145,9 +1100,7 @@ fn import_cloud_inner(
         if current != original {
             return Err(TransferError::ConcurrentUpdate);
         }
-        if unsafe { libc::fchmod(directory.as_raw_fd(), 0o700) } != 0 {
-            return Err(TransferError::Io);
-        }
+        jcode_sys::fchmod(&directory, 0o700).map_err(|_| TransferError::Io)?;
         publish_in(
             &directory,
             provider.store_name(),
@@ -1161,29 +1114,24 @@ fn import_cloud_inner(
 
 #[cfg(unix)]
 fn read_in(directory: &std::fs::File, name: &str, private: bool) -> Result<Vec<u8>, TransferError> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::MetadataExt;
     let name = std::ffi::CString::new(name).map_err(|_| TransferError::UnsafePath)?;
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
-                TransferError::Unavailable
-            } else {
-                TransferError::UnsafePath
-            },
-        );
-    }
-    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let file = jcode_sys::openat(
+        directory,
+        &name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            TransferError::Unavailable
+        } else {
+            TransferError::UnsafePath
+        }
+    })?;
     let metadata = file.metadata().map_err(|_| TransferError::Io)?;
     if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != jcode_sys::geteuid()
         || metadata.nlink() != 1
         || (private && metadata.mode() & 0o077 != 0)
     {

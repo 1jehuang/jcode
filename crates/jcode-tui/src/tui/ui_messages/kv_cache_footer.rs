@@ -22,9 +22,10 @@ pub(super) fn render_kv_cache_footer(
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     let body = kv_cache_footer_body(msg)?;
+    let (missed, summary) = kv_cache_footer_parts(body);
     let is_miss = body.starts_with("KV cache miss");
     let color = if is_miss {
-        match kv_cache_missed_token_text(body)
+        match missed
             .and_then(parse_kv_token_count)
             .filter(|tokens| tokens.is_finite() && *tokens >= 0.0)
         {
@@ -39,7 +40,6 @@ pub(super) fn render_kv_cache_footer(
     } else {
         dim_color()
     };
-    let summary = kv_cache_footer_summary(body);
     let body = summary.as_deref().unwrap_or(body);
     let prefix = if width >= 2 { "╰ " } else { "" };
     let label_end = if summary.is_some() {
@@ -82,20 +82,27 @@ fn parse_kv_token_count(s: &str) -> Option<f64> {
     }
 }
 
-/// `19K KV cache miss · provider switch · 60% hit` from the full
-/// notice text. Returns None when the notice is not in a recognized shape.
-pub(super) fn kv_cache_footer_summary(body: &str) -> Option<String> {
+fn take_tag(text: &str) -> Option<(&str, &str)> {
+    text.trim_start_matches(' ')
+        .strip_prefix('[')?
+        .split_once(']')
+}
+
+/// Parse the amount for severity and the summary from the same notice. Only
+/// consecutive tags after the reason are evidence, never text in the detail.
+fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
     let kind = if body.starts_with("KV cache refresh") {
         "KV cache refresh"
     } else {
         "KV cache miss"
     };
-    let reason = body
-        .split_once('[')
-        .and_then(|(_, rest)| rest.split_once(']'))
-        .map(|(r, _)| r.trim().to_string())?;
-    let missed = kv_cache_missed_token_text(body);
-    let hit = body.split_once(" cached / ").and_then(|(before, after)| {
+    let Some((reason, tail)) = body.strip_prefix(kind).and_then(take_tag) else {
+        return (kv_cache_missed_token_text(body), None);
+    };
+    let reason = reason.trim();
+    let (prefix, socket, tail) = crate::kv_cache_monitor::notice_tags(tail);
+    let missed = kv_cache_missed_token_text(tail);
+    let hit = tail.split_once(" cached / ").and_then(|(before, after)| {
         let cached = parse_kv_token_count(before.rsplit(' ').next()?)?;
         let expected = parse_kv_token_count(after.split(' ').next()?)?;
         (expected > 0.0).then(|| ((cached / expected) * 100.0).round().clamp(0.0, 100.0))
@@ -104,15 +111,36 @@ pub(super) fn kv_cache_footer_summary(body: &str) -> Option<String> {
         Some(missed) => format!("{missed} {kind}"),
         None => kind.to_string(),
     };
-    let mut parts = vec![lead, reason];
-    if body
-        .split_once(']')
-        .is_some_and(|(_, tail)| tail.trim_start().starts_with("[prefix unchanged]"))
-    {
-        parts.push("prefix unchanged".to_string());
+    let duplicate_reason = match reason {
+        "harness: prefix changed" | "prefix_changed" | "prefix changed" => {
+            prefix.is_some_and(|p| p.starts_with("wire prefix changed"))
+        }
+        "harness: system changed" | "system_changed" | "system changed" => {
+            prefix == Some("wire system changed")
+        }
+        "harness: tools changed" | "tools_changed" | "tools changed" => {
+            prefix == Some("wire tools changed")
+        }
+        _ => false,
+    };
+    let hit = hit.map(|pct| format!("{pct:.0}% hit"));
+    let mut parts = vec![lead.as_str()];
+    // Put connection and hit rate before verbose evidence on narrow terminals.
+    if let Some(socket) = socket {
+        parts.push(socket);
+        parts.extend(hit.as_deref());
     }
-    if let Some(hit) = hit {
-        parts.push(format!("{hit:.0}% hit"));
+    if !duplicate_reason {
+        parts.push(reason);
     }
-    Some(parts.join(" · "))
+    parts.extend(prefix);
+    if socket.is_none() {
+        parts.extend(hit.as_deref());
+    }
+    (missed, Some(parts.join(" · ")))
+}
+
+#[cfg(test)]
+pub(super) fn kv_cache_footer_summary(body: &str) -> Option<String> {
+    kv_cache_footer_parts(body).1
 }

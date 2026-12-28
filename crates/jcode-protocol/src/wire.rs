@@ -64,6 +64,7 @@ pub enum Request {
         /// Out-of-band client provenance for rendering. Never part of provider input.
         #[serde(default, skip_serializing_if = "is_false")]
         jarvis_voice: bool,
+        /// Images and videos as `(MIME type, standard base64)` pairs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +77,11 @@ pub enum Request {
         /// acknowledges it without starting a model turn.
         #[serde(default, skip_serializing_if = "is_false")]
         no_reply: bool,
+        /// A fresh desktop submission observed this pending hosted turn. Check
+        /// its exact receipt before admission. Never an acknowledgement, retry
+        /// token, provider input or permission to replace an active turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconcile_turn: Option<String>,
     },
 
     /// Cancel current generation
@@ -94,6 +100,7 @@ pub enum Request {
         /// Out-of-band client provenance for rendering. Never part of provider input.
         #[serde(default, skip_serializing_if = "is_false")]
         jarvis_voice: bool,
+        /// Images and videos as `(MIME type, standard base64)` pairs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         /// If true, can skip remaining tools at injection point C
@@ -180,6 +187,8 @@ pub enum Request {
         /// Full system prompt override for a new session only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_allowlist: Option<Vec<String>>,
         /// Opt in to PDF panel payloads. Older clients only accept Markdown.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_pdf_panels: bool,
@@ -200,6 +209,13 @@ pub enum Request {
         selfdev: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_session_id: Option<String>,
+        /// Attach only to the named in-memory agent. Never restore or create a session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_live: bool,
+        /// Restore only a vacant, witnessed hosted session matching this
+        /// precondition. Never attach an existing owner or create a new chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_handoff: Option<[u8; 32]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_instance_id: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -403,6 +419,10 @@ pub enum Request {
         /// Automatic retries must revalidate the server's current account pool.
         #[serde(default, skip_serializing_if = "is_false")]
         automatic_failover: bool,
+        /// An accepted manual fallback will resend the failed input. This only
+        /// requests receipt matching, not automatic route authorization.
+        #[serde(default, skip_serializing_if = "is_false")]
+        retry_failed_input: bool,
     },
 
     /// Set or clear the session-scoped subagent model preference.

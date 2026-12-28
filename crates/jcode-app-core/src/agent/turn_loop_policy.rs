@@ -3,6 +3,18 @@
 use super::*;
 
 impl Agent {
+    pub(super) fn count_compaction_retry(retries: &mut u32) -> Result<()> {
+        *retries += 1;
+        if *retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
+            logging::warn("Context-limit compaction retry limit reached; giving up");
+            anyhow::bail!(
+                "Context limit exceeded after {} compaction retries",
+                Self::MAX_CONTEXT_LIMIT_RETRIES
+            );
+        }
+        Ok(())
+    }
+
     /// Maximum number of context-limit compaction retries before giving up.
     pub(in crate::agent) const MAX_CONTEXT_LIMIT_RETRIES: u32 = 5;
     pub(in crate::agent) const MAX_INCOMPLETE_CONTINUATION_ATTEMPTS: u32 = 3;

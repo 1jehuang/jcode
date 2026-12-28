@@ -273,6 +273,16 @@ pub(super) async fn cleanup_client_connection(
 
             match lock_result {
                 Ok(mut agent) => {
+                    // The last viewer is gone and this runtime is no longer
+                    // published. A sleeping observer otherwise keeps the OS
+                    // lock until its next poll, preventing an immediate reopen
+                    // from watching the original turn. Never wait for or take
+                    // a reader borrowed by an in-flight check.
+                    if let Some(watch) = agent.hosted_watch.upgrade()
+                        && let Ok(mut reader) = watch.try_lock()
+                    {
+                        reader.take();
+                    }
                     // Concurrency telemetry delivery blocks (bounded at
                     // ~800ms) and is pure reporting. Finishing it inline held
                     // the server-wide connections lock for ~250ms on every
@@ -382,6 +392,21 @@ pub(super) async fn cleanup_client_connection(
         crate::session_effort::forget_session_effort(client_session_id);
 
         if let Some(ref swarm_id) = swarm_id {
+            // Remember how this member ended so awaits resolve to a real
+            // status instead of "unknown". Reloads come back, so skip them.
+            let departed_status = match disposition {
+                DisconnectDisposition::Closed => Some("stopped"),
+                DisconnectDisposition::Crashed => Some("failed"),
+                DisconnectDisposition::Reloading => None,
+            };
+            if let Some(status) = departed_status {
+                super::swarm_mutation_state::record_departure(
+                    swarm_id,
+                    client_session_id,
+                    removed_name.as_deref(),
+                    status,
+                );
+            }
             record_swarm_event(
                 event_history,
                 event_counter,

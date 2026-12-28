@@ -13,7 +13,6 @@ use anyhow::Result;
 use crossterm::event::{Event, KeyEventKind};
 use ratatui::DefaultTerminal;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 
 const BACKGROUND_PROGRESS_NOTICE_MIN_INTERVAL: Duration = Duration::from_millis(400);
@@ -23,7 +22,7 @@ pub(super) async fn process_turn_with_input(
     app: &mut App,
     terminal: &mut DefaultTerminal,
     event_stream: &mut EventStream,
-    bus_receiver: &mut Receiver<BusEvent>,
+    bus_receiver: &mut crate::bus::BusReceiver,
 ) {
     match app
         .run_turn_interactive(terminal, event_stream, Some(bus_receiver))
@@ -96,6 +95,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     let mut needs_redraw = reset_redraw
         | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.poll_oauth_account_telemetry();
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.flush_pending_resize_redraw();
@@ -545,7 +545,7 @@ fn handle_background_task_completed(app: &mut App, task: BackgroundTaskCompleted
             if app.processing_started.is_none() {
                 app.processing_started = Some(std::time::Instant::now());
             }
-            app.visible_turn_started = Some(std::time::Instant::now());
+            app.start_visible_turn();
         }
     }
 }
@@ -614,7 +614,7 @@ fn handle_background_task_stalled(app: &mut App, task: crate::bus::BackgroundTas
             if app.processing_started.is_none() {
                 app.processing_started = Some(std::time::Instant::now());
             }
-            app.visible_turn_started = Some(std::time::Instant::now());
+            app.start_visible_turn();
         }
     }
 }
@@ -670,10 +670,7 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 
 pub(super) fn finish_turn(app: &mut App) {
     app.remember_terminal_title_work();
-    let turn_duration_secs = app.display_turn_duration_secs();
-    app.token_accounting.total_input_tokens += app.streaming.streaming_input_tokens;
-    app.token_accounting.total_output_tokens += app.streaming.streaming_output_tokens;
-    app.update_cost_impl();
+    let elapsed = app.visible_turn_elapsed();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
@@ -685,14 +682,19 @@ pub(super) fn finish_turn(app: &mut App) {
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();
     app.note_runtime_memory_event_force("turn_completed", "local_turn_finished");
-    let followup_scheduled = app.schedule_turn_end_followups_after_response(
-        app.last_stream_error.is_none() && app.streaming.response_output.has_final_response(),
-    );
-    if !followup_scheduled {
-        app.clear_visible_turn_started();
-        if !app.pending_queued_dispatch && app.queued_messages.is_empty() {
-            app.maybe_notify_turn_complete(turn_duration_secs);
-        }
+    let stopped = app
+        .last_stream_error
+        .as_deref()
+        .and_then(crate::network_retry::hosted_turn_stop)
+        .is_some();
+    let followup_scheduled = !stopped
+        && app.schedule_turn_end_followups_after_response(
+            app.last_stream_error.is_none() && app.streaming.response_output.has_final_response(),
+        );
+    app.finish_visible_turn(elapsed, followup_scheduled);
+    if !followup_scheduled && !app.pending_queued_dispatch && app.queued_messages.is_empty() {
+        app.maybe_offer_experience_feedback();
+        app.maybe_notify_turn_complete(elapsed.map(|d| d.as_secs_f32()));
     }
     let _ = super::commands::maybe_begin_pending_local_transfer(app);
 }

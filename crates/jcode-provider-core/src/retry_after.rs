@@ -13,6 +13,44 @@ use std::time::{Duration, Instant, SystemTime};
 /// Longest server-requested delay a provider retry loop will honor.
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// A burst throttle can recover on the same account. Never wait through a
+/// plan or billing limit, or treat unrelated HTTP error prose as a throttle.
+pub fn should_retry_recoverable_rate_limit(
+    error: &str,
+    retry_after: Option<Duration>,
+    enabled: bool,
+) -> bool {
+    if !enabled
+        || retry_after.is_some_and(|delay| delay > Duration::from_secs(5))
+        || crate::recovery::turn_stop(error).is_some()
+        || crate::failover::is_definitive_usage_exhaustion(error)
+    {
+        return false;
+    }
+    let lower = error.to_ascii_lowercase();
+    if [
+        "billing",
+        "payment required",
+        "credit balance",
+        "context_length",
+        "context window",
+        "context length",
+        "quota exceeded",
+        "quota_exceeded",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return false;
+    }
+    if let Some(status) = crate::transport::native_http_status(error) {
+        return status == 429;
+    }
+    lower.contains("429 too many requests")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+}
+
 /// Parse a `Retry-After` header as delta-seconds or an HTTP date.
 ///
 /// Numeric values are parsed with saturation and then capped, so even an
@@ -107,6 +145,11 @@ pub struct RetryAfter {
 }
 
 impl RetryAfter {
+    /// Construct a bounded hint from a native stream's explicit retry delay.
+    pub fn from_duration(delay: Duration) -> Self {
+        Self::new(delay.min(MAX_RETRY_AFTER))
+    }
+
     fn new(delay: Duration) -> Self {
         Self {
             deadline: Instant::now() + delay,
@@ -125,7 +168,8 @@ impl RetryAfter {
 #[derive(Debug)]
 struct RetryAfterError {
     message: String,
-    retry_after: RetryAfter,
+    retry_after: Option<RetryAfter>,
+    quota_reset_unix_ms: Option<u64>,
 }
 
 impl fmt::Display for RetryAfterError {
@@ -139,22 +183,42 @@ impl std::error::Error for RetryAfterError {}
 /// Build an error with an optional server retry hint without changing its
 /// display text.
 pub fn error_with_retry_after(message: String, retry_after: Option<RetryAfter>) -> Error {
-    match retry_after {
-        Some(retry_after) => Error::new(RetryAfterError {
-            message,
-            retry_after,
-        }),
-        None => Error::msg(message),
+    error_with_provider_timing(message, retry_after, None)
+}
+
+/// A plan reset controls account eligibility, never in-request sleeping.
+pub fn error_with_provider_timing(
+    message: String,
+    retry_after: Option<RetryAfter>,
+    quota_reset_unix_ms: Option<u64>,
+) -> Error {
+    if retry_after.is_none() && quota_reset_unix_ms.is_none() {
+        return Error::msg(message);
     }
+    Error::new(RetryAfterError {
+        message,
+        retry_after,
+        quota_reset_unix_ms,
+    })
+}
+
+fn provider_timing(error: &Error) -> Option<&RetryAfterError> {
+    let timing = error
+        .chain()
+        .find_map(|source| source.downcast_ref::<RetryAfterError>())?;
+    crate::recovery::turn_stop(&format!("{error:#}"))
+        .is_none()
+        .then_some(timing)
+}
+
+pub fn quota_reset_unix_ms_from_error(error: &Error) -> Option<u64> {
+    provider_timing(error)?.quota_reset_unix_ms
 }
 
 /// Recover a server retry hint from a provider error, including through anyhow
 /// context layers.
 pub fn retry_after_from_error(error: &Error) -> Option<Duration> {
-    error
-        .chain()
-        .find_map(|source| source.downcast_ref::<RetryAfterError>())
-        .map(|error| error.retry_after.remaining())
+    Some(provider_timing(error)?.retry_after?.remaining())
 }
 
 /// Select the delay before a retry, preferring a validated server hint over
@@ -167,6 +231,52 @@ pub fn retry_delay(attempt: u32, base_ms: u64, server_hint: Option<Duration>) ->
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    #[test]
+    fn burst_retry_requires_permission_and_a_short_reset() {
+        let burst = "Anthropic API error (429 Too Many Requests): rate_limit_error";
+        assert!(should_retry_recoverable_rate_limit(
+            burst,
+            Some(Duration::from_secs(5)),
+            true
+        ));
+        assert!(should_retry_recoverable_rate_limit(
+            "OpenAI API error 429: try again",
+            None,
+            true
+        ));
+        assert!(!should_retry_recoverable_rate_limit(burst, None, false));
+        assert!(!should_retry_recoverable_rate_limit(
+            burst,
+            Some(Duration::from_secs(6)),
+            true
+        ));
+        for hard in [
+            "usage_limit_reached",
+            "quota exhausted",
+            "billing",
+            "context window exceeded",
+            "insufficient_quota",
+        ] {
+            assert!(!should_retry_recoverable_rate_limit(
+                &format!("{burst} {hard}"),
+                None,
+                true
+            ));
+        }
+        assert!(!should_retry_recoverable_rate_limit(
+            "OpenAI API error 400: 429 too many requests",
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn explicit_duration_hints_are_bounded() {
+        let hint = RetryAfter::from_duration(Duration::from_secs(u64::MAX));
+        assert!(hint.remaining() <= MAX_RETRY_AFTER);
+        assert!(hint.remaining() > MAX_RETRY_AFTER - Duration::from_secs(1));
+    }
 
     fn headers(value: HeaderValue) -> HeaderMap {
         let mut headers = HeaderMap::new();

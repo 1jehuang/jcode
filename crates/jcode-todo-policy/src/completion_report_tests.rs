@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn future_directions_are_escaped_below_todos() {
+    let plan = TodoPlan {
+        future_work: vec![FutureDirection {
+            name: "Review <hardware>".into(),
+            relevance: IntentRelevance::Related,
+            promoted_in: None,
+        }],
+        ..Default::default()
+    };
+    let report = render_completion_report(&[], &plan, &[]);
+    assert!(report.find("## Todos").unwrap() < report.find("## Future directions").unwrap());
+    assert!(report.contains("**related:** Review &#60;hardware&#62;"));
+    assert!(
+        !render_completion_report(&[], &TodoPlan::default(), &[]).contains("Future directions")
+    );
+}
+
+#[test]
 fn uncapped_and_preserves_every_todo_field() {
     let todos: Vec<_> = (0..12)
         .map(|i| TodoItem {
@@ -44,6 +62,7 @@ fn uncapped_and_preserves_every_todo_field() {
 #[test]
 fn improved_histories_remain_prominent_and_all_goal_fields_render() {
     let plan = TodoPlan {
+        future_work: vec![],
         title: None,
         user_intention: Some("Deliver outcome".into()),
         understands_user_intent: Some(IntentUnderstanding::Clear),

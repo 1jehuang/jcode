@@ -43,7 +43,8 @@ fn remote_prefix_tag_upgrades_provisional_notice_once_and_preserves_counters() {
         );
         assert_eq!(app.display_messages.len(), count);
         let notice = &app.display_messages[count - 1].content;
-        assert_eq!(notice.contains("[prefix unchanged]"), expected_upgrade);
+        assert_eq!(notice.contains("[agent prefix matched]"), expected_upgrade);
+        assert!(!notice.contains("[prefix unchanged]"));
         assert!(notice.contains("turn 2 call 3: 4.35K cached / 20K expected tokens"));
         if !expected_upgrade {
             assert_eq!(notice, &content);
@@ -56,6 +57,23 @@ fn remote_prefix_tag_upgrades_provisional_notice_once_and_preserves_counters() {
             true
         ));
         assert_eq!(app.display_messages.len(), count);
+        if expected_upgrade {
+            let updated =
+                "KV cache miss [low_read] [wire prefix matched] [WS reused]: ~15.6K tokens resent";
+            assert!(handle_kv_cache_miss(
+                &mut app,
+                "low_read",
+                15_618,
+                updated.into(),
+                true
+            ));
+            let notice = &app.display_messages[count - 1].content;
+            assert!(
+                notice.contains("[wire prefix matched] [WS reused] turn 2 call 3: 4.35K cached")
+            );
+            assert!(!notice.contains("agent prefix"));
+            assert_eq!(app.display_messages.len(), count);
+        }
     }
 }
 
@@ -158,6 +176,10 @@ fn remote_kv_cache_miss_deduplicates_token_usage_local_classification() {
     handle_server_event(
         &mut app,
         ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 10_000,
             output: 10,
@@ -171,6 +193,10 @@ fn remote_kv_cache_miss_deduplicates_token_usage_local_classification() {
     handle_server_event(
         &mut app,
         ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 10_000,
             output: 10,
@@ -405,4 +431,99 @@ fn remote_account_switch_corrects_provisional_zero_read_in_place() {
         app.kv_cache.kv_cache_miss_samples[0].reason,
         KvCacheMissReason::AccountSwitch
     );
+}
+
+#[test]
+fn remote_kv_cache_miss_uses_wire_verdict_and_only_this_calls_socket() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.runtime_mode = app_mod::AppRuntimeMode::RemoteClient;
+    app.remote_provider_name = Some("openai-api".into());
+    app.remote_provider_model = Some("gpt-6.3-astra".into());
+    let mut remote = RemoteConnection::dummy();
+    let mut requests = Vec::new();
+    for call in 0..4 {
+        requests.push(crate::message::Message::user("unchanged agent prefix"));
+        app.begin_remote_kv_cache_request(App::kv_cache_request_signature(
+            &requests,
+            &[],
+            "system",
+            "",
+        ));
+        let connection = match call {
+            0 => Some(
+                serde_json::json!({"type":"connection_type", "connection":"websocket/persistent-fresh"}),
+            ),
+            1 => Some(
+                serde_json::json!({"type":"connection_type", "connection":"websocket/persistent-fresh",
+                "cache":{"prefix":{"input_changed":{"index":3}}, "ws_reset":"prefix_changed"}}),
+            ),
+            2 => Some(
+                serde_json::json!({"type":"connection_type", "connection":"websocket/persistent-reuse",
+                "cache":{"prefix":"matched"}}),
+            ),
+            _ => None,
+        };
+        if let Some(event) = connection {
+            handle_server_event(
+                &mut app,
+                serde_json::from_value(event).unwrap(),
+                &mut remote,
+            );
+        }
+        handle_server_event(
+            &mut app,
+            ServerEvent::TokenUsage {
+                response_only: false,
+                prompt_tokens: None,
+                pricing: None,
+                cache_write_ttls: None,
+                effective_budget: None,
+                input: 20_000,
+                output: 10,
+                cache_read_input: Some(4_000),
+                cache_creation_input: None,
+            },
+            &mut remote,
+        );
+        if call == 0 {
+            continue;
+        }
+        let count = app.display_messages.len();
+        let notice = &app.display_messages[count - 1].content;
+        assert!(
+            notice.contains("4K cached / 20K expected tokens"),
+            "{notice}"
+        );
+        assert!(!notice.contains("prefix unchanged"), "{notice}");
+        match call {
+            1 => {
+                assert!(
+                    notice.contains("[wire prefix changed #4] [WS reset → new]"),
+                    "{notice}"
+                );
+                assert!(!notice.contains("matched"));
+                assert_eq!(
+                    app.kv_cache.kv_cache_miss_samples.last().unwrap().reason,
+                    KvCacheMissReason::HarnessPrefixChanged
+                );
+                assert!(!handle_server_event(
+                    &mut app,
+                    miss("prefix_changed"),
+                    &mut remote
+                ));
+            }
+            2 => assert!(
+                notice.contains("[wire prefix matched] [WS reused]"),
+                "{notice}"
+            ),
+            _ => {
+                assert!(notice.contains("[agent prefix matched]"), "{notice}");
+                assert!(!notice.contains("WS"), "{notice}");
+            }
+        }
+        assert_eq!(app.display_messages.len(), count);
+    }
 }

@@ -1,0 +1,163 @@
+diff --git a/gpu/opengl/egl.c b/gpu/opengl/egl.c
+index f4ba0ac..e9106c6 100644
+--- a/gpu/opengl/egl.c
++++ b/gpu/opengl/egl.c
+@@ -34,7 +34,10 @@
+ #define EGL_COLOR_BUFFER_TYPE 0x303f
+ #define EGL_RGB_BUFFER 0x308e
+ #define EGL_SURFACE_TYPE 0x3033
++#define EGL_PBUFFER_BIT 0x0001
+ #define EGL_WINDOW_BIT 0x0004
++#define EGL_WIDTH 0x3057
++#define EGL_HEIGHT 0x3056
+ #define EGL_RENDERABLE_TYPE 0x3040
+ #define EGL_OPENGL_BIT 0x0008
+ #define EGL_ALPHA_SIZE 0x3021
+@@ -55,6 +58,7 @@
+ #define EGL_GL_COLORSPACE_KHR 0x309d
+ #define EGL_GL_COLORSPACE_SRGB_KHR 0x3089
+ #define EGL_PLATFORM_WAYLAND_EXT 0x31d8
++#define EGL_PLATFORM_SURFACELESS_MESA 0x31dd
+
+ typedef int EGLint;
+ typedef unsigned int EGLBoolean;
+@@ -74,7 +78,7 @@ static struct {
+     EGLenum platform;
+     EGLDisplay display;
+     EGLint major, minor;
+-    bool initialized, KHR_create_context, KHR_gl_colorspace, KHR_get_all_proc_addresses, EXT_platform_base, EXT_platform_wayland;
++    bool initialized, headless, KHR_create_context, KHR_gl_colorspace, KHR_get_all_proc_addresses, EXT_platform_base, EXT_platform_wayland, MESA_platform_surfaceless;
+
+     EGLBoolean (*GetConfigAttrib)(EGLDisplay, EGLConfig, EGLint, EGLint *);
+     EGLBoolean (*ChooseConfig)(EGLDisplay, EGLint const *, EGLConfig *, EGLint, EGLint *);
+@@ -87,6 +91,7 @@ static struct {
+     EGLBoolean (*DestroySurface)(EGLDisplay, EGLSurface);
+     EGLBoolean (*DestroyContext)(EGLDisplay, EGLContext);
+     EGLSurface (*CreateWindowSurface)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint *);
++    EGLSurface (*CreatePbufferSurface)(EGLDisplay, EGLConfig, const EGLint *);
+     EGLBoolean (*MakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+     EGLBoolean (*SwapBuffers)(EGLDisplay, EGLSurface);
+     EGLBoolean (*SwapInterval)(EGLDisplay, EGLint);
+@@ -179,6 +184,7 @@ load_libraries(void) {
+     LOAD(egl.handle, egl.SwapInterval, "eglSwapInterval");
+     LOAD(egl.handle, egl.QueryString, "eglQueryString");
+     LOAD(egl.handle, egl.GetProcAddress, "eglGetProcAddress");
++    LOAD(egl.handle, egl.CreatePbufferSurface, "eglCreatePbufferSurface");
+     return true;
+ }
+ #undef LOAD
+@@ -197,6 +203,7 @@ initialize(void *wl_display) {
+     if (extensions && egl.GetError() == EGL_SUCCESS) {
+         egl.EXT_platform_base = gl_extension_in_string("EGL_EXT_platform_base", extensions);
+         egl.EXT_platform_wayland = gl_extension_in_string("EGL_EXT_platform_wayland", extensions);
++        egl.MESA_platform_surfaceless = gl_extension_in_string("EGL_MESA_platform_surfaceless", extensions);
+     }
+     if (egl.EXT_platform_base) {
+         // Converting between function pointer types is allowed, unlike
+@@ -206,8 +213,13 @@ initialize(void *wl_display) {
+         p = egl.GetProcAddress("eglCreatePlatformWindowSurfaceEXT");
+         memcpy(&egl.CreatePlatformWindowSurfaceEXT, &p, sizeof(p));
+     }
+-    egl.platform =
+-        egl.EXT_platform_base && egl.EXT_platform_wayland && egl.GetPlatformDisplayEXT && egl.CreatePlatformWindowSurfaceEXT ? EGL_PLATFORM_WAYLAND_EXT : 0;
++    egl.headless = (wl_display == NULL);
++    if (egl.headless) {
++        egl.platform = egl.EXT_platform_base && egl.MESA_platform_surfaceless && egl.GetPlatformDisplayEXT ? EGL_PLATFORM_SURFACELESS_MESA : 0;
++    } else {
++        egl.platform =
++            egl.EXT_platform_base && egl.EXT_platform_wayland && egl.GetPlatformDisplayEXT && egl.CreatePlatformWindowSurfaceEXT ? EGL_PLATFORM_WAYLAND_EXT : 0;
++    }
+     egl.display = EGL_NO_DISPLAY;
+     if (egl.platform) egl.display = egl.GetPlatformDisplayEXT(egl.platform, wl_display, NULL);
+     if (egl.display == EGL_NO_DISPLAY) egl.display = egl.GetDisplay(wl_display);
+@@ -250,7 +262,7 @@ choose_config(const GPUSurfaceConfig *config, EGLConfig *result) {
+         EGL_COLOR_BUFFER_TYPE,
+         EGL_RGB_BUFFER,
+         EGL_SURFACE_TYPE,
+-        EGL_WINDOW_BIT,
++        egl.headless ? EGL_PBUFFER_BIT : EGL_WINDOW_BIT,
+         EGL_RENDERABLE_TYPE,
+         EGL_OPENGL_BIT,
+         EGL_RED_SIZE,
+@@ -318,8 +330,9 @@ surface_destroy(GLSurface *s) {
+
+ static GLSurface *
+ surface_create(const GPUNativeWindow *native, const GPUSurfaceConfig *config, uint32_t width, uint32_t height) {
+-    if (native->platform != GPU_PLATFORM_WAYLAND || !native->handle) {
+-        host->set_error("EGL: Only Wayland windows are supported");
++    bool is_headless = (native->platform == GPU_PLATFORM_WAYLAND && !native->display && !native->handle);
++    if (!is_headless && (native->platform != GPU_PLATFORM_WAYLAND || !native->handle)) {
++        host->set_error("EGL: Only Wayland or headless windows are supported");
+         return NULL;
+     }
+     if (!initialize(native->display)) return NULL;
+@@ -370,6 +383,20 @@ surface_create(const GPUNativeWindow *native, const GPUSurfaceConfig *config, ui
+     // working on NVIDIA drivers under Wayland https://github.com/kovidgoyal/kitty/issues/5479
+     set_attrib(EGL_NONE, EGL_NONE);
+ #undef set_attrib
++    if (is_headless) {
++        const EGLint pbuf_attribs[] = {
++            EGL_WIDTH, (EGLint)width,
++            EGL_HEIGHT, (EGLint)height,
++            EGL_NONE,
++        };
++        s->surface = egl.CreatePbufferSurface(egl.display, s->config, pbuf_attribs);
++        if (s->surface == EGL_NO_SURFACE) {
++            host->set_error("EGL: Failed to create headless pbuffer surface: %s", egl_error_string(egl.GetError()));
++            surface_destroy(s);
++            return NULL;
++        }
++        return s;
++    }
+     s->native = egl.wl_egl_window_create((struct wl_surface *)native->handle, (int)width, (int)height);
+     if (!s->native) {
+         host->set_error("Wayland: Failed to create EGL window");
+@@ -394,12 +421,14 @@ surface_create(const GPUNativeWindow *native, const GPUSurfaceConfig *config, ui
+
+ static void
+ surface_resize(GLSurface *s, uint32_t width, uint32_t height) {
++    if (!s->native) return;
+     // Does not actually resize the buffer until the next draw call or buffer state query
+     egl.wl_egl_window_resize(s->native, (int)width, (int)height, 0, 0);
+ }
+
+ static bool
+ present(GLSurface *s) {
++    if (!s->native) return true;
+     if (!egl.SwapBuffers(egl.display, s->surface)) {
+         host->set_error("EGL: Failed to swap buffers: %s", egl_error_string(egl.GetError()));
+         return false;
+diff --git a/kitty/data-types.c b/kitty/data-types.c
+index 2d7e00a..512e94c 100644
+--- a/kitty/data-types.c
++++ b/kitty/data-types.c
+@@ -912,6 +912,7 @@ extern bool init_state(PyObject *module);
+ extern bool init_keys(PyObject *module);
+ extern bool init_graphics(PyObject *module);
+ extern bool init_shaders(PyObject *module);
++extern bool init_headless(PyObject *module);
+ extern bool init_mouse(PyObject *module);
+ extern bool init_kittens(PyObject *module);
+ extern bool init_logging(PyObject *module);
+@@ -971,6 +972,7 @@ PyInit_fast_data_types(void) {
+     if (!init_keys(m)) return NULL;
+     if (!init_graphics(m)) return NULL;
+     if (!init_shaders(m)) return NULL;
++    if (!init_headless(m)) return NULL;
+     if (!init_mouse(m)) return NULL;
+     if (!init_kittens(m)) return NULL;
+     if (!init_png_reader(m)) return NULL;
+diff --git a/setup.py b/setup.py
+index aedd8e7..d9bfdd9 100755
+--- a/setup.py
++++ b/setup.py
+@@ -1653,6 +1653,9 @@ def build_static_kittens(
+ ) -> str:
+     sys.stdout.flush()
+     sys.stderr.flush()
++    if args.skip_building_kitten and not for_freeze and not for_platform:
++        build_shaders(args, os.path.join(launcher_dir, appname), shaders_dest)
++        return ''
+     go = go_cmd()
+     if not go:
+         raise SystemExit('The go tool was not found on this system. Install Go')

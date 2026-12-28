@@ -146,7 +146,7 @@ async fn preparation_is_read_only_and_pins_the_organization() {
         "0b5c7e36-1d1a-4a4c-9f49-5f7d5e6b8a10"
     );
     assert_eq!(pending.account_label(), Some("claude-otter"));
-    assert!(pending.account_display().contains("person@example.com"));
+    assert!(pending.account_display().contains("p***n@example.com"));
     assert!(!format!("{pending:?}").contains("secret"));
     let requests = task.await.unwrap();
     assert_eq!(requests.len(), 2);
@@ -235,4 +235,20 @@ fn outcomes_distinguish_cleared_limits_and_unknown_results() {
     for result in ["ineligible", "unavailable", "some_future_result"] {
         assert!(!parse(json!({ "result": result })).limits_cleared());
     }
+}
+
+#[test]
+fn claude_reset_cache_refresh_is_not_recovery_and_confirmation_preserves_auth() {
+    use crate::provider;
+
+    let _home = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let label = Some("claude-confirmed-reset-guard");
+    let detail = || provider::provider_unavailability_detail_for_account_label("claude", label);
+    provider::record_provider_unavailable_for_account_label("claude", label, "401 unauthorized");
+    provider::record_provider_unavailable_for_account_label("claude", label, "session limit");
+    invalidate_anthropic_reset_cache(label);
+    assert!(detail().unwrap().starts_with("session limit"));
+    invalidate_anthropic_usage_reset_state(label);
+    assert!(detail().unwrap().starts_with("401 unauthorized"));
+    provider::clear_claude_provider_unavailability_for_account_label(label);
 }

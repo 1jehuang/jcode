@@ -3,6 +3,7 @@
 //! Captures TUI frame state for autonomous debugging by AI agents.
 //! When enabled, writes detailed render information to a debug file
 //! that can be read to understand visual bugs without seeing the terminal.
+#![deny(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -331,7 +332,7 @@ pub fn record_frame(frame: FrameCapture) {
 
 /// Get the debug output path
 fn debug_path() -> PathBuf {
-    dirs::config_dir()
+    jcode_env::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("jcode")
         .join("visual-debug.txt")
@@ -382,7 +383,7 @@ pub fn dump_to_file() -> std::io::Result<PathBuf> {
 
 /// Return the most recent frame capture.
 pub fn latest_frame() -> Option<FrameCapture> {
-    let buffer = get_frame_buffer().lock().ok()?;
+    let buffer = FRAME_BUFFER.get()?.lock().ok()?;
     buffer.frames.back().cloned()
 }
 
@@ -407,28 +408,28 @@ fn estimate_json_bytes<T: Serialize>(value: &T) -> usize {
 }
 
 pub fn debug_memory_profile() -> VisualDebugMemoryProfile {
-    let Ok(buffer) = get_frame_buffer().lock() else {
-        return VisualDebugMemoryProfile {
-            enabled: is_enabled(),
-            overlay_enabled: overlay_enabled(),
-            max_frames: MAX_FRAMES,
-            ..VisualDebugMemoryProfile::default()
-        };
-    };
-
-    VisualDebugMemoryProfile {
+    let mut profile = VisualDebugMemoryProfile {
         enabled: is_enabled(),
         overlay_enabled: overlay_enabled(),
-        frames_in_buffer: buffer.frames.len(),
         max_frames: MAX_FRAMES,
-        total_frames_captured: buffer.next_frame_id,
-        anomalous_frames_in_buffer: buffer
+        ..VisualDebugMemoryProfile::default()
+    };
+    // Reading diagnostics must not allocate the capture ring when visual
+    // debugging has never collected a frame. A poisoned ring may contain a
+    // partial capture, so report configuration only in that case as well.
+    if let Some(buffer) = FRAME_BUFFER.get()
+        && let Ok(buffer) = buffer.lock()
+    {
+        profile.frames_in_buffer = buffer.frames.len();
+        profile.total_frames_captured = buffer.next_frame_id;
+        profile.anomalous_frames_in_buffer = buffer
             .frames
             .iter()
             .filter(|f| !f.anomalies.is_empty())
-            .count(),
-        frame_json_estimate_bytes: buffer.frames.iter().map(estimate_json_bytes).sum(),
+            .count();
+        profile.frame_json_estimate_bytes = buffer.frames.iter().map(estimate_json_bytes).sum();
     }
+    profile
 }
 
 /// Normalize a frame capture for stable comparisons.

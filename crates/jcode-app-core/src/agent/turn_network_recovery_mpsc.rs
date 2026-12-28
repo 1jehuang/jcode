@@ -1,5 +1,11 @@
 use super::*;
 
+pub(in crate::agent) enum NetworkRecoveryAction {
+    Retry,
+    Cancelled,
+    GiveUp,
+}
+
 fn send_recovery_event(event_tx: &crate::stream_batching::BatchingSender, event: ServerEvent) {
     if let Err(error) = event_tx.send(event) {
         logging::debug(&format!(

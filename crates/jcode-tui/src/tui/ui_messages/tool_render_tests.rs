@@ -118,6 +118,59 @@ fn tool_usage_label_handles_missing_and_legacy_duration() {
 }
 
 #[test]
+fn compact_tool_suffix_matches_card_label_for_legacy_and_explicit_times() {
+    use crate::tui::ui::tools_ui::{tool_usage_label, tool_usage_suffix};
+    let color = rgb(118, 118, 118);
+    for output in ["ok", "[codemode] [tool timing: duration=1m 4s] result"] {
+        for seconds in [None, Some(0.0), Some(2.4), Some(f32::NAN), Some(-1.0)] {
+            let label = tool_usage_label("217 tok", seconds, output);
+            let suffix = tool_usage_suffix("217 tok".into(), color, seconds, output);
+            assert_eq!(extract_line_text(&suffix), format!(" · {label}"));
+            assert_eq!(suffix.spans.last().unwrap().style.fg, Some(color));
+        }
+    }
+}
+
+/// Exercise the renderer directly: a warm message cache must never mask a
+/// regression when opening a transcript full of compact tool rows.
+#[test]
+#[ignore = "manual cold transcript timing probe"]
+fn cold_tool_transcript_benchmark() {
+    let _guard = crate::tui::ui::render_state_test_lock();
+    let line = "src/file.rs:185: let result = collect_result(value); let result = collect_result(value); let res\n";
+    let body = format!(
+        "[tool timing: start=x finish=y duration=2.4s]\n{}",
+        line.repeat(35)
+    );
+    let messages: Vec<_> = (0..7_956)
+        .map(|i| {
+            let mut msg = DisplayMessage::tool(
+                format!("{body} #{i}"),
+                crate::message::ToolCall {
+                    id: format!("test-tool-{i}"),
+                    name: "codemode".into(),
+                    input: serde_json::json!({"code": format!("{}return {i}", " ".repeat(790))}),
+                    intent: Some(format!("Inspect project files and verify tool implementation and ensure test coverage remains acceptable #{i}")),
+                    thought_signature: None,
+                },
+            );
+            msg.duration_secs = (i % 40 != 0).then_some(2.4);
+            msg
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for msg in &messages {
+        let lines = render_tool_message(msg, 100, crate::config::DiffDisplayMode::Off);
+        assert_eq!(std::hint::black_box(lines).len(), 1);
+    }
+    eprintln!(
+        "{} uncached compact tool rows: {:?}",
+        messages.len(),
+        start.elapsed()
+    );
+}
+
+#[test]
 fn render_tool_message_colors_duration_independently_from_tokens() {
     for (seconds, duration_color) in [
         (0.42, rgb(118, 118, 118)),

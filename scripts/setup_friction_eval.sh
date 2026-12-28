@@ -288,18 +288,15 @@ check "uninstall keeps config/auth for a cheap return" \
 # ---------------------------------------------------------------------------
 echo ""
 echo "-- Section D: Windows PATH parity (static audit) --"
-sh_text=$(cat "$install_sh")
-ps1_text=$(cat "$install_ps1")
-
-printf '%s' "$sh_text" | grep -q 'SetEnvironmentVariable.*"User"'
+grep -q 'SetEnvironmentVariable.*"User"' "$install_sh"
 check "install.sh (Git Bash) persists the Windows user PATH" \
   "SetEnvironmentVariable(...,'User') present" "no user-PATH persistence found" "$?"
 
-printf '%s' "$sh_text" | grep -q 'SendMessageTimeout(\[IntPtr\]0xffff' || printf '%s' "$sh_text" | grep -q '0x001A'
+grep -q 'SendMessageTimeout(\[IntPtr\]0xffff' "$install_sh" || grep -q '0x001A' "$install_sh"
 check "install.sh broadcasts WM_SETTINGCHANGE after PATH change" \
   "0x001A broadcast present" "no WM_SETTINGCHANGE broadcast" "$?"
 
-printf '%s' "$sh_text" | grep -q '_win_path_key'
+grep -q '_win_path_key' "$install_sh"
 check "install.sh dedupes stale Windows PATH entries" \
   "case/slash-insensitive dedupe helper present" "no dedupe logic" "$?"
 
@@ -376,18 +373,22 @@ check "Git Bash install persists + dedupes the Windows user PATH" \
 check "Git Bash install broadcasts WM_SETTINGCHANGE" \
   "broadcast recorded" "no broadcast" "$?"
 
-printf '%s' "$ps1_text" | grep -q 'Resolve-JcodePathUpdate'
+grep -q 'Resolve-JcodePathUpdate' "$install_ps1"
 check "install.ps1 persists + dedupes the user PATH" \
   "Resolve-JcodePathUpdate present" "helper missing" "$?"
 
-printf '%s' "$ps1_text" | grep -q 'SendMessageTimeout(\[IntPtr\]0xffff'
+grep -q 'SendMessageTimeout(\[IntPtr\]0xffff' "$install_ps1"
 check "install.ps1 broadcasts WM_SETTINGCHANGE to HWND_BROADCAST" \
   "SendMessageTimeout(HWND_BROADCAST, ...) present" "broadcast missing" "$?"
 
 # Both installers must maintain the same channel layout so retention behaves
 # identically across platforms. The `stable-version` marker file is the shared
 # contract written by both.
-printf '%s' "$sh_text" | grep -q 'stable-version' && printf '%s' "$ps1_text" | grep -q 'stable-version'
+# Section C read back the shell marker after upgrading. PowerShell builds its
+# marker name from the channel, so check the stable loop entry and its write.
+[ "$stable_ver" = "1.3.0" ] &&
+  grep -Fq "foreach (\$channel in @('stable', 'current'))" "$install_ps1" &&
+  grep -Fq 'Set-Content -LiteralPath (Join-Path $BuildsDir "$channel-version") -Value $VersionNum' "$install_ps1"
 check "both installers maintain the stable/versions build channels" \
   "stable-version channel marker written by both" "channel marker missing from one installer" "$?"
 

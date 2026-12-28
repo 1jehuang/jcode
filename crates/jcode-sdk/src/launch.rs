@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -220,7 +220,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
         .binary
         .clone()
         .unwrap_or_else(|| PathBuf::from("jcode"));
-    let mut command = Command::new(&binary);
+    let mut command = jcode_env::command(&binary);
     crate::process::no_console_window(&mut command);
     command
         // `--no-update` turns off the bridge's own background update check, which
@@ -363,7 +363,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
 
 /// Resolve the user's normal jcode home before a private instance overrides it.
 pub fn user_jcode_home() -> PathBuf {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".jcode"))
 }
@@ -392,6 +392,16 @@ fn sibling_exe_next_to(current: Option<&Path>, name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn check_menubar(binary: &Path) -> std::io::Result<std::process::ExitStatus> {
+    jcode_env::command(binary)
+        .args(["--no-selfdev", "--no-update", "menubar", "--ensure"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
 /// Start the user's shared daemon and API bridge if necessary.
 pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Result<()> {
     let api = options
@@ -408,6 +418,26 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
     // PATH fallback is intentionally not an upgrade candidate.
     #[cfg(unix)]
     if shared_upgrade::is_local_shared(&api, &legacy, &jcode) && socket_accepts(&legacy) {
+        // A new `serve` starts the session counter, but a warm daemon may
+        // outlive it. Let the packaged companion check the same opt-outs and
+        // singleton as cold startup, once per host, off the connection path.
+        #[cfg(target_os = "macos")]
+        if options.binary.is_some() {
+            static CHECK_MENUBAR: std::sync::Once = std::sync::Once::new();
+            CHECK_MENUBAR.call_once(|| {
+                let binary = jcode.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("jcode-menubar-check".into())
+                    .spawn(move || match check_menubar(&binary) {
+                        Ok(status) if status.success() => (),
+                        Ok(status) => eprintln!("jcode SDK menubar check exited with {status}"),
+                        Err(error) => eprintln!("jcode SDK could not check the menubar: {error}"),
+                    })
+                {
+                    progress(&format!("Could not start the menubar check: {error}"));
+                }
+            });
+        }
         shared_upgrade::offer(&legacy, &jcode, options.start_timeout, progress);
     }
     if socket_accepts(&api) {
@@ -469,7 +499,7 @@ fn shared_bridge_launch<'a>(
 }
 
 fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<()> {
-    let mut command = Command::new(program);
+    let mut command = jcode_env::command(program);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -590,18 +620,18 @@ fn stop_instance_daemon(_home: &Path, _runtime_dir: &Path) {}
 
 #[cfg(unix)]
 fn signal_process_group(pid: i32, signal: i32) {
-    // SAFETY: `kill` does not retain pointers; both calls use validated pids.
-    unsafe {
-        if libc::kill(-pid, signal) != 0 {
-            libc::kill(pid, signal);
-        }
+    if jcode_sys::kill_group(pid, signal).is_err()
+        && let Err(error) = jcode_sys::kill(pid, signal)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not signal the daemon: {error}");
     }
 }
 
 #[cfg(unix)]
 fn process_exists(pid: i32) -> bool {
-    // SAFETY: signal 0 only probes whether the numeric pid exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    // Signal 0 only probes whether the numeric pid exists.
+    jcode_sys::kill(pid, 0).is_ok()
 }
 
 #[cfg(unix)]
@@ -609,9 +639,11 @@ fn terminate_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    // SAFETY: the child id came from `std::process::Child` and is live here.
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
+    // The child id came from `std::process::Child` and is live here.
+    if let Err(error) = jcode_sys::kill(child.id() as i32, libc::SIGTERM)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not terminate the bridge gracefully: {error}");
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -664,7 +696,7 @@ fn stderr_suffix(stderr: &str) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -677,14 +709,14 @@ pub fn user_app_config_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA")
+        jcode_env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
             .join("jcode")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_CONFIG_HOME")
+        jcode_env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".config"))
             .join("jcode")
@@ -722,6 +754,22 @@ fn launch_io(error: std::io::Error) -> Error {
 #[cfg(test)]
 mod executable_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn menubar_check_uses_the_packaged_companion_in_probe_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("Jcode Desktop.app/Contents/MacOS/jcode");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_menubar(&binary).unwrap().success());
+        assert_eq!(
+            fs::read_to_string(binary.with_extension("args")).unwrap(),
+            "--no-selfdev\n--no-update\nmenubar\n--ensure\n"
+        );
+    }
 
     #[test]
     fn selected_runtime_bridge_wins_over_stale_standalone() {
@@ -937,7 +985,7 @@ mod tests {
             .keep();
         let runtime_dir = home.join("run");
         fs::create_dir(&runtime_dir).expect("runtime dir");
-        let child = Command::new("sleep")
+        let child = jcode_env::command("sleep")
             .arg("30")
             .spawn()
             .expect("sleep child");
@@ -969,7 +1017,7 @@ mod tests {
 
     impl StandInDaemon {
         fn spawn() -> Self {
-            let mut child = Command::new("sleep")
+            let mut child = jcode_env::command("sleep")
                 .arg("30")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -1014,10 +1062,8 @@ mod tests {
     impl Drop for StandInDaemon {
         fn drop(&mut self) {
             if self.is_running() {
-                // SAFETY: the reaper has not reaped the child yet, so this pid still names it.
-                unsafe {
-                    libc::kill(self.pid, libc::SIGKILL);
-                }
+                // The reaper has not reaped the child yet, so this pid still names it.
+                let _ = jcode_sys::kill(self.pid, libc::SIGKILL);
             }
         }
     }

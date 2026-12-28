@@ -15,11 +15,17 @@ impl App {
         let read_pct = ratio_pct(read_tokens, prompt_tokens);
         let creation_pct = ratio_pct(creation_tokens, prompt_tokens);
         let optimal_read_pct = optimal_input_tokens.map(|optimal| ratio_pct(read_tokens, optimal));
-        let session_read_pct = ratio_pct(
-            self.token_accounting.total_cache_read_tokens,
-            self.token_accounting.total_cache_prompt_tokens,
-        );
-        let session_optimal_read_pct = if self.token_accounting.total_cache_optimal_input_tokens > 0
+        let session_read_pct = if self.token_accounting.cache_prompt_incomplete {
+            "unknown".to_string()
+        } else {
+            ratio_pct(
+                self.token_accounting.total_cache_read_tokens,
+                self.token_accounting.total_cache_prompt_tokens,
+            )
+            .to_string()
+        };
+        let session_optimal_read_pct = if !self.token_accounting.cache_prompt_incomplete
+            && self.token_accounting.total_cache_optimal_input_tokens > 0
         {
             Some(ratio_pct(
                 self.token_accounting.total_cache_read_tokens,

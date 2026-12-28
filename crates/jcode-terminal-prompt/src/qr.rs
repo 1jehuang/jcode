@@ -5,7 +5,7 @@ use qrcode::{Color, QrCode, types::QrError};
 const QUIET_ZONE_WIDTH: usize = 2;
 
 fn env_truthy(key: &str) -> bool {
-    match std::env::var(key) {
+    match jcode_env::var(key) {
         Ok(value) => {
             let trimmed = value.trim();
             !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -132,12 +132,12 @@ mod tests {
 
     fn set_var(key: &str, value: &str) {
         // SAFETY: test-only, serialized by ENV_LOCK.
-        unsafe { std::env::set_var(key, value) }
+        jcode_env::set_var(key, value);
     }
 
     fn remove_var(key: &str) {
         // SAFETY: test-only, serialized by ENV_LOCK.
-        unsafe { std::env::remove_var(key) }
+        jcode_env::remove_var(key);
     }
 
     #[test]

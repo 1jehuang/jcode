@@ -53,6 +53,38 @@ A clear issue or PR includes reproduction steps, expected behavior, actual behav
 
 Every PR must link to an existing GitHub issue in this repository. If there is no issue yet, open one and reference it in the PR description, for example with `Closes #123`.
 
+## Checking a change
+
+Run the tests relevant to your change and include the results in your PR.
+For a local check before pushing, pick the command that fits the change:
+
+```sh
+python3 scripts/remote_release.py preflight  # formatting, lockfile, budgets and release fixtures, no build
+scripts/check_guardrails.sh                 # broader checks including compilation and Clippy
+```
+
+These are explicit commands, not Git hooks or background tasks. Branch pushes,
+pull requests and timers do not start the build and test matrix. The PR issue
+requirement still applies. Specialized checks such as cloud acceptance, formal
+verification and Windows transport tests are available via **Run workflow** in
+GitHub Actions.
+
+## Release validation
+
+`scripts/remote_release.py publish` requests Linux, macOS and Windows builds
+and integration tests for the release commit. Maintainers can request the same
+checks for the current `master` head without tagging or publishing anything:
+
+```sh
+git fetch origin master
+python3 scripts/remote_release.py request-ci --sha "$(git rev-parse origin/master)"
+```
+
+This reuses existing runs, including failed ones. To retry a transient failure,
+rerun **all jobs** for that commit in Actions. See the
+[release checks](docs/PUBLIC_RELEASE_BUILDS.md#release-authorization-and-frozen-dependencies)
+for how release tooling uses those results.
+
 ## Pull request policy
 
 Pull requests from everyone are welcome and encouraged, including first-time contributors and people who are not maintainers or existing contributors.

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="496" height="176" viewBox="0 0 124 44" role="img" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="3.5" font-weight="600" fill="#18324e" stroke-width=".42" stroke-linejoin="round" text-anchor="middle" xml:space="preserve">
+<defs><marker id="form-grid-head" markerUnits="userSpaceOnUse" markerWidth="2.8" markerHeight="2.4" viewBox="0 0 2.8 2.4" refX="2.8" refY="1.2" orient="auto-start-reverse"><path d="M0 0L2.8 1.2 0 2.4 .48 1.2Z" fill="#344966"/></marker></defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<g data-edge="0" data-from="0" data-to="1"><polyline points="32,22 48,22" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="1" data-from="1" data-to="3"><polyline points="62,32 62,34 92,34" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="2" data-from="1" data-to="2"><polyline points="62,12 62,10 92,10" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="3" data-from="2" data-to="1"><polyline points="93,20 93,22 76,22" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-label="1" fill="#405978" font-weight="500"><rect x="79" y="31" width="10" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="84" y="34" textLength="6" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Yes</text></g>
+<g data-label="2" fill="#405978" font-weight="500"><rect x="80" y="7" width="8" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="84" y="10" textLength="4" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">No</text></g>
+<g data-node="0"><rect x="8" y="16" width="24" height="12" rx="2" fill="#dcf7f0" stroke="#259483"/><text x="20" y="22" textLength="10" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Start</text></g>
+<g data-node="1"><polygon points="62,12 76,22 62,32 48,22" fill="#fff2ca" stroke="#ca8a31"/><text x="62" y="22" textLength="12" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Ready?</text></g>
+<g data-node="2"><rect x="92" y="8" width="24" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="104" y="14" textLength="10" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Retry</text></g>
+<g data-node="3"><rect x="92" y="24" width="24" height="12" rx="2" fill="#dcf7f0" stroke="#259483"/><text x="104" y="30" textLength="8" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Done</text></g>
+</svg>

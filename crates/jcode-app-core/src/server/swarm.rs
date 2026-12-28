@@ -132,7 +132,7 @@ fn swarm_status_debounce_member_threshold() -> usize {
     static CACHED: OnceLock<AtomicUsize> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
+            let configured = jcode_env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .filter(|value| *value > 0)
@@ -146,7 +146,7 @@ fn swarm_status_debounce_ms() -> u64 {
     static CACHED: OnceLock<AtomicU64> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
+            let configured = jcode_env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
                 .ok()
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .filter(|value| *value > 0)
@@ -157,7 +157,7 @@ fn swarm_status_debounce_ms() -> u64 {
 }
 
 fn configured_positive_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -270,7 +270,7 @@ pub(super) fn member_status_is_dead(status: &str) -> bool {
 const DEFAULT_SWARM_IDLE_WORKER_REAP_SECS: u64 = 30 * 60;
 
 pub(super) fn swarm_idle_worker_reap_after() -> Option<Duration> {
-    let secs = std::env::var("JCODE_SWARM_IDLE_WORKER_REAP_SECS")
+    let secs = jcode_env::var("JCODE_SWARM_IDLE_WORKER_REAP_SECS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_SWARM_IDLE_WORKER_REAP_SECS);
@@ -735,7 +735,7 @@ async fn broadcast_swarm_status_now(
                     (m, tokens, context_limit, wait)
                 })
                 .map(
-                    |(m, tokens, context_limit, wait)| crate::protocol::SwarmMemberStatus {
+                    |(m, (ctx, out), context_limit, wait)| crate::protocol::SwarmMemberStatus {
                         session_id: m.session_id.clone(),
                         friendly_name: m.friendly_name.clone(),
                         status: m.status.clone(),
@@ -779,9 +779,9 @@ async fn broadcast_swarm_status_now(
                             activity_age_secs: crate::session_metrics::last_activity_age_secs(
                                 &m.session_id,
                             ),
-                            context_tokens: tokens.map(|(context, _)| context).filter(|t| *t > 0),
+                            context_tokens: ctx,
                             context_limit,
-                            output_tokens: tokens.map(|(_, output)| output).filter(|t| *t > 0),
+                            output_tokens: out,
                         },
                     },
                 )
@@ -1842,16 +1842,21 @@ pub(super) async fn run_swarm_task(
     prompt: &str,
 ) -> Result<String> {
     let started = Instant::now();
-    let (provider, registry, session_id, working_dir, coordinator_model, provider_key, route) = {
+    let (provider, registry, session_id, working_dir, selection) = {
         let agent = agent.lock().await;
+        let provider = agent.provider_fork();
+        let selection = super::comm_session::SwarmSpawnSelection {
+            model: Some(agent.provider_model()),
+            provider_key: agent.session_provider_key(),
+            route_api_method: agent.session_route_api_method(),
+            allow_account_failover: provider.automatic_account_failover(),
+        };
         (
-            agent.provider_fork(),
+            provider,
             agent.registry(),
-            agent.session_id().to_string(),
+            agent.session_id().to_owned(),
             agent.working_dir().map(PathBuf::from),
-            agent.provider_model(),
-            agent.session_provider_key(),
-            agent.session_route_api_method(),
+            selection,
         )
     };
     let parent_session_id = session_id.clone();
@@ -1860,12 +1865,7 @@ pub(super) async fn run_swarm_task(
         Some(format!("{} (@{} swarm)", description, subagent_type)),
     );
     let child_session_id = session.id.clone();
-    session.model = Some(coordinator_model);
-    // Inherit the coordinator's exact auth identity so the forked worker keeps
-    // the same provider/auth route (OAuth vs API, openai-compatible profile)
-    // instead of silently falling back to the config default on persistence.
-    session.provider_key = provider_key;
-    session.route_api_method = route;
+    selection.apply_to(&mut session);
     if let Some(dir) = working_dir {
         session.working_dir = Some(dir.display().to_string());
     }

@@ -1,37 +1,11 @@
 //! Exact legacy wire oracle and isolated allocation/thread-CPU measurements.
 use super::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 
-thread_local! { static COUNTS: Cell<Option<(usize, usize)>> = const { Cell::new(None) }; }
-struct CountingAllocator;
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTS.with(|c| {
-            if let Some((n, b)) = c.get() {
-                c.set(Some((n + 1, b + layout.size())))
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        COUNTS.with(|c| {
-            if let Some((n, b)) = c.get() {
-                c.set(Some((n + 1, b + size)))
-            }
-        });
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 fn allocations<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
-    COUNTS.with(|c| assert!(c.replace(Some((0, 0))).is_none()));
-    let result = f();
-    (result, COUNTS.with(|c| c.replace(None).unwrap()))
+    let (result, c) = jcode_alloc_counter::count_thread(f);
+    (result, (c.calls as usize, c.bytes as usize))
 }
 
 fn fixture(images: bool) -> Value {
@@ -133,6 +107,8 @@ fn thread_cpu_ns() -> u64 {
         fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
     }
     let mut time = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: `clock_gettime` only writes one `Timespec` through the pointer, which
+    // points at a live, `#[repr(C)]` local matching the C layout on Linux.
     assert_eq!(unsafe { clock_gettime(3, &mut time) }, 0);
     time.sec as u64 * 1_000_000_000 + time.nsec as u64
 }

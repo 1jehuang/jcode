@@ -7,7 +7,12 @@ fn original(items: &ProviderNativeItems, id: &str) -> Value {
     items
         .items
         .iter()
-        .filter_map(|(_, provider, item)| provider_native_display(provider, item))
+        .filter_map(|(_, block)| match block {
+            crate::ContentBlock::ProviderNative { provider, item } => {
+                provider_native_display(provider, item)
+            }
+            _ => None,
+        })
         .find(|display| display.id == id && display.output.is_none())
         .and_then(|display| display.input)
         .unwrap_or(Value::Null)
@@ -60,19 +65,27 @@ fn frozen_lookup_oracle_malformed_duplicates_and_order() {
             // Direct storage deliberately exercises live OpenAI snapshots that push
             // filters today, guarding lookup semantics independently of ingestion.
             for reversed in [false, true] {
-                let first = (0, provider.to_owned(), item.clone());
-                let second = (
-                    0,
-                    "anthropic".into(),
+                let entry = |provider: &str, item| {
+                    (
+                        0,
+                        crate::ContentBlock::ProviderNative {
+                            provider: provider.to_owned(),
+                            item,
+                        },
+                    )
+                };
+                let first = entry(provider, item.clone());
+                let second = entry(
+                    "anthropic",
                     json!({"type":"server_tool_use","id":"same","input":"later"}),
                 );
-                let items = ProviderNativeItems {
-                    items: if reversed {
-                        vec![second, first]
-                    } else {
-                        vec![first, second]
-                    },
-                };
+                let mut items = ProviderNativeItems::default();
+                items.push_openai_reasoning(0, "same".into(), vec![], None, None);
+                items.items.extend(if reversed {
+                    [second, first]
+                } else {
+                    [first, second]
+                });
                 for id in ["same", "", "missing"] {
                     assert_eq!(
                         items.call_input(id),

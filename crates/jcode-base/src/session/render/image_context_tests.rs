@@ -19,20 +19,25 @@ fn record(bytes: usize) {
         BYTES.with(|n| n.set(n.get() + bytes));
     }
 }
+// SAFETY: each method only bumps a set of const-initialized thread-local Cells (no allocation, no reentrancy) and forwards to `System` with the caller's arguments unchanged, so `System` upholds the GlobalAlloc contract.
 unsafe impl GlobalAlloc for ProbeAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         record(layout.size());
+        // SAFETY: forwarded from our `alloc`; the caller guarantees `layout` has non-zero size.
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         record(layout.size());
+        // SAFETY: forwarded from our `alloc_zeroed`; the caller guarantees `layout` has non-zero size.
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: every block from this allocator came from `System`, and the caller passes the same `ptr`/`layout` it was allocated with.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         record(size);
+        // SAFETY: `ptr` was allocated by `System` (via this allocator) with `layout`, and the caller guarantees `new_size` is non-zero and valid for `layout.align()`.
         unsafe { System.realloc(ptr, layout, size) }
     }
 }
@@ -178,15 +183,7 @@ fn image_context_frozen_renderer_parity() {
 
 #[cfg(target_os = "linux")]
 fn thread_cpu_ns() -> u64 {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) },
-        0
-    );
-    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
 }
 fn allocations(f: fn(&Session) -> Output, s: &Session) -> (usize, usize) {
     CALLS.with(|n| n.set(0));

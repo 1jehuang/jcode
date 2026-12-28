@@ -40,7 +40,6 @@ use crate::bus::{Bus, BusEvent, GitStatusCompleted, ManualToolCompleted, ToolEve
 use crate::id;
 use crate::message::{ContentBlock, Message, Role};
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Instant;
 
 pub(super) const REVIEW_PREFERRED_MODEL: &str = "gpt-5.5";
@@ -98,7 +97,7 @@ pub(super) fn is_todo_confidence_summary_message(message: &str) -> bool {
 }
 
 fn is_incomplete_todo_poke(message: &str) -> bool {
-    let trimmed = message.trim();
+    let trimmed = crate::todo::unwrap_auto_poke_reminder(message);
     trimmed.starts_with("You have ")
         && trimmed
             .lines()
@@ -158,8 +157,7 @@ pub(super) fn disable_auto_poke(app: &mut App) -> usize {
     app.auto_poke_default_on = false;
     app.todo_confidence_spike_challenged = false;
     app.todo_completion_gate_attempts = 0;
-    app.last_auto_poke_fingerprint = None;
-    app.auto_poke_attempts = 0;
+    app.peer_poke_fingerprint = None;
     app.last_todo_ownership_fingerprint = None;
     app.todo_gate_digest_delivered = false;
     cleared
@@ -232,14 +230,14 @@ pub(super) fn poke_triggered_display_message(incomplete_count: usize) -> String 
 }
 
 pub(super) fn activate_auto_poke(app: &mut App) -> PokeActivation {
+    app.poke_timing.guard = Default::default();
     let incomplete = incomplete_poke_todos(app);
     app.auto_poke_incomplete_todos = true;
     // Explicitly turning poke on also restores default-on re-arming.
     app.auto_poke_default_on = true;
     app.todo_confidence_spike_challenged = false;
     app.todo_completion_gate_attempts = 0;
-    app.last_auto_poke_fingerprint = None;
-    app.auto_poke_attempts = 0;
+    app.peer_poke_fingerprint = None;
     app.last_todo_ownership_fingerprint = None;
     // Re-arming starts a fresh review cycle, so the deferred quality digest is
     // eligible to be delivered again for the upcoming work.
@@ -304,21 +302,9 @@ pub(super) fn activate_auto_poke_local(app: &mut App) {
             app.thinking_buffer.clear();
             app.streaming_tool_calls.clear();
             app.batch_progress = None;
-            app.streaming.streaming_input_tokens = 0;
-            app.streaming.streaming_output_tokens = 0;
-            app.streaming.streaming_cache_read_tokens = None;
-            app.streaming.streaming_cache_creation_tokens = None;
-            app.kv_cache.current_api_usage_recorded = false;
-            app.upstream_provider = None;
-            app.status_detail = None;
-            app.streaming.streaming_tps_start = None;
-            app.streaming.streaming_tps_elapsed = std::time::Duration::ZERO;
-            app.streaming.streaming_tps_collect_output = false;
-            app.streaming.streaming_total_output_tokens = 0;
-            app.streaming.streaming_tps_observed_output_tokens = 0;
-            app.streaming.streaming_tps_observed_elapsed = std::time::Duration::ZERO;
+            app.begin_inline_turn_usage();
             app.processing_started = Some(Instant::now());
-            app.visible_turn_started = Some(Instant::now());
+            app.start_visible_turn();
             app.pending_turn = true;
         }
     }
@@ -356,17 +342,11 @@ pub(super) fn create_transfer_session_from_parent(
     parent: &crate::session::Session,
     compaction: Option<crate::session::StoredCompactionState>,
 ) -> anyhow::Result<(String, String)> {
-    let mut todos = crate::todo::load_todos(parent_session_id).unwrap_or_default();
-    // Background task IDs belong to the parent session. Transfer the work,
-    // not foreign dependencies, and leave the parent's durable todos intact.
-    for todo in &mut todos {
-        todo.waiting_on.clear();
-        todo.waiting_reason = None;
-    }
     let mut child = crate::session::Session::create(Some(parent_session_id.to_string()), None);
     child.messages.clear();
     child.compaction = compaction.map(std::sync::Arc::new);
     child.system_prompt = parent.system_prompt.clone();
+    child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
     child.provider_key = parent.provider_key.clone();
@@ -379,7 +359,7 @@ pub(super) fn create_transfer_session_from_parent(
     child.status = crate::session::SessionStatus::Closed;
     child.provider_session_id = None;
     child.save()?;
-    crate::todo::save_todos(&child.id, &todos)?;
+    crate::todo::copy_fork_todo_state(parent_session_id, &child.id)?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
@@ -441,7 +421,7 @@ pub(super) fn poll_local_transfer_prepare(app: &mut App) -> bool {
                         .filter(|path| path.is_dir())
                         .or_else(|| std::env::current_dir().ok())
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    let socket = std::env::var("JCODE_SOCKET").ok();
+                    let socket = jcode_env::var("JCODE_SOCKET").ok();
                     match super::spawn_in_new_terminal(
                         &exe,
                         &prepared.session_id,
@@ -1471,6 +1451,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         || handle_subagent_command(app, trimmed)
         || handle_observe_command(app, trimmed)
         || handle_todos_view_command(app, trimmed)
+        || app.handle_timed_loop(trimmed)
         || super::commands_overnight::handle_overnight_command(app, trimmed)
         || super::split_view::handle_split_view_command(app, trimmed)
         || handle_btw_command(app, trimmed)
@@ -1817,6 +1798,8 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         let current_count = app.session.rewind_target_count();
         let restored = snapshot.visible_message_count.saturating_sub(current_count);
         app.session.replace_messages(snapshot.messages);
+        crate::session_telemetry::clear_context(&app.session.id);
+        app.restore_local_usage();
         app.provider_session_id = snapshot.provider_session_id;
         app.session.provider_session_id = snapshot.session_provider_session_id;
         app.session.updated_at = chrono::Utc::now();
@@ -1824,9 +1807,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         app.replace_provider_messages(provider_messages);
 
         app.clear_display_messages();
-        // Drop any streaming mermaid preview tied to the transcript being
-        // replaced (defensive: submit_input's commit already clears it on the
-        // slash-command path, but direct callers must not leak the slot).
+        // Also clear the preview when called outside the slash-command path.
         // ACTIVE_DIAGRAMS deliberately survives: undo RESTORES messages whose
         // diagrams are already registered, and the body-cache prefix reuse in
         // ui_prepare.rs means re-rendered-identical messages do not re-run the
@@ -1898,6 +1879,8 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
                     visible_message_count: visible_count,
                 });
                 app.session.truncate_messages(targets[n - 1] + 1);
+                crate::session_telemetry::clear_context(&app.session.id);
+                app.restore_local_usage();
                 let provider_messages = app.session.messages_for_provider_uncached();
                 app.replace_provider_messages(provider_messages);
                 app.session.updated_at = chrono::Utc::now();
@@ -2637,6 +2620,9 @@ pub(super) fn active_working_dir(app: &App) -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn handle_dictation_command(app: &mut App, trimmed: &str) -> bool {
+    if app.handle_jarvis_command(trimmed, None) {
+        return true;
+    }
     if let Some(rest) = slash_command_rest(trimmed, "/voice history") {
         let notice = app.jarvis_listener.queue_history(rest);
         app.set_status_notice(notice);
@@ -2967,8 +2953,8 @@ pub(super) fn handle_swarm_prompt_command(app: &mut App, trimmed: &str) -> bool 
         }
     };
 
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
+    let editor = jcode_env::var("VISUAL")
+        .or_else(|_| jcode_env::var("EDITOR"))
         .unwrap_or_else(|_| "nano".to_string());
     let mut parts = editor.split_whitespace();
     let Some(bin) = parts.next() else {
@@ -2978,7 +2964,7 @@ pub(super) fn handle_swarm_prompt_command(app: &mut App, trimmed: &str) -> bool 
         return true;
     };
     let extra: Vec<&str> = parts.collect();
-    let mut command = std::process::Command::new(bin);
+    let mut command = jcode_env::command(bin);
     command.args(&extra).arg(&path);
     match run_interactive_editor(&mut command) {
         Ok(status) if status.success() => {
@@ -3458,7 +3444,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                 return true;
             }
 
-            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
+            let editor = jcode_env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
             // $EDITOR may contain arguments (e.g. "zed --wait" or "code -w"), so
             // split on whitespace and use the first token as the binary, passing
             // the rest as leading args before the file path. Report spawn errors
@@ -3467,7 +3453,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
             match parts.next() {
                 Some(bin) => {
                     let extra: Vec<&str> = parts.collect();
-                    let mut command = std::process::Command::new(bin);
+                    let mut command = jcode_env::command(bin);
                     command.args(&extra).arg(&path);
                     match run_interactive_editor(&mut command) {
                         Ok(status) if status.success() => {
@@ -3552,9 +3538,15 @@ pub(super) fn handle_feedback_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
-/// `/telemetry [all|none|<category> on|off]` - show or change the same
-/// per-category telemetry choices offered by the onboarding "Telemetry settings"
-/// page, so the promise made there ("change this later with /telemetry") holds.
+fn telemetry_status_label(checked: [bool; 6]) -> String {
+    match checked.iter().filter(|&&on| on).count() {
+        0 => "Telemetry: off".to_string(),
+        on if on == checked.len() => "Telemetry: sharing everything, thank you".to_string(),
+        on => format!("Telemetry: {on} of {} categories on", checked.len()),
+    }
+}
+
+/// `/telemetry [all|none|<category> on|off]` shows or changes telemetry preferences.
 pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
     let Some(rest) = trimmed.strip_prefix("/telemetry") else {
         return false;
@@ -3570,7 +3562,6 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     use crate::telemetry::TelemetryCategory;
-    use crate::tui::app::onboarding_flow::status_label_for;
     let args: Vec<String> = rest
         .split_whitespace()
         .map(|a| a.to_ascii_lowercase())
@@ -3599,7 +3590,7 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
             }
             text.push_str(usage);
             app.push_display_message(DisplayMessage::system(text));
-            app.set_status_notice(status_label_for(checked));
+            app.set_status_notice(telemetry_status_label(checked));
             return true;
         }
         [all] if matches!(all.as_str(), "all" | "everything" | "on") => checked = [true; 6],
@@ -3624,7 +3615,7 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
         }
     }
     crate::telemetry::set_category_settings(checked);
-    let label = status_label_for(checked);
+    let label = telemetry_status_label(checked);
     app.push_display_message(DisplayMessage::system(label.clone()));
     app.set_status_notice(label);
     true

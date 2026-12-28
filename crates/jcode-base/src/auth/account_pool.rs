@@ -10,6 +10,9 @@
 //! The file stores only keys and order, never credentials.
 
 use anyhow::Result;
+use jcode_provider_core::{
+    account_routing_rank, order_account_candidates, rotate_account_candidates,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -148,7 +151,7 @@ pub fn default_route_for_key(key: &str) -> Option<&'static str> {
 /// Keep a configured model when it belongs to the same vendor as `route`,
 /// re-prefixed for the new route. A model from another vendor cannot run on
 /// the new route, so it is cleared and the provider's own default applies.
-fn model_for_route(model: Option<&str>, route: &str) -> Option<String> {
+pub(super) fn model_for_route(model: Option<&str>, route: &str) -> Option<String> {
     let model = model?.trim();
     let target = jcode_provider_core::AuthRoute::parse(route)?.active_provider();
     let (provider, bare) =
@@ -321,6 +324,33 @@ pub fn default_member(key: &str, api_key: bool) -> bool {
     key != "antigravity" && (key == JCODE_SUBSCRIPTION_KEY || !api_key)
 }
 
+/// Pool key and default membership, independent of availability: a cooling
+/// source still needs its own consent. Unknown billing methods stay manual.
+pub fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+    let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
+    let api_key = if key.ends_with("-api") {
+        true
+    } else if key.contains(':') || key == JCODE_SUBSCRIPTION_KEY {
+        false
+    } else {
+        crate::provider_catalog::login_providers()
+            .iter()
+            .find(|login| login.id == key)
+            .is_none_or(|login| {
+                login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
+            })
+    };
+    let default = default_member(&key, api_key);
+    Some((key, default))
+}
+
+/// A native provider name, saved account method or routed model spec can
+/// identify the same family even when the billing accounts differ.
+pub fn failover_provider_family(route: &str) -> Option<jcode_provider_core::DualAuthProvider> {
+    let prefix = route.split(['@', ':']).next()?;
+    jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
+}
+
 fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
 }
@@ -398,7 +428,7 @@ impl AccountPool {
             }
         }
         members.extend(last);
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         (members, others)
     }
 
@@ -447,15 +477,11 @@ impl AccountPool {
             .into_iter()
             .map(str::to_string)
             .collect();
-        if let Some(position) = current_key
+        let current_position = current_key
             .as_ref()
-            .and_then(|key| members.iter().position(|member| member == key))
-        {
-            members.rotate_left(position + 1);
-        }
-        // Cycle only within a tier. A lower-priority metered account must not
-        // jump ahead of a ready subscription merely because it follows current.
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+            .and_then(|key| members.iter().position(|member| member == key));
+        // Cycle only within a tier, exactly as the shared serverless policy.
+        rotate_account_candidates(&mut members, current_position, |key| self.routing_rank(key));
         let prefix = format!("{provider}:");
         members
             .into_iter()
@@ -465,35 +491,56 @@ impl AccountPool {
     }
 }
 
+/// Shared by local ordering and the serverless manifest. Room in one window
+/// cannot compensate for a full one. A rounded 100% is not a hard denial:
+/// the account stays eligible but loses the healthy tie-break.
+pub fn has_known_headroom(kind: crate::usage::MultiAccountProviderKind, label: &str) -> bool {
+    use jcode_provider_core::AccountQuota;
+    if kind == crate::usage::MultiAccountProviderKind::OpenAI {
+        return crate::usage::openai_routing_quota(label).0 == AccountQuota::Headroom;
+    }
+    let Some(usage) = crate::usage::cached_account_usage_snapshot(kind, label) else {
+        return false;
+    };
+    AccountQuota::from_windows(
+        usage.exhausted,
+        None,
+        usage.five_hour_ratio,
+        usage.seven_day_ratio,
+    ) == AccountQuota::Headroom
+}
+
 impl AccountPool {
-    /// Local-only routing preference. Unknown quota remains eligible, but a
-    /// healthy fresh report wins within the same user-selected priority tier.
     fn routing_rank(&self, key: &str) -> (u32, bool) {
-        let known_available = key
-            .split_once(':')
-            .and_then(|(provider, label)| {
-                let kind = match provider {
-                    "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
-                    "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
-                    _ => return None,
-                };
-                crate::usage::cached_account_usage_snapshot(kind, label)
-            })
-            .is_some_and(|usage| {
-                !usage.exhausted
-                    && [usage.five_hour_ratio, usage.seven_day_ratio]
-                        .into_iter()
-                        .flatten()
-                        .any(|ratio| ratio.is_finite() && ratio < 0.99)
-            });
-        (self.priority(key), !known_available)
+        use crate::usage::MultiAccountProviderKind as Kind;
+        let healthy = match key.split_once(':') {
+            Some(("claude", label)) => has_known_headroom(Kind::Anthropic, label),
+            Some(("openai", label)) => has_known_headroom(Kind::OpenAI, label),
+            _ => false,
+        };
+        account_routing_rank(self.priority(key), healthy)
+    }
+
+    /// Unlike `ordered_members`, include default-enrolled accounts in the
+    /// catalog so they compete with explicit members on priority and health.
+    pub fn ordered_route_members(&self, routes: &[jcode_provider_core::ModelRoute]) -> Vec<String> {
+        let accounts: Vec<_> = routes
+            .iter()
+            .filter(|route| route.available)
+            .filter_map(|route| fallback_pool_identity(&route.api_method, &route.provider))
+            .collect();
+        self.partition(&accounts)
+            .0
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Explicit pool members in effective priority and quota-health order.
     pub fn ordered_members(&self) -> Vec<String> {
         let mut members = self.members.clone();
         members.retain(|key| !self.excluded.contains(key));
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         members
     }
 }

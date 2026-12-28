@@ -4,6 +4,13 @@ use super::*;
 
 impl Server {
     pub(super) async fn recover_headless_sessions_on_startup(&self) {
+        // Relays share JCODE_HOME with local daemons but never resume their
+        // workers. Leave transcripts and pending intents to the owning daemon
+        // instead of publishing unrelated agents before deciding to skip them.
+        if self.provider.name() == "serverless" {
+            return;
+        }
+
         let sessions_to_restore = {
             let members = self.swarm_state.members.read().await;
             members
@@ -53,7 +60,7 @@ impl Server {
                 continue;
             }
             stats.candidates += 1;
-            let session = match crate::session::Session::load(&session_id) {
+            let session = match crate::session::Session::load_for_startup_recovery(&session_id) {
                 Ok(session) => session,
                 Err(error) => {
                     stats.failed_to_load += 1;
@@ -85,6 +92,7 @@ impl Server {
             };
 
             let previous_status = session.status.clone();
+            let hosted = session.has_serverless_route();
             let provider = self.provider.fork();
             let registry = crate::tool::Registry::new(provider.clone()).await;
             if session.is_canary {
@@ -131,14 +139,15 @@ impl Server {
                 .as_ref()
                 .map(|record| record.status == reload_recovery::ReloadRecoveryStatus::Pending)
                 .unwrap_or(false);
-            let should_resume = has_stored_recovery_intent || {
-                let agent_guard = agent.lock().await;
-                self::client_session::restored_session_was_interrupted(
-                    &session_id,
-                    &previous_status,
-                    &agent_guard,
-                )
-            };
+            let should_resume = !hosted
+                && (has_stored_recovery_intent || {
+                    let agent_guard = agent.lock().await;
+                    self::client_session::restored_session_was_interrupted(
+                        &session_id,
+                        &previous_status,
+                        &agent_guard,
+                    )
+                });
             if let Some(record) = stored_recovery_record.as_ref() {
                 reload_trace::record_value(
                     &record.reload_id,
@@ -286,6 +295,7 @@ impl Server {
                     Some(reminder),
                     events.sender(),
                     true,
+                    false,
                     None,
                 )
                 .await;

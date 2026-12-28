@@ -97,7 +97,10 @@ pub(in crate::server) async fn send_resume_todos(
     let plan = crate::todo::load_plan(session_id);
     let goals = crate::todo::load_goals(session_id);
     timing.stage("encode");
+    let workers = crate::serverless_todos::workers(session_id);
     let payload = serde_json::json!({
+        "workers": workers.statuses,
+        "worker_live": workers.live,
         "todos": timing.fallback(todos),
         "plan": timing.fallback(plan),
         "goals": timing.fallback(goals),

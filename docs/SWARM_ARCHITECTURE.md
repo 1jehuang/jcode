@@ -30,6 +30,12 @@ report their result to the root and cannot create another generation. This
 keeps swarm use bounded by construction. The root session that first spawns in
 a repo is depth 0.
 
+After five minutes of work in a turn, a root with the `swarm` tool and fewer
+than two active workers gets a one-time reminder at the next eligible tool
+boundary. It asks whether independent tasks would benefit from parallel work
+and how to balance them. It does not start workers or interrupt a tool. The
+reminder appears as a system notice in live chat and restored history.
+
 The spawn/parent edge is encoded by `report_back_to_session_id`: a child spawned
 by `P` reports back to `P`. Walking that chain reconstructs ancestry and depth,
 so each agent "owns" the subtree it spawned. An agent may stop any agent in its

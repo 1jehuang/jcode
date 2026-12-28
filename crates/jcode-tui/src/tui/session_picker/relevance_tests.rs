@@ -448,6 +448,48 @@ fn fork_basten_does_not_find_an_incidental_tuning_fork_essay() {
 }
 
 #[test]
+fn later_prompt_beats_exact_summary_chatter_and_incidental_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("target.json");
+    let noise = temp.path().join("noise.json");
+    std::fs::write(&target, r#"{"messages":[{"role":"user","content":"Check the release"},{"role":"assistant","content":"Review the launch video subtitles"},{"role":"user","content":"Can you fix the launch video subtitles before publishing?"}]}"#).unwrap();
+    std::fs::write(&noise, r#"{"messages":[{"role":"assistant","content":"fix the launch video subtitles"},{"role":"tool","content":"fix the launch video subtitles"}]}"#).unwrap();
+    for query in [
+        "subtitles",
+        "video subtitles",
+        "fix launch video subtitles",
+        "fix the launch video subtitles",
+    ] {
+        let mut prompt = session("prompt", "Release review", 86400, &target);
+        prompt.first_user_prompt = Some("Check the release".into());
+        let mut summary = session("summary", query, 1, &noise);
+        summary.user_intention = Some(query.into());
+        let mut incidental = session("incidental", "cleanup", 0, &noise);
+        incidental.working_dir = Some("/work/fix-the-launch-video-subtitles".into());
+        let mut picker = SessionPicker::new(vec![incidental, summary, prompt]);
+        picker.search_query = query.into();
+        picker.rebuild_items();
+        wait(&mut picker);
+        assert_eq!(ids(&picker).len(), 3, "{query}");
+        assert_eq!(ids(&picker)[0], "prompt", "{query}");
+    }
+}
+
+#[test]
+fn exact_session_name_still_beats_a_user_mention() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("absent.json");
+    let named = session("otter", "Infrastructure", 500, &path);
+    let mut mention = session("other", "Find otter", 0, &path);
+    mention.first_user_prompt = Some("find otter".into());
+    let mut picker = SessionPicker::new(vec![mention, named]);
+    picker.search_query = "otter".into();
+    picker.rebuild_items();
+    wait(&mut picker);
+    assert_eq!(ids(&picker), ["otter", "other"]);
+}
+
+#[test]
 fn user_prompt_transcript_hit_beats_recent_tool_output_hit() {
     let temp = tempfile::tempdir().unwrap();
     let user_path = temp.path().join("user.jsonl");

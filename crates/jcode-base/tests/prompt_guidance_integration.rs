@@ -4,7 +4,6 @@
 
 use jcode_base::prompt::{build_system_prompt_full, build_system_prompt_split};
 use std::path::Path;
-use std::process::Command;
 
 const AGENTS: &str = "PROMPT_ACCEPTANCE_AGENTS_MARKER\n";
 const OVERLAY: &str = "PROMPT_ACCEPTANCE_OVERLAY_MARKER\n";
@@ -32,7 +31,7 @@ fn public_prompt_builders_deduplicate_home_and_aliases_but_preserve_distinct_fil
     for (case, cwd) in [("home", &home), ("alias", &alias), ("distinct", &distinct)] {
         // Fresh processes also exercise working_dir=None and avoid races with
         // other tests that consult HOME or cache configuration.
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "prompt_guidance_child",
@@ -60,7 +59,7 @@ fn public_prompt_builders_deduplicate_home_and_aliases_but_preserve_distinct_fil
 #[test]
 #[ignore = "invoked in an isolated HOME/cwd by the parent acceptance test"]
 fn prompt_guidance_child() {
-    let case = std::env::var("JCODE_PROMPT_ACCEPTANCE_CASE").unwrap();
+    let case = jcode_env::var("JCODE_PROMPT_ACCEPTANCE_CASE").unwrap();
     let copies = if case == "distinct" { 2 } else { 1 };
     let (full, full_info) = build_system_prompt_full(None, &[], false, None, None);
     let (split, split_info) = build_system_prompt_split(None, &[], false, None, None);

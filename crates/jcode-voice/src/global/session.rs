@@ -59,7 +59,7 @@ async fn check_session() -> zbus::Result<bool> {
     let path = match path {
         Ok(path) => path,
         Err(_) => {
-            let Ok(id) = std::env::var("XDG_SESSION_ID") else {
+            let Ok(id) = jcode_env::var("XDG_SESSION_ID") else {
                 return Ok(false);
             };
             if id.is_empty() {
@@ -76,8 +76,7 @@ async fn check_session() -> zbus::Result<bool> {
         .build()
         .await?;
     let (uid, _): (u32, zbus::zvariant::OwnedObjectPath) = session.get_property("User").await?;
-    // SAFETY: geteuid has no preconditions.
-    if uid != unsafe { libc::geteuid() } {
+    if uid != jcode_sys::geteuid() {
         return Ok(false);
     }
     let active: bool = session.get_property("Active").await?;

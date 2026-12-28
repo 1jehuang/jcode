@@ -83,12 +83,7 @@ fn spawn_detached(cmd: &mut Command) -> std::io::Result<std::process::Child> {
         use std::os::unix::process::CommandExt;
         // SAFETY: setsid is async-signal-safe and only detaches the child.
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(jcode_sys::setsid);
         }
     }
     #[cfg(windows)]
@@ -119,7 +114,7 @@ pub async fn open_target(target: &Target) -> Result<String> {
 async fn open_with_system(target: &Target) -> Result<String> {
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = Command::new("open");
+        let mut cmd = jcode_env::command("open");
         match target {
             Target::Local { path, .. } => {
                 cmd.arg(path);
@@ -157,7 +152,7 @@ async fn open_with_system(target: &Target) -> Result<String> {
 pub async fn reveal_target(path: &Path, kind: LocalTargetKind) -> Result<(String, bool)> {
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = Command::new("open");
+        let mut cmd = jcode_env::command("open");
         if kind == LocalTargetKind::Directory {
             cmd.arg(path);
         } else {
@@ -186,7 +181,7 @@ pub async fn reveal_target(path: &Path, kind: LocalTargetKind) -> Result<(String
 
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("explorer.exe");
+        let mut cmd = jcode_env::command("explorer.exe");
         if kind == LocalTargetKind::Directory {
             cmd.arg(path);
         } else {
@@ -205,7 +200,7 @@ async fn try_unix_openers(arg_sets: Vec<Vec<OsString>>) -> Result<String> {
 
     for (program, arg_index) in candidates {
         let args = arg_sets.get(arg_index).cloned().unwrap_or_else(Vec::new);
-        let mut cmd = Command::new(program);
+        let mut cmd = jcode_env::command(program);
         cmd.args(args);
         match spawn_with_grace(cmd, program).await {
             Ok(()) => return Ok(program.to_string()),
@@ -270,7 +265,7 @@ struct BrowserFocusContext {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn capture_browser_windows_before_open() -> Option<BrowserFocusContext> {
     // Only the niri compositor is wired up for explicit window raising today.
-    std::env::var_os("NIRI_SOCKET")?;
+    jcode_env::var_os("NIRI_SOCKET")?;
     let stems = browser_app_stems();
     if stems.is_empty() {
         return None;
@@ -446,7 +441,7 @@ fn browser_app_stems() -> Vec<String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn run_capture(program: &str, args: &[&str]) -> Option<String> {
-    let output = match Command::new(program)
+    let output = match jcode_env::command(program)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -467,7 +462,7 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn query_niri_windows() -> Result<Vec<NiriWindow>> {
-    let output = Command::new("niri")
+    let output = jcode_env::command("niri")
         .args(["msg", "-j", "windows"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -494,7 +489,7 @@ fn focus_browser_window_niri(ctx: &BrowserFocusContext) {
             return;
         };
         if let Some(id) = select_window_to_focus(&windows, &ctx.stems, &ctx.pre_ids) {
-            let result = Command::new("niri")
+            let result = jcode_env::command("niri")
                 .args(["msg", "action", "focus-window", "--id"])
                 .arg(id.to_string())
                 .stdin(Stdio::null())

@@ -15,8 +15,8 @@ impl TestHome {
     fn new() -> Self {
         let lock = storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let home = std::env::var_os("JCODE_HOME");
-        let runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let home = jcode_env::var_os("JCODE_HOME");
+        let runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", dir.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path().join("runtime"));
         Self {
@@ -610,11 +610,12 @@ async fn scoped_admission_allows_unrelated_turn_but_rejects_any_selected_swarm_c
     let callback_gate = gate.clone();
     let callback = gate
         .spawn_session("leader", async move {
-            callback_gate.spawn(std::future::pending::<()>()).unwrap()
+            callback_gate.spawn(std::future::pending::<()>())
         })
         .unwrap()
         .await
-        .unwrap();
+        .unwrap()
+        .expect("the leader must admit its detached callback");
     for command in [inspect, prepare.as_str()] {
         let error = handle_with_gate(command, &sessions, &state, &gate)
             .await

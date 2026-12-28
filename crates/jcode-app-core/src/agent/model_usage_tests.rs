@@ -142,6 +142,10 @@ async fn failed_requests_and_debug_sessions_do_not_record_turns() {
     let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut failed = usage_agent(true).await;
     assert!(failed.run_turn(false).await.is_err());
+    let mut tenant = usage_agent(false).await;
+    tenant.session.id = "tenant::session".into();
+    tenant.record_model_turn_usage("tenant-turn");
+    tenant.record_failed_account_route("429 rate limit exceeded");
     let mut debug = usage_agent(false).await;
     debug.session.is_debug = true;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

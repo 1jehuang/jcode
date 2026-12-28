@@ -252,9 +252,7 @@ pub fn hotkeys_to_bindings(raw: &[RawHotkey]) -> Vec<DiscoveredBinding> {
 /// Returns an empty vec on any failure (missing tools, non-macOS, parse error).
 #[cfg(target_os = "macos")]
 pub fn read_symbolic_hotkeys() -> Vec<DiscoveredBinding> {
-    use std::process::Command;
-
-    let export = Command::new("/usr/bin/defaults")
+    let export = jcode_env::command("/usr/bin/defaults")
         .args(["export", "com.apple.symbolichotkeys", "-"])
         .output();
     let Ok(export) = export else {
@@ -265,7 +263,7 @@ pub fn read_symbolic_hotkeys() -> Vec<DiscoveredBinding> {
     }
 
     // Pipe the exported plist through plutil to get JSON.
-    let mut child = match Command::new("/usr/bin/plutil")
+    let mut child = match jcode_env::command("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

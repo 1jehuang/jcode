@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::io::IsTerminal;
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 use super::args::{
@@ -15,10 +15,12 @@ use crate::{
     tui,
 };
 
+use super::tui_launch::boxed_command;
 use super::{
     account, acp, commands, debug, hot_exec, login, output, provider_init, selfdev, terminal,
     tui_launch,
 };
+use crate::serverless_client::daemon_pool;
 use provider_init::ProviderChoice;
 
 #[path = "dispatch_debug_parent.rs"]
@@ -26,7 +28,7 @@ mod debug_parent;
 use debug_parent::*;
 /// Optional configuration may be absent, but invalid Unicode is diagnostic.
 fn optional_env(key: &str) -> Option<String> {
-    match std::env::var(key) {
+    match jcode_env::var(key) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => {
@@ -36,12 +38,68 @@ fn optional_env(key: &str) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
+fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result<()> {
+    anyhow::ensure!(
+        !required || serverless,
+        "--require-serverless-context requires --serverless and cannot use local inference"
+    );
+    Ok(())
+}
+
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(Command::Server {
+        action: ServerCommand::Laptop { action },
+    }) = &args.command
+    {
+        return server_lifecycle::run_laptop(&args, action).await;
+    }
+    #[cfg(unix)]
+    if let Some(Command::ApiBridge {
+        require_serverless_context,
+        ..
+    }) = &args.command
+    {
+        validate_serverless_context_guard(
+            *require_serverless_context,
+            args.serverless && !args.no_serverless,
+        )?;
+    }
     arm_debug_client_parent_death_signal();
+    // Sharing has its own direct, read-only login exchange. Never bootstrap a
+    // provider, upload a vault, start a daemon or route it through SSH.
+    if let Some(Command::Server {
+        action:
+            ServerCommand::Share {
+                name,
+                workdir,
+                session,
+                all_chats,
+            },
+    }) = args.command
+    {
+        anyhow::ensure!(
+            args.ssh.is_none()
+                && args.socket.is_none()
+                && args.remote_working_dir.is_none()
+                && args.serverless_host.is_none()
+                && args
+                    .serverless_url
+                    .as_deref()
+                    .is_none_or(|url| url == crate::serverless_client::DEFAULT_SERVERLESS_URL),
+            "`jcode server share` connects this computer directly to https://runtime.jcode.sh only"
+        );
+        crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+        return Box::pin(crate::tool::remote_exec::share_mobile_device(
+            name, workdir, session, all_chats,
+        ))
+        .await;
+    }
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
-        return super::ssh::run(args).await;
+        return boxed_command(|| super::ssh::run(args)).await;
     }
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
@@ -100,26 +158,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if let Some(mcp_tools) = args.mcp_tools.as_deref() {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
-
-    if args.serverless && args.socket.is_none() {
-        if let Some(ssh_host) = args.serverless_host.as_deref() {
-            let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
-            args.socket = Some(sock);
-        } else {
-            let gateway_url = args
-                .serverless_url
-                .clone()
-                .or_else(|| optional_env(crate::serverless_client::SERVERLESS_URL_ENV))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
-            let _ex = crate::serverless_client::bootstrap_serverless_tui_env(
-                &gateway_url,
-                args.provider.as_arg_value(),
-            )
-            .await?;
-            args.socket = Some(format!("/tmp/jcode-serverless-{}.sock", std::process::id()));
-        }
-    }
     if let Some(threshold) = args.mcp_tools_token_threshold {
         crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
     }
@@ -133,6 +171,303 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::config::invalidate_config_cache();
     }
 
+    // Serverless is opt-in until its onboarding flow is ready for everyone.
+    // Opt in with --serverless or JCODE_SERVERLESS=1.
+    if should_default_to_serverless(
+        args.serverless,
+        args.no_serverless,
+        args.command.is_some(),
+        args.socket.is_some(),
+        serverless_default_enabled,
+    ) {
+        args.serverless = true;
+    }
+    // Opting out has to clear inherited serverless state, not just skip the
+    // opt-in above. `JCODE_SERVERLESS_*` is process-global and inherited, so a
+    // client launched from a serverless session (or by the companion) still
+    // carries a grant and `JCODE_SERVERLESS_RUNTIME`, and every session it
+    // creates is labelled serverless however the flag was spelled.
+    if args.no_serverless {
+        if args.socket.is_none() && daemon_pool::is_pool_path(&server::socket_path()) {
+            crate::env::remove_var("JCODE_SOCKET");
+        }
+        crate::serverless_client::clear_serverless_env();
+    }
+    if let Some(owner) = hot_exec::take_local_resume(
+        args.resume.as_deref(),
+        args.no_serverless
+            && !args.serverless
+            && args.socket.is_none()
+            && matches!(args.command, None | Some(Command::SelfDev { build: false })),
+    ) {
+        // This is a runtime switch, not a shared-server reload. The old
+        // serverless process can still be serving another attached window.
+        if args.command.is_some() {
+            crate::env::set_var(selfdev::CLIENT_SELFDEV_ENV, "1");
+        }
+        server::use_local_resume_socket();
+        spawn_owned_server_with_announce(&args.provider, None, None, false)
+            .await
+            .context("F2 could not start the local daemon. No continuation was sent")?;
+        return tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
+            resume_session: args.resume,
+            local_resume_from: Some(owner),
+            ..Default::default()
+        })
+        .await;
+    }
+    // Only consider the inherited interactive --serverless --socket pin.
+    // Do this before setting runtime defaults or self-dev loading/saving a
+    // session. A failed guard after selection must not fall back to either.
+    #[cfg(target_os = "linux")]
+    if args.serverless
+        && !args.no_serverless
+        && matches!(args.command, None | Some(Command::SelfDev { build: false }))
+        && args.serverless_host.is_none()
+        && args.serverless_url.is_none()
+        && args.remote_working_dir.is_none()
+        && args.cwd.is_none()
+        && args.provider == ProviderChoice::Auto
+        && args.provider_profile.is_none()
+        && args.model.is_none()
+        && !args.fresh_spawn
+        && !args.jarvis
+        && !args.onboarding_sim
+        && !args.update_sim
+        && let (Some(socket), Some(sid)) = (args.socket.as_deref(), args.resume.as_deref())
+        && let Some(digest) = boxed_command(|| {
+            daemon_pool::select_for_reload(
+                std::path::Path::new(socket),
+                sid,
+                args.command.is_some(),
+            )
+        })
+        .await?
+    {
+        if args.command.is_some() {
+            crate::env::set_var(selfdev::CLIENT_SELFDEV_ENV, "1");
+        }
+        server_lifecycle::spawn_server_with_lifetime(
+            &args.provider,
+            None,
+            None,
+            None,
+            server_lifecycle::ServerLifetime::ServerlessPool,
+            false,
+        )
+        .await
+        .context("Could not start the guarded serverless daemon. Nothing was sent")?;
+        let conn =
+            boxed_command(|| tui::backend::RemoteConnection::connect_relay_handoff(sid, digest))
+                .await?;
+        return tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
+            resume_session: args.resume,
+            initial_connection: Some(conn),
+            ..Default::default()
+        })
+        .await;
+    }
+    if args.serverless {
+        // Explicit cloud intent wins over a saved/inherited local runtime.
+        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
+    }
+    let headless_serverless_run =
+        args.serverless && matches!(&args.command, Some(Command::Run { .. }));
+    let mut background_serverless = false;
+    if args.serverless && (args.socket.is_none() || headless_serverless_run) {
+        if !headless_serverless_run && let Some(ssh_host) = args.serverless_host.as_deref() {
+            let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
+            args.socket = Some(sock);
+        } else {
+            let gateway_url = args
+                .serverless_url
+                .clone()
+                .or_else(|| optional_env(crate::serverless_client::SERVERLESS_URL_ENV))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+            // Fail fast on the local precondition (no account token), but keep
+            // the gateway round trip (~850ms when the grant cache misses) off
+            // the critical path so the TUI renders immediately. Sessions run
+            // on the local daemon, so nothing before first paint needs the
+            // grant; the header picks up the grant env once it lands.
+            #[cfg(unix)]
+            let mobile_relay = matches!(
+                &args.command,
+                Some(Command::ApiBridge {
+                    require_serverless_context: true,
+                    ..
+                })
+            );
+            #[cfg(not(unix))]
+            let mobile_relay = false;
+            let mobile_relay = mobile_relay
+                || (headless_serverless_run
+                    && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
+            if !mobile_relay && crate::subscription_catalog::configured_api_key().is_none() {
+                anyhow::bail!(
+                    "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
+                );
+            }
+            // Until the exchange identifies the tenant, keep a private address
+            // for offline fallback. Bridges and headless runs stay private.
+            let pool = args.socket.is_none()
+                && matches!(args.command, None | Some(Command::SelfDev { build: false }));
+            let pool_selfdev = pool
+                && (selfdev::client_selfdev_requested()
+                    || args.command.is_some()
+                    || (!args.no_selfdev && build::is_jcode_repo(&std::env::current_dir()?)));
+            if args.socket.is_none() {
+                args.socket = Some(server::use_per_run_socket());
+            }
+            crate::startup_profile::mark("serverless_exchange_spawned");
+            // Interactive launches run exchange and boot in the background so
+            // the TUI paints immediately. API bridges await this same startup
+            // before accepting clients.
+            #[cfg(unix)]
+            let interactive_background_boot = !headless_serverless_run
+                && !matches!(&args.command, Some(Command::ApiBridge { .. }));
+            #[cfg(not(unix))]
+            let interactive_background_boot = !headless_serverless_run;
+            let provider = args.provider;
+            let model = args.model.clone();
+            let provider_profile = args.provider_profile.clone();
+            let startup = async move {
+                let started = std::time::Instant::now();
+                let attempt = || async {
+                    tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
+                        let provider = provider.as_arg_value();
+                        if mobile_relay {
+                            crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
+                                .await
+                        } else {
+                            crate::serverless_client::bootstrap_serverless_tui_env(
+                                &gateway_url,
+                                provider,
+                            )
+                            .await
+                        }
+                    })
+                    .await
+                    .map_err(|_| anyhow::anyhow!("timed out reaching {gateway_url}"))
+                    .and_then(|result| result)
+                    .context("serverless grant exchange failed")
+                };
+                // Spotty networks: wait (event-based) for connectivity and
+                // retry briefly before falling back to a local runtime.
+                let deadline = started + SERVERLESS_EXCHANGE_NETWORK_WAIT;
+                let mut exchange = attempt().await;
+                while let Err(error) = &exchange {
+                    if !serverless_exchange_network_error(error)
+                        || std::time::Instant::now() >= deadline
+                    {
+                        break;
+                    }
+                    crate::logging::warn(&format!(
+                        "serverless exchange hit a network error, waiting for connectivity: {error:#}"
+                    ));
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let wait = async {
+                        if crate::network_retry::is_probably_online().await {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        } else {
+                            crate::network_retry::wait_until_probably_online().await;
+                        }
+                    };
+                    if tokio::time::timeout(remaining, wait).await.is_err() {
+                        break;
+                    }
+                    exchange = attempt().await;
+                }
+                if let Err(error) = exchange {
+                    if !interactive_background_boot {
+                        return Err(error);
+                    }
+                    // Offline or gateway unreachable: keep the session usable
+                    // by falling back to a plain local runtime on the same
+                    // per-run socket instead of leaving the TUI with no server.
+                    crate::logging::warn(&format!(
+                        "serverless unavailable, falling back to local runtime: {error:#}"
+                    ));
+                    crate::serverless_client::clear_serverless_env();
+                    crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
+                    crate::env::set_var(
+                        "JCODE_SERVERLESS_FALLBACK_NOTICE",
+                        if serverless_exchange_network_error(&error) {
+                            "⚠ Could not reach Jcode serverless (network unavailable). This session is running locally."
+                        } else {
+                            "⚠ Jcode serverless is unavailable right now. This session is running locally."
+                        },
+                    );
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        provider_profile.as_deref(),
+                        false,
+                    )
+                    .await
+                    .context("local fallback server failed to start")?;
+                    return Ok(());
+                }
+                crate::logging::info(&format!(
+                    "[TIMING] serverless grant ready: {}ms",
+                    started.elapsed().as_millis()
+                ));
+                // Headless turns run through the gateway provider in-process.
+                // Do not boot a daemon unless a tool explicitly needs one.
+                if pool {
+                    if pool_selfdev {
+                        crate::env::set_var("JCODE_DEBUG_CONTROL", "1");
+                    }
+                    // The TUI confirms --model on the actual session fork,
+                    // which may have a different saved route on resume.
+                    daemon_pool::select(provider.as_arg_value())?;
+                    server_lifecycle::spawn_server_with_lifetime(
+                        &provider,
+                        None,
+                        provider_profile.as_deref(),
+                        None,
+                        server_lifecycle::ServerLifetime::ServerlessPool,
+                        false,
+                    )
+                    .await
+                    .context("shared serverless daemon failed to start")?;
+                } else if !headless_serverless_run {
+                    // Interactive launches boot this after the TUI owns the
+                    // terminal, so a stderr notice would be drawn over it.
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        provider_profile.as_deref(),
+                        !interactive_background_boot,
+                    )
+                    .await
+                    .context("serverless server failed to start")?;
+                }
+                crate::logging::info(&format!(
+                    "[TIMING] serverless runtime ready: {}ms",
+                    started.elapsed().as_millis()
+                ));
+                Ok::<_, anyhow::Error>(())
+            };
+            // API bridges and headless runs have no first-paint requirement.
+            // Await gateway readiness and propagate errors before accepting any
+            // inference work. Never race bootstrap with a local initializer.
+            if !interactive_background_boot {
+                await_serverless_startup(startup).await?;
+            } else {
+                background_serverless = true;
+                crate::server_spawn::BACKGROUND_STARTUP.begin();
+                let startup = Box::pin(startup);
+                tokio::spawn(async move {
+                    let result = server_lifecycle::terminal_startup(pool, startup).await;
+                    if let Err(error) = &result {
+                        crate::logging::warn(&format!("serverless startup failed: {error:#}"));
+                    }
+                    crate::server_spawn::BACKGROUND_STARTUP.finish(result);
+                });
+            }
+        }
+    }
     match args.command {
         Some(Command::Mcp { action }) => super::mcp::run(action).await?,
         Some(Command::Serve {
@@ -142,9 +477,27 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             server_name,
         }) => {
             let serve_start = Instant::now();
+            let socket = server::socket_path();
+            if daemon_pool::is_pool_path(&socket) {
+                anyhow::ensure!(
+                    temporary_server
+                        && owner_pid.is_none()
+                        && daemon_pool::selected(&socket)
+                        && jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+                            .is_ok_and(|v| !v.trim().is_empty()),
+                    "Reserved serverless daemon socket. Start a serverless client instead."
+                );
+            }
+            crate::session::enable_daemon_snapshot_sharing();
+            crate::agent::enable_daemon_tool_sharing();
             crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
             if temporary_server {
                 server::configure_temporary_server(owner_pid, temp_idle_timeout_secs);
+            } else if !server::restore_legacy_server_lifetime(&server::socket_path()) {
+                // Clients that never launch the TUI (Jcode Desktop, SDK, headless)
+                // still talk to this daemon, so start the macOS menu bar session
+                // indicator here too, not only on interactive TUI launches.
+                commands::ensure_menubar_helper_running();
             }
             let provider_start = Instant::now();
             let provider =
@@ -175,23 +528,34 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             tui_launch::run_client().await?;
         }
         #[cfg(unix)]
-        Some(Command::ApiBridge { api_socket, stdio }) => {
-            if stdio {
-                crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
+        Some(Command::ApiBridge {
+            api_socket,
+            stdio,
+            cleanup_on_eof,
+            require_serverless_context,
+        }) => {
+            validate_serverless_context_guard(require_serverless_context, args.serverless)?;
+            if stdio || args.serverless {
+                if stdio {
+                    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+                }
+                // Explicit sockets and SSH tunnels must also fail closed:
+                // absence of a remote daemon never permits local inference.
+                prepare_api_daemon(
+                    args.serverless,
+                    server_is_running(),
                     spawn_server(
                         &args.provider,
                         args.model.as_deref(),
                         args.provider_profile.as_deref(),
                     ),
                 )
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("api --stdio: timed out starting the jcode server")
-                })??;
-                jcode_harness_api_server::run_bridge_stdio(
+                .await?;
+            }
+            if stdio {
+                jcode_harness_api_server::run_bridge_stdio_with_cleanup(
                     jcode_harness_api_server::legacy_socket_path(),
+                    cleanup_on_eof,
                 )
                 .await?;
                 return Ok(());
@@ -201,18 +565,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // Starting it here turns "connection refused, good luck" into a
             // working socket.
             //
-            // Best-effort on purpose: a spawn can legitimately fail while a
+            // Local mode is best-effort: a spawn can legitimately fail while a
             // usable daemon exists (another build already holds the runtime
             // dir, say). Aborting then would leave the SDK with no endpoint
             // over a daemon that was fine, so report and listen anyway. If the
             // daemon really is absent, per-client dials fail with a message
             // naming the socket, which is the smaller and more accurate error.
-            if let Err(error) = spawn_server(
-                &args.provider,
-                args.model.as_deref(),
-                args.provider_profile.as_deref(),
-            )
-            .await
+            if !args.serverless
+                && let Err(error) = spawn_server(
+                    &args.provider,
+                    args.model.as_deref(),
+                    args.provider_profile.as_deref(),
+                )
+                .await
             {
                 eprintln!("api-bridge: could not start the jcode server: {error:#}");
                 eprintln!("api-bridge: continuing; an already-running server will still be used");
@@ -262,30 +627,64 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     println!("Jcode server is running.");
                 }
             }
+            ServerCommand::Share { .. } => unreachable!("share is handled before bootstrap"),
+            #[cfg(target_os = "linux")]
+            ServerCommand::Laptop { .. } => unreachable!("laptop is handled before bootstrap"),
             ServerCommand::ExecWorker {
                 connect,
                 session,
                 grant,
                 workdir,
+                env_name,
+                persist,
             } => {
                 crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+                if let Some(name) = env_name {
+                    crate::env::set_var(crate::tool::remote_exec::ENV_NAME_ENV, name);
+                }
                 if let Some(addr) = connect {
                     let session_id = session
                         .ok_or_else(|| anyhow::anyhow!("--session is required with --connect"))?;
-                    let grant_token = grant
-                        .or_else(|| optional_env("JCODE_TENANT_GRANT"))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "--grant (or JCODE_TENANT_GRANT) is required with --connect"
-                            )
-                        })?;
-                    crate::tool::remote_exec::connect_worker_to_gateway(
-                        &addr,
-                        &session_id,
-                        &grant_token,
-                        workdir.as_deref(),
-                    )
-                    .await?;
+                    let explicit_grant = grant.or_else(|| optional_env("JCODE_TENANT_GRANT"));
+                    loop {
+                        // Without an explicit grant, mint one from the signed-in
+                        // Jcode account (same tenant as the session owner).
+                        let grant_token = match &explicit_grant {
+                            Some(g) => g.clone(),
+                            None => {
+                                let token = crate::subscription_catalog::configured_api_key()
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!(
+                                            "--grant (or JCODE_TENANT_GRANT) is required with --connect unless signed in (`jcode account login`)"
+                                        )
+                                    })?;
+                                crate::serverless_client::exchange_grant(
+                                    &addr,
+                                    &token,
+                                    "anthropic",
+                                    Default::default(),
+                                )
+                                .await?
+                                .grant
+                            }
+                        };
+                        let result = crate::tool::remote_exec::connect_worker_to_gateway(
+                            &addr,
+                            &session_id,
+                            &grant_token,
+                            workdir.as_deref(),
+                        )
+                        .await;
+                        if !persist {
+                            result?;
+                            break;
+                        }
+                        match result {
+                            Ok(()) => eprintln!("execution worker disconnected; reconnecting"),
+                            Err(error) => eprintln!("execution worker error: {error:#}; retrying"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    }
                 } else {
                     crate::tool::remote_exec::run_worker_stdio().await?;
                 }
@@ -302,14 +701,15 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     .context("invalid gateway bind address")?;
                 let storage_root = storage_root
                     .or_else(|| {
-                        std::env::var_os("JCODE_GATEWAY_STORAGE_ROOT").map(std::path::PathBuf::from)
+                        jcode_env::var_os("JCODE_GATEWAY_STORAGE_ROOT")
+                            .map(std::path::PathBuf::from)
                     })
                     .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/jcode-serverless"));
                 let proxy_endpoint = auth_proxy
                     .or_else(|| optional_env("JCODE_AUTH_PROXY_URL"))
                     .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
                 let signing_key = crate::serverless::SecretString::new(
-                    std::env::var("JCODE_PROXY_SIGNING_KEY")
+                    jcode_env::var("JCODE_PROXY_SIGNING_KEY")
                         .context("JCODE_PROXY_SIGNING_KEY is required")?,
                 );
                 let signer = crate::serverless::auth_proxy::TenantGrantSigner::new(signing_key);
@@ -347,7 +747,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             }
         },
         Some(Command::Run {
+            effort,
             message,
+            video,
             json,
             ndjson,
         }) => {
@@ -360,7 +762,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 &args.provider,
                 args.model.as_deref(),
                 args.resume.as_deref(),
-                &message,
+                effort.as_deref(),
+                commands::RunPrompt::load(message, &video)?,
                 json,
                 ndjson,
             )
@@ -450,7 +853,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }
         Some(Command::Telemetry(action)) => super::telemetry::run(action)?,
         Some(Command::SelfDev { build }) => {
-            selfdev::run_self_dev(build, args.resume).await?;
+            selfdev::run_self_dev(build, args.resume, background_serverless, args.model).await?;
         }
         Some(Command::Debug {
             command,
@@ -531,7 +934,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } => commands::run_session_rename_command(&session, name.as_deref(), clear, json)?,
         },
         Some(Command::Ambient(subcmd)) => {
-            commands::run_ambient_command(map_ambient_subcommand(subcmd)).await?;
+            boxed_command(|| commands::run_ambient_command(map_ambient_subcommand(subcmd))).await?;
         }
         Some(Command::Cloud(CloudCommand::Sessions { action })) => {
             commands::run_cloud_command(commands::CloudSubcommand::Sessions(
@@ -625,25 +1028,37 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else {
                 None
             };
-            tui_launch::run_replay_command(
-                &session,
-                swarm,
-                export,
-                auto_edit,
-                speed,
-                timeline.as_deref(),
-                video.as_deref(),
-                cols,
-                rows,
-                fps,
-                centered_override,
-            )
+            boxed_command(|| {
+                tui_launch::run_replay_command(
+                    &session,
+                    swarm,
+                    export,
+                    auto_edit,
+                    speed,
+                    timeline.as_deref(),
+                    video.as_deref(),
+                    cols,
+                    rows,
+                    fps,
+                    centered_override,
+                )
+            })
             .await?;
         }
         Some(Command::Model(subcmd)) => match subcmd {
-            ModelCommand::List { json, verbose } => {
-                commands::run_model_command(&args.provider, args.model.as_deref(), json, verbose)
-                    .await?;
+            ModelCommand::List {
+                json,
+                verbose,
+                efforts,
+            } => {
+                commands::run_model_command(
+                    &args.provider,
+                    args.model.as_deref(),
+                    json,
+                    verbose,
+                    efforts,
+                )
+                .await?;
             }
         },
         Some(Command::ProviderTestCoverage {
@@ -654,8 +1069,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }) => {
             let coverage_path = coverage_file.as_deref().map(std::path::Path::new);
             let colorize = std::io::stdout().is_terminal()
-                && std::env::var_os("NO_COLOR").is_none()
-                && std::env::var_os("JCODE_NO_COLOR").is_none();
+                && jcode_env::var_os("NO_COLOR").is_none()
+                && jcode_env::var_os("JCODE_NO_COLOR").is_none();
             if let Some(provider) = provider_query {
                 let model = model_query
                     .or_else(|| args.model.clone())
@@ -743,10 +1158,14 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             RestartCommand::Status => commands::run_restart_status_command()?,
             RestartCommand::Clear => commands::run_restart_clear_command()?,
         },
-        Some(Command::Menubar { once, json }) => {
-            commands::run_menubar_command(once, json)?;
+        Some(Command::Menubar { ensure, once, json }) => {
+            if ensure {
+                commands::ensure_menubar_helper_running();
+            } else {
+                commands::run_menubar_command(once, json)?;
+            }
         }
-        None => run_default_command(args).await?,
+        None => run_default_command(args, background_serverless).await?,
     }
 
     Ok(())
@@ -773,10 +1192,10 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
 
     // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
     if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/jeremy".to_string());
+        let home = jcode_env::var("HOME").unwrap_or_else(|_| "/home/jeremy".to_string());
         let bridge = std::path::PathBuf::from(&home).join(".local/bin/jcode-local-exec-bridge.py");
         if bridge.exists() {
-            if let Err(error) = std::process::Command::new("python3")
+            if let Err(error) = jcode_env::command("python3")
                 .arg(&bridge)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -806,7 +1225,7 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
             .or(env_host.as_deref())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_HOST);
-        let status = std::process::Command::new("ssh")
+        let status = jcode_env::command("ssh")
             .args([
                 "-fN",
                 "-o",
@@ -852,194 +1271,8 @@ use resume::{ResumeResolutionFailureAction, resolve_resume_id, resume_resolution
 mod subcommand_mapping;
 use subcommand_mapping::*;
 
-async fn run_default_command(args: Args) -> Result<()> {
-    startup_profile::mark("run_main_none_branch");
-    // The TUI's first frame reads the auth snapshot (welcome/onboarding gate).
-    // Probe it now on a side thread so it overlaps the setup work below.
-    crate::auth::AuthStatus::prewarm_fast_in_background();
-
-    let explicit_provider_or_model = args.provider != ProviderChoice::Auto
-        || args.model.is_some()
-        || args.provider_profile.is_some();
-    let explicit_tool_options = args.tool_profile.is_some()
-        || args.tools.is_some()
-        || args.disabled_tools.is_some()
-        || args.disable_base_tools;
-    if args.resume.is_none()
-        && !explicit_provider_or_model
-        && !explicit_tool_options
-        && commands::maybe_run_pending_restart_restore_on_startup().await?
-    {
-        return Ok(());
-    }
-
-    let startup_hints = if args.fresh_spawn {
-        None
-    } else {
-        // One-time: bake per-repo launch hotkeys from session history into config,
-        // then reinstall so the new chords take effect. Scanning session history
-        // can take a few hundred ms, so run it on a detached thread to keep it off
-        // the first-frame critical path. It is gated by an `imported` flag, so it
-        // does real work at most once and no-ops on every later launch.
-        if std::io::IsTerminal::is_terminal(&std::io::stdin())
-            && let Err(error) = std::thread::Builder::new()
-                .name("launch-hotkey-bake".to_string())
-                .spawn(|| {
-                    if crate::config::Config::bake_launch_hotkeys_once() {
-                        setup_hints::reinstall_launch_hotkeys_after_config_change();
-                    }
-                })
-        {
-            crate::logging::warn(&format!("Cannot start launch-hotkey migration: {error}"));
-        }
-
-        // Prefer existing setup hints (alignment/welcome/terminal nudges); only
-        // surface the keybinding-conflict heads-up when nothing else is queued,
-        // so we never clobber an early-launch tip. The conflict hint is
-        // self-debouncing (shown once per distinct conflict set).
-        setup_hints::maybe_show_setup_hints()
-            .or_else(|| {
-                setup_hints::maybe_show_keymap_conflict_hint(&crate::config::config().keybindings)
-            })
-            .or_else(setup_hints::maybe_show_glyph_safe_notice)
-    };
-    startup_profile::mark("setup_hints");
-
-    // Best-effort: make sure the macOS menu bar session-count indicator is
-    // running so it shows up automatically for every macOS user.
-    commands::ensure_menubar_helper_running();
-
-    if args.resume.is_none() {
-        terminal::show_crash_resume_hint();
-    }
-    startup_profile::mark("crash_resume_hint");
-
-    let cwd = std::env::current_dir()?;
-    let in_jcode_repo = build::is_jcode_repo(&cwd);
-    startup_profile::mark("is_jcode_repo");
-    let already_in_selfdev = crate::cli::selfdev::client_selfdev_requested();
-
-    // Record where this interactive launch happened so the system-wide launch
-    // hotkeys can reopen jcode in the last project directory (Cmd+') and the
-    // last jcode repo for self-dev (Cmd+Shift+'). Best-effort; ignored unless a
-    // real TTY and not a fresh-spawn re-entry.
-    if !args.fresh_spawn && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        let repo_dir = build::get_repo_dir();
-        setup_hints::record_launch_dirs(&cwd, repo_dir.as_deref());
-    }
-
-    if in_jcode_repo && !already_in_selfdev && !args.no_selfdev {
-        output::stderr_info("📍 Detected jcode repository - enabling self-dev mode");
-        output::stderr_info("   Using shared server with self-dev session mode");
-        output::stderr_info("   (use --no-selfdev to disable auto-detection)");
-        output::stderr_blank_line();
-
-        crate::env::set_var(selfdev::CLIENT_SELFDEV_ENV, "1");
-        crate::cli::proctitle::set_initial_title(&args);
-    }
-
-    startup_profile::mark("client_mode_start");
-    // The terminal background (OSC 11) query is a blocking round trip that used
-    // to sit directly in front of TUI init. Start it here so it overlaps the
-    // server check/spawn below. Safe only because nothing has entered raw mode
-    // or started reading stdin yet, and it is skipped for exec handoffs where
-    // the inherited terminal is already live.
-    if std::env::var_os("JCODE_RESUMING").is_none() {
-        crate::tui::theme_detect::prewarm_theme_mode();
-    }
-    let mut server_running = if args.fresh_spawn {
-        true
-    } else {
-        server_is_running().await
-    };
-    startup_profile::mark("server_check");
-
-    if !server_running {
-        server_running = wait_for_existing_reload_server("client startup").await;
-    }
-
-    if !server_running && std::env::var("JCODE_RESUMING").is_ok() {
-        server_running = wait_for_resuming_server(
-            "client startup without reload marker",
-            std::time::Duration::from_secs(5),
-        )
-        .await;
-    }
-
-    let initial_model_spec = if server_running {
-        client_initial_model_spec(
-            &args.provider,
-            args.model.as_deref(),
-            args.provider_profile.as_deref(),
-        )
-    } else {
-        None
-    };
-
-    if server_running && explicit_provider_or_model && initial_model_spec.is_none() {
-        output::stderr_info(
-            "Server already running; provider-only flags without --model only apply when starting a new server.",
-        );
-        output::stderr_info(format!(
-            "Current server settings control `/model`. Pass `--model <id>` or restart server to apply: --provider {}",
-            args.provider.as_arg_value(),
-        ));
-    }
-
-    if server_running && explicit_tool_options {
-        output::stderr_info(
-            "Server already running; tool flags only apply when starting a new server. Restart server or edit [tools] in config.toml to change the active toolset.",
-        );
-    }
-
-    if !server_running {
-        // No live server and no in-flight reload/resume. If a dead socket was
-        // left behind by a crashed or upgraded daemon, reap it now so the spawn
-        // below binds cleanly instead of wedging the client in a connect-retry
-        // loop against a stale socket (issues #277/#291). This only removes a
-        // socket that has no live listener AND whose daemon lock is free, so it
-        // can never disturb a running server.
-        if server::reap_stale_socket_if_dead(&server::socket_path()).await {
-            output::stderr_info("Removed a stale jcode socket from a previous server.");
-        }
-        // Dead servers leave their registry entries behind, the Windows analog
-        // of a stale socket file (issue #1887). Prune them before the spawn so
-        // this cannot race the new server's own registration.
-        if let Ok(mut registry) = crate::registry::ServerRegistry::load().await
-            && let Err(error) = registry.cleanup_stale().await
-        {
-            crate::logging::warn(&format!(
-                "Cannot clean stale server registry entries: {error}"
-            ));
-        }
-
-        maybe_prompt_server_bootstrap_login(&args.provider).await?;
-        spawn_server(
-            &args.provider,
-            args.model.as_deref(),
-            args.provider_profile.as_deref(),
-        )
-        .await?;
-    }
-
-    startup_profile::mark("pre_tui_client");
-    if std::env::var("JCODE_RESUMING").is_err() && server_running {
-        output::stderr_info("Connecting to server...");
-    }
-    tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
-        resume_session: args.resume,
-        startup_hints,
-        server_spawning: !server_running,
-        fresh_spawn: args.fresh_spawn,
-        remote_working_dir: args.remote_working_dir,
-        onboarding_sim: args.onboarding_sim,
-        update_sim: args.update_sim,
-        initial_model_spec,
-    })
-    .await?;
-
-    Ok(())
-}
+mod default_command;
+use default_command::run_default_command;
 
 fn client_initial_model_spec(
     provider: &ProviderChoice,
@@ -1047,16 +1280,7 @@ fn client_initial_model_spec(
     provider_profile: Option<&str>,
 ) -> Option<String> {
     let model = model.map(str::trim).filter(|m| !m.is_empty())?;
-    if model.contains(':') {
-        return Some(model.to_string());
-    }
-    if let Some(profile) = provider_profile.map(str::trim).filter(|p| !p.is_empty()) {
-        return Some(format!("{profile}:{model}"));
-    }
-    if *provider != ProviderChoice::Auto {
-        return Some(format!("{}:{model}", provider.as_arg_value()));
-    }
-    Some(model.to_string())
+    Some(provider.startup_model_spec(model, provider_profile))
 }
 
 fn print_provider_test_coverage_report(report: &str, colorize: bool) {
@@ -1071,17 +1295,20 @@ fn print_provider_test_coverage_report(report: &str, colorize: bool) {
 }
 
 mod server_lifecycle;
+#[cfg(unix)]
+use server_lifecycle::prepare_api_daemon;
 #[cfg(test)]
 use server_lifecycle::{
     ServerLifetime, serve_subcommand_args, server_is_running_at,
     should_detect_cli_bootstrap_credentials, wait_for_reloading_server,
 };
+use server_lifecycle::{
+    await_serverless_startup, register_on_demand_server_spawner_for_run, run_server_keepalive,
+    spawn_owned_server_with_announce, spawn_server_with_executable,
+    wait_for_existing_reload_server,
+};
 pub(crate) use server_lifecycle::{
     maybe_prompt_server_bootstrap_login, server_is_running, spawn_server, wait_for_resuming_server,
-};
-use server_lifecycle::{
-    register_on_demand_server_spawner_for_run, run_server_keepalive, spawn_server_with_executable,
-    wait_for_existing_reload_server,
 };
 #[cfg(all(test, unix))]
 use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
@@ -1089,3 +1316,53 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+
+/// Whether a launch should opt into serverless because the user's default
+/// (`features.serverless` or `JCODE_SERVERLESS`) is on. An explicit
+/// `--no-serverless` always wins over the default.
+pub(crate) use crate::session_policy::should_default_to_serverless;
+
+/// How long an interactive launch waits on the gateway before falling back to
+/// a local runtime. Kept well under the overall startup timeout.
+const SERVERLESS_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Total time to wait out a network outage before falling back locally.
+const SERVERLESS_EXCHANGE_NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Transport-level failure (timeout, DNS, connect, reset), not a gateway answer.
+fn serverless_exchange_network_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.to_string().starts_with("timed out reaching ")
+            || cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.status().is_none() && !e.is_builder())
+            || crate::network_retry::classify_network_interruption(cause).is_some()
+    })
+}
+
+fn serverless_default_enabled() -> bool {
+    match optional_env("JCODE_SERVERLESS") {
+        Some(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off" | ""
+        ),
+        None => crate::config::Config::load()
+            .features
+            .serverless
+            .unwrap_or(false),
+    }
+}
+
+#[cfg(test)]
+mod serverless_exchange_network_tests {
+    use super::serverless_exchange_network_error;
+
+    #[test]
+    fn timeouts_are_network_errors_but_gateway_answers_are_not() {
+        let timeout = anyhow::anyhow!("timed out reaching https://runtime.jcode.sh")
+            .context("serverless grant exchange failed");
+        assert!(serverless_exchange_network_error(&timeout));
+        let denied = anyhow::anyhow!("401 Unauthorized: invalid token")
+            .context("serverless grant exchange failed");
+        assert!(!serverless_exchange_network_error(&denied));
+    }
+}

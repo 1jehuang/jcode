@@ -48,10 +48,10 @@ pub fn resolve_openai_compatible_profile_with_api_key_hint(
     let mut resolved = resolve_openai_compatible_profile_endpoint(profile, api_key_hint);
     // Never silently promote a native subscription login into a Contributor
     // model, which has different content-use implications.
-    if profile.id != OPENAI_COMPAT_PROFILE.id
-        && profile.id != "muse-subscription"
-        && let Some(newest_model) =
-            newest_released_model_for_resolved_openai_compatible_profile(profile.id, &resolved)
+    if profile_uses_catalog_default(profile.id)
+        && let Some(newest_model) = newest_released_model_for_resolved_openai_compatible_profile(
+            profile.id, &resolved, None,
+        )
     {
         resolved.default_model = Some(newest_model);
     }
@@ -145,62 +145,50 @@ fn resolve_openai_compatible_profile_endpoint(
 }
 
 pub fn newest_released_model_for_openai_compatible_profile(profile_id: &str) -> Option<String> {
-    let profile = openai_compatible_profile_by_id(profile_id)?;
-    let resolved = resolve_openai_compatible_profile(profile);
-    newest_released_model_for_resolved_openai_compatible_profile(profile_id, &resolved)
+    newest_eligible_profile_model(profile_id, None)
 }
 
-fn newest_released_model_for_resolved_openai_compatible_profile(
+/// Custom endpoints own their defaults. A Muse subscription must never
+/// silently opt into a Contributor model with a different content-use policy.
+pub fn profile_uses_catalog_default(profile_id: &str) -> bool {
+    openai_compatible_profile_by_id(profile_id).is_some_and(|profile| {
+        profile.id != OPENAI_COMPAT_PROFILE.id && profile.id != "muse-subscription"
+    })
+}
+
+/// Only configured defaults belong in the runtime's explicit model slot.
+/// Built-in profiles resolve a provisional default from their own catalog.
+pub fn profile_model_pin(profile: &ResolvedOpenAiCompatibleProfile) -> Option<String> {
+    if profile_uses_catalog_default(&profile.id) {
+        None
+    } else {
+        profile.default_model.clone()
+    }
+}
+
+/// Intersect the endpoint's snapshot with the usable routes *before* ranking.
+/// Otherwise an unavailable winner hides the next release and callers fall
+/// back to the first (often oldest) row.
+pub(crate) fn newest_eligible_profile_model(
     profile_id: &str,
-    resolved: &ResolvedOpenAiCompatibleProfile,
+    candidates: Option<&[&str]>,
 ) -> Option<String> {
-    openai_compatible_profile_by_id(profile_id)?;
-    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
-    // Ranking is a pure function of the profile, its API base, and the cached
-    // catalog, but costs ~8ms for OpenRouter's catalog. Every provider fork
-    // (each client reconnect) resolves it, so remember the answer for this
-    // exact catalog content. The key hashes the ranked inputs (ids and release
-    // times), so two different catalogs never share an entry even if written
-    // within the same second; the hash is ~100x cheaper than the ranking.
-    type Key = (String, String, Option<String>, u64);
-    static MEMO: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, Option<String>>>> =
-        std::sync::LazyLock::new(Default::default);
-    let content_hash = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for model in &cache.models {
-            model.id.hash(&mut hasher);
-            model.created.hash(&mut hasher);
-        }
-        hasher.finish()
-    };
-    let key: Key = (
-        profile_id.to_string(),
-        resolved.api_base.clone(),
-        cache.source_api_base.clone(),
-        content_hash,
-    );
-    if let Some(hit) = MEMO
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&key)
-    {
-        return hit.clone();
+    if !profile_uses_catalog_default(profile_id) {
+        return None;
     }
-    let ranked = rank_newest_released_model(profile_id, resolved, cache);
-    let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if memo.len() > 64 {
-        memo.clear();
-    }
-    memo.insert(key, ranked.clone());
-    ranked
+    let profile = openai_compatible_profile_by_id(profile_id)?;
+    let resolved = resolve_openai_compatible_profile_endpoint(profile, None);
+    newest_released_model_for_resolved_openai_compatible_profile(profile_id, &resolved, candidates)
 }
 
 #[path = "provider_catalog/model_ranking.rs"]
 mod model_ranking;
+pub(crate) use model_ranking::local_model_requires_selection;
+use model_ranking::newest_released_model_for_resolved_openai_compatible_profile;
 #[cfg(test)]
 use model_ranking::openai_compatible_model_quality_tier;
-use model_ranking::rank_newest_released_model;
+pub use model_ranking::preferred_profile_catalog_model;
+
 fn apply_profile_key_based_endpoint_overrides(
     profile: OpenAiCompatibleProfile,
     resolved: &mut ResolvedOpenAiCompatibleProfile,
@@ -235,14 +223,14 @@ pub fn resolve_openai_compatible_profile_selection(input: &str) -> Option<OpenAi
 }
 
 pub fn active_openai_compatible_display_name() -> Option<String> {
-    if let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
+    if let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") {
         let trimmed = profile_name.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
 
-    if let Ok(namespace) = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
+    if let Ok(namespace) = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
         let trimmed = namespace.trim();
         if let Some(profile) = openai_compatible_profiles()
             .iter()
@@ -253,7 +241,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
         }
     }
 
-    let api_base = std::env::var("JCODE_OPENROUTER_API_BASE")
+    let api_base = jcode_env::var("JCODE_OPENROUTER_API_BASE")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -276,7 +264,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
 
 pub fn runtime_provider_display_name(provider_name: &str) -> String {
     if provider_name.eq_ignore_ascii_case("openrouter") {
-        if let Ok(runtime_provider) = std::env::var("JCODE_RUNTIME_PROVIDER")
+        if let Ok(runtime_provider) = jcode_env::var("JCODE_RUNTIME_PROVIDER")
             && runtime_provider.trim().eq_ignore_ascii_case("azure-openai")
         {
             return "Azure OpenAI".to_string();
@@ -739,7 +727,7 @@ fn apply_openai_compatible_profile_env_impl(
     profile: Option<OpenAiCompatibleProfile>,
     respect_named_profile_lock: bool,
 ) {
-    if respect_named_profile_lock && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
+    if respect_named_profile_lock && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
         return;
     }
 
@@ -1132,17 +1120,17 @@ fn parse_bool_like(value: &str) -> bool {
 pub fn active_named_provider_profile_credential_source() -> Option<(String, String)> {
     // Presence of this var marks an active named profile (set by
     // `apply_named_provider_profile_env`).
-    let _profile_name = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+    let _profile_name = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
 
-    let key_env = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+    let key_env = jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "OPENROUTER_API_KEY".to_string());
-    let env_file = std::env::var("JCODE_OPENROUTER_ENV_FILE")
+    let env_file = jcode_env::var("JCODE_OPENROUTER_ENV_FILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1159,7 +1147,7 @@ fn active_named_provider_profile_is_configured() -> Option<bool> {
     let (key_env, env_file) = active_named_provider_profile_credential_source()?;
 
     // A no-auth profile (localhost or explicit allow-no-auth) is configured.
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+    if jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
         .map(|v| parse_bool_like(&v))
         .unwrap_or(false)
     {
@@ -1175,16 +1163,16 @@ pub fn configured_api_key_source(
     default_key: &str,
     default_file: &str,
 ) -> Option<(String, String)> {
-    if std::env::var_os(key_var).is_none() && std::env::var_os(file_var).is_none() {
+    if jcode_env::var_os(key_var).is_none() && jcode_env::var_os(file_var).is_none() {
         return None;
     }
 
-    let env_key = std::env::var(key_var)
+    let env_key = jcode_env::var(key_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_key.to_string());
-    let file_name = std::env::var(file_var)
+    let file_name = jcode_env::var(file_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1209,7 +1197,7 @@ pub fn configured_api_key_source(
 }
 
 fn env_override(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

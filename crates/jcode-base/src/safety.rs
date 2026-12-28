@@ -530,7 +530,7 @@ mod tests {
         F: FnOnce() -> T,
     {
         let _guard = crate::storage::lock_test_env();
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::TempDir::new().expect("create temp dir");
         crate::env::set_var("JCODE_HOME", temp.path());
 

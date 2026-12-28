@@ -115,6 +115,7 @@ fn run_azure(base: String) -> Vec<Result<StreamEvent>> {
                 Arc::new(Mutex::new(None)),
                 "deployment".into(),
                 false,
+                None,
             ),
         )
         .await
@@ -172,6 +173,76 @@ fn azure_clean_eof_retries_with_rollback_before_replayed_output() {
             .count(),
         1
     );
+}
+
+#[test]
+fn azure_saved_image_then_lost_end_never_reposts_or_rolls_back() {
+    // The real Responses parser writes image bytes under cwd. Isolate both cwd
+    // and the runtime home instead of racing other tests with set_current_dir.
+    const CHILD: &str = "JCODE_TEST_RECEIPT_IMAGE_CHILD";
+    if jcode_env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .current_dir(root.path())
+            .env(CHILD, "1")
+            .env("JCODE_HOME", root.path().join("home"))
+            .env("JCODE_TEST_SESSION", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            root.path().join(".jcode/generated-images").is_dir(),
+            "the isolated parser never ran"
+        );
+        return;
+    }
+    let body = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"receipt\",\"result\":\"YWJj\"}}\n\n";
+    let server = Server::new(vec![body.into(), COMPLETE.into()]);
+    let events = run_azure(server.base.clone());
+    assert_eq!(server.finish().len(), 1, "the image was already written");
+    let paths: Vec<_> = events
+        .iter()
+        .filter_map(|item| match item {
+            Ok(StreamEvent::GeneratedImage { path, .. }) => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(std::fs::read(paths[0]).unwrap(), b"abc");
+    assert!(
+        !events
+            .iter()
+            .any(|item| matches!(item, Ok(StreamEvent::RetryRollback { .. })))
+    );
+    let error = events.last().unwrap().as_ref().unwrap_err();
+    assert_eq!(
+        jcode_provider_core::recovery::turn_stop(&error.to_string()),
+        Some(jcode_provider_core::recovery::TurnStop::CommittedWork)
+    );
+}
+
+#[test]
+fn azure_nested_stop_overrides_typed_transient_and_retry_hint() {
+    let body = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"message\":\"connection reset\",\"details\":[{\"cause\":\"tool outcome unknown: missing receipt\"}],\"retry_after\":1}}}\n\n";
+    let server = Server::new(vec![body.into(), COMPLETE.into()]);
+    let events = run_azure(server.base.clone());
+    assert_eq!(server.finish().len(), 1);
+    let error = events.last().unwrap().as_ref().unwrap_err();
+    assert_eq!(
+        jcode_provider_core::recovery::turn_stop(&error.to_string()),
+        Some(jcode_provider_core::recovery::TurnStop::Unknown)
+    );
+    assert!(jcode_provider_core::retry_after::retry_after_from_error(error).is_none());
 }
 
 #[test]

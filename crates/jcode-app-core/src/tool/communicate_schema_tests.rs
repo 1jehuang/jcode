@@ -127,7 +127,7 @@ fn spawning_actions_cannot_bypass_worker_model_policy() {
 async fn stale_worker_model_override_is_rejected_before_server_dispatch() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let tool = CommunicateTool::new();
     let result = tool

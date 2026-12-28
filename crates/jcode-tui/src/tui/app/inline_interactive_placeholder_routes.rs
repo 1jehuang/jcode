@@ -46,7 +46,7 @@ pub(super) fn route_supports_reasoning_effort(api_method: &str) -> bool {
         // Antigravity encodes effort in sibling model IDs already listed as
         // distinct routes in `/model`; effort switching uses `/effort` and
         // Alt+Left/Right rather than expanding sub-rows per route.
-        Method::AntigravityHttps => false,
+        Method::Antigravity => false,
         Method::JcodeSubscription
         | Method::GrokBuild
         | Method::Copilot

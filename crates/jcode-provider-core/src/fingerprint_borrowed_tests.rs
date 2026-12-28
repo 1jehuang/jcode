@@ -9,35 +9,10 @@
 //! destruction. Both paths include all fingerprint buffers and result drops.
 use super::*;
 use serde_json::json;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hint::black_box;
 
-thread_local! { static ALLOCATIONS: Cell<Option<(usize, usize)>> = const { Cell::new(None) }; }
-struct CountingAllocator;
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.with(|count| {
-            if let Some((calls, bytes)) = count.get() {
-                count.set(Some((calls + 1, bytes + layout.size())))
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCATIONS.with(|count| {
-            if let Some((calls, bytes)) = count.get() {
-                count.set(Some((calls + 1, bytes + size)))
-            }
-        });
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
 const KEYS: [&str; 12] = [
     "context_management",
@@ -166,6 +141,8 @@ fn thread_cpu_ns() -> u64 {
         fn clock_gettime(clock: std::os::raw::c_int, ts: *mut Timespec) -> std::os::raw::c_int;
     }
     let mut ts = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: `clock_gettime` only writes one `Timespec` through the pointer, which
+    // points at a live, `#[repr(C)]` local matching the C layout on Linux.
     assert_eq!(unsafe { clock_gettime(3, &mut ts) }, 0);
     ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
 }
@@ -197,9 +174,9 @@ fn benchmark_borrowed_fields() {
         }
         let mut allocations = [(0, 0); 2];
         for (mode, result) in allocations.iter_mut().enumerate() {
-            ALLOCATIONS.with(|count| count.set(Some((0, 0))));
-            black_box(fingerprint(&request, mode == 1));
-            *result = ALLOCATIONS.with(|count| count.replace(None).unwrap());
+            let (_, c) =
+                jcode_alloc_counter::count_thread(|| black_box(fingerprint(&request, mode == 1)));
+            *result = (c.calls as usize, c.bytes as usize);
         }
         println!(
             "{name}: CPU ns {} -> {}, ratio {:.4}, allocations {:?} -> {:?}",

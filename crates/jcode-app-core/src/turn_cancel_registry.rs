@@ -23,6 +23,8 @@
 //! cancellation reaches the in-flight provider stream no matter which handle
 //! instance received the request.
 
+pub mod remote;
+
 use jcode_agent_runtime::InterruptSignal;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -108,6 +110,7 @@ pub fn active_session_ids() -> Vec<String> {
 /// "Interrupting..." and the model keeps generating (issue #732, regression of
 /// issue #428).
 pub fn rename_active_turns(old_session_id: &str, new_session_id: &str) {
+    remote::rename(old_session_id, new_session_id);
     if old_session_id == new_session_id {
         return;
     }

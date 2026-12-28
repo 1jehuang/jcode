@@ -87,6 +87,7 @@ fn executable(path: &Path, script: &str) {
 #[test]
 fn isolated_preflight_and_parallel_preparation_regressions() {
     for mode in [
+        "fork-todos",
         "ssh",
         "ssh-failure",
         "transport",
@@ -150,14 +151,14 @@ esac
             "#!/bin/sh\ncase \"$JCODE_CLOUD_LATENCY_TEST_MODE\" in history*) exec \"$JCODE_CLOUD_REAL_GIT\" \"$@\";; esac\ntouch \"$JCODE_CLOUD_LATENCY_TEST_ROOT/local-started\"\nexit 1\n",
         );
         let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
+            &jcode_env::var_os("PATH").unwrap_or_default(),
         )))
         .unwrap();
-        let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        let real_git = std::env::split_paths(&jcode_env::var_os("PATH").unwrap_or_default())
             .map(|directory| directory.join("git"))
             .find(|candidate| candidate.is_file())
             .expect("git available for tests");
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "cli::cloud_move::latency_tests::isolated_latency_child",
@@ -186,11 +187,29 @@ esac
 
 #[test]
 fn isolated_latency_child() {
-    let Ok(mode) = std::env::var(CHILD_MODE) else {
+    let Ok(mode) = jcode_env::var(CHILD_MODE) else {
         return;
     };
-    let root = PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap());
+    let root = PathBuf::from(jcode_env::var_os(CHILD_ROOT).unwrap());
     std::fs::write(root.join("child-ran"), "").unwrap();
+    if mode == "fork-todos" {
+        let stage = tempfile::tempdir().unwrap();
+        for (name, path) in crate::todo::fork_sidecars("source").unwrap() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, name).unwrap();
+        }
+        std::fs::write(todo_file("source").unwrap(), "[]").unwrap();
+        stage_todo_state("source", stage.path()).unwrap();
+        install_todo_state("destination", stage.path()).unwrap();
+        for (name, path) in crate::todo::fork_sidecars("destination").unwrap() {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), name);
+        }
+        assert_eq!(
+            std::fs::read_to_string(todo_file("destination").unwrap()).unwrap(),
+            "[]"
+        );
+        return;
+    }
     let target = Target {
         host: Some("latency-test.invalid".into()),
         remote_binary: Some(root.join("remote ' binary").to_string_lossy().into_owned()),

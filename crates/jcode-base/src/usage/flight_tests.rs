@@ -14,7 +14,7 @@ fn with_home(f: impl FnOnce(tokio::runtime::Runtime)) {
             }
         }
     }
-    let _home = Home(std::env::var_os("JCODE_HOME"));
+    let _home = Home(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", dir.path());
     f(tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -15,3 +15,6 @@ chrono = { version = "0.4", features = ["serde"] }
 
 [dev-dependencies]
 jcode-core = { path = "../jcode-core" }
+
+[lints]
+workspace = true

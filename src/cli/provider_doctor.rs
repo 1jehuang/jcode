@@ -88,8 +88,8 @@ fn emit_report(report: &DoctorReport, emit_json: bool) {
         println!("{}", report_to_json(report));
     } else {
         let colorize = std::io::stdout().is_terminal()
-            && std::env::var_os("NO_COLOR").is_none()
-            && std::env::var_os("JCODE_NO_COLOR").is_none();
+            && jcode_env::var_os("NO_COLOR").is_none()
+            && jcode_env::var_os("JCODE_NO_COLOR").is_none();
         print!("{}", format_report(report, colorize));
     }
 }

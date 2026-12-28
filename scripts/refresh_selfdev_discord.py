@@ -44,6 +44,11 @@ def refresh(*, tag, message_id, webhook_url, repository, token):
             or release.get('prerelease') is not expected_prerelease
             or announcements.announcement_marker(tag) not in body.splitlines()):
         raise ValueError('Expected an announced public release matching tag')
+    # Never collapse a historical multi-post release by rewriting one part,
+    # or edit a different message than the one acknowledged for this release.
+    records = announcements.delivery_records(body, tag)
+    if records and (len(records) != 1 or records[0][1:] != ('1', f'sent:{message_id}')):
+        raise ValueError('Expected a single Discord receipt matching this message')
 
     parts = urllib.parse.urlsplit(webhook_url)
     path = parts.path.rstrip('/') + '/messages/' + message_id
@@ -71,13 +76,15 @@ def refresh(*, tag, message_id, webhook_url, repository, token):
     if is_stable:
         override = announcements.load_announcement(tag)
         if override is not None:
-            if len(override) != 1:
-                raise ValueError('Cannot refresh a single Discord message with a multi-part override')
-            content = override[0]
+            content = announcements.format_override(override, url)
     if content is None:
         content = announcements.format_message(tag=tag, name=release.get('name') or tag,
                                                body=body, url=url)
-    request('PATCH', {'content': content, 'flags': 4, 'allowed_mentions': {'parse': []}})
+    payload = {'content': content, 'allowed_mentions': {'parse': []}}
+    # SUPPRESS_EMBEDS would also hide a stable release's reviewed comparisons.
+    if not is_stable or announcements.gallery.RECEIPT not in body:
+        payload['flags'] = 4
+    request('PATCH', payload)
 
 
 if __name__ == '__main__':

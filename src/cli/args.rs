@@ -14,17 +14,63 @@ pub(crate) use cloud_runtime::CloudRuntimeCommand;
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
 
+mod server;
+#[cfg(target_os = "linux")]
+pub(crate) use server::LaptopCommand;
+pub(crate) use server::ServerCommand;
+mod telemetry_mobile;
+pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
 mod value_enums;
 pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
+
+pub(crate) type Args = ParsedArgs<Command>;
+
+// The root has options but no positional arguments. For a terminal launch
+// we can skip building every subcommand (including a copy of all global
+// flags for each one). Keep the options and conversion in one place. A
+// subcommand, help, version, or any parse error goes to the full parser.
+#[derive(Subcommand)]
+enum NoSubcommands {}
+
+impl Args {
+    pub(crate) fn parse_launch() -> Self {
+        if std::env::args_os()
+            .nth(1)
+            .is_none_or(|arg| arg.as_encoded_bytes().starts_with(b"-"))
+            && let Some(args) = Self::terminal_from(std::env::args_os())
+        {
+            return args;
+        }
+        Self::parse()
+    }
+
+    fn terminal_from(
+        argv: impl IntoIterator<Item = impl Into<std::ffi::OsString> + Clone>,
+    ) -> Option<Self> {
+        use clap::{CommandFactory, FromArgMatches};
+        let Ok(args) = ParsedArgs::<NoSubcommands>::command()
+            .try_get_matches_from(argv)
+            .and_then(|mut matches| Self::from_arg_matches_mut(&mut matches))
+        else {
+            // Only the full parser can diagnose subcommands or render help.
+            return None;
+        };
+        Some(args)
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "jcode")]
 #[command(version = jcode_build_meta::version())]
 #[command(about = "J-Code: A coding agent using Claude Max or ChatGPT Pro subscriptions")]
-pub(crate) struct Args {
+pub(crate) struct ParsedArgs<C: Subcommand> {
     /// Experimental voice conversation mode with local spoken replies
     #[arg(long, global = true)]
     pub(crate) jarvis: bool,
+
+    /// Preserve /jarvis scope when the terminal re-execs to resume a session.
+    #[arg(long, global = true, hide = true, requires = "jarvis")]
+    pub(crate) jarvis_session_only: bool,
 
     /// Experimental continuous microphone capture with actionable-speech gating
     #[arg(long, global = true)]
@@ -114,6 +160,11 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (default; JCODE_SERVERLESS=1 opts in)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
+
     /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
     #[arg(long, global = true)]
     pub(crate) serverless_url: Option<String>,
@@ -151,8 +202,8 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) disable_base_tools: bool,
 
-    /// MCP tool exposure mode: auto, eager, or deferred.
-    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred"])]
+    /// MCP tool exposure mode: auto, eager, deferred, or on-demand.
+    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
@@ -160,7 +211,7 @@ pub(crate) struct Args {
     pub(crate) mcp_tools_token_threshold: Option<usize>,
 
     #[command(subcommand)]
-    pub(crate) command: Option<Command>,
+    pub(crate) command: Option<C>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -207,6 +258,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -214,6 +269,10 @@ pub(crate) enum Command {
         /// Emit newline-delimited JSON events while the response streams
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
+
+        /// Attach a local video for a video-capable model (repeatable, 16 MiB per file)
+        #[arg(long, value_name = "PATH")]
+        video: Vec<std::path::PathBuf>,
 
         /// The message to send
         message: String,
@@ -664,6 +723,10 @@ pub(crate) enum Command {
     /// Show a live macOS menu bar indicator with running/streaming session counts
     #[command(alias = "menu-bar", alias = "statusbar")]
     Menubar {
+        /// Start the configured helper if missing, then exit (bundled Desktop).
+        #[arg(long, hide = true, conflicts_with_all = ["once", "json"])]
+        ensure: bool,
+
         /// Print the current counts once as text and exit (no menu bar item)
         #[arg(long)]
         once: bool,
@@ -695,51 +758,15 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
-    },
-}
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum TelemetryCommand {
-    /// Show the current telemetry state without creating an installation ID
-    Status {
-        /// Emit JSON instead of human-readable text
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
+
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]
-        json: bool,
-    },
-    /// Enable usage telemetry, including provider OAuth account emails
-    Enable,
-    /// Disable all telemetry persistently
-    Disable,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MobileMessagesState {
-    On,
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum MobileCommand {
-    /// Turn on transcript sync to your Jcode account (requires a subscription)
-    Enable,
-    /// Turn off sync and delete transcripts stored for mobile
-    Disable,
-    /// Show whether mobile sync is on
-    Status,
-    /// Run one sync pass now
-    Sync,
-    /// Allow or stop messages from the phone to sessions running on this
-    /// computer (on by default while mobile sync is enabled)
-    Messages {
-        #[arg(value_enum)]
-        state: MobileMessagesState,
-    },
-    /// Run sessions started or continued from the phone on this machine
-    /// (Jcode Cloud machines do this automatically)
-    Runner {
-        /// Handle queued commands, then exit instead of polling forever
-        #[arg(long)]
-        once: bool,
+        require_serverless_context: bool,
     },
 }
 
@@ -761,102 +788,6 @@ pub(crate) enum AccountCommand {
     Manage,
     /// Revoke the current key when reachable, then securely clear local state
     Logout,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum ServerCommand {
-    /// Internal native client protocol bridge over stdin/stdout (for SSH attach)
-    #[cfg(unix)]
-    #[command(hide = true)]
-    Stdio,
-
-    /// Serve workspace tool calls for a remote runtime (`JCODE_EXEC_WORKER` over stdio,
-    /// or outbound reverse connection via `--connect`). Holds no model credentials.
-    ExecWorker {
-        /// Connect outbound to a remote serverless gateway (e.g. `18.234.83.103:8788`)
-        #[arg(long)]
-        connect: Option<String>,
-        /// Session ID to attach to when using `--connect`
-        #[arg(long)]
-        session: Option<String>,
-        /// Signed `X-Jcode-Tenant-Grant` token when using `--connect`
-        #[arg(long)]
-        grant: Option<String>,
-        /// Local workspace directory to expose to the remote runtime
-        #[arg(long)]
-        workdir: Option<std::path::PathBuf>,
-    },
-
-    /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)
-    /// wired to the real Agent loop and reverse-connected exec-workers.
-    ServerlessGateway {
-        /// Listen address (default: JCODE_GATEWAY_BIND or 0.0.0.0:8788)
-        #[arg(long)]
-        bind: Option<String>,
-        /// Per-tenant isolated storage root (default: JCODE_GATEWAY_STORAGE_ROOT or /var/lib/jcode-serverless)
-        #[arg(long)]
-        storage_root: Option<std::path::PathBuf>,
-        /// Out-of-process Auth Proxy URL (default: JCODE_AUTH_PROXY_URL or http://127.0.0.1:8787)
-        #[arg(long)]
-        auth_proxy: Option<String>,
-    },
-
-    /// Start the background server if it is not already running.
-    Start {
-        /// Emit JSON instead of human-readable text
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// Internal: hold a lightweight connection open until stdin closes.
-    #[command(hide = true)]
-    Keepalive,
-
-    /// Pin the shared server channel to an installed version.
-    ///
-    /// Defaults to the active `current` version. This only selects the daemon's
-    /// binary; run `jcode server reload` separately to apply it.
-    Promote {
-        /// Installed version to promote (defaults to the current channel)
-        version: Option<String>,
-
-        /// Emit JSON instead of human-readable text
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// Gracefully reload the running background server onto the newest binary.
-    ///
-    /// This is the preferred way to pick up an upgrade: the daemon hands its
-    /// live sessions off to a freshly exec'd server (the same path `/reload`
-    /// uses), so headless/swarm work is preserved instead of being killed. If
-    /// no server is running, this is a no-op. Use `server stop --force` only
-    /// when you need to hard-retire a wedged daemon.
-    Reload {
-        /// Reload even if the running server is already on the newest binary.
-        #[arg(long)]
-        force: bool,
-
-        /// Emit JSON instead of human-readable text
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// Stop the running background server and clear its socket.
-    ///
-    /// Prefer `server reload` after an upgrade; it preserves live sessions.
-    /// `stop` terminates the daemon (SIGTERM, escalating to SIGKILL), which
-    /// drops any in-flight headless/swarm sessions, so it requires `--force`
-    /// as a deliberate acknowledgement.
-    Stop {
-        /// Confirm that terminating the daemon (and dropping live sessions) is intended.
-        #[arg(long)]
-        force: bool,
-
-        /// Emit JSON instead of human-readable text
-        #[arg(long)]
-        json: bool,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1191,5 +1122,6 @@ pub(crate) use management::MemoryCommand;
 pub(crate) use management::ModelCommand;
 pub(crate) use management::ProviderCommand;
 pub(crate) use management::SessionCommand;
+
 #[cfg(test)]
 mod tests;

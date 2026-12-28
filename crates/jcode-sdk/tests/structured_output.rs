@@ -96,6 +96,8 @@ fn send_turn(writer: &mut dyn Write, session_id: &str, text: &str) {
     push(
         ApiEvent::TurnDone {
             session_id: session_id.to_string(),
+            success: None,
+            stop_reason: None,
             pending_soft_interrupts: None,
         },
         writer,
@@ -290,6 +292,8 @@ fn structured_output_uses_final_message_not_process_narration() {
             push(
                 ApiEvent::TurnDone {
                     session_id: session_id.clone(),
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,

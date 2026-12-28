@@ -32,7 +32,7 @@ async fn call(input: Value) -> std::result::Result<crate::tool::ToolOutput, Stri
 }
 
 async fn devtools(path: &str, method: reqwest::Method) -> Value {
-    let port = std::env::var("JCODE_LIVE_DEVTOOLS_PORT").unwrap();
+    let port = jcode_env::var("JCODE_LIVE_DEVTOOLS_PORT").unwrap();
     reqwest::Client::new()
         .request(method, format!("http://127.0.0.1:{port}{path}"))
         .send()
@@ -57,8 +57,8 @@ fn report(id: &str, ok: bool, detail: impl std::fmt::Display) -> bool {
 #[tokio::test]
 #[ignore = "needs an isolated live Chromium with the bridge extension"]
 async fn live_issue_1743_acceptance() {
-    assert!(std::env::var("JCODE_LIVE_CHROME").is_ok());
-    let base = std::env::var("JCODE_LIVE_FIXTURE").unwrap();
+    assert!(jcode_env::var("JCODE_LIVE_CHROME").is_ok());
+    let base = jcode_env::var("JCODE_LIVE_FIXTURE").unwrap();
     let mut all = true;
 
     // A "user" tab opened before the agent starts, scrolled down.

@@ -39,7 +39,7 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set_path(key: &'static str, value: &Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, prev }
     }

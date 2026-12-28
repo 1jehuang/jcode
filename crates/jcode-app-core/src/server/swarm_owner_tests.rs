@@ -249,7 +249,7 @@ async fn unrestored_notice_concurrent_reconnects_queue_once_without_ui() {
 async fn unrestored_notice_ignores_worker_with_pending_recovery_intent() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let owner_id = "unrestored-notice-pending-owner";
     let (state, mut ui_rx) = unrestored_notice_state(owner_id);
@@ -304,7 +304,7 @@ async fn unrestored_notice_ignores_worker_with_pending_recovery_intent() {
 async fn unrestored_notice_persists_for_owner_without_live_agent() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let owner_id = "unrestored-notice-durable-owner";
     crate::session::Session::create_with_id(owner_id.to_string(), None, None)
@@ -630,7 +630,7 @@ async fn update_member_status_prefers_explicit_report_back_owner_over_coordinato
 async fn update_member_status_includes_completion_report_in_owner_notification() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let tasks = vec![
         crate::todo::TodoItem {

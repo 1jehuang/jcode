@@ -96,7 +96,7 @@ impl RepairAgent {
 fn external_home_path(rel: &str) -> PathBuf {
     crate::storage::user_home_path(rel)
         .ok()
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rel)))
+        .or_else(|| jcode_env::var_os("HOME").map(|h| PathBuf::from(h).join(rel)))
         .unwrap_or_else(|| PathBuf::from(rel))
 }
 
@@ -127,6 +127,14 @@ pub(crate) fn detect_preferred_repair_agent() -> Option<RepairAgent> {
         .filter_map(|agent| agent_last_used(agent).map(|t| (agent, t)))
         .max_by_key(|(_, t)| *t)
         .map(|(agent, _)| agent)
+}
+
+fn repair_key_source(windows: bool) -> &'static str {
+    if windows {
+        "$env:THE_API_KEY"
+    } else {
+        "printf '%s' \"$THE_API_KEY\""
+    }
 }
 
 /// Build the agent-friendly repair brief: a plain-text task description the user
@@ -167,16 +175,15 @@ during first-run onboarding. Please fix the login for the user.\n\n",
         "  # OAuth providers (OpenAI/ChatGPT, Anthropic/Claude, Gemini, Copilot, Cursor):\n",
     );
     brief.push_str(&format!("  jcode login --provider {provider}\n\n"));
-    brief.push_str("  # API-key providers (pass the key directly):\n");
+    brief.push_str("  # API-key providers (read the key from the named environment variable):\n");
     brief.push_str(&format!(
-        "  jcode login --provider {provider} --api-key \"$THE_API_KEY\"\n\n",
+        "  jcode login --provider {provider} --api-key-env THE_API_KEY\n\n",
     ));
     brief.push_str(
         "  # Custom OpenAI-compatible endpoint (adds a named profile + stores the key on stdin, no echo):\n",
     );
     brief.push_str(
-        "  printf '%s' \"$THE_API_KEY\" | jcode provider add my-endpoint \\\n\
-\u{20}     --base-url https://api.example.com/v1 --model <model> --api-key-stdin\n\n",
+        &format!("  {key_source} | jcode provider add my-endpoint --base-url https://api.example.com/v1 --model MODEL_ID --api-key-stdin\n\n", key_source = repair_key_source(cfg!(windows))),
     );
 
     brief.push_str("Re-validate (success means done):\n");
@@ -238,6 +245,18 @@ pub(crate) fn repair_brief_status(agent: Option<RepairAgent>, copied: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_key_pipe_uses_native_shell_without_putting_key_in_jcode_argv() {
+        assert_eq!(repair_key_source(true), "$env:THE_API_KEY");
+        assert_eq!(repair_key_source(false), "printf '%s' \"$THE_API_KEY\"");
+        let brief = build_repair_brief(None, "login failed", Some("deepseek"));
+        assert!(brief.contains("jcode login --provider deepseek --api-key-env THE_API_KEY"));
+        assert!(brief.contains(&format!(
+            "{} | jcode provider add",
+            repair_key_source(cfg!(windows))
+        )));
+    }
 
     #[test]
     fn brief_lists_the_non_interactive_commands_and_log_path() {

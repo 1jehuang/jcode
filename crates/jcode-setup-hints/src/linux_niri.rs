@@ -696,7 +696,7 @@ mod tests {
     /// while being a hard check on a niri machine.
     #[test]
     fn spliced_config_is_accepted_by_the_real_niri_parser() {
-        if std::process::Command::new("niri")
+        if jcode_env::command("niri")
             .arg("--version")
             .output()
             .is_err()
@@ -738,7 +738,7 @@ mod tests {
             let path = dir.join(format!("config-{idx}.kdl"));
             std::fs::write(&path, &spliced).unwrap();
 
-            let out = std::process::Command::new("niri")
+            let out = jcode_env::command("niri")
                 .arg("validate")
                 .arg("--config")
                 .arg(&path)
@@ -808,7 +808,7 @@ mod tests {
     /// recorded in the commit that added it.
     #[test]
     fn fuzz_corpus_stays_valid_after_splicing() {
-        if std::process::Command::new("niri")
+        if jcode_env::command("niri")
             .arg("--version")
             .output()
             .is_err()
@@ -837,7 +837,7 @@ mod tests {
             let spliced = splice_managed_block(case, &block).text;
             let path = dir.join(format!("fuzz-{idx}.kdl"));
             std::fs::write(&path, &spliced).unwrap();
-            let out = std::process::Command::new("niri")
+            let out = jcode_env::command("niri")
                 .arg("validate")
                 .arg("--config")
                 .arg(&path)

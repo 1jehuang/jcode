@@ -29,7 +29,7 @@ pub(crate) fn dir_label(path: &str) -> String {
     if trimmed.is_empty() {
         return "/".to_string();
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = jcode_env::var_os("HOME") {
         let home = home.to_string_lossy();
         if !home.is_empty() && (trimmed == home || trimmed.starts_with(&format!("{home}/"))) {
             let rest = &trimmed[home.len()..];

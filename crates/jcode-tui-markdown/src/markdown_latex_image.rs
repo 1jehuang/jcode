@@ -5,7 +5,7 @@ use std::fs;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 use wait_timeout::ChildExt;
@@ -284,7 +284,7 @@ fn handterm_native_latex_available() -> bool {
         return enabled;
     }
 
-    handterm_terminal_name(std::env::var("TERM_PROGRAM").ok().as_deref())
+    handterm_terminal_name(jcode_env::var("TERM_PROGRAM").ok().as_deref())
 }
 
 #[cfg(test)]
@@ -420,7 +420,7 @@ fn executable_on_path(command: &Path) -> bool {
     if command.components().count() > 1 {
         return command.is_file();
     }
-    let Some(paths) = std::env::var_os("PATH") else {
+    let Some(paths) = jcode_env::var_os("PATH") else {
         return false;
     };
     std::env::split_paths(&paths).any(|dir| {
@@ -450,16 +450,16 @@ pub(super) fn toolchain_missing() -> bool {
 impl Toolchain {
     fn from_environment() -> Self {
         Self {
-            latex: std::env::var_os("JCODE_LATEX_COMMAND")
+            latex: jcode_env::var_os("JCODE_LATEX_COMMAND")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("latex")),
-            dvipng: std::env::var_os("JCODE_DVIPNG_COMMAND")
+            dvipng: jcode_env::var_os("JCODE_DVIPNG_COMMAND")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("dvipng")),
-            pdflatex: std::env::var_os("JCODE_PDFLATEX_COMMAND")
+            pdflatex: jcode_env::var_os("JCODE_PDFLATEX_COMMAND")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("pdflatex")),
-            pdftocairo: std::env::var_os("JCODE_PDFTOCAIRO_COMMAND")
+            pdftocairo: jcode_env::var_os("JCODE_PDFTOCAIRO_COMMAND")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("pdftocairo")),
         }
@@ -769,7 +769,7 @@ fn recolor_and_crop(path: &Path, dpi: u16) -> Result<(), String> {
 }
 
 fn cache_dir() -> Result<PathBuf, String> {
-    dirs::cache_dir()
+    jcode_env::cache_dir()
         .map(|path| path.join("jcode").join("latex"))
         .ok_or_else(|| "no user cache directory is available".to_string())
 }
@@ -798,7 +798,7 @@ fn run_command<const N: usize>(
     let stderr = stdout
         .try_clone()
         .map_err(|e| format!("capture {} diagnostics: {e}", executable.display()))?;
-    let mut child = Command::new(executable)
+    let mut child = jcode_env::command(executable)
         .args(args)
         .current_dir(working_dir)
         .env("openin_any", "p")
