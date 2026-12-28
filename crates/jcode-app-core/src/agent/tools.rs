@@ -4,21 +4,54 @@ use crate::tool::ToolOutput;
 
 pub(super) const MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY: usize = 512 * 1024;
 
+/// Mark a tool output as already expanded so downstream history capture
+/// never folds it again: the model asked for the original and must get it.
+pub(crate) const FOLD_EXPANDED_METADATA_KEY: &str = "fold_expanded";
+
+/// Metadata payload marking a `fold_expand` result as exempt from folding.
+pub(crate) fn fold_expanded_metadata() -> serde_json::Value {
+    serde_json::json!({ FOLD_EXPANDED_METADATA_KEY: true })
+}
+
+/// True when the output came from `fold_expand` and must never fold.
+fn is_fold_expanded(metadata: &Option<serde_json::Value>) -> bool {
+    metadata
+        .as_ref()
+        .is_some_and(|meta| meta.get(FOLD_EXPANDED_METADATA_KEY).is_some())
+}
+
+/// A fold only ships when the session could actually recover the original:
+/// it must be allowed to call `fold_expand` under the current session policy
+/// (allow list, disabled set, creation ceiling). Otherwise the model is handed
+/// a shortened result citing a tool it is forbidden to call.
+fn fold_expand_reachable(session: &str) -> bool {
+    crate::tool::session_permits(session, "fold_expand")
+}
+
 /// Fold a finished tool output for history when `features.output_folding` is on.
 ///
 /// Folding happens exactly once, at capture time. The folded form is what gets
 /// stored and resent on later turns, so already-sent history is never rewritten
 /// and provider prompt caches stay valid. Failed tool calls (`is_error`) are
 /// never folded: error content is what the model needs verbatim to recover.
+/// `fold_expand` results are exempt on both paths: they ARE the recovered
+/// original, so folding them again hands the model back a shortened copy plus
+/// a reference to the very content it just asked for.
 pub(super) fn fold_tool_output_for_history(
+    session_id: &str,
     tool_name: &str,
     output: &str,
     is_error: bool,
 ) -> String {
-    if is_error || !crate::folding::enabled() {
+    if is_error
+        || !crate::folding::enabled()
+        || tool_name == "fold_expand"
+        || !fold_expand_reachable(session_id)
+    {
         return output.to_string();
     }
-    let folded = crate::folding::fold_tool_output(tool_name, output, is_error);
+    let folded =
+        crate::folding::fold_tool_output_for_session(session_id, tool_name, output, is_error);
     if folded.folded {
         folded.text
     } else {
@@ -26,9 +59,15 @@ pub(super) fn fold_tool_output_for_history(
     }
 }
 
-pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutput) -> ToolOutput {
-    if output.output.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
-        output.output = fold_tool_output_for_history(tool_name, &output.output, false);
+pub(super) fn cap_tool_output_for_history(
+    session_id: &str,
+    tool_name: &str,
+    mut output: ToolOutput,
+) -> ToolOutput {
+    if is_fold_expanded(&output.metadata)
+        || output.output.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY
+    {
+        output.output = fold_tool_output_for_history(session_id, tool_name, &output.output, false);
         return output;
     }
 
@@ -43,12 +82,13 @@ pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutpu
 }
 
 pub(super) fn cap_sdk_tool_content_for_history(
+    session_id: &str,
     tool_name: &str,
     content: String,
     is_error: bool,
 ) -> String {
     if content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
-        return fold_tool_output_for_history(tool_name, &content, is_error);
+        return fold_tool_output_for_history(session_id, tool_name, &content, is_error);
     }
     let original_chars = content.chars().count();
     let kept = crate::util::truncate_str(&content, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
@@ -133,14 +173,18 @@ pub(crate) fn tool_output_references(output: &ToolOutput) -> Vec<String> {
 /// Build the same failed receipt for blocking, streaming and inline turns.
 /// Keep completed batch siblings in the transcript, not in the outer error
 /// that may travel back through a provider or be written to diagnostic logs.
-pub fn tool_error_result(id: &str, error: &mut anyhow::Error) -> (String, Vec<ContentBlock>) {
+pub fn tool_error_result(
+    session_id: &str,
+    id: &str,
+    error: &mut anyhow::Error,
+) -> (String, Vec<ContentBlock>) {
     let message = format!("Error: {error}");
     let output = if let Some(mut partial) = error
         .downcast_mut::<crate::tool::remote_exec::UnknownToolOutcome>()
         .and_then(|e| e.take_partial())
     {
         partial.output = format!("{message}\n\n{}", partial.output);
-        cap_tool_output_for_history("partial result", partial)
+        cap_tool_output_for_history(session_id, "partial result", partial)
     } else {
         ToolOutput::new(message)
     };
@@ -229,7 +273,7 @@ mod tests {
             "Edited f\n\nFile diff:\n```diff\n--- f\n+++ f\n@@ -39,1 +39,1 @@\n-old\n+new\n```\n";
         let blocks = tool_output_to_content_blocks(
             "edit-call".into(),
-            cap_tool_output_for_history("edit", ToolOutput::new(text)),
+            cap_tool_output_for_history("history-tests", "edit", ToolOutput::new(text)),
         );
         let serialized = serde_json::to_string(&blocks).unwrap();
         let restored: Vec<ContentBlock> = serde_json::from_str(&serialized).unwrap();
@@ -242,14 +286,14 @@ mod tests {
     #[test]
     fn cap_tool_output_leaves_small_output_unchanged() {
         let output = ToolOutput::new("short output");
-        let capped = cap_tool_output_for_history("bash", output.clone());
+        let capped = cap_tool_output_for_history("history-tests", "bash", output.clone());
         assert_eq!(capped.output, output.output);
     }
 
     #[test]
     fn cap_tool_output_adds_visible_truncation_notice() {
         let output = ToolOutput::new("x".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 10));
-        let capped = cap_tool_output_for_history("bash", output);
+        let capped = cap_tool_output_for_history("history-tests", "bash", output);
         assert!(capped.output.len() < MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 1_000);
         assert!(capped.output.contains("Tool output truncated by jcode"));
         assert!(capped.output.contains("tool `bash` produced"));
@@ -259,6 +303,7 @@ mod tests {
     #[test]
     fn cap_sdk_tool_content_adds_same_notice() {
         let capped = cap_sdk_tool_content_for_history(
+            "history-tests",
             "custom",
             "y".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 10),
             false,
@@ -273,7 +318,8 @@ mod tests {
         // emoji output keeps a quarter of the cap in chars. The notice must
         // report the chars actually kept, not the cap.
         let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 4);
-        let capped = cap_tool_output_for_history("bash", ToolOutput::new(multibyte));
+        let capped =
+            cap_tool_output_for_history("history-tests", "bash", ToolOutput::new(multibyte));
         let (kept_body, _) = capped
             .output
             .split_once("\n\n[Tool output truncated")
@@ -292,7 +338,7 @@ mod tests {
     #[test]
     fn cap_sdk_tool_content_notice_kept_chars_match_multibyte_truncation() {
         let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 4);
-        let capped = cap_sdk_tool_content_for_history("custom", multibyte, false);
+        let capped = cap_sdk_tool_content_for_history("history-tests", "custom", multibyte, false);
         let (kept_body, _) = capped
             .split_once("\n\n[Tool output truncated")
             .expect("multibyte input above the cap must truncate");
@@ -317,13 +363,25 @@ mod tests {
         let _env = folding_env_lock();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let prev_home = crate::env::var_os("JCODE_HOME");
+        // An exported JCODE_OUTPUT_FOLDING overrides the saved config, so a
+        // parent-exported enabled value would break the default-off assertion.
+        // Mask it for the test body and restore afterwards.
+        let prev_folding = crate::env::var_os("JCODE_OUTPUT_FOLDING");
+        crate::env::remove_var("JCODE_OUTPUT_FOLDING");
         crate::env::set_var("JCODE_HOME", dir.path());
         crate::config::invalidate_config_cache();
         let text = "line\n".repeat(1000);
-        assert_eq!(fold_tool_output_for_history("bash", &text, false), text);
+        assert_eq!(
+            fold_tool_output_for_history("history-tests", "bash", &text, false),
+            text
+        );
         match prev_home {
             Some(prev) => crate::env::set_var("JCODE_HOME", prev),
             None => crate::env::remove_var("JCODE_HOME"),
+        }
+        match prev_folding {
+            Some(prev) => crate::env::set_var("JCODE_OUTPUT_FOLDING", prev),
+            None => crate::env::remove_var("JCODE_OUTPUT_FOLDING"),
         }
         crate::config::invalidate_config_cache();
     }
@@ -332,7 +390,10 @@ mod tests {
     fn folding_helper_never_touches_error_output() {
         // Errors are the one thing the model must see verbatim.
         let text = "line\n".repeat(1000);
-        assert_eq!(fold_tool_output_for_history("bash", &text, true), text);
+        assert_eq!(
+            fold_tool_output_for_history("history-tests", "bash", &text, true),
+            text
+        );
     }
 
     #[test]
@@ -370,7 +431,7 @@ mod tests {
         crate::config::invalidate_config_cache();
         assert!(crate::folding::enabled());
         let text = "WARN connection refused on port 5432, retrying\n".repeat(100);
-        let folded = fold_tool_output_for_history("bash", &text, false);
+        let folded = fold_tool_output_for_history("history-tests", "bash", &text, false);
         assert_ne!(folded, text);
         assert!(folded.contains("(x 100)"));
         assert!(folded.contains("[folded "));

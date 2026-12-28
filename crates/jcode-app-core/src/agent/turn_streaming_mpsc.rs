@@ -1798,7 +1798,8 @@ impl Agent {
 
                     match result {
                         Ok(output) => {
-                            let output = cap_tool_output_for_history(&tc.name, output);
+                            let output =
+                                cap_tool_output_for_history(&self.session.id, &tc.name, output);
                             let _ = event_tx.send(ServerEvent::ToolDone {
                                 id: tc.id.clone(),
                                 name: tc.name.clone(),
@@ -1830,7 +1831,8 @@ impl Agent {
                             tool_results_dirty = true;
                         }
                         Err(mut e) => {
-                            let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
+                            let (error_msg, blocks) =
+                                tool_error_result(&self.session.id, &tc.id, &mut e);
                             let _ = event_tx.send(ServerEvent::ToolDone {
                                 id: tc.id.clone(),
                                 name: tc.name.clone(),
@@ -2007,6 +2009,7 @@ mod tests;
 /// tool_use blocks whose results arrived, plus the matching tool_result
 /// message. Tools still running stay in `tool_calls`.
 pub fn take_relayed_round(
+    session_id: &str,
     text: &mut String,
     tool_calls: &mut Vec<ToolCall>,
     results: &mut std::collections::HashMap<String, (String, bool)>,
@@ -2031,11 +2034,19 @@ pub fn take_relayed_round(
     for tc in &done {
         assistant.push(tc.to_tool_use_block());
         let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
-        user.push(ContentBlock::ToolResult {
-            tool_use_id: tc.id.clone(),
-            content: cap_sdk_tool_content_for_history(&tc.name, content, is_error),
-            is_error: is_error.then_some(true),
-        });
+        if is_error {
+            user.push(ContentBlock::ToolResult {
+                tool_use_id: tc.id.clone(),
+                content: cap_sdk_tool_content_for_history(session_id, &tc.name, content, is_error),
+                is_error: Some(true),
+            });
+        } else {
+            let mut output = crate::tool::ToolOutput::new(content);
+            attach(tc, &mut output);
+            output.output =
+                cap_sdk_tool_content_for_history(session_id, &tc.name, output.output, false);
+            user.extend(tool_output_to_content_blocks(tc.id.clone(), output));
+        }
     }
     Some((assistant, user))
 }

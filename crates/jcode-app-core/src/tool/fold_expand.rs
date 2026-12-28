@@ -62,7 +62,7 @@ impl Tool for FoldExpandTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         #[derive(Deserialize)]
         struct Raw {
             #[serde(rename = "ref")]
@@ -70,15 +70,18 @@ impl Tool for FoldExpandTool {
         }
         let raw: Raw = serde_json::from_value(input)
             .map_err(|err| anyhow!("invalid fold_expand input: {err}"))?;
-        let text = crate::folding::expand_ref(&raw.ref_id).ok_or_else(|| {
-            anyhow!(
-                "no folded content found for ref '{}'. The ref must come from a folded \
-                 tool output, and output folding must be enabled on the daemon that \
-                 produced it.",
-                raw.ref_id
-            )
-        })?;
-        Ok(ToolOutput::new(text).with_title("fold_expand"))
+        let text = crate::folding::expand_ref_for_session(&ctx.session_id, &raw.ref_id)
+            .ok_or_else(|| {
+                anyhow!(
+                    "no folded content found for ref '{}'. The ref must come from a folded \
+                     tool output produced by this session, and output folding must be \
+                     enabled on the daemon that produced it.",
+                    raw.ref_id
+                )
+            })?;
+        Ok(ToolOutput::new(text)
+            .with_title("fold_expand")
+            .with_metadata(crate::agent::fold_expanded_metadata()))
     }
 }
 
@@ -168,7 +171,8 @@ mod tests {
         let _env = crate::storage::lock_test_env();
         let (_tmp, _guard) = isolated_home();
         let text = "WARN down\n".repeat(200);
-        let folded = crate::folding::fold_tool_output("bash", &text, false);
+        let folded =
+            crate::folding::fold_tool_output_for_session("fold-expand-test", "bash", &text, false);
         assert!(folded.folded, "test text must fold");
         let ref_id = folded.ref_id.unwrap();
         let out = FoldExpandTool::new()
@@ -177,6 +181,31 @@ mod tests {
             .unwrap();
         assert_eq!(out.output, text);
         assert_eq!(out.title.as_deref(), Some("fold_expand"));
+        assert!(
+            out.metadata
+                .as_ref()
+                .is_some_and(|meta| { meta.get("fold_expanded").is_some() })
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_ref_owned_by_another_session() {
+        let _env = crate::storage::lock_test_env();
+        let (_tmp, _guard) = isolated_home();
+        let text = "WARN down\n".repeat(200);
+        let folded = crate::folding::fold_tool_output_for_session(
+            "some-other-session",
+            "bash",
+            &text,
+            false,
+        );
+        assert!(folded.folded, "test text must fold");
+        let ref_id = folded.ref_id.unwrap();
+        let err = FoldExpandTool::new()
+            .execute(json!({ "ref": ref_id }), ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no folded content found"));
     }
 
     #[tokio::test]

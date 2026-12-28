@@ -264,6 +264,26 @@ fn session_tool_policy(session_id: &str) -> Option<SessionToolPolicy> {
     policy
 }
 
+/// Whether `session` may call builtin `name` under its registered policy:
+/// the allow list (including the creation ceiling), the disabled set, and
+/// the Cloud-chat sandbox surface. No policy entry means unrestricted.
+pub(crate) fn session_permits(session_id: &str, name: &str) -> bool {
+    if !creation_allows(session_id, name) {
+        return false;
+    }
+    if !remote_exec::sandbox::allowed_for_session(session_id, name) {
+        return false;
+    }
+    let Some(policy) = session_tool_policy(session_id) else {
+        return true;
+    };
+    policy
+        .allowed_tools
+        .as_ref()
+        .is_none_or(|allowed| tool_name_is_allowed(allowed, name))
+        && !tool_name_is_disabled(&policy.disabled_tools, name)
+}
+
 #[cfg(test)]
 pub(crate) fn session_tool_policy_allows_tool_for_test(
     session_id: &str,

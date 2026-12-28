@@ -54,7 +54,7 @@ async fn batch_does_not_downgrade_a_missing_worker_receipt_to_partial_success() 
     );
     assert!(error.to_string().contains("Successful subcalls: 2"));
     assert!(!format!("{error:?}").contains("committed"));
-    let (text, blocks) = crate::agent::tool_error_result("batch", &mut error);
+    let (text, blocks) = crate::agent::tool_error_result("batch-tests", "batch", &mut error);
     assert!(text.contains("committed"));
     assert!(!text.contains("device-only"));
     assert!(text.contains("Skipped:"));

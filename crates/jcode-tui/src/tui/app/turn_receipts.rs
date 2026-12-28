@@ -148,7 +148,7 @@ impl App {
         input: serde_json::Value,
         error: &mut anyhow::Error,
     ) -> Result<()> {
-        let (_, blocks) = crate::agent::tool_error_result(&id, error);
+        let (_, blocks) = crate::agent::tool_error_result(&self.session.id, &id, error);
         let call = ContentBlock::ToolUse {
             id,
             name,
@@ -184,11 +184,15 @@ impl App {
             .filter(|tc| results.contains_key(&tc.id))
             .cloned()
             .collect();
-        let Some((assistant, user)) =
-            crate::agent::take_relayed_round(text, calls, results, |call, output| {
+        let Some((assistant, user)) = crate::agent::take_relayed_round(
+            &self.session.id,
+            text,
+            calls,
+            results,
+            |call, output| {
                 output.images = self.provider.take_relayed_tool_images(call, &output.output);
-            })
-        else {
+            },
+        ) else {
             return Ok(false);
         };
         self.add_provider_message(Message {

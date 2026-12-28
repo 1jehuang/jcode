@@ -1209,7 +1209,8 @@ impl Agent {
 
                 match result {
                     Ok(output) => {
-                        let output = cap_tool_output_for_history(&tc.name, output);
+                        let output =
+                            cap_tool_output_for_history(&self.session.id, &tc.name, output);
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id.clone(),
                             message_id: message_id.clone(),
@@ -1255,7 +1256,8 @@ impl Agent {
                             title: None,
                         }));
 
-                        let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
+                        let (error_msg, blocks) =
+                            tool_error_result(&self.session.id, &tc.id, &mut e);
                         if trace {
                             eprintln!(
                                 "[trace] tool_exec_error name={} id={} {}",

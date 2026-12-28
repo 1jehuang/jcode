@@ -101,6 +101,10 @@ mod tests {
         let prev_folding = jcode_env::var_os("JCODE_OUTPUT_FOLDING");
         let home = tempfile::tempdir().unwrap();
         jcode_env::set_var("JCODE_HOME", home.path());
+        // The env override beats the saved config, so a parent-exported
+        // JCODE_OUTPUT_FOLDING must be masked while both toggle states are
+        // asserted; the restore below puts it back.
+        jcode_env::remove_var("JCODE_OUTPUT_FOLDING");
         crate::config::invalidate_config_cache();
         let mut app = crate::tui::app::tests::create_test_app();
         assert!(super::handle_fold_input(&mut app, "/fold on"));

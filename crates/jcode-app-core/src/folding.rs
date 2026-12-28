@@ -6,6 +6,7 @@
 //! valid. The original output is kept in a content-addressed ledger under
 //! jcode's data dir and the model recovers it with the `fold_expand` tool.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Below this char count folding never runs.
@@ -58,22 +59,57 @@ pub fn enabled() -> bool {
     crate::config::config().features.output_folding
 }
 
+/// Session identity for ledger ownership. Folds made before an Agent exists
+/// (startup prewarms, tool probes) fall back to the process identity.
+pub fn default_session_id() -> String {
+    std::env::var("JCODE_SESSION_ID")
+        .ok()
+        .unwrap_or_else(|| format!("process:{}", std::process::id()))
+}
+
 /// Fold a tool output for history. Fail-closed: any error keeps the original.
 pub fn fold_tool_output(tool_name: &str, output: &str, is_error: bool) -> FoldedOutput {
+    fold_tool_output_for_session(&default_session_id(), tool_name, output, is_error)
+}
+
+/// Fold a tool output and attribute the ledger entry to `session`.
+pub fn fold_tool_output_for_session(
+    session: &str,
+    tool_name: &str,
+    output: &str,
+    is_error: bool,
+) -> FoldedOutput {
     let dir = match ledger_dir() {
         Some(dir) => dir,
         None => return untouched(output),
     };
-    fold_with_ledger(&dir, tool_name, output, is_error)
+    fold_with_ledger(&dir, session, tool_name, output, is_error)
 }
 
 /// Recover the original behind a ref id. `None` on unknown or malformed refs.
 pub fn expand_ref(ref_id: &str) -> Option<String> {
-    expand_ref_in(&ledger_dir()?, ref_id)
+    expand_ref_for_session(&default_session_id(), ref_id)
+}
+
+/// Recover the original behind a ref id on behalf of `session`. Only the
+/// owning session may expand: the ledger is shared per runtime data dir, so
+/// any weaker check would let one tenant read another's tool output.
+pub fn expand_ref_for_session(session: &str, ref_id: &str) -> Option<String> {
+    let base = ledger_dir()?;
+    if !owned_by(&base, ref_id, session) {
+        return None;
+    }
+    expand_ref_in(&base, ref_id)
 }
 
 /// Core fold pipeline with an explicit ledger dir, so tests need no env.
-fn fold_with_ledger(dir: &Path, tool_name: &str, output: &str, is_error: bool) -> FoldedOutput {
+fn fold_with_ledger(
+    dir: &Path,
+    session: &str,
+    tool_name: &str,
+    output: &str,
+    is_error: bool,
+) -> FoldedOutput {
     let original_len = output.len();
     let give_up = || untouched(output);
     if is_error || output.chars().count() < MIN_OUTPUT_CHARS {
@@ -91,10 +127,16 @@ fn fold_with_ledger(dir: &Path, tool_name: &str, output: &str, is_error: bool) -
     let Some(ref_id) = store_original(dir, output) else {
         return give_up();
     };
+    record_owner(dir, &ref_id, session);
     let text = format!(
         "{reduced}\n[folded {ref_id} (original {original_len} bytes). Use the fold_expand tool \
          with ref {ref_id} to recover the full output.]"
     );
+    // The savings check must judge the shipped text, notice included: a fold
+    // that only wins before its own reference line is appended saves nothing.
+    if !ship_saves(&cleaned, &text) {
+        return give_up();
+    }
     let bytes_folded = text.len();
     crate::logging::info(&format!(
         "folded tool `{}` output: {} -> {} bytes",
@@ -126,8 +168,14 @@ fn est_tokens(text: &str) -> usize {
 
 /// Ship only folds that win on both bytes and estimated tokens.
 fn should_ship(cleaned: &str, reduced: &str) -> bool {
-    (reduced.len() as f64) < (cleaned.len() as f64) * MAX_FOLD_RATIO
-        && est_tokens(reduced) < est_tokens(cleaned)
+    ship_saves(cleaned, reduced)
+}
+
+/// A fold must save at least 40% of the cleaned bytes and win the rough
+/// token estimate; applied to the final shipped text, notice included.
+fn ship_saves(cleaned: &str, shipped: &str) -> bool {
+    (shipped.len() as f64) < (cleaned.len() as f64) * MAX_FOLD_RATIO
+        && est_tokens(shipped) < est_tokens(cleaned)
 }
 
 /// Count lines shaped like credentials (KEY=VALUE or JSON "key": "value").
@@ -193,6 +241,52 @@ fn valid_ref_id(ref_id: &str) -> bool {
         && ext == "txt"
 }
 
+/// Ownership index: ref id -> owning session id. Entries are added on store
+/// and never removed, so a pruned ledger file cannot resurrect an access
+/// grant. Sessions are recorded before the fold text that cites the ref is
+/// ever handed to the model.
+fn owners_path(base: &Path) -> PathBuf {
+    base.join(owners_file_name())
+}
+
+fn owners_file_name() -> &'static str {
+    "owners.json"
+}
+
+fn load_owners(base: &Path) -> HashMap<String, String> {
+    std::fs::read(base.join("owners.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Record `ref_id` as owned by `session`. Best-effort write-once: a store
+/// failure is a fold give-up, not a fold with an unowned ref.
+fn record_owner(base: &Path, ref_id: &str, session: &str) {
+    let mut owners = load_owners(base);
+    // The same ref can be folded again for the same session (idempotent), or
+    // claimed by a different session later. Either way the first owner wins:
+    // a shared machine account must not silently gain another tenant's data.
+    owners
+        .entry(ref_id.to_string())
+        .or_insert_with(|| session.to_string());
+    let tmp = base.join(format!(".tmp-owners-{}", std::process::id()));
+    let bytes = match serde_json::to_vec(&owners) {
+        Ok(bytes) => bytes,
+        Err(_) => return,
+    };
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, owners_path(base));
+    }
+}
+
+/// True when `session` owns (or was later granted) `ref_id`.
+fn owned_by(base: &Path, ref_id: &str, session: &str) -> bool {
+    load_owners(base)
+        .get(ref_id)
+        .is_some_and(|owner| owner == session)
+}
+
 fn ledger_dir() -> Option<PathBuf> {
     let dir = crate::storage::jcode_dir().ok()?.join("folding");
     std::fs::create_dir_all(&dir).ok()?;
@@ -209,9 +303,11 @@ fn store_original(base: &Path, output: &str) -> Option<String> {
     let ref_id = format!("{}-{}.txt", &digest[..16], output.len());
     let path = base.join(&ref_id);
     if !path.exists() {
-        // Write to a sibling temp file and rename into place so a concurrent
-        // expand_ref never observes a partially written ledger entry.
-        let tmp = base.join(format!(".tmp-{ref_id}"));
+        // Write to a per-writer temp file and rename into place so a
+        // concurrent expand_ref never observes a partially written ledger
+        // entry, and two concurrent stores of the same output cannot share
+        // (and truncate) one temp name.
+        let tmp = base.join(format!(".tmp-{ref_id}-{}", std::process::id()));
         if std::fs::write(&tmp, output).is_err() {
             return None;
         }
@@ -268,6 +364,12 @@ fn prune_ledger_with_budget(
             if !meta.is_file() {
                 continue;
             }
+            // The ownership index is not a ledger entry: pruning it would
+            // strip every session of its refs. It also never counts toward
+            // the byte budget.
+            if entry.file_name() == std::ffi::OsStr::new(owners_file_name()) {
+                continue;
+            }
             total = total.saturating_add(meta.len());
             let Ok(mtime) = meta.modified() else {
                 continue;
@@ -297,10 +399,27 @@ fn prune_ledger_with_budget(
 /// Remove ANSI escape sequences and `\r`-carriage progress lines.
 ///
 /// Progress lines overwrite themselves via carriage returns, so only the
-/// segment after the final `\r` of each line is meaningful.
+/// segment after the final `\r` of each line is meaningful. A CRLF line
+/// ending (`\r\n`) is not a progress overwrite: the `\r` there is just the
+/// line terminator half, so it must be preserved, not stripped, or every
+/// CRLF-terminated diagnostic would be dropped entirely.
 fn strip_ansi_and_progress(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split('\n') {
+        // A trailing \r is a CRLF ending when the line carries content or is
+        // the final segment of the input (a trailing newline). An empty
+        // segment between \r and \n is only produced by a progress rewrite.
+        let line = match line.strip_suffix('\r') {
+            // "...\r\n" split on \n gives "...\r": CRLF, keep the content
+            // with its terminator restored.
+            Some(head) if !head.is_empty() => {
+                out.push_str(head);
+                out.push_str("\r\n");
+                continue;
+            }
+            // Bare final "\r" with no preceding content: progress junk.
+            _ => line,
+        };
         let line = match line.rfind('\r') {
             Some(pos) => &line[pos + 1..],
             None => line,
@@ -384,6 +503,16 @@ fn outlier_indices(arr: &[serde_json::Value]) -> Vec<usize> {
     out
 }
 
+/// Status strings that explicitly report success. A fold must only treat a
+/// status as successful on an explicit match; unknown values stay error-shaped
+/// (kept) because a dropped failure is worse than one kept extra row.
+fn status_is_success(text: &str) -> bool {
+    matches!(
+        text.trim(),
+        "ok" | "success" | "successful" | "succeeded" | "200"
+    )
+}
+
 /// Rows citing error/failed/status keys can be the whole point of the output.
 fn row_has_error_shape(row: &serde_json::Value) -> bool {
     let Some(obj) = row.as_object() else {
@@ -399,8 +528,9 @@ fn row_has_error_shape(row: &serde_json::Value) -> bool {
                 serde_json::Value::String(s) => s.to_ascii_lowercase(),
                 other => other.to_string().to_ascii_lowercase(),
             };
-            // Only non-success statuses qualify; a fold must not hide errors.
-            return !text.contains("ok") && !text.contains("success") && !text.contains("200");
+            // Only an explicit success value exempts the row; fragments like
+            // "not_ok" or "token_expired" must not read as success.
+            return !status_is_success(&text);
         }
         match val {
             serde_json::Value::Null => false,
@@ -596,7 +726,7 @@ mod tests {
     fn error_output_never_folded() {
         let dir = tmp_ledger("error-bypass");
         let text = rep_line(100);
-        let folded = fold_with_ledger(&dir, "bash", &text, true);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", &text, true);
         assert!(!folded.folded);
         assert_eq!(folded.text, text);
     }
@@ -604,7 +734,7 @@ mod tests {
     #[test]
     fn small_output_bypassed() {
         let dir = tmp_ledger("small-bypass");
-        let folded = fold_with_ledger(&dir, "bash", "short", false);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", "short", false);
         assert!(!folded.folded);
         assert_eq!(folded.text, "short");
     }
@@ -616,7 +746,7 @@ mod tests {
         for i in 0..100 {
             text.push_str(&format!("unique diagnostic payload line number {i} here\n"));
         }
-        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", &text, false);
         assert!(!folded.folded);
         assert_eq!(folded.text, text);
     }
@@ -641,7 +771,7 @@ mod tests {
         text.push_str("DB_PASSWORD=supersecretpw123\n");
         text.push_str("\"api_key\": \"abcdefgh12345678\"\n");
         text.push_str("auth_token=zzzzzzzzzzzzzzz\n");
-        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", &text, false);
         assert!(!folded.folded);
         assert_eq!(folded.text, text);
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
@@ -651,7 +781,7 @@ mod tests {
     fn ledger_round_trip() {
         let dir = tmp_ledger("round-trip");
         let text = rep_line(100);
-        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", &text, false);
         assert!(folded.folded, "should fold: {}", folded.text);
         let ref_id = folded.ref_id.expect("folded output carries a ref");
         assert!(folded.text.contains(&format!(
@@ -885,7 +1015,7 @@ mod tests {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
         let text = rep_line(100);
-        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", &text, false);
         assert!(!folded.folded);
         assert_eq!(folded.text, text);
         {
@@ -904,7 +1034,7 @@ mod tests {
             .collect();
         let text = serde_json::to_string(&rows).unwrap();
         assert!(text.chars().count() >= MIN_OUTPUT_CHARS);
-        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        let folded = fold_with_ledger(&dir, "test-owner", "bash", &text, false);
         assert!(folded.folded, "100 identical-shape rows must fold");
         assert!(folded.text.contains("showing "));
         assert!(folded.text.contains("\"original_count\":100"));
