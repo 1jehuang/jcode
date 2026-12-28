@@ -263,8 +263,32 @@ mod tests {
         .await?;
         let url = format!("http://{}", gateway.addr());
         assert!(relay_grant(&url, "account", "auto").await.is_err());
+        assert!(relay_grant(&url, "account", "jcode").await.is_err());
+        let selected = |id: &str| {
+            serde_json::from_value::<MobileCloudPlan>(serde_json::json!({
+                "account_id":id, "model":"claude-haiku-5-5", "use_jcode_plan":true
+            }))
+            .unwrap()
+        };
+        let plan = selected("mobile-user");
+        let grant = plan.grant(&url, "account").await?;
+        assert_eq!(
+            signer.verify(&grant.grant)?,
+            ("mobile-user".into(), "worker".into())
+        );
+        assert!(grant.stored_providers.is_empty());
+        assert!(selected("other-user").grant(&url, "account").await.is_err());
+        assert!(plan.grant(&url, "other").await.is_err());
+        assert!(plan.bootstrap(&url).await.is_err());
         vault.insert(&tenant, "openai", SecretString::new("fixture"));
         let before = vault.routing_snapshot(tenant.as_key());
+        assert!(
+            plan.grant(&url, "account")
+                .await?
+                .stored_providers
+                .is_empty()
+        );
+        assert_eq!(vault.routing_snapshot(tenant.as_key()), before);
         for provider in ["auto", "openai"] {
             let grant = relay_grant(&url, "account", provider).await?;
             assert_eq!(grant.imported_providers, 0);

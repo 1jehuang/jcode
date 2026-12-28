@@ -33,6 +33,8 @@ pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
 mod in_flight;
 pub use in_flight::{HOSTED_BUSY, HostedTurnKey};
+mod mobile_plan;
+pub use mobile_plan::MobileCloudPlan;
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
 pub(crate) use mobile_relay::execution as mobile_execution;

@@ -300,6 +300,29 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             );
             #[cfg(not(unix))]
             let mobile_relay = false;
+            // A guarded stdio connection may have an explicit account-bound
+            // first-party plan selection. Never try it after a vault failure,
+            // on the direct/execution path, or for an inherited headless run.
+            #[cfg(unix)]
+            let mobile_plan = if mobile_relay
+                && matches!(&args.command, Some(Command::ApiBridge { stdio: true, .. }))
+            {
+                crate::serverless_client::MobileCloudPlan::configured()?
+            } else {
+                None
+            };
+            #[cfg(not(unix))]
+            let mobile_plan: Option<crate::serverless_client::MobileCloudPlan> = None;
+            if let Some(plan) = &mobile_plan {
+                anyhow::ensure!(
+                    args.provider == ProviderChoice::Auto
+                        && args.model.is_none()
+                        && args.provider_profile.is_none(),
+                    "A mobile Cloud plan cannot be combined with a provider or model override"
+                );
+                args.provider = ProviderChoice::Jcode;
+                args.model = Some(plan.model().to_owned());
+            }
             let mobile_relay = mobile_relay
                 || (headless_serverless_run
                     && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
@@ -336,7 +359,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 let attempt = || async {
                     tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
                         let provider = provider.as_arg_value();
-                        if mobile_relay {
+                        if let Some(plan) = &mobile_plan {
+                            plan.bootstrap(&gateway_url).await
+                        } else if mobile_relay {
                             crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
                                 .await
                         } else {

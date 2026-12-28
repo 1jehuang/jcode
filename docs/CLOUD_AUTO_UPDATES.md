@@ -62,6 +62,32 @@ resumes. The inventory is a minimum-feature guard, not full behavioral equivalen
 Client validation passed hosted check, five runtime CLI tests, and 25 managed
 preflight tests. Updater validation passed nine subprocess tests.
 
+## Using the Jcode plan from a managed mobile workspace
+
+By default a phone's managed VM relay uses previously synced hosted provider
+logins. It never spends Jcode plan credit just because those logins are absent.
+On a full managed Linux VM an account owner can instead opt in to the Jcode
+plan for guarded mobile stdio sessions. This can consume plan credit and any
+permitted overage. Check the account's limits, sign-in and model availability
+first. It does not activate a plan or change any limits.
+
+On the VM, create an owner-only (0600) regular file named
+`mobile-cloud-plan.json` in the Jcode user configuration directory (normally
+`~/.config/jcode`). Use the exact `account_id` from `jcode account status --json`
+and a canonical model from the Jcode plan catalog, not a provider login or key:
+
+```json
+{"use_jcode_plan":true,"account_id":"YOUR_ACCOUNT_ID","model":"claude-haiku-5-5"}
+```
+
+Reconnect from the phone. The standard gateway retains the agent loop, native
+history and Stop. The VM handles only the provider adapter for the selected
+Jcode subscription and its usual workspace tools. The grant must belong to
+the selected account. The relay never imports provider credentials or switches
+to a local agent. Conflicting overrides and malformed selections fail closed.
+Remove the selection file and reconnect to go back to synced provider logins.
+Direct mobile, isolated execution and ordinary desktop sessions do not use it.
+
 ## Implemented client workflow
 
 The CLI now provides these managed-host operations. They use authenticated SSH,
