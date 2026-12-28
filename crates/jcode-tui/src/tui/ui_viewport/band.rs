@@ -465,6 +465,18 @@ pub(super) fn wide_rows_that_fit(
         let wrapped = cache.wrapped(scroll + idx, &rows[idx], narrow);
         let space_left = band_rows - display;
         if wrapped.fragments.len() > space_left {
+            if band_rows >= visible_height {
+                // The band fills the viewport: the straddled line's
+                // continuation has no display row below the band, so the
+                // line cannot be shown complete. Counting it anyway made
+                // `split_visible_rows` emit `visible_height + 1` rows (the
+                // last continuation clipped) and parked `max_scroll` on that
+                // broken count, hiding the tail. Stop before the line
+                // instead: the unfilled band row stays blank, matching the
+                // bottom-anchor overshoot convention, and a deeper scroll
+                // reveals the line in full.
+                break;
+            }
             consumed += 1;
             // The straddled line continues full-width directly below the
             // band (its remainder row), so it costs the band rows it filled
@@ -477,8 +489,15 @@ pub(super) fn wide_rows_that_fit(
         }
     }
     // `display` already includes the straddle's remainder row, so the
-    // identity rows below are exactly what is left of the viewport.
-    let below = visible_height.saturating_sub(display.min(visible_height));
+    // identity rows below are exactly what is left of the viewport. When the
+    // band did not fill (early stop above, or fewer input rows), its unfilled
+    // rows belong to the band, not to identity rows: counting them consumed
+    // wide lines that are never rendered.
+    let below = if display >= band_rows {
+        visible_height.saturating_sub(display.min(visible_height))
+    } else {
+        0
+    };
     consumed += below;
     consumed.min(remaining)
 }

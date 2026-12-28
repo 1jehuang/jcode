@@ -737,8 +737,9 @@ name = "flash-2"
         d.memory_model_override = Some("gemini-3.8-flash".to_string());
         d.memory_model_effort = Some("none".to_string());
         let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
-        // Known families get the pretty name; unknown ids stay byte-exact.
-        assert!(out.contains("🐝 glm-5.2 · low"), "{out}");
+        // Known families get the pretty name; the base's brand tokens render
+        // `glm-5.2` as `GLM-5.2`, so the curated casing wins over the raw id.
+        assert!(out.contains("🐝 GLM-5.2 · low"), "{out}");
         assert!(out.contains("🧠 Gemini 3.8 Flash · none"), "{out}");
         assert!(
             !out.contains("gemini-3.8-flash"),

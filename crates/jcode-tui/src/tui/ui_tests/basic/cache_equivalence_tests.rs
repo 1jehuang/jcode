@@ -281,6 +281,7 @@ fn oversized_assistant_selection_survives_append_at_both_scrollbar_widths() {
             last + 1,
             Rect::new(0, 0, width, 24),
             &[],
+            None,
         );
         assert_eq!(
             copy_selection_text(range).as_deref(),

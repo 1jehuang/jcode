@@ -297,6 +297,18 @@ fn compact_usage_height(data: &InfoWidgetData) -> u16 {
             );
     }
     if !info.available {
+        // Mirror `render_usage_compact` for reports that still render a row
+        // without pricing: partial/unpriced CostBased token reports keep a
+        // caveat row, and an unavailable Anthropic account shows the
+        // usage-unavailable line.
+        if matches!(info.provider, super::info_widget::UsageProvider::CostBased)
+            && (info.tokens_partial || info.input_tokens > 0 || info.output_tokens > 0)
+        {
+            return 1;
+        }
+        if matches!(info.provider, super::info_widget::UsageProvider::Anthropic) {
+            return 1;
+        }
         return 0;
     }
     if matches!(info.provider, super::info_widget::UsageProvider::CostBased) {

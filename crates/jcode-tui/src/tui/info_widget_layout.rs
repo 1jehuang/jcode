@@ -414,6 +414,13 @@ fn calculate_placements_anchored_inner(
         .as_ref()
         .map(|p| p.rect.width)
         .unwrap_or(0);
+    // Viewport rows the pinned Overview covers (it pins at the top edge).
+    // Right-side widgets outside these rows sit below the panel and see the
+    // full width measured from the viewport's right edge.
+    let pinned_rows = pinned_overview_rect
+        .as_ref()
+        .map(|p| p.rect.height as usize)
+        .unwrap_or(0);
 
     let mut margin_spaces: Vec<MarginSpace> = Vec::new();
     if !margins.right_widths.is_empty() {
@@ -649,11 +656,8 @@ fn calculate_placements_anchored_inner(
         // profile widths are measured from the viewport's right edge, so the
         // rail's columns must come off before the min, matching how kept_x
         // places the rect flush against the pin's left edge.
-        let rail = if prev.side == Side::Right {
-            pinned_reserve
-        } else {
-            0
-        };
+        let overlaps_pin = prev.side == Side::Right && row_start < pinned_rows;
+        let rail = if overlaps_pin { pinned_reserve } else { 0 };
         let fit_width = widths[row_start..row_end]
             .iter()
             .copied()
@@ -779,10 +783,14 @@ fn calculate_placements_anchored_inner(
         };
 
         let kept_x = match prev.side {
-            Side::Right => messages_area
+            Side::Right if row_start < pinned_rows => messages_area
                 .x
                 .saturating_add(messages_area.width)
                 .saturating_sub(pinned_reserve)
+                .saturating_sub(kept_width),
+            Side::Right => messages_area
+                .x
+                .saturating_add(messages_area.width)
                 .saturating_sub(kept_width),
             Side::Left => messages_area.x,
         };

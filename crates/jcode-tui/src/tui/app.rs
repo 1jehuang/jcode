@@ -842,7 +842,7 @@ impl TokenAccounting {
     /// Record one completed turn's observed streaming window and keep only
     /// the most recent turns. A turn that streamed nothing is not a rate
     /// sample, so it does not consume a slot.
-    fn record_stream_window(&mut self, tokens: u64, elapsed: Duration) {
+    pub(super) fn record_stream_window(&mut self, tokens: u64, elapsed: Duration) {
         if tokens == 0 || elapsed.is_zero() {
             return;
         }

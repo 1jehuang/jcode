@@ -9,7 +9,9 @@
 
 use crate::auth;
 use crate::provider_activity::UsageDestination;
+mod effort;
 use anyhow::{Context, Result};
+use effort::normalized_memory_effort;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -38,8 +40,12 @@ const CLAUDE_API_URL: &str = "https://api.anthropic.com/v1/messages?beta=true";
 const CLAUDE_API_KEY_URL: &str = "https://api.anthropic.com/v1/messages";
 
 /// Beta headers required for OAuth. No `claude-code-*` beta, see
-/// `ANTHROPIC_OAUTH_BETA_HEADERS` in jcode-provider-core.
-const OAUTH_BETA_HEADERS: &str = "oauth-2025-04-20";
+/// `ANTHROPIC_OAUTH_BETA_HEADERS` in jcode-provider-core. When
+/// `agents.memory_effort` adds `output_config` effort or manual thinking, the
+/// request also needs the effort/thinking betas (mirrors the runtime's
+/// header handling).
+const OAUTH_BETA_HEADERS: &str =
+    "oauth-2025-04-20,effort-2025-11-24,interleaved-thinking-2025-05-14";
 
 /// Billing attribution block that Claude subscription (OAuth) requests need.
 /// Anthropic strips it before the model sees it. No identity sentence is sent,
@@ -49,6 +55,8 @@ const CLAUDE_OAUTH_BILLING_BLOCK: &str =
 
 /// Maximum tokens for sidecar responses (keep small for speed/cost)
 const DEFAULT_MAX_TOKENS: u32 = 1024;
+const CLAUDE_MIN_THINKING_BUDGET: u32 = 1_024;
+const CLAUDE_THINKING_ANSWER_HEADROOM: u32 = 2_048;
 
 /// Whether retrying a failed sidecar request can reasonably succeed without a
 /// configuration or credential change.
@@ -161,7 +169,10 @@ impl Sidecar {
     /// Prefers OpenAI (GPT-5.6 Luna with no reasoning) if creds exist, falls back to Claude.
     pub fn new() -> Self {
         let configured_model = crate::config::config().agents.memory_model.clone();
-        Self::with_configured_model(configured_model)
+        // Provider-specific effort IDs stay intact until the selected transport validates them.
+        let configured_effort =
+            normalized_memory_effort(crate::config::config().agents.memory_effort.clone());
+        Self::with_configured_model(configured_model, configured_effort)
     }
 
     pub fn for_session(session: &crate::session::Session) -> Self {
@@ -173,6 +184,13 @@ impl Sidecar {
         } else {
             model
         };
+        // Read the configured effort up front: the provider fork branch below
+        // returns early, and skipping this read there meant `for_session`
+        // ignored `agents.memory_effort` whenever a live provider could serve
+        // the configured model. The fork pin happens after the fork's model is
+        // selected, so `set_model_with_auth_refresh` never clobbers the effort.
+        let configured_effort =
+            normalized_memory_effort(crate::config::Config::load().agents.memory_effort);
         if let Some(model) = model.as_deref()
             && let Some(provider) = crate::provider::active_provider_fork()
         {
@@ -186,13 +204,24 @@ impl Sidecar {
                 model.to_string()
             };
             if crate::provider::set_model_with_auth_refresh(provider.as_ref(), &request).is_ok() {
+                // The fork is independent of the main agent (per the Provider
+                // fork contract), so pinning `agents.memory_effort` on it
+                // never disturbs the user's live session effort. Providers
+                // without an effort knob reject; keep their default.
+                if let Some(effort) = configured_effort.as_deref()
+                    && let Err(err) = provider.set_reasoning_effort(effort)
+                {
+                    crate::logging::warn(&format!(
+                        "Ignoring memory effort '{effort}' for provider sidecar: {err}"
+                    ));
+                }
                 return Self {
                     client: crate::provider::shared_http_client(),
                     model: provider.model(),
                     max_tokens: DEFAULT_MAX_TOKENS,
                     backend: SidecarBackend::Provider,
                     provider: Some(provider),
-                    reasoning_override: None,
+                    reasoning_override: configured_effort,
                 };
             }
         }
@@ -205,10 +234,13 @@ impl Sidecar {
                 .map(|(_, id)| id.to_string())
                 .unwrap_or(model)
         });
-        Self::with_configured_model(model)
+        Self::with_configured_model(model, configured_effort)
     }
 
-    fn with_configured_model(configured_model: Option<String>) -> Self {
+    fn with_configured_model(
+        configured_model: Option<String>,
+        configured_effort: Option<String>,
+    ) -> Self {
         let (backend, model, provider) = if let Some(model) = configured_model {
             match crate::provider::provider_for_model(&model) {
                 Some("openai") => (SidecarBackend::OpenAI, model, None),
@@ -230,8 +262,23 @@ impl Sidecar {
             model,
             max_tokens: DEFAULT_MAX_TOKENS,
             backend,
-            provider,
-            reasoning_override: None,
+            provider: provider.inspect(|fork| {
+                // The fork is independent of the main agent (per the Provider
+                // fork contract), so pinning `agents.memory_effort` on it
+                // never disturbs the user's live session effort. Providers
+                // without an effort knob reject; keep their default.
+                if let Some(effort) = configured_effort.as_deref()
+                    && let Err(err) = fork.set_reasoning_effort(effort)
+                {
+                    crate::logging::warn(&format!(
+                        "Ignoring memory effort '{effort}' for provider sidecar: {err}"
+                    ));
+                }
+            }),
+            // `agents.memory_effort` pins the reasoning effort on the OpenAI
+            // sidecar path; the Claude path derives its thinking budget from
+            // it per request (see `claude_reasoning_parts`).
+            reasoning_override: configured_effort,
         }
     }
 
@@ -585,16 +632,23 @@ impl Sidecar {
         let creds = auth::claude::load_credentials()
             .context("Failed to load Claude credentials for sidecar")?;
 
+        let (thinking, output_config, request_max_tokens) = claude_reasoning_parts(
+            &self.model,
+            self.reasoning_override.as_deref(),
+            self.max_tokens,
+        );
         let label = crate::provider_activity::anthropic_credential_label(true, &creds.access_token);
         let destination = UsageDestination::anthropic(true, label.as_deref());
         let request = ClaudeMessagesRequest {
             model: &self.model,
-            max_tokens: self.max_tokens,
+            max_tokens: request_max_tokens,
             system: build_claude_system_param(system),
             messages: vec![ClaudeMessage {
                 role: "user",
                 content: user_message,
             }],
+            thinking,
+            output_config,
         };
 
         let builder = crate::provider::anthropic::apply_oauth_attribution_headers(
@@ -631,22 +685,36 @@ impl Sidecar {
         user_message: &str,
         api_key: &str,
     ) -> Result<String> {
+        let (thinking, output_config, request_max_tokens) = claude_reasoning_parts(
+            &self.model,
+            self.reasoning_override.as_deref(),
+            self.max_tokens,
+        );
         let request = ClaudeMessagesRequest {
             model: &self.model,
-            max_tokens: self.max_tokens,
+            max_tokens: request_max_tokens,
             system: build_claude_api_key_system_param(system),
             messages: vec![ClaudeMessage {
                 role: "user",
                 content: user_message,
             }],
+            thinking,
+            output_config,
         };
 
+        // Manual/adaptive thinking needs the interleaved-thinking beta
+        // (mirrors the runtime's `anthropic_beta_header_with_thinking`).
+        let api_key_betas = if request.thinking.is_some() {
+            "prompt-caching-2024-07-31,interleaved-thinking-2025-05-14"
+        } else {
+            "prompt-caching-2024-07-31"
+        };
         let builder = self
             .client
             .post(CLAUDE_API_KEY_URL)
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
-            .header("anthropic-beta", "prompt-caching-2024-07-31")
+            .header("anthropic-beta", api_key_betas)
             .header("content-type", "application/json")
             .json(&request);
         drop(request);
@@ -874,12 +942,134 @@ struct ClaudeMessagesRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<ClaudeApiSystem<'a>>,
     messages: Vec<ClaudeMessage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<ClaudeThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<ClaudeOutputConfig>,
 }
 
 #[derive(Serialize)]
 struct ClaudeMessage<'a> {
     role: &'a str,
     content: &'a str,
+}
+
+/// Reasoning thinking control for the Claude sidecar path, derived from
+/// `agents.memory_effort` and the model's capability set (single source of
+/// truth: `jcode_provider_core::anthropic_reasoning_caps`).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "snake_case", tag = "type")]
+enum ClaudeThinking {
+    Enabled {
+        budget_tokens: u32,
+    },
+    Adaptive {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        display: Option<&'static str>,
+    },
+}
+
+/// Effort control for models that accept `output_config: {effort}`.
+#[derive(Serialize)]
+struct ClaudeOutputConfig {
+    effort: String,
+}
+
+/// Reasoning request parts for the Claude sidecar path, derived from
+/// `agents.memory_effort` and the model's capability set (single source of
+/// truth: `jcode_provider_core::anthropic_reasoning_caps`).
+///
+/// Mirrors the runtime's `build_reasoning_request_parts_with_effort`:
+/// - `output_config` effort when the model supports it,
+/// - a manual thinking budget for manual-thinking models,
+/// - adaptive thinking for adaptive-capable models (Sonnet 4.6 style: the
+///   request must carry `thinking` for the configured effort to take
+///   effect),
+/// - nothing when the model has no reasoning control or the effort is `none`.
+///
+/// Claude requires `thinking.budget_tokens` to be strictly smaller than
+/// `max_tokens`. When the configured response limit would clamp the effort's
+/// budget, the budget wins and the request limit is raised so memory
+/// extraction can still think at the requested level and return text.
+fn claude_reasoning_parts(
+    model: &str,
+    effort: Option<&str>,
+    max_tokens: u32,
+) -> (Option<ClaudeThinking>, Option<ClaudeOutputConfig>, u32) {
+    let effort = effort::normalized_claude_effort(effort);
+    let Some(effort) = effort.as_deref() else {
+        return (None, None, max_tokens);
+    };
+    let caps = jcode_provider_core::anthropic::anthropic_reasoning_caps(model);
+    // Always-on thinking models (Opus 5.5, Fable 5.1) cannot disable thinking,
+    // so `none` means the lowest supported effort, same mapping as the main
+    // Claude runtime. Without this the early return below would drop the
+    // effort control entirely and leave the model at its default effort.
+    let effort = if effort == "none"
+        && jcode_provider_core::anthropic::anthropic_thinking_always_on(model)
+    {
+        "low"
+    } else {
+        effort
+    };
+    if !caps.supports_reasoning_effort() || effort == "none" {
+        return (None, None, max_tokens);
+    }
+    // Both controls are independent, like the runtime: models with both
+    // (Opus 4.5) send output_config effort AND a manual budget.
+    let output_config = caps.output_effort.then(|| {
+        // Clamp levels the model doesn't accept, same ladder as the runtime.
+        let resolved = if effort == "minimal" {
+            "low"
+        } else if matches!(effort, "max" | "xhigh") && !caps.xhigh_effort && !caps.max_effort {
+            "high"
+        } else if effort == "max" && !caps.max_effort {
+            "xhigh"
+        } else if effort == "xhigh" && !caps.xhigh_effort {
+            "high"
+        } else {
+            effort
+        };
+        ClaudeOutputConfig {
+            effort: resolved.to_string(),
+        }
+    });
+    // Manual-thinking models need a concrete budget; adaptive-capable models
+    // need the `thinking` field present (without it the request runs without
+    // thinking and `output_config.effort` alone does nothing); others rely on
+    // output_config above.
+    let thinking = if caps.manual_thinking {
+        let budget = match effort {
+            "minimal" | "low" => CLAUDE_MIN_THINKING_BUDGET,
+            "medium" => 4_096,
+            "high" => 8_192,
+            "xhigh" | "max" => 16_384,
+            _ => return (None, output_config, max_tokens),
+        };
+        // The effort-selected budget wins over the configured response limit:
+        // clamping it down to `max_tokens - 1` collapses every effort above
+        // `low` into the 1,024 minimum. Keep the requested budget and raise
+        // the request limit instead so the answer keeps room.
+        Some(ClaudeThinking::Enabled {
+            budget_tokens: budget,
+        })
+    } else if caps.adaptive_thinking {
+        // Mirrors the runtime's adaptive thinking: the request carries
+        // `thinking` so the configured effort actually enables it.
+        Some(ClaudeThinking::Adaptive {
+            display: Some("summarized"),
+        })
+    } else {
+        None
+    };
+    let request_max_tokens = match &thinking {
+        Some(ClaudeThinking::Enabled { budget_tokens }) => {
+            max_tokens.max(budget_tokens + CLAUDE_THINKING_ANSWER_HEADROOM)
+        }
+        // Adaptive thinking has no budget: the request limit is unchanged.
+        _ => max_tokens,
+    };
+    (thinking, output_config, request_max_tokens)
 }
 
 #[derive(Serialize)]
@@ -921,6 +1111,69 @@ mod tests {
     use super::*;
     use crate::auth::codex;
     use std::ffi::OsString;
+    include!("sidecar/effort_tests.rs");
+
+    /// A stub whose set_reasoning_effort records the request, so tests can
+    /// verify the sidecar pins `agents.memory_effort` on the fork. The fork
+    /// shares the recorder so the test observes what the sidecar's fork got.
+    #[derive(Default)]
+    struct EffortRecordingStub {
+        set_effort: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        rejected: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for EffortRecordingStub {
+        async fn complete(
+            &self,
+            _messages: &[crate::message::Message],
+            _tools: &[crate::message::ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            let stream = futures::stream::once(async {
+                Ok(jcode_message_types::StreamEvent::TextDelta(
+                    "ok".to_string(),
+                ))
+            });
+            Ok(Box::pin(stream))
+        }
+
+        fn name(&self) -> &str {
+            "effort-stub"
+        }
+
+        fn model(&self) -> String {
+            "effort-stub-model".to_string()
+        }
+
+        fn set_model(&self, _model: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+            std::sync::Arc::new(EffortRecordingStub {
+                set_effort: std::sync::Arc::clone(&self.set_effort),
+                rejected: std::sync::atomic::AtomicBool::new(
+                    self.rejected.load(std::sync::atomic::Ordering::Relaxed),
+                ),
+            })
+        }
+
+        fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+            if self.rejected.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("stub rejects efforts");
+            }
+            *self.set_effort.lock().unwrap() = Some(effort.to_string());
+            Ok(())
+        }
+    }
+
+    impl EffortRecordingStub {
+        fn recorded_effort(&self) -> Option<String> {
+            self.set_effort.lock().unwrap().clone()
+        }
+    }
 
     #[tokio::test]
     async fn openai_private_request_preserves_wire_body_headers_and_results() {
@@ -1253,7 +1506,7 @@ mod tests {
         })
         .expect("write Claude test auth");
 
-        let sidecar = Sidecar::with_configured_model(None);
+        let sidecar = Sidecar::with_configured_model(None, None);
         assert_eq!(sidecar.backend, SidecarBackend::OpenAI);
         assert_eq!(sidecar.model, SIDECAR_OPENAI_MODEL);
         codex::set_active_account_override(None);
@@ -1457,7 +1710,7 @@ mod tests {
             reply: "[2,1]".to_string(),
         }));
 
-        let sidecar = Sidecar::with_configured_model(None);
+        let sidecar = Sidecar::with_configured_model(None, None);
         assert_eq!(
             sidecar.backend_name(),
             "provider",
@@ -1485,7 +1738,7 @@ mod tests {
             name: "configured-profile",
             reply: "configured-profile-response".to_string(),
         }));
-        let sidecar = Sidecar::with_configured_model(None);
+        let sidecar = Sidecar::with_configured_model(None, None);
 
         // Model switches and catalog refreshes can replace the process-global
         // provider while a background memory request is queued. Dispatch must
@@ -1536,7 +1789,7 @@ mod tests {
                 name: provider,
                 reply: "[1]".to_string(),
             }));
-            let sidecar = Sidecar::with_configured_model(None);
+            let sidecar = Sidecar::with_configured_model(None, None);
             assert_eq!(
                 sidecar.backend_name(),
                 "provider",
@@ -1587,6 +1840,8 @@ mod tests {
                         role: "user",
                         content: "hello\n\"world\"",
                     }],
+                    thinking: None,
+                    output_config: None,
                 };
                 let builder = reqwest::Client::new()
                     .post("http://127.0.0.1/unused")

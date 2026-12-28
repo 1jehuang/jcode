@@ -313,13 +313,26 @@ name = "Juno"
         "raw id should not be the visible row title:\n{text}"
     );
 
-    // Without the profile active the row falls back to the raw id.
+    // Removing the env marker does not un-configure the profile: the config
+    // cache still resolves `label-gw`'s label for this row, so the visible
+    // text must stay `Juno`.
     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
     let lines = render_inline_picker(&state, 80, 12);
     let text = lines.join("\n");
     assert!(
+        text.contains("Juno"),
+        "configured label survives without the env marker:\n{text}"
+    );
+
+    // A row from a provider without any configured label keeps the raw id.
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].options[0].provider = "foreign-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:foreign-gw".to_string();
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
         text.contains("vendor/my-model"),
-        "no active profile keeps the raw id:\n{text}"
+        "a provider without a configured label keeps the raw id:\n{text}"
     );
 
     if let Some(prev_home) = prev_home {

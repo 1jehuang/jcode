@@ -31,19 +31,27 @@ fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option
     if model.is_empty() {
         return None;
     }
+    // An explicit owner wins: when the row or session names its own provider,
+    // resolve that profile's label first so a locally active profile never
+    // stamps its custom name on another profile's row for the same wire id.
+    // The ambient profile applies only when no owner is supplied.
+    if let Some(provider) = provider.map(str::trim).filter(|label| !label.is_empty()) {
+        if let Some(label) = crate::provider::named_profile_model_label(provider, model) {
+            return Some(label);
+        }
+        let profiles = &crate::config::config().providers;
+        if let Some(profile_id) = profiles.keys().find(|id| id.eq_ignore_ascii_case(provider))
+            && let Some(label) = crate::provider::named_profile_model_label(profile_id, model)
+        {
+            return Some(label);
+        }
+        // No label for the named owner: fall through to the ambient profile
+        // so the surface still gets the best available name.
+    }
     if let Some(label) = named_profile_model_display_label(model) {
         return Some(label);
     }
-    let provider = provider.map(str::trim).filter(|label| !label.is_empty())?;
-    if let Some(label) = crate::provider::named_profile_model_label(provider, model) {
-        return Some(label);
-    }
     let profiles = &crate::config::config().providers;
-    if let Some(profile_id) = profiles.keys().find(|id| id.eq_ignore_ascii_case(provider))
-        && let Some(label) = crate::provider::named_profile_model_label(profile_id, model)
-    {
-        return Some(label);
-    }
     // Agent overrides may spell the profile against the model
     // (`llmg-coding:together_ai/...`), so peel that prefix off.
     profiles.keys().find_map(|profile_id| {

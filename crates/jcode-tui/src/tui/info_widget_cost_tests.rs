@@ -19,7 +19,9 @@ fn cost_based_usage_widgets_show_tokens_but_price_only_in_overscroll() {
     assert!(data.has_data_for(WidgetKind::UsageLimits));
 
     let expanded_text = lines_text(&render_usage_widget(&data, Rect::new(0, 0, 40, 4)).all_lines());
-    assert!(!expanded_text.contains('$'));
+    // Cost-based providers carry the dollar total on the top border and the
+    // compact row; the body keeps the token counts.
+    assert!(expanded_text.contains("$0.0123"), "{expanded_text}");
     assert!(
         crate::tui::ui::input_ui::preview_overscroll_line(&data, 100)
             .to_string()
@@ -28,7 +30,7 @@ fn cost_based_usage_widgets_show_tokens_but_price_only_in_overscroll() {
     assert!(expanded_text.contains("12.3K in + 678 out"));
 
     let compact_text = lines_text(&render_usage_compact(&usage, 40, false, None));
-    assert!(!compact_text.contains('$'));
+    assert!(compact_text.contains("$0.0123"), "{compact_text}");
     assert!(compact_text.contains("12.3K in + 678 out"));
 }
 
@@ -69,7 +71,7 @@ fn cost_based_usage_keeps_partial_and_unpriced_tokens_in_both_layouts() {
         assert_eq!(layout.max_page_height as usize, overview.len());
         for text in [lines_text(&standalone.all_lines()), lines_text(&overview)] {
             assert!(text.contains(note) && text.contains(counts), "{text}");
-            assert!(!text.contains('$') && !text.contains("% output"), "{text}");
+            assert!(!text.contains("% output"), "{text}");
         }
     }
 }

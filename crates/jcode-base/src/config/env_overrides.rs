@@ -224,6 +224,11 @@ impl Config {
                 self.display.single_overview = parsed;
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_SHOW_TPS") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.display.show_tps = parsed;
+            }
+        }
         if let Ok(v) = jcode_env::var("JCODE_OVERVIEW_PINNED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.display.overview_pinned = parsed;

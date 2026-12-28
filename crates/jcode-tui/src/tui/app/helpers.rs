@@ -455,27 +455,34 @@ fn overview_memory_snapshot(working_dir: Option<&str>) -> Option<MemorySnapshot>
             // Fresh: serve. Refreshing: serve the stale entry, no new thread.
             let entry = guard.as_ref().filter(|(k, _)| k == &key);
             match entry {
+                Some((_, (_, snapshot, true))) => return Some(snapshot.clone()),
                 Some((_, (ts, snapshot, _))) if ts.elapsed() < TTL => {
                     return Some(snapshot.clone());
                 }
-                Some((_, (_, snapshot, true))) => return Some(snapshot.clone()),
                 _ => {}
             }
-            if let Some(entry) = guard.as_mut()
-                && entry.0 == key
-            {
-                entry.1.2 = true;
-            }
+            // Mark the load as pending *before* spawning so the very next
+            // frame sees a running entry. Otherwise a cold cache (startup or
+            // a directory change) lets every frame start another loader
+            // thread until the first read finishes.
             let stale = guard
                 .as_ref()
                 .filter(|(k, _)| k == &key)
                 .map(|(_, (_, s, _))| s.clone());
+            let placeholder = stale.clone().unwrap_or(MemorySnapshot { rows: Vec::new() });
+            *guard = Some((key.clone(), (Instant::now(), placeholder, true)));
             let working_dir = working_dir.map(str::to_string);
             let key = key.clone();
             std::thread::spawn(move || {
                 let snapshot = fetch(working_dir.as_deref());
                 if let Ok(mut guard) = CACHE.lock() {
-                    *guard = Some((key, (Instant::now(), snapshot, false)));
+                    // The directory may have changed while this load ran;
+                    // store only when the cache still tracks our key so an
+                    // older directory's result never overwrites the newer
+                    // entry.
+                    if guard.as_ref().is_some_and(|(k, _)| k == &key) {
+                        *guard = Some((key, (Instant::now(), snapshot, false)));
+                    }
                 }
             });
             return stale;
