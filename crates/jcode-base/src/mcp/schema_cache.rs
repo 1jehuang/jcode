@@ -319,7 +319,9 @@ impl McpSchemaCache {
     /// Runtime twin of [`Self::prune`]: the writer-lock wait runs on the
     /// blocking pool, so a wedged peer cannot pin a tokio worker thread.
     pub async fn prune_async(configured: Vec<String>) {
-        tokio::task::spawn_blocking(move || Self::prune(&configured)).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || Self::prune(&configured)).await {
+            crate::logging::warn(&format!("MCP: schema cache prune task failed: {error}"));
+        }
     }
 
     /// Persist `tools` for `server` unless this process already recorded the
