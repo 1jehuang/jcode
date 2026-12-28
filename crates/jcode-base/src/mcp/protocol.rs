@@ -778,12 +778,25 @@ impl McpConfig {
         let claude_mcp_enabled = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 
         // Load jcode's own global config (~/.jcode/mcp.json)
+        let mut saved_toggle_flags: std::collections::HashMap<String, McpServerConfig> =
+            std::collections::HashMap::new();
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_mcp = jcode_dir.join("mcp.json");
-            if jcode_mcp.exists() {
-                if let Ok(config) = Self::load_from_file(&jcode_mcp) {
-                    merged.servers.extend(config.servers);
+            if jcode_mcp.exists()
+                && let Ok(config) = Self::load_from_file(&jcode_mcp)
+            {
+                // Keep the saved toggle flags aside: for servers defined only
+                // in project or Claude config files, `persist_toggle` records
+                // just the flag in this file, and a later source's definition
+                // (without explicit flags) must not silently re-enable the
+                // server on the next reload. They are re-applied after the
+                // merge below.
+                for (name, server) in &config.servers {
+                    if server.enabled.is_some() || server.disabled.is_some() {
+                        saved_toggle_flags.insert(name.clone(), server.clone());
+                    }
                 }
+                merged.servers.extend(config.servers);
             }
         }
 
@@ -830,6 +843,19 @@ impl McpConfig {
                 &mut merged.servers,
                 Self::load_project_locals(project_root).servers,
             );
+        }
+
+        // Saved /mcp toggles win over merged definitions: only the flag rides
+        // over, so a live project or Claude definition (command, url, env)
+        // stays authoritative while its default `enabled` state yields to the
+        // user's saved toggle. Explicit flags in a higher-precedence source
+        // (e.g. `disabled: true` in `.mcp.json`) still won above; this pass
+        // only re-applies the jcode-saved flags recorded by `persist_toggle`.
+        for (name, saved) in &saved_toggle_flags {
+            if let Some(current) = merged.servers.get_mut(name) {
+                current.enabled = saved.enabled;
+                current.disabled = saved.disabled;
+            }
         }
 
         // Claude Code expands environment references after source precedence is

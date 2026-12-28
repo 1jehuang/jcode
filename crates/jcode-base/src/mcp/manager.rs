@@ -358,7 +358,22 @@ impl McpManager {
         let mut connecting = self.connecting.lock().await;
         let mut clients = self.owned_clients.write().await;
         let result = match connection {
-            Ok(client) => {
+            Ok(mut client) => {
+                // A disable can complete while this handshake was in flight:
+                // the saved flag is the authoritative toggle, and inserting a
+                // live client for a disabled server would leave it connected
+                // (and reachable via mcp_call) with no one left to close it.
+                // Close it here instead.
+                if !config.is_enabled() {
+                    drop(clients);
+                    drop(connecting);
+                    drop(attempt_guard);
+                    client.shutdown().await;
+                    return Err(anyhow::anyhow!(
+                        "server '{}' was disabled while connecting",
+                        name
+                    ));
+                }
                 clients.insert(name.to_string(), client);
                 Ok(())
             }

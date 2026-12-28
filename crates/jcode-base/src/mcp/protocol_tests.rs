@@ -337,6 +337,48 @@ fn expansion_after_merge_ignores_shadowed_references() {
 }
 
 #[test]
+fn load_for_dir_reapplies_saved_toggle_flags_over_project_definitions() {
+    // A server defined only in a project config keeps its saved /mcp toggle
+    // across reloads: `persist_toggle` records just the flag in the global
+    // mcp.json, and the later project definition must not re-enable it.
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let project = tempfile::tempdir().expect("project tempdir");
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    std::fs::write(
+        home.path().join("mcp.json"),
+        r#"{"mcpServers":{"project-srv":{"disabled":true,"enabled":false}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".mcp.json"),
+        r#"{"mcpServers":{"project-srv":{"command":"project-bin"}}}"#,
+    )
+    .unwrap();
+
+    let result = std::panic::catch_unwind(|| {
+        let config = McpConfig::load_for_dir(Some(project.path()));
+        let server = config.servers.get("project-srv").expect("server survives");
+        assert_eq!(
+            server.command, "project-bin",
+            "the project definition stays authoritative for the transport"
+        );
+        assert!(
+            !server.is_enabled(),
+            "the saved disable must survive the reload, not re-enable the server"
+        );
+    });
+
+    match previous_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    result.expect("saved toggle flag re-application assertions");
+}
+
+#[test]
 fn load_for_dir_expands_the_winning_merged_definition() {
     let _guard = crate::storage::lock_test_env();
     let previous_home = jcode_env::var_os("JCODE_HOME");

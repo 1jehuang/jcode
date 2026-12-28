@@ -745,14 +745,48 @@ mod usage_report_tests {
 /// Daemon side of the client-routed `/mcp` runtime command: run it through
 /// the shared `mcp` tool so the flip hits the manager and registry the
 /// running agent actually uses. (Greptile 4836202149)
+///
+/// The SSH client sends `"<action> <server>"` as one arg because server names
+/// may contain spaces; split on the first whitespace only, like the local
+/// parser.
+///
+/// `try_lock`, never `lock().await`: this runs in the connection's request
+/// loop, and a turn holds the agent mutex for its whole duration. Blocking
+/// here would stop the loop from reading later requests, including the
+/// cancellation a user presses to stop the turn, until the turn finishes.
+/// A busy agent answers immediately so the client can surface it.
 pub(in crate::server) async fn mcp_toggle(
     agent: &std::sync::Arc<tokio::sync::Mutex<Agent>>,
     args: &[String],
 ) -> anyhow::Result<(serde_json::Value, String)> {
+    // Two arg shapes arrive here: the connected-remote client sends
+    // `[action, server]`, while the SSH client sends `["action server"]`
+    // as one arg (its transport cannot carry spaced names split). Server
+    // names may contain spaces, so the second form splits on the first
+    // whitespace only, like the local parser.
+    let (action, server) = match args {
+        [] => ("status", None),
+        [action, server, ..] if !server.is_empty() => (
+            action.as_str(),
+            Some(server.trim()).filter(|s| !s.is_empty()),
+        ),
+        [arg] => {
+            let mut parts = arg.splitn(2, char::is_whitespace);
+            let action = parts.next().unwrap_or("status");
+            let server = parts.next().map(str::trim).filter(|name| !name.is_empty());
+            (action, server)
+        }
+        _ => ("status", None),
+    };
     let input = serde_json::json!({
-        "action": args.first().map(String::as_str).unwrap_or("status"),
-        "server": args.get(1).cloned(),
+        "action": action,
+        "server": server,
     });
-    let output = agent.lock().await.execute_tool("mcp", input).await?;
+    let Ok(agent_guard) = agent.try_lock() else {
+        anyhow::bail!(
+            "an agent turn is currently running; /mcp status, enable and disable are unavailable until it finishes or is stopped"
+        );
+    };
+    let output = agent_guard.execute_tool("mcp", input).await?;
     Ok((serde_json::Value::Null, output.output))
 }

@@ -146,6 +146,16 @@ pub(super) fn ssh_runtime_command(input: &str) -> Option<(&'static str, Vec<Stri
         "/zz" => args.push("toggle-one".to_string()),
         "/zzz" => args.push("toggle-zero".to_string()),
         "/zstatus" => args.push("status".to_string()),
+        "/mcp" => {
+            // The server name is arbitrary JSON text and may contain spaces
+            // (`/mcp enable two spaces`), so push the remainder as one arg
+            // instead of one arg per word. The daemon joins it back verbatim,
+            // matching the local parser's split-on-first-whitespace rule.
+            if let Some(rest) = words.next() {
+                args.push(rest.to_string());
+            }
+            return Some((command, args));
+        }
         _ => {}
     }
     args.extend(words.map(str::to_string));
