@@ -1081,7 +1081,6 @@ impl OpenRouterProvider {
         true
     }
 
-    fn model_snapshot(&self) -> String {
     fn profile_supports_reasoning_effort(profile_id: Option<&str>) -> bool {
         matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek"))
     }
@@ -3207,6 +3206,13 @@ impl OpenRouterProvider {
         let key_name = configured_api_key_name();
         let env_file = configured_env_file_name();
         jcode_base::provider_catalog::load_runtime_api_key(&key_name, &env_file)
+    }
+
+    fn model_snapshot(&self) -> String {
+        self.model
+            .try_read()
+            .map(|model| model.clone())
+            .unwrap_or_default()
     }
 
     /// Rank automatic defaults like post-login selection. A live refresh can
