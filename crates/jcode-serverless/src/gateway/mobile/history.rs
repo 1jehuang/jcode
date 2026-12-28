@@ -8,6 +8,10 @@ use jcode_harness_api::{
     transcript::user_prompt_text,
 };
 use jcode_message_types::ContentBlock;
+use jcode_message_types::provider_native::{
+    PROVIDER_NATIVE_WEB_SEARCH_TOOL, ProviderNativeToolEvent, ProviderNativeTracker,
+    visible_text_parts,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -19,9 +23,37 @@ pub(super) fn visible_prompt(text: &str) -> Option<&str> {
     user_prompt_text(text).filter(|text| !text.starts_with(SUMMARY_PREFIX))
 }
 
+pub(in crate::gateway) fn display_intent(text: &str) -> Option<String> {
+    const CHARS: usize = 200;
+    let mut intent = crate::gateway::session_usage::preview(text, 4 * (CHARS + 1))?;
+    if let Some((end, _)) = intent.char_indices().nth(CHARS) {
+        intent.truncate(end);
+        intent.push('…');
+    }
+    Some(intent)
+}
+
+pub(in crate::gateway) fn search_subject(query: &str) -> Option<String> {
+    // A provider's open-page action uses the page URL as its query. Keep
+    // credentials, signed parameters and fragments out of the phone label.
+    if let Ok(mut page) = reqwest::Url::parse(query.trim())
+        && matches!(page.scheme(), "http" | "https")
+    {
+        page.set_username("").ok()?;
+        page.set_password(None).ok()?;
+        page.set_query(None);
+        page.set_fragment(None);
+        return display_intent(page.as_str());
+    }
+    display_intent(query)
+}
+
 struct Row {
     message: HistoryMessage,
     media: Vec<(String, String)>,
+    // StoredTurn.response is the whole assistant message, not just the
+    // last bit of prose after a provider-side search.
+    unsplit_reply: Option<String>,
 }
 
 impl Row {
@@ -34,13 +66,71 @@ impl Row {
                 response_stats: None,
             },
             media: Vec::new(),
+            unsplit_reply: None,
         }
+    }
+}
+
+fn assistant_rows(
+    rows: &mut Vec<Row>,
+    blocks: &[ContentBlock],
+    tracker: &mut ProviderNativeTracker,
+    tool_metrics: bool,
+) {
+    let text = |rows: &mut Vec<Row>, blocks: &[ContentBlock]| {
+        let content = visible_text_parts(blocks).join("\n");
+        if !content.trim().is_empty() {
+            rows.push(Row::new("assistant", content, None));
+        }
+    };
+    let mut start = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let ContentBlock::ProviderNative { provider, item } = block else {
+            continue;
+        };
+        let Some(ProviderNativeToolEvent::Completed {
+            id,
+            name,
+            input,
+            output,
+            is_error,
+        }) = tracker.observe(provider, item)
+        else {
+            continue;
+        };
+        if name != PROVIDER_NATIVE_WEB_SEARCH_TOOL || id.is_empty() {
+            continue;
+        }
+        // Keep only a display label and the standard public search summary,
+        // not the original provider item, arguments or opaque replay data.
+        let label = input["intent"]
+            .as_str()
+            .and_then(display_intent)
+            .or_else(|| input["query"].as_str().and_then(search_subject));
+        let input = label.map_or(Value::Null, |intent| serde_json::json!({"intent":intent}));
+        let tool = HistoryTool { id, name, input };
+        let role = if tool_metrics && is_error {
+            "tool_error"
+        } else {
+            "tool"
+        };
+        text(rows, &blocks[start..index]);
+        let content = jcode_provider_metadata::redact_key_tokens(&output).into_owned();
+        rows.push(Row::new(role, content, Some(tool)));
+        start = index + 1;
+    }
+    text(rows, &blocks[start..]);
+    if start > 0
+        && let Some(last) = rows.last_mut()
+    {
+        last.unsplit_reply = Some(visible_text_parts(blocks).join("\n"));
     }
 }
 
 fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
     let mut rows = Vec::new();
     let mut calls = HashMap::new();
+    let mut native = ProviderNativeTracker::default();
     let mut compacted = false;
     for mut message in history {
         let user = match message["role"].as_str() {
@@ -62,7 +152,12 @@ fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
             .drain(..)
             .filter_map(|block| serde_json::from_value(block).ok())
             .collect();
-        let text = jcode_message_types::provider_native::visible_text_parts(&blocks).join("\n");
+        let text = if user {
+            visible_text_parts(&blocks).join("\n")
+        } else {
+            assistant_rows(&mut rows, &blocks, &mut native, tool_metrics);
+            String::new()
+        };
         let mut media = Vec::new();
         let mut result = None;
         for block in blocks {
@@ -138,8 +233,6 @@ fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
             let mut row = Row::new("user", prompt.to_owned(), None);
             row.media = media;
             rows.push(row);
-        } else if !text.trim().is_empty() {
-            rows.push(Row::new("assistant", text, None));
         }
     }
     (rows, compacted)
@@ -152,8 +245,10 @@ fn compacted_prefix(mut turns: &[StoredTurn], mut tail: &[Row]) -> Option<(usize
     let end = tail.len();
     while let Some(last) = tail.last() {
         let (turn, earlier) = turns.split_last()?;
-        let reply_matches =
-            last.message.role == "assistant" && last.message.content == turn.response;
+        let reply_matches = match &last.unsplit_reply {
+            Some(reply) => !reply.trim().is_empty() && reply == &turn.response,
+            None => last.message.role == "assistant" && last.message.content == turn.response,
+        };
         let Some(start) = tail.iter().rposition(|row| row.message.role == "user") else {
             return reply_matches.then(|| {
                 (
@@ -266,6 +361,7 @@ pub(in crate::gateway) fn event_with_live(
     rows.extend(live.into_iter().map(|message| Row {
         message,
         media: Vec::new(),
+        unsplit_reply: None,
     }));
     // Apply the window before assigning zero-based prompt ordinals and tool
     // boundaries so a peek cannot attach a photo to a different message.
@@ -273,7 +369,7 @@ pub(in crate::gateway) fn event_with_live(
     let mut messages = Vec::with_capacity(rows.len());
     let mut images = Vec::new();
     let mut ordinal = 0;
-    for Row { message, media } in rows {
+    for Row { message, media, .. } in rows {
         for (media_type, data) in media {
             let (source, anchor, history_message_index) = if let Some(tool) = &message.tool {
                 (
@@ -309,6 +405,46 @@ pub(in crate::gateway) fn event_with_live(
         messages,
         images,
     }
+}
+
+#[test]
+fn native_web_search_preserves_prose_and_compacted_prompts_without_private_blocks() {
+    use serde_json::json;
+    let stored = json!({"turns":[{"prompt":"Earlier", "response":"Old"},
+    {"prompt":"Look it up", "response":"Checking.\nDone."}],
+    "context":{"history":[
+        {"role":"user","content":[{"type":"open_a_i_compaction","encrypted_content":"private"}]},
+        {"role":"assistant","content":[
+            {"type":"text","text":"Checking."},
+            {"type":"provider_native","provider":"anthropic","item":{"type":"server_tool_use",
+                "id":"srvtoolu_1", "name":"web_search", "input":{"query":"private", "intent":"Read the timetable"}}},
+            {"type":"provider_native","provider":"anthropic","item":{"type":"web_search_tool_result",
+                "tool_use_id":"srvtoolu_1", "content":[{"url":"https://example.org", "encrypted_content":"private"}]}},
+            {"type":"provider_native","provider":"openai","item":{"type":"web_search_call",
+                "id":"ws_a", "status":"failed", "action":{"query":"ferry schedule"}}},
+            {"type":"text","text":"Done."}
+        ]}
+    ]}});
+    let event = event_with_live(
+        "test".into(),
+        serde_json::from_value(stored).unwrap(),
+        20,
+        vec![],
+        true,
+    );
+    let value = serde_json::to_value(event).unwrap();
+    assert!(!value.to_string().contains("private"));
+    let rows = value["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[2]["content"], "Look it up");
+    assert_eq!(rows[3]["content"], "Checking.");
+    assert_eq!(
+        rows[4]["tool"]["input"],
+        json!({"intent":"Read the timetable"})
+    );
+    assert_eq!(rows[5]["role"], "tool_error");
+    assert_eq!(rows[5]["tool"]["input"], json!({"intent":"ferry schedule"}));
+    assert_eq!(rows[6]["content"], "Done.");
 }
 
 #[test]

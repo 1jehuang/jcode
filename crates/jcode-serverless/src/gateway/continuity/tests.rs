@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
 mod phone;
+mod web_search;
 
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
@@ -229,6 +230,9 @@ impl Fixture {
                         ensure!(context.history[4]["content"][0]["text"] == "local addition");
                     }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
+                    if request.prompt == "search" {
+                        web_search::search(&mut context.history, entered, release).await;
+                    }
                     if request.prompt == "failed-check" {
                         context.history.push(json!({"role":"assistant", "content":[
                             {"type":"tool_use", "id":"x", "name":"edit", "input":{"intent":"Check file"}}
