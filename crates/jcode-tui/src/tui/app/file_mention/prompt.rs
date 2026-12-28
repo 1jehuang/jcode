@@ -32,13 +32,50 @@ pub(super) fn is_likely_binary(path: &Path) -> bool {
     }
 }
 
+/// Check whether `rel` (workspace-relative) is ignored by any `.gitignore`
+/// between the workspace root and the file itself. Mirrors the index walk
+/// (`ignore::WalkBuilder` with nested gitignore rules): loading only the
+/// workspace-root file would let `config/.gitignore` exclusions such as
+/// `config/secrets.env` ride along in a folder attachment (greptile security).
+fn is_ignored_by_any_gitignore(root: &Path, rel: &str) -> bool {
+    let rel_path = Path::new(rel);
+    let mut dir = rel_path.parent();
+    while let Some(ancestor) = dir {
+        let gitignore_path = if ancestor == Path::new("") {
+            root.join(".gitignore")
+        } else {
+            root.join(ancestor).join(".gitignore")
+        };
+        if gitignore_path.is_file() {
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(root.join(ancestor));
+            if builder.add(&gitignore_path).is_none()
+                && let Ok(matcher) = builder.build()
+            {
+                let below = rel_path
+                    .strip_prefix(ancestor)
+                    .unwrap_or(rel_path)
+                    .to_string_lossy()
+                    .to_string();
+                if matcher.matched(&below, false).is_ignore() {
+                    return true;
+                }
+            }
+        }
+        dir = if ancestor == Path::new("") {
+            None
+        } else {
+            ancestor.parent()
+        };
+    }
+    false
+}
+
 /// Recursively collect files from a directory, respecting SKIP_DIRS blacklist
 /// and the workspace's git ignore rules. Stops after `max_files` entries per
 /// directory.
 fn collect_dir_files(
     dir: &Path,
     cwd: &Path,
-    matcher: &ignore::gitignore::Gitignore,
     out: &mut Vec<PathBuf>,
     seen: &mut HashSet<PathBuf>,
     per_dir: &mut usize,
@@ -59,7 +96,17 @@ fn collect_dir_files(
                 if SKIP_DIRS.contains(&name) {
                     continue;
                 }
-                collect_dir_files(&path, cwd, matcher, out, seen, per_dir, max_files);
+                // An ignored directory is excluded as a whole: its contents
+                // cannot re-enter the attachment (greptile security).
+                let rel_dir = path
+                    .strip_prefix(cwd)
+                    .ok()
+                    .and_then(|r| r.to_str())
+                    .unwrap_or_default();
+                if !rel_dir.is_empty() && is_ignored_by_any_gitignore(cwd, rel_dir) {
+                    continue;
+                }
+                collect_dir_files(&path, cwd, out, seen, per_dir, max_files);
             } else if entry.file_type().is_ok_and(|ft| ft.is_file()) && seen.insert(path.clone()) {
                 // Ignored files stay out of directory attachments unless
                 // selected explicitly: picking a folder must not send an
@@ -69,7 +116,7 @@ fn collect_dir_files(
                     .ok()
                     .and_then(|r| r.to_str())
                     .unwrap_or_default();
-                if !rel.is_empty() && matcher.matched(rel, false).is_ignore() {
+                if !rel.is_empty() && is_ignored_by_any_gitignore(cwd, rel) {
                     continue;
                 }
                 // Only regular files; FIFOs/device nodes would block the
@@ -130,21 +177,16 @@ pub(in crate::tui::app) fn build_prompt_with_files(
     let mut expanded_files: Vec<PathBuf> = Vec::new();
     const MAX_FILES_PER_DIR: usize = 50;
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut matcher_builder = ignore::gitignore::GitignoreBuilder::new(&cwd);
-    let _ = matcher_builder.add(cwd.join(".gitignore"));
-    let matcher = matcher_builder
-        .build()
-        .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
 
     for chip in file_chips {
         let abs = cwd.join(expand_tilde(chip));
         if abs.is_dir() {
-            // Recursively collect files, respecting skip dirs.
+            // Recursively collect files, respecting skip dirs and the full
+            // nested gitignore rules (see is_ignored_by_any_gitignore).
             let mut per_dir = 0usize;
             collect_dir_files(
                 &abs,
                 &cwd,
-                &matcher,
                 &mut expanded_files,
                 &mut seen,
                 &mut per_dir,

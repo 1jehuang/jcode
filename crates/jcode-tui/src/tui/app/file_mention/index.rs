@@ -83,6 +83,10 @@ impl FileIndexManager {
     fn start_watcher(cwd: PathBuf, dirty: Arc<AtomicBool>) -> Option<notify::RecommendedWatcher> {
         use notify::{Event, EventKind, RecursiveMode, Watcher};
         let (tx, rx) = std::sync::mpsc::channel();
+        // The event callback needs the watched root to strip it from event
+        // paths; `watch()` below still needs the original, so clone it into
+        // the `move` closure.
+        let cwd_for_events = cwd.clone();
         let mut watcher = notify::RecommendedWatcher::new(
             move |res: Result<Event, notify::Error>| {
                 if let Ok(event) = res {
@@ -103,7 +107,14 @@ impl FileIndexManager {
                     // stay relevant so changes are never missed.
                     let relevant = event.paths.is_empty()
                         || event.paths.iter().any(|path| {
-                            path.components().all(|component| {
+                            // Only the part of the path below the watched
+                            // workspace may hit a SKIP_DIR: ancestors like
+                            // `/home/user/build` would otherwise discard
+                            // every event for a repo living under a skipped
+                            // name (greptile "ancestor folders block file
+                            // updates").
+                            let rel = path.strip_prefix(&cwd_for_events).unwrap_or(path);
+                            rel.components().all(|component| {
                                 !super::search::SKIP_DIRS
                                     .contains(&component.as_os_str().to_string_lossy().as_ref())
                             })

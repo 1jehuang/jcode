@@ -72,12 +72,13 @@ pub(super) fn dir_to_query_match(dir_path: &str, query: &str) -> bool {
 /// Tiered matching: try the fastest strategies first, only falling back to
 /// the expensive DP fuzzy matcher when nothing else matches.
 ///
-/// Tier bands (descending): exact filename 109 > filename prefix ~100 >
-/// path prefix 85 > segment prefix <=80 > filename substring <=70 >
-/// path substring <=48 > fuzzy (20..=40). Every tier stays below the one
-/// above it even at its best position factor, so a weak fuzzy match can
-/// never outrank a real substring hit. 109 keeps directory entries (110)
-/// above every file match as documented in `search_in_index`.
+/// Tier bands are disjoint (ascending): fuzzy (20..40) < path substring
+/// (40..44] < filename substring (45..75] < segment prefix (76..80] <
+/// path prefix 85 < filename prefix (100..] < exact 109 < directory 110.
+/// Each tier maps its position factor INSIDE its own band, so a late weak
+/// substring can never fall below a tight fuzzy match, and a scattered
+/// fuzzy match can never push a real substring hit out of the limited
+/// results (greptile "weaker matches rank higher").
 pub(super) fn match_entry(entry: &FileEntry, query_lower: &str, slash_query: &str) -> f64 {
     let filename = entry.lower_filename.as_ref();
     let path = entry.lower_path.as_ref();
@@ -103,13 +104,17 @@ pub(super) fn match_entry(entry: &FileEntry, query_lower: &str, slash_query: &st
 
     // L2b – path-segment prefix (query appears after / in path).
     // slash_query is precomputed as "/{query_lower}" once in the caller.
+    // Band (76, 80]: position only adjusts within the band, so a deep
+    // segment hit stays above any filename substring.
     if let Some(pos) = path.find(slash_query) {
-        return 80.0 * (1.0 - (pos as f64 / path.len().max(1) as f64));
+        return 76.0 + 4.0 * (1.0 - (pos as f64 / path.len().max(1) as f64));
     }
 
     // L3 – filename substring  (~80 ns) ─────────────────────────────
     // A word-boundary hit (after / _ - .) is what the user most likely
     // means, so it gets a flat bonus over mid-word hits.
+    // Band (45, 75]: the previous `65 * (1 - pos/len)` fell to ~22 for a
+    // late hit like `xxxxxxxxlib.rs`, below the fuzzy ceiling.
     if let Some(pos) = filename.find(query_lower) {
         let boundary =
             if pos > 0 && matches!(filename.as_bytes()[pos - 1], b'/' | b'_' | b'-' | b'.') {
@@ -117,14 +122,15 @@ pub(super) fn match_entry(entry: &FileEntry, query_lower: &str, slash_query: &st
             } else {
                 0.0
             };
-        return 65.0 * (1.0 - (pos as f64 / filename.len().max(1) as f64)) + boundary;
+        return 45.0 + 25.0 * (1.0 - (pos as f64 / filename.len().max(1) as f64)) + boundary;
     }
 
     // L4 – full-path substring  (~100 ns) ───────────────────────────
     // Lower-priority catch-all. L2b above already gives higher scores
     // to segment-boundary matches like "/src".
+    // Band (40, 44]: stays above fuzzy and below any filename substring.
     if let Some(pos) = path.find(query_lower) {
-        return 45.0 * (1.0 - (pos as f64 / path.len().max(1) as f64));
+        return 40.0 + 4.0 * (1.0 - (pos as f64 / path.len().max(1) as f64));
     }
 
     // L5 – DP fuzzy subsequence  (~500 ns) ─────────────────────────

@@ -44,7 +44,7 @@ fn has_draft(app: &App) -> bool {
         || app
             .input_undo_stack
             .iter()
-            .any(|(text, _)| !text.is_empty())
+            .any(|entry| !entry.input.is_empty())
         || app.prompt_history_search.is_some()
         || app.pending_account_input.is_some()
         || app.pending_ssh_remote_name.is_some()

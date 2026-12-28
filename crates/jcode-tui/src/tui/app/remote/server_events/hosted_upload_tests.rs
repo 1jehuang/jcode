@@ -26,6 +26,7 @@ fn serverless_upload_exhaustion_restores_the_draft_without_replaying_or_offering
                         raw_input: draft.into(),
                         expanded: "Check expanded file [image 1]".into(),
                         images: image("earlier"),
+                        file_chips: vec![],
                     },
                 )
                 .await

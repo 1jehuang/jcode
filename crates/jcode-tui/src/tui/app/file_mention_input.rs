@@ -210,6 +210,12 @@ impl App {
         if let Some(common) = common_prefix(&paths)
             && common.len() > query.len()
             && common.starts_with(&query)
+            // A prefix with whitespace cannot stay a mention token (the query
+            // ends at the first space), so completing it would insert dead
+            // text like `@my no` and end the mention instead of finishing it.
+            // Fall through to the cycle, which commits a complete spaced
+            // candidate as a chip (greptile "spaced paths stop completing").
+            && !common.chars().any(|c| c.is_whitespace())
             && let Some((new_input, new_cursor)) =
                 crate::tui::ui::input_ui::tab_complete_at(&self.input, self.cursor_pos, &common)
         {

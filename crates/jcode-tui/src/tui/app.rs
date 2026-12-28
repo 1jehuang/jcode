@@ -1779,6 +1779,10 @@ pub struct App {
     // along in the draft so restoring does not silently drop attached
     // files (A3).
     stashed_input: Option<input::ComposerDraft>,
+    // Only explicit recall can move an unconfirmed hosted send into the composer.
+    hosted_drafts: Vec<hosted_input::Draft>,
+    // A reload snapshot can precede the first authoritative provider label.
+    reload_input_unclassified: bool,
     // Undo history for in-progress input editing (Ctrl+Z). File chips are
     // snapshot alongside the text so undo restores attachments too.
     input_undo_stack: Vec<InputUndoEntry>,

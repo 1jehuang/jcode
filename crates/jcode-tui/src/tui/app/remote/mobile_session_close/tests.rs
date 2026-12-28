@@ -1,7 +1,7 @@
 use super::*;
 use crate::protocol::{Request, ServerEvent};
 use crate::tui::app::remote::{RemoteEventOutcome, handle_remote_event};
-use crate::tui::app::{commands_dispatch, input};
+use crate::tui::app::{InputUndoEntry, commands_dispatch, input};
 use crate::tui::backend::RemoteRead;
 use jcode_env::EnvVarGuard;
 use ratatui::{Terminal, backend::TestBackend};
@@ -167,8 +167,22 @@ fn drafts_media_queues_and_pending_turns_veto_without_draining_work() {
         veto!(input, " \n".into());
         veto!(pasted_contents, vec!["paste".into()]);
         veto!(stashed_input, Some(Default::default()));
-        veto!(history_draft, Some(("draft".into(), 5)));
-        veto!(input_undo_stack, vec![("recover me".into(), 0)]);
+        veto!(
+            history_draft,
+            Some(InputUndoEntry {
+                input: "draft".into(),
+                cursor_pos: 5,
+                file_chips: vec![],
+            })
+        );
+        veto!(
+            input_undo_stack,
+            vec![InputUndoEntry {
+                input: "recover me".into(),
+                cursor_pos: 0,
+                file_chips: vec![],
+            }]
+        );
         veto!(pending_images, vec![video.clone()]);
         veto!(detached_images, [(0, video.clone())].into());
         veto!(queued_images, vec![video.clone()]);
@@ -189,6 +203,7 @@ fn drafts_media_queues_and_pending_turns_veto_without_draining_work() {
                 raw_input: "held".into(),
                 expanded: "held".into(),
                 images: vec![],
+                file_chips: vec![],
             })
         };
         veto!(pending_prompt_before_history, held());

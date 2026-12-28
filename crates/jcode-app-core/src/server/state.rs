@@ -764,6 +764,20 @@ fn enqueue_soft_interrupt_ref(
     true
 }
 
+/// Wake a session blocked in `bg` after a user-authored message lands in
+/// its queue. The `_ref` enqueue path drops the queue lock before this
+/// runs, mirroring `enqueue_soft_interrupt`'s post-unlock wakeup: without
+/// it a phone message sent while the session waits in `bg` reports success
+/// but the wait keeps sleeping (greptile P1).
+fn notify_user_input_for_source(session_id: &str, source: SoftInterruptSource) {
+    if matches!(
+        source,
+        SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+    ) {
+        crate::wait_registry::notify_user_input(session_id);
+    }
+}
+
 fn enqueue_soft_interrupt(
     session_id: &str,
     queue: &SoftInterruptQueue,
@@ -1146,6 +1160,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
 ) -> QueueOutcome {
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
         if enqueue_soft_interrupt_ref(&queue, &content, &images, urgent, source) {
+            notify_user_input_for_source(session_id, source);
             return QueueOutcome::Delivered;
         }
     } else {
@@ -1162,6 +1177,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
         if let Some(queue) = queue {
             register_session_interrupt_queue(queues, session_id, queue.clone()).await;
             if enqueue_soft_interrupt_ref(&queue, &content, &images, urgent, source) {
+                notify_user_input_for_source(session_id, source);
                 return QueueOutcome::Delivered;
             }
         }

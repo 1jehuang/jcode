@@ -421,6 +421,13 @@ fn try_scan_ignored_dir(dir_path: &str, index: &mut PathIndex) {
     // the UI thread and bloats later searches (greptile).
     let remaining =
         effective_max_files().saturating_sub(index.entries.len() + index.lazy_entries.len());
+    // A full index has no allowance left at all: pushing one entry per
+    // visited directory would silently exceed the cap (greptile "lazy scans
+    // exceed the cap"), so scan nothing and only mark the directory seen.
+    if remaining == 0 {
+        index.scanned_ignored_dirs.insert(dir_key);
+        return;
+    }
     if let Ok(rd) = std::fs::read_dir(&abs_dir) {
         for entry in rd.filter_map(|e| e.ok()) {
             // Skip symlinks (design §5.2.8).

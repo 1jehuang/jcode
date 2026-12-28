@@ -1,9 +1,9 @@
 {
-  "total": 3824,
+  "total": 3826,
   "totals_by_pattern": {
     "dot_ok": 1618,
-    "let_underscore": 1269,
-    "unwrap_or_default": 937
+    "let_underscore": 1270,
+    "unwrap_or_default": 938
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -2552,9 +2552,9 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/app/file_mention/prompt.rs": {
-      "dot_ok": 3,
-      "let_underscore": 1,
-      "unwrap_or_default": 2
+      "dot_ok": 4,
+      "let_underscore": 0,
+      "unwrap_or_default": 3
     },
     "crates/jcode-tui/src/tui/app/file_mention/search.rs": {
       "dot_ok": 4,
@@ -2562,8 +2562,8 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/app/file_mention/types.rs": {
-      "dot_ok": 2,
-      "let_underscore": 4,
+      "dot_ok": 1,
+      "let_underscore": 6,
       "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/app/handterm_native_scroll.rs": {
