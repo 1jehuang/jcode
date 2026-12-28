@@ -66,14 +66,18 @@ def resolves(
     source: Path,
     module: str,
     path_override: str | None,
-    enclosing: tuple[str, ...] = (),
+    enclosing: tuple[tuple[str, str | None], ...] = (),
 ) -> bool:
     """Whether `mod module;` in `source` has a file behind it.
 
     `enclosing` names the inline `mod x { ... }` blocks whose bodies contain
-    this declaration, outermost first. Rust puts those names on the module path,
-    so `mod rotation;` inside `mod tests { }` in `exec_worker.rs` resolves to
-    `exec_worker/tests/rotation.rs`, not `rotation.rs` beside the file.
+    this declaration, outermost first, each paired with its `#[path]` override
+    when it carries one. Rust puts those names on the module path, so
+    `mod rotation;` inside `mod tests { }` in `exec_worker.rs` resolves to
+    `exec_worker/tests/rotation.rs`, not `rotation.rs` beside the file. An
+    inline `mod` with `#[path = "sub"]` replaces its own name in that path, and
+    the outermost one replaces the stem directory too, so `#[path = "sub"]` in
+    `foo.rs` puts children in `sub/` beside it rather than in `foo/sub/`.
     """
     parent = source.parent
     if path_override is not None:
@@ -83,8 +87,11 @@ def resolves(
     if source.name not in ("mod.rs", "lib.rs", "main.rs"):
         base = parent / source.stem
     if enclosing:
-        for name in enclosing:
-            base = base / name
+        for depth, (name, override) in enumerate(enclosing):
+            if override is not None:
+                base = (parent if depth == 0 else base) / override
+            else:
+                base = base / name
         candidates = [base / f"{module}.rs", base / module / "mod.rs"]
     else:
         # A file-scope declaration may also sit beside the declaring file.
@@ -216,31 +223,70 @@ def strip_literals_and_comments(lines: list[str]) -> list[str]:
     return stripped
 
 
-def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
-    """Enclosing inline module names for each line, outermost first.
+def armed_path_overrides(lines: list[str], stripped_lines: list[str]) -> list[str | None]:
+    """The `#[path]` value in force on each line, or None.
+
+    The attribute sits on the `mod` item, which may be on the next line, and it
+    stops applying once any other code line is reached.
+    """
+    armed: list[str | None] = []
+    pending: str | None = None
+    for line, bare in zip(lines, stripped_lines):
+        attr = PATH_ATTR.search(line) if ATTRIBUTE_START.match(bare) else None
+        if attr:
+            pending = attr.group(1)
+            same_line = (
+                MOD_DECL.match(bare)
+                or MOD_OPEN.search(bare)
+                or MOD_OPEN_DELAYED.fullmatch(bare.strip())
+            )
+            armed.append(pending if same_line else None)
+            if same_line:
+                pending = None
+            continue
+        other = line.strip()
+        if other and not other.startswith(("#", "//", "/*", "*")):
+            armed.append(pending)
+            pending = None
+        else:
+            armed.append(None)
+    return armed
+
+
+def inline_scopes(
+    stripped_lines: list[str], armed_paths: list[str | None] | None = None
+) -> list[tuple[tuple[str, str | None], ...]]:
+    """Enclosing inline modules for each line, outermost first.
 
     Takes `strip_literals_and_comments` output; scanning each line twice
-    doubles the gate's cost over a 3000-file tree for no benefit.
+    doubles the gate's cost over a 3000-file tree for no benefit. Each entry
+    keeps the module name and the `#[path]` override it was opened with, since
+    an inline module with a path attribute puts its children under that path.
     """
-    scopes: list[tuple[str, ...]] = []
-    stack: list[tuple[str, int]] = []
+    if armed_paths is None:
+        armed_paths = [None] * len(stripped_lines)
+    scopes: list[tuple[tuple[str, str | None], ...]] = []
+    stack: list[tuple[str, int, str | None]] = []
     depth = 0
-    pending: str | None = None
-    for line in stripped_lines:
+    pending: tuple[str, str | None] | None = None
+    for line, armed in zip(stripped_lines, armed_paths):
         # The scope of a `mod` runs until depth falls back to its value just
         # before that mod's own `{`, so a same-line `impl F { } mod tests {`
         # opens at depth 0 and `mod a { mod b {` nests correctly. The stack is
         # updated at each brace rather than once per line: a sibling that opens
         # and closes earlier on the line has already been popped by the time the
         # next `mod` opens, so `mod empty {} mod tests {` records `tests` alone.
-        openers = {match.end() - 1: match.group(1) for match in MOD_OPEN.finditer(line)}
+        openers = {
+            match.end() - 1: (match.group(1), armed)
+            for match in MOD_OPEN.finditer(line)
+        }
         bare = line.strip()
         # A `mod x;` resolves in the scope that encloses its own position. On a
         # line like `mod child; mod tests {` the `tests` block opens after the
         # declaration, so taking the end-of-line scope would look for
         # `tests/child.rs` and miss a real `child.rs` beside the file.
         decl_at = len(line) - len(line.lstrip()) if MOD_DECL.match(bare) else None
-        line_scope: tuple[str, ...] | None = None
+        line_scope: tuple[tuple[str, str | None], ...] | None = None
         if pending is not None:
             if bare.startswith("{"):
                 openers.setdefault(line.index("{"), pending)
@@ -249,20 +295,21 @@ def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
                 pending = None
         for index, char in enumerate(line):
             if index == decl_at and line_scope is None:
-                line_scope = tuple(name for name, _ in stack)
+                line_scope = tuple((name, override) for name, _, override in stack)
             if char == "{":
                 depth += 1
                 if index in openers:
-                    stack.append((openers[index], depth - 1))
+                    name, override = openers[index]
+                    stack.append((name, depth - 1, override))
             elif char == "}":
                 depth -= 1
                 while stack and depth <= stack[-1][1]:
                     stack.pop()
         delayed = MOD_OPEN_DELAYED.fullmatch(bare)
         if delayed:
-            pending = delayed.group(1)
+            pending = (delayed.group(1), armed)
         if line_scope is None:
-            line_scope = tuple(name for name, _ in stack)
+            line_scope = tuple((name, override) for name, _, override in stack)
         scopes.append(line_scope)
     return scopes
 
@@ -295,7 +342,8 @@ def main() -> int:
             # Most files declare no modules; skip them before the costly pass.
             continue
         stripped = strip_literals_and_comments(lines)
-        scopes = inline_scopes(stripped)
+        armed = armed_path_overrides(lines, stripped)
+        scopes = inline_scopes(stripped, armed)
         for line, bare, enclosing in zip(lines, stripped, scopes):
             # The string content must come from the raw line, but a `#[path]`
             # inside a comment or string has an empty or non-attribute stripped

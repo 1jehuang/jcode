@@ -238,6 +238,77 @@ class InlineModuleScopeTests(unittest.TestCase):
         self.assertIn("mod child; has no file", output)
         self.assertNotIn("mod inside;", output)
 
+    def test_inline_path_attribute_dot_keeps_children_beside_the_file(self):
+        # rustc resolves `mod child;` inside `#[path = "."] mod tests { }` in
+        # lib.rs to src/child.rs, not src/tests/child.rs.
+        code, output = self.scan(
+            {
+                "src/lib.rs": '#[path = "."]\nmod tests {\n    mod child;\n}\n',
+                "src/child.rs": "",
+            },
+            ["src/lib.rs", "src/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_inline_path_attribute_directory_holds_the_children(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": '#[path = "sub"]\nmod tests {\n    mod child;\n}\n',
+                "src/sub/child.rs": "",
+            },
+            ["src/lib.rs", "src/sub/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_inline_path_attribute_in_a_non_root_file_ignores_the_stem_directory(self):
+        # foo.rs with `#[path = "sub"] mod tests { }` resolves children in
+        # src/sub, not src/foo/sub.
+        code, output = self.scan(
+            {
+                "src/lib.rs": "mod foo;\n",
+                "src/foo.rs": '#[path = "sub"]\nmod tests {\n    mod child;\n}\n',
+                "src/sub/child.rs": "",
+            },
+            ["src/lib.rs", "src/foo.rs", "src/sub/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_inline_path_attribute_in_a_non_root_file_still_reports_a_missing_file(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": "mod foo;\n",
+                "src/foo.rs": '#[path = "sub"]\nmod tests {\n    mod child;\n}\n',
+                "src/foo/sub/child.rs": "",
+            },
+            ["src/lib.rs", "src/foo.rs", "src/foo/sub/child.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod child; has no file", output)
+
+    def test_nested_inline_path_attribute_resolves_relative_to_the_enclosing_scope(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": (
+                    '#[path = "."]\nmod tests {\n    #[path = "sub"]\n    mod inner {\n'
+                    "        mod child;\n    }\n}\n"
+                ),
+                "src/sub/child.rs": "",
+            },
+            ["src/lib.rs", "src/sub/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_inline_path_attribute_still_reports_a_missing_file(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": '#[path = "."]\nmod tests {\n    mod child;\n}\n',
+                "src/tests/child.rs": "",
+            },
+            ["src/lib.rs", "src/tests/child.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod child; has no file", output)
+
 
 if __name__ == "__main__":
     unittest.main()
