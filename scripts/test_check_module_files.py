@@ -326,6 +326,18 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_stacked_attributes_keep_the_path_override(self):
+        # `#[cfg(test)]` between the path attribute and its module must not
+        # clear the pending path: rustc still resolves children under sub/.
+        code, output = self.scan(
+            {
+                "src/lib.rs": '#[path = "sub"]\n#[cfg(test)]\nmod tests {\n    mod child;\n}\n',
+                "src/sub/child.rs": "",
+            },
+            ["src/lib.rs", "src/sub/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
     def test_inline_path_attribute_still_reports_a_missing_file(self):
         code, output = self.scan(
             {

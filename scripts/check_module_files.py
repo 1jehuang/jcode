@@ -242,6 +242,30 @@ def mask_literals_and_comments(lines: list[str]) -> list[str]:
     return masked
 
 
+def blank_attributes(text: str) -> str:
+    """`text` with every `#[...]` attribute replaced by spaces, nesting aware."""
+    out = list(text)
+    index = 0
+    while index < len(text) - 1:
+        if text[index] == "#" and text[index + 1] == "[":
+            depth = 0
+            cursor = index + 1
+            while cursor < len(text):
+                if text[cursor] == "[":
+                    depth += 1
+                elif text[cursor] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                cursor += 1
+            for blank in range(index, min(cursor + 1, len(text))):
+                out[blank] = " "
+            index = cursor + 1
+            continue
+        index += 1
+    return "".join(out)
+
+
 def armed_overrides(
     raw_lines: list[str], masked_lines: list[str]
 ) -> list[dict[int, str]]:
@@ -289,7 +313,8 @@ def armed_overrides(
             pending = attrs[index].group(1)
             index += 1
         # Any other code on the line stops a pending attribute from reaching a
-        # later item.
+        # later item, but another attribute does not: `#[path = "sub"]` above
+        # `#[cfg(test)]` above `mod tests {` still describes `tests`.
         leftover = line
         for match in attrs:
             leftover = (
@@ -299,7 +324,7 @@ def armed_overrides(
             )
         for start, end, _brace in items:
             leftover = leftover[:start] + " " * (end - start) + leftover[end:]
-        if leftover.strip():
+        if blank_attributes(leftover).strip():
             pending = None
         per_line.append(overrides)
     return per_line
