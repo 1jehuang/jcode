@@ -4,8 +4,8 @@ use super::{DEFAULT_SERVERLESS_URL, Device, Login, SIGN_IN_CHANGED, SecretString
 use crate::serverless_client::GrantExchange;
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use jcode_serverless::gateway::{
-    ENV_NAME_HEADER, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER,
-    WORKDIR_HEADER,
+    CAP_ENV_STATUS_V1, CAPABILITIES_HEADER, ENV_NAME_HEADER, MOBILE_DEVICE_PATH,
+    MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, WORKDIR_HEADER,
 };
 use reqwest::header::{CONNECTION, HeaderValue, UPGRADE};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Upgraded, Version};
@@ -149,6 +149,7 @@ fn upgrade(
         .header(GRANT_HEADER, grant)
         .header(UPGRADE, MOBILE_DEVICE_PROTOCOL)
         .header(CONNECTION, "Upgrade")
+        .header(CAPABILITIES_HEADER, CAP_ENV_STATUS_V1)
         .header(ENV_NAME_HEADER, &device.name)
         .header(WORKDIR_HEADER, device.workdir.as_bytes())
         .header(MOBILE_SHARE_HEADER, device.scope.as_str())

@@ -64,8 +64,16 @@ pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
 enum Kind {
     Tool,
     Probe,
+    Ping,
+    Resources,
     Hook,
     Inference,
+}
+
+impl Kind {
+    fn diagnostic(self) -> bool {
+        matches!(self, Self::Ping | Self::Resources)
+    }
 }
 
 impl Frame {
@@ -73,6 +81,8 @@ impl Frame {
         match *self {
             Self::Call { id, .. } => Some((id, Kind::Tool)),
             Self::ProbeEnv { id, .. } => Some((id, Kind::Probe)),
+            Self::EnvPing { id } => Some((id, Kind::Ping)),
+            Self::EnvResources { id, .. } => Some((id, Kind::Resources)),
             Self::RunHook { id, .. } => Some((id, Kind::Hook)),
             Self::Infer { id, .. } => Some((id, Kind::Inference)),
             _ => None,
@@ -87,6 +97,8 @@ impl Frame {
             Self::Result { id, .. } => (id, Kind::Tool, true),
             Self::OutputChunk { id, .. } => (id, Kind::Tool, false),
             Self::EnvInfo { id, .. } => (id, Kind::Probe, true),
+            Self::EnvPong { id } => (id, Kind::Ping, true),
+            Self::EnvResourcesInfo { id, .. } => (id, Kind::Resources, true),
             Self::HookResult { id, .. } => (id, Kind::Hook, true),
             Self::InferEvent { id, .. } | Self::InferCallback { id, .. } => {
                 (id, Kind::Inference, false)
@@ -122,12 +134,21 @@ struct Pending {
     cancelled: HashSet<u64>,
 }
 
+impl Pending {
+    // Reporting status must not keep a guest alive, block its release, or
+    // postpone retirement of a draining connection.
+    fn busy(&self) -> bool {
+        self.active.values().any(|slot| !slot.kind.diagnostic())
+    }
+}
+
 pub(super) struct Client {
     pub(super) announced_name: Option<String>,
     pub(super) client_env: Option<String>,
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) guest: std::sync::OnceLock<sandbox::Guest>,
+    pub(super) link: status::Link,
     probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
     terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
@@ -148,13 +169,16 @@ pub(super) struct Request {
 }
 
 impl Client {
-    pub(super) fn configure(&self, caps: jcode_serverless::gateway::WorkerCapabilities) {
+    pub(super) fn configure(self: &Arc<Self>, caps: jcode_serverless::gateway::WorkerCapabilities) {
         if caps.probe {
             self.lock().last_response = Some(tokio::time::Instant::now());
             self.probe_gate.get_or_init(Default::default);
         }
         if caps.bash_terminal {
             self.terminal_bash.get_or_init(Default::default);
+        }
+        if caps.status {
+            self.enable_status();
         }
     }
 
@@ -195,6 +219,8 @@ impl Client {
             return false;
         };
         let result = request.recv(PROBE_LIMIT).await;
+        self.link
+            .record(started, matches!(result, Ok(Frame::EnvInfo { .. })));
         drop(request);
         if matches!(result, Ok(Frame::EnvInfo { .. })) {
             return self.online();
@@ -211,7 +237,7 @@ impl Client {
     }
 
     fn finish_draining(&self, pending: &Pending) {
-        if !self.alive.load(Ordering::Acquire) && pending.active.is_empty() {
+        if !self.alive.load(Ordering::Acquire) && !pending.busy() {
             self.released.cancel();
         }
     }
@@ -252,7 +278,7 @@ impl Client {
     pub(super) fn release_if_idle(&self) -> Result<()> {
         let pending = self.lock();
         anyhow::ensure!(
-            pending.active.is_empty(),
+            !pending.busy(),
             "Sandbox is busy. Wait for running tools before releasing it."
         );
         self.alive.store(false, Ordering::Release);
@@ -269,7 +295,7 @@ impl Client {
                 let since = *pending
                     .idle_since
                     .get_or_insert_with(tokio::time::Instant::now);
-                if !pending.active.is_empty() {
+                if pending.busy() {
                     grace
                 } else if let Some(remaining) =
                     grace.checked_sub(since.elapsed()).filter(|d| !d.is_zero())
@@ -277,6 +303,9 @@ impl Client {
                     remaining
                 } else {
                     self.alive.store(false, Ordering::Release);
+                    // A status reader may still hold an Arc. End the channel at
+                    // its original deadline, not when that reader finishes.
+                    self.released.cancel();
                     return;
                 }
             };
@@ -393,12 +422,14 @@ impl Client {
         } else if slot.replies.send(frame).is_err() {
             anyhow::bail!("worker reply receiver closed");
         }
-        if self.probe_gate.get().is_some() {
+        if !kind.diagnostic() && self.probe_gate.get().is_some() {
             pending.last_response = Some(tokio::time::Instant::now());
         }
         if terminal {
             pending.active.remove(&id);
-            pending.idle_since = Some(tokio::time::Instant::now());
+            if !kind.diagnostic() {
+                pending.idle_since = Some(tokio::time::Instant::now());
+            }
             self.finish_draining(&pending);
         }
         Ok(())
@@ -477,8 +508,10 @@ impl Drop for Request {
     fn drop(&mut self) {
         let client = &self.client;
         let mut pending = client.lock();
-        if pending.active.remove(&self.id).is_some() {
-            pending.idle_since = Some(tokio::time::Instant::now());
+        if let Some(slot) = pending.active.remove(&self.id) {
+            if !slot.kind.diagnostic() {
+                pending.idle_since = Some(tokio::time::Instant::now());
+            }
             pending.cancelled.insert(self.id);
             if client.frames.send(Frame::Cancel { id: self.id }).is_err() {
                 crate::logging::debug("Worker already disconnected during cancellation");
@@ -506,6 +539,7 @@ where
         frames,
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
+        link: status::Link::new(),
         probe_gate: Default::default(),
         terminal_bash: Default::default(),
         pending: StdMutex::default(),

@@ -35,6 +35,7 @@ pub struct MobileDevice {
     scope: DeviceScope,
     name: String,
     directory: PathBuf,
+    status: bool,
     expires: Instant,
     draining: Arc<AtomicBool>,
 }
@@ -51,6 +52,9 @@ impl MobileDevice {
     }
     pub fn directory(&self) -> &std::path::Path {
         &self.directory
+    }
+    pub fn supports_status(&self) -> bool {
+        self.status
     }
     pub fn remaining(&self) -> Duration {
         self.expires.saturating_duration_since(Instant::now())
@@ -144,6 +148,7 @@ pub(super) struct Headers {
     share: Option<DeviceScope>,
     name: Option<String>,
     directory: Option<PathBuf>,
+    status: Option<bool>,
 }
 
 impl Headers {
@@ -152,6 +157,10 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            CAPABILITIES_HEADER => self
+                .status
+                .replace(val.split(',').any(|c| c.trim() == CAP_ENV_STATUS_V1))
+                .is_none(),
             "upgrade" => {
                 val == MOBILE_DEVICE_PROTOCOL && !std::mem::replace(&mut self.upgrade, true)
             }
@@ -256,6 +265,7 @@ impl Headers {
             scope,
             name,
             directory,
+            status: self.status.unwrap_or(false),
             draining,
             expires: Instant::now() + Duration::from_secs(remaining),
         };

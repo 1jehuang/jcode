@@ -140,7 +140,7 @@ impl Provider for Fixture {
             tools.iter().any(|t| t.name == "env"
                 && t.description.contains("action=sandbox")
                 && t.input_schema["properties"]["action"]["enum"]
-                    == json!(["list", "switch", "wait", "sandbox"])),
+                    == json!(["list", "status", "switch", "wait", "sandbox"])),
             "missing mobile env tool"
         );
         ensure!(

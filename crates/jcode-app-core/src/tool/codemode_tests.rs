@@ -242,6 +242,7 @@ mod bash_budget {
             jcode_serverless::gateway::WorkerCapabilities {
                 probe: probes,
                 bash_terminal: true,
+                ..Default::default()
             },
         )
         .await;

@@ -384,8 +384,22 @@ pub(super) struct Access<'a> {
 }
 
 impl Access<'_> {
+    pub(super) fn directory(&self) -> PathBuf {
+        PathBuf::from(&self.device.workdir)
+    }
+
     pub(super) fn admit(&self, frame: &Frame) -> Result<()> {
         let allowed = match frame {
+            // No chat data in an echo. Sampling the machine, unlike an echo,
+            // requires the same live grant and exact chat scope as a Call.
+            Frame::EnvPing { .. } => {
+                self.lease.owner()?;
+                true
+            }
+            Frame::EnvResources { session_id, .. } => self
+                .device
+                .scope
+                .permits_frame(self.lease.owner()?, session_id),
             // IDs are unique to this socket. Cancellation can only affect an
             // already admitted request from the same share.
             Frame::Cancel { id } => *id != 0,

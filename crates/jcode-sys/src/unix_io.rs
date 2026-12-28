@@ -179,12 +179,25 @@ pub fn loadavg_1m() -> Option<f64> {
     None
 }
 
+#[cfg(not(target_os = "android"))]
+fn load_samples() -> (libc::c_int, [f64; 3]) {
+    let mut load = [0.0; 3];
+    // SAFETY: `load` has room for all three samples requested.
+    let n = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+    (n, load)
+}
+
+/// One-, five- and fifteen-minute load averages.
+#[cfg(not(target_os = "android"))]
+pub fn loadavg() -> Option<[f64; 3]> {
+    let (n, load) = load_samples();
+    (n == 3).then_some(load)
+}
+
 /// One-minute load average.
 #[cfg(not(target_os = "android"))]
 pub fn loadavg_1m() -> Option<f64> {
-    let mut load = [0.0 as libc::c_double; 1];
-    // SAFETY: `load` has room for the one sample requested.
-    let n = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
+    let (n, load) = load_samples();
     (n >= 1).then_some(load[0])
 }
 

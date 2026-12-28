@@ -373,6 +373,59 @@ async fn laptop_requires_the_same_verified_account_even_with_identical_names_and
 }
 
 #[tokio::test]
+async fn status_distinguishes_owner_and_native_namesakes_without_switching() -> Result<()> {
+    let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let h = Harness::start().await?;
+    let _owner = h.publish(A, "private").await?;
+    let scope = TenantId::remote(A)?.session_key(NATIVE);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let native = native::laptop(&scope, calls.clone()).await;
+    let status = |name: &str| ("env", json!({"action":"status","name":name}));
+    let (_, seen) = h
+        .turn(
+            A,
+            NATIVE,
+            true,
+            vec![
+                status(OWNER_SELECTOR),
+                read(),
+                switch(OWNER_SELECTOR),
+                status("laptop"),
+                read(),
+            ],
+        )
+        .await?;
+    for expected in [
+        "- owner:laptop: online",
+        "CPU:",
+        "RAM:",
+        "Disk:",
+        "Jcode link",
+    ] {
+        assert!(seen[1].contains(expected), "{seen:?}");
+    }
+    assert!(!seen[1].contains("- laptop"));
+    assert!(seen[2].contains("device-output"), "{seen:?}");
+    assert!(
+        seen[4].contains("- laptop") && !seen[4].contains(OWNER_SELECTOR),
+        "{seen:?}"
+    );
+    assert!(seen[5].contains("marker-from-private"), "{seen:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (_, denied) = h
+        .turn(B, NATIVE, true, vec![status(OWNER_SELECTOR)])
+        .await?;
+    assert!(
+        denied[1].contains("not available") && !denied[1].contains("CPU:"),
+        "{denied:?}"
+    );
+    assert_eq!(h.guest.opens.load(Ordering::SeqCst), 0);
+    native.abort();
+    remote_exec::unregister_session_worker(&scope).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn continuation_needs_its_own_switch_and_never_inherits_all_chats() -> Result<()> {
     let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let h = Harness::start().await?;

@@ -180,6 +180,26 @@ enum Frame {
     EnvInfo {
         id: u64,
         info: WorkerEnvInfo,
+        // Managed stdio workers have no HTTP handshake. Only their private
+        // startup probe may enable this extension on the gateway.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        status_v1: bool,
+    },
+    // Echoes contain no workspace data. Never time a filesystem operation
+    // or a tool call as a network round trip.
+    EnvPing {
+        id: u64,
+    },
+    EnvPong {
+        id: u64,
+    },
+    EnvResources {
+        id: u64,
+        session_id: String,
+    },
+    EnvResourcesInfo {
+        id: u64,
+        resources: resources::Resources,
     },
     RunHook {
         id: u64,
@@ -593,6 +613,9 @@ pub(crate) fn refresh_activity(session: &str) {
 #[path = "remote_exec/environments.rs"]
 mod environments;
 pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_for_env};
+mod resources;
+mod status;
+pub(crate) use status::environment_status;
 
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.

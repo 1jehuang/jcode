@@ -54,6 +54,7 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         assert_eq!(headers[ENV_NAME_HEADER], "xps14");
         assert_eq!(headers[WORKDIR_HEADER], "/work dir");
         assert_eq!(headers[MOBILE_SHARE_HEADER], scope);
+        assert_eq!(headers[CAPABILITIES_HEADER], CAP_ENV_STATUS_V1);
         assert!(!format!("{request:?}").contains("token-canary"));
         assert!(!format!("{request:?}").contains("owner-a:worker:"));
     }
