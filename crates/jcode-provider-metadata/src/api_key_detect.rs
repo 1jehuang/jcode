@@ -32,6 +32,7 @@ const UNAMBIGUOUS_KEY_PREFIXES: &[(&str, &str)] = &[
     ("cpk_", "chutes"),
     ("nvapi-", "nvidia-nim"),
     ("ABSK", "bedrock"),
+    ("rqsty-", "requesty"),
 ];
 
 /// Providers that commonly issue generic `sk-` keys without a vendor sub-prefix.
@@ -329,6 +330,7 @@ mod tests {
             ("cpk_examplekey123456", "chutes"),
             ("nvapi-examplekey123456", "nvidia-nim"),
             ("ABSKQmV0YVRlc3RLZXk=", "bedrock"),
+            ("rqsty-examplekey123456", "requesty"),
         ];
 
         for (key, expected_id) in cases {
