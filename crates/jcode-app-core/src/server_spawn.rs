@@ -18,8 +18,9 @@
 use anyhow::Result;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use tokio::sync::Notify;
 
 type ServerSpawner =
     Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
@@ -111,64 +112,100 @@ pub async fn ensure_on_demand_server() -> Result<()> {
     }
 }
 
-/// State of the CLI's asynchronous cloud grant exchange and owned-daemon boot.
+#[derive(Default)]
+enum StartupState {
+    #[default]
+    Ready,
+    Pending,
+    Failed(String),
+}
+
+/// State of the CLI's asynchronous cloud grant exchange and daemon selection.
 /// Keep failures latched so reconnect cannot mistake a rejected bootstrap for a
 /// dead daemon and silently start a replacement with different credentials.
 #[derive(Default)]
 pub struct BackgroundStartup {
-    result: std::sync::Mutex<Option<std::result::Result<(), String>>>,
-    pending: AtomicBool,
+    state: Mutex<StartupState>,
+    finished: Notify,
 }
 
 impl BackgroundStartup {
     pub fn begin(&self) {
-        *self.result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.pending.store(true, Ordering::Release);
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = StartupState::Pending;
     }
 
     pub fn finish(&self, result: Result<()>) {
-        *self.result.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(result.map_err(|error| format!("{error:#}")));
-        self.pending.store(false, Ordering::Release);
+        let state = match result {
+            Ok(()) => StartupState::Ready,
+            Err(error) => StartupState::Failed(format!("{error:#}")),
+        };
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        self.finished.notify_waiters();
     }
 
     /// Returns whether startup is pending, or the original terminal failure.
     pub fn pending(&self) -> Result<bool> {
-        let result = self.result.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(Err(error)) = result.as_ref() {
-            anyhow::bail!("Server startup failed: {error}");
+        match &*self.state.lock().unwrap_or_else(|e| e.into_inner()) {
+            StartupState::Ready => Ok(false),
+            StartupState::Pending => Ok(true),
+            StartupState::Failed(error) => anyhow::bail!("Server startup failed: {error}"),
         }
-        Ok(self.pending.load(Ordering::Acquire))
+    }
+
+    /// Wait until the CLI has published the final socket or a terminal error.
+    pub async fn wait(&self) -> Result<()> {
+        loop {
+            // Construct before checking: notify_waiters also wakes a Notified
+            // created before finish() but not yet polled.
+            let finished = self.finished.notified();
+            if !self.pending()? {
+                return Ok(());
+            }
+            finished.await;
+        }
     }
 }
 
 pub static BACKGROUND_STARTUP: BackgroundStartup = BackgroundStartup {
-    result: std::sync::Mutex::new(None),
-    pending: AtomicBool::new(false),
+    state: Mutex::new(StartupState::Ready),
+    finished: Notify::const_new(),
 };
 
 #[cfg(test)]
 mod background_startup_tests {
     use super::*;
 
-    #[test]
-    fn pending_startup_completes_without_blocking_reconnect() {
+    #[tokio::test]
+    async fn pending_startup_completes_without_blocking_reconnect() {
         let startup = BackgroundStartup::default();
-        assert!(!startup.pending().unwrap());
+        assert!(matches!(
+            futures::poll!(std::pin::pin!(startup.wait())),
+            std::task::Poll::Ready(Ok(()))
+        ));
         startup.begin();
-        assert!(startup.pending().unwrap());
+        let mut first = std::pin::pin!(startup.wait());
+        let mut second = std::pin::pin!(startup.wait());
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
         startup.finish(Ok(()));
-        assert!(!startup.pending().unwrap());
+        for waiter in [first, second, std::pin::pin!(startup.wait())] {
+            assert!(matches!(
+                futures::poll!(waiter),
+                std::task::Poll::Ready(Ok(()))
+            ));
+        }
     }
 
-    #[test]
-    fn failed_startup_preserves_cause_and_stays_failed() {
+    #[tokio::test]
+    async fn failed_startup_preserves_cause_and_stays_failed() {
         let startup = BackgroundStartup::default();
         startup.begin();
+        let mut waiting = std::pin::pin!(startup.wait());
+        assert!(futures::poll!(&mut waiting).is_pending());
         startup.finish(Err(anyhow::anyhow!("gateway lacks account_routing.v1")
             .context("serverless grant exchange failed")));
-        for _ in 0..3 {
-            let error = startup.pending().unwrap_err().to_string();
+        for result in [waiting.await, startup.wait().await] {
+            let error = result.unwrap_err().to_string();
             assert!(error.contains("serverless grant exchange failed"));
             assert!(error.contains("gateway lacks account_routing.v1"));
         }

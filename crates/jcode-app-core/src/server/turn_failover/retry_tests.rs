@@ -36,6 +36,7 @@ fn retry_identity_uses_the_catalog_method_even_for_a_model_only_spec() {
 /// The catalog keeps offering the first login, but on a different model.
 #[derive(Clone)]
 struct QuotaRelay {
+    provider_name: &'static str,
     selected: Arc<StdMutex<String>>,
     calls: Arc<StdMutex<Vec<usize>>>,
     routes: Vec<ModelRoute>,
@@ -72,6 +73,7 @@ impl QuotaRelay {
         }
         pool.save()?;
         Ok(Self {
+            provider_name: "serverless",
             selected: Arc::new(StdMutex::new(format!("{}:{MODEL}", routes[0].api_method))),
             calls: Arc::default(),
             routes,
@@ -124,10 +126,10 @@ impl Provider for QuotaRelay {
     }
 
     fn name(&self) -> &str {
-        "serverless"
+        self.provider_name
     }
     fn owns_agent_loop(&self) -> bool {
-        true
+        self.provider_name == "serverless"
     }
     fn automatic_account_failover(&self) -> bool {
         true
@@ -161,6 +163,85 @@ impl Provider for QuotaRelay {
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(self.clone())
     }
+}
+
+#[test]
+fn implicit_oauth_competes_with_enrolled_api_key_on_priority() -> anyhow::Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _on = jcode_env::EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "true");
+    let mut provider = QuotaRelay::new(2)?;
+    let sibling = format!("{}:{MODEL}", provider.routes[1].api_method);
+    provider.routes.push(ModelRoute {
+        provider: "OpenAI".into(),
+        api_method: "openai-api".into(),
+        ..provider.routes[1].clone()
+    });
+    crate::provider::clear_provider_unavailable_for_account("openai-api");
+    let mut pool = crate::auth::account_pool::AccountPool {
+        members: vec!["openai-api".into()],
+        ..Default::default()
+    };
+    // Neither login is explicitly enrolled. A metered key can still win if
+    // the user gives it a better priority than the default subscription.
+    for (priority, expected) in [(2, sibling), (0, format!("openai-api:{MODEL}"))] {
+        pool.set_priority("openai-api", priority);
+        pool.save()?;
+        for name in ["OpenAI", "serverless"] {
+            provider.provider_name = name;
+            let target = pick_failover_target(
+                &provider.agent(),
+                "HTTP 429 Too Many Requests",
+                &mut HashSet::new(),
+            )
+            .expect("a healthy backup");
+            assert_eq!(target.spec, expected, "{name}, API priority {priority}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn disabled_same_provider_skips_sibling_for_prompt_ranking_and_dispatch() -> anyhow::Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _off = jcode_env::EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false");
+    let mut provider = QuotaRelay::new(2)?;
+    let sibling = format!("{}:{MODEL}", provider.routes[1].api_method);
+    let prompt = jcode_provider_core::ProviderFailoverPrompt {
+        from_provider: "openai".into(),
+        from_label: provider.routes[0].provider.clone(),
+        to_provider: "openai".into(),
+        to_label: provider.routes[1].provider.clone(),
+        target_route: Some(sibling.clone()),
+        reason: "usage limit".into(),
+        estimated_input_chars: 0,
+        estimated_input_tokens: 0,
+    };
+    provider.routes.push(ModelRoute {
+        provider: "Anthropic".into(),
+        model: "claude-opus-5-5".into(),
+        api_method: "anthropic-api".into(),
+        ..provider.routes[1].clone()
+    });
+    crate::provider::clear_provider_unavailable_for_account("anthropic-api");
+    let mut pool = crate::auth::account_pool::AccountPool::load();
+    pool.members.push("anthropic-api".into());
+    pool.save()?;
+    assert!(crate::provider::MultiProvider::is_failover_route_pool_approved(&sibling));
+    for name in ["OpenAI", "serverless"] {
+        provider.provider_name = name;
+        let mut agent = provider.agent();
+        for error in ["HTTP 429 Too Many Requests", &prompt.to_error_message()] {
+            let target = pick_failover_target(&agent, error, &mut HashSet::new())
+                .expect("cross-provider failover is still enabled");
+            assert_eq!(target.spec, "claude-api:claude-opus-5-5", "{name}");
+        }
+        assert!(apply_automatic_switch(&mut agent, &sibling, None).is_err());
+        assert_eq!(
+            agent.session_route_api_method().as_deref(),
+            Some(provider.routes[0].api_method.as_str())
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -28,10 +28,11 @@ pub(crate) fn presentation<'a>(
     (kind, &event.detail)
 }
 
-fn event_color(kind: &str) -> ratatui::style::Color {
-    match kind {
+pub(crate) fn event_color(event: &OnboardingEvent) -> ratatui::style::Color {
+    match event.kind.as_str() {
         "completed" => GOOD,
-        "failed" | "no_reply" | "vault_import_failed" | "rejected" => BAD,
+        "failed" | "rejected" => crate::errors::Attribution::of(&event.detail).color(),
+        "no_reply" | "vault_import_failed" => BAD,
         "grant" => ACCENT,
         _ => INK,
     }
@@ -138,7 +139,7 @@ pub(crate) fn onboarding_lines(
             lines.push(fit_line(
                 vec![
                     s(format!("    {ago:>7} ago  "), MUTED),
-                    s(format!("{kind:<10} "), event_color(&e.kind)),
+                    s(format!("{kind:<10} "), event_color(e)),
                     s(session, FAINT),
                     s(detail.to_owned(), INK),
                 ],

@@ -1,4 +1,4 @@
-//! `env` tool: list, switch, and wait for execution environments.
+//! Device operations shared by the ordinary and sandbox-capable env tools.
 //!
 //! A serverless session keeps its agent loop in the runtime while workspace
 //! tools run in an execution environment (the user's laptop, jcode cloud, a
@@ -16,6 +16,21 @@ use std::time::Duration;
 
 const DEFAULT_WAIT_SECONDS: u64 = 600;
 const MAX_WAIT_SECONDS: u64 = 60 * 60;
+
+/// A parallel container cannot sequence a route change before a workspace
+/// command. Refuse it before batch dispatch, including qualified tool names.
+pub(super) fn check_subcall(session: &str, name: &str, input: &Value) -> Result<()> {
+    if remote_exec::reserved_worker_scope(session)
+        && super::Registry::resolve_tool_name_for_session(session, name) == "env"
+        && (input["action"] == "switch"
+            || (input["action"] == "sandbox" && input["operation"] != "status"))
+    {
+        bail!(
+            "Call env separately and verify the active environment before running workspace tools."
+        );
+    }
+    Ok(())
+}
 
 pub struct EnvTool;
 
@@ -40,8 +55,12 @@ struct EnvInput {
     timeout_seconds: Option<u64>,
 }
 
-fn render(envs: &[remote_exec::EnvStatus]) -> String {
+fn render(session: &str) -> String {
+    let envs = remote_exec::list_envs(session);
     if envs.is_empty() {
+        if remote_exec::reserved_worker_scope(session) {
+            return "No execution environment is attached. Serverless chat still works. Workspace tools never run on the gateway.".into();
+        }
         return format!(
             "No remote execution environments are registered for this session. Tools run in `{}` (this runtime).",
             remote_exec::LOCAL_ENV_NAME
@@ -104,7 +123,7 @@ impl Tool for EnvTool {
         let input: EnvInput = serde_json::from_value(input)?;
         let session = ctx.session_id.as_str();
         match input.action.as_str() {
-            "list" => Ok(ToolOutput::new(render(&remote_exec::list_envs(session)))),
+            "list" => Ok(ToolOutput::new(render(session))),
             "switch" => {
                 let Some(name) = input
                     .name
@@ -125,7 +144,7 @@ impl Tool for EnvTool {
                 )))
             }
             "wait" => {
-                let secs = input
+                let requested = input
                     .timeout_seconds
                     .unwrap_or(DEFAULT_WAIT_SECONDS)
                     .clamp(1, MAX_WAIT_SECONDS);
@@ -135,12 +154,17 @@ impl Tool for EnvTool {
                     .map(str::trim)
                     .filter(|n| !n.is_empty());
                 if remote_exec::list_envs(session).is_empty() && name.is_none() {
-                    return Ok(ToolOutput::new(render(&[])));
+                    return Ok(ToolOutput::new(render(session)));
                 }
+                // Apply the script budget after the ordinary one-second minimum:
+                // an exhausted script can only check if the device is online.
+                let secs = super::codemode::cap_wait_seconds(requested);
                 match remote_exec::wait_for_env(session, name, Duration::from_secs(secs)).await {
                     remote_exec::EnvWaitOutcome::Online(env) => {
                         let mut msg = format!("`{}` is online.", env.name);
-                        if !env.active {
+                        if !env.active && env.name == remote_exec::sandbox::NAME {
+                            msg.push_str(" It is not active. Use action=sandbox to select it.");
+                        } else if !env.active {
                             msg.push_str(&format!(
                                 " It is not active. Use action=switch name=`{}` to run tools there.",
                                 env.name
@@ -150,7 +174,7 @@ impl Tool for EnvTool {
                     }
                     remote_exec::EnvWaitOutcome::TimedOut => Ok(ToolOutput::new(format!(
                         "Timed out after {secs}s; still offline.\n{}",
-                        render(&remote_exec::list_envs(session))
+                        render(session)
                     ))),
                 }
             }

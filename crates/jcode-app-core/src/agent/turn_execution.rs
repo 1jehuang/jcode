@@ -237,7 +237,11 @@ impl Agent {
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
         crate::session_metrics::record_turn(&self.session.id);
-        crate::telemetry::record_turn();
+        if self.provider.name() == "serverless" {
+            crate::telemetry::record_relay_turn();
+        } else {
+            crate::telemetry::record_turn();
+        }
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
@@ -571,6 +575,9 @@ impl Agent {
         self.provider.set_session_id(&self.session.id);
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
+            if self.provider.name() == "serverless" {
+                self.provider.prewarm(&[], "").await;
+            }
             return;
         }
         if self.session.is_canary {
@@ -578,23 +585,23 @@ impl Agent {
         }
         let tools = match &self.locked_tools {
             Some(tools) => tools.clone(),
-            None => self.build_filtered_tool_definitions().await,
+            None => Arc::new(self.build_filtered_tool_definitions().await),
         };
         let prompt = self.build_system_prompt_split(None);
         self.provider.prewarm(&tools, &prompt.static_part).await;
     }
 
-    pub(in crate::agent) fn add_inline_html(&self, tools: &mut Vec<ToolDefinition>) {
+    pub(in crate::agent) fn add_inline_html(&self, tools: &mut ToolSnapshot) {
         use crate::tool::{Tool, inline_html};
         if inline_html::enabled(&self.session.id)
             && self.validate_tool_allowed(inline_html::NAME).is_ok()
             && !tools.iter().any(|tool| tool.name == inline_html::NAME)
         {
-            tools.push(inline_html::InlineHtml.to_definition());
+            Arc::make_mut(tools).push(inline_html::InlineHtml.to_definition());
         }
     }
 
-    pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+    pub(super) async fn tool_definitions(&mut self) -> ToolSnapshot {
         use crate::tool::Tool;
         let mut tools = self.cached_tool_definitions().await;
         // Apply after the locked snapshot so another client resuming this
@@ -608,12 +615,12 @@ impl Agent {
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {
-            tools.push(crate::tool::clock::Clock.to_definition());
+            Arc::make_mut(&mut tools).push(crate::tool::clock::Clock.to_definition());
         }
         tools
     }
 
-    async fn cached_tool_definitions(&mut self) -> Vec<ToolDefinition> {
+    async fn cached_tool_definitions(&mut self) -> ToolSnapshot {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -705,7 +712,8 @@ impl Agent {
             "Locking tool list at {} tools for cache stability",
             tools.len()
         ));
-        self.locked_tools = Some(tools.clone());
+        let tools = tool_snapshot::freeze(tools);
+        self.locked_tools = Some(Arc::clone(&tools));
         self.locked_tools_native_deferred = false;
         // Per-server definitions in the snapshot itself (eager mode) are
         // already described to the model; never announce them again.
@@ -736,33 +744,37 @@ impl Agent {
     /// definitions are appended as deferred on every turn from the live
     /// registry. They never enter the cached prefix, so adding, removing, or
     /// reconnecting servers costs no prompt-cache miss.
-    async fn native_deferred_tool_definitions(&mut self) -> Vec<ToolDefinition> {
-        let current = self.build_filtered_tool_definitions().await;
-        let eager = match &self.locked_tools {
+    async fn native_deferred_tool_definitions(&mut self) -> ToolSnapshot {
+        let mut current = self.build_filtered_tool_definitions().await;
+        let mut eager = match &self.locked_tools {
             // A snapshot locked before switching to the native path may still
             // carry eager MCP definitions; keep them eager for cache stability
             // (they are still callable) but never duplicate them as deferred.
             Some(locked) => locked.clone(),
             None => {
-                let eager = ToolDefinition::eager(&current);
+                let (deferred, eager): (Vec<_>, Vec<_>) =
+                    current.into_iter().partition(|tool| tool.defer_loading);
+                current = deferred;
+                let eager = tool_snapshot::freeze(eager);
                 logging::info(&format!(
                     "Locking eager tool list at {} tools for cache stability (MCP tools deferred)",
                     eager.len()
                 ));
-                self.locked_tools = Some(eager.clone());
+                self.locked_tools = Some(Arc::clone(&eager));
                 self.locked_tools_native_deferred = true;
                 eager
             }
         };
         self.mcp_late_register_resolved = true;
-        let mut tools = eager;
-        let eager_names: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
-        tools.extend(
-            current
-                .into_iter()
-                .filter(|t| t.defer_loading && !eager_names.contains(&t.name)),
-        );
-        tools
+        current.retain(|tool| tool.defer_loading);
+        if !current.is_empty() {
+            let eager_names: HashSet<&str> = eager.iter().map(|t| t.name.as_str()).collect();
+            current.retain(|tool| !eager_names.contains(tool.name.as_str()));
+            if !current.is_empty() {
+                Arc::make_mut(&mut eager).extend(current);
+            }
+        }
+        eager
     }
 
     /// Build the agent's tool definitions from the registry, applying the
@@ -830,7 +842,8 @@ impl Agent {
             .iter()
             .flat_map(|config| config.disabled.iter().cloned())
             .collect();
-        let loader_allowed = allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
+        let loader_allowed = self.registry.turn_allows(loader)
+            && allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
             && !self.registry.tool_is_disabled(&self.disabled_tools, loader)
             && !self.registry.tool_is_disabled(&sdk_disabled, loader);
         crate::tool::load_tools::apply_deferral(
@@ -839,7 +852,10 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
-        tools.retain(|def| crate::tool::creation_allows(&self.session.id, &def.name));
+        tools.retain(|def| {
+            self.registry.turn_allows(&def.name)
+                && crate::tool::creation_allows(&self.session.id, &def.name)
+        });
         tools
     }
 
@@ -1220,63 +1236,9 @@ impl Agent {
         self.registry.execute(name, input, ctx).await
     }
 
-    pub fn add_manual_tool_use(
-        &mut self,
-        tool_call_id: String,
-        tool_name: String,
-        input: serde_json::Value,
-    ) -> Result<String> {
-        let message_id = self.add_message(
-            Role::Assistant,
-            vec![ContentBlock::ToolUse {
-                id: tool_call_id,
-                name: tool_name,
-                input,
-                thought_signature: None,
-            }],
-        );
-        self.session.save()?;
-        Ok(message_id)
-    }
-
-    pub fn add_manual_tool_result(
-        &mut self,
-        tool_call_id: String,
-        output: crate::tool::ToolOutput,
-        duration_ms: u64,
-    ) -> Result<()> {
-        let blocks = tool_output_to_content_blocks(tool_call_id, output);
-        self.add_message_with_duration(Role::User, blocks, Some(duration_ms));
-        self.session.save()?;
-        Ok(())
-    }
-
-    pub fn add_manual_tool_error(
-        &mut self,
-        tool_call_id: String,
-        error: String,
-        duration_ms: u64,
-    ) -> Result<()> {
-        self.add_message_with_duration(
-            Role::User,
-            vec![ContentBlock::ToolResult {
-                tool_use_id: tool_call_id,
-                content: error,
-                is_error: Some(true),
-            }],
-            Some(duration_ms),
-        );
-        self.session.save()?;
-        Ok(())
-    }
-
     pub(super) fn validate_tool_allowed(&self, name: &str) -> Result<()> {
-        let unqualified_name = name.strip_prefix("functions.").unwrap_or(name);
-        let name = if crate::tool::sdk::custom(&self.session.id, unqualified_name) {
-            unqualified_name
-        } else {
-            Registry::resolve_tool_name(unqualified_name)
-        };
+        let name = Registry::resolve_tool_name_for_session(&self.session.id, name);
+        self.registry.check_turn_scope(name)?;
         anyhow::ensure!(
             crate::tool::creation_allows(&self.session.id, name),
             "Tool '{}' is not allowed by session creation policy",

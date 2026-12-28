@@ -120,6 +120,8 @@ enum Reply<P> {
     /// `Err(message)` means nothing can be claimed right now. Nothing changed.
     Prepared(anyhow::Result<Result<P, String>>),
     Redeemed(anyhow::Result<String>),
+    /// A definitive response, but not permission to clear a quota deadline.
+    Unchanged(String),
 }
 
 #[derive(Debug)]
@@ -162,6 +164,10 @@ impl<P> Default for ResetState<P> {
 }
 
 impl<P> ResetState<P> {
+    pub(super) fn has_pending_confirmation(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.receiver.is_some() || self.quota_refresh.is_some()
     }
@@ -188,7 +194,7 @@ impl<P> ResetState<P> {
                 }
             }
             Reply::Prepared(Err(error)) => format!("Could not prepare {name} {noun}: {error}"),
-            Reply::Redeemed(Ok(message)) => {
+            Reply::Redeemed(Ok(message)) | Reply::Unchanged(message) => {
                 self.pending = None;
                 message
             }
@@ -238,15 +244,21 @@ async fn prepare(provider: Provider) -> anyhow::Result<Result<Pending, String>> 
     }
 }
 
-async fn redeem(pending: &Pending) -> anyhow::Result<String> {
-    match pending {
-        Pending::OpenAi(pending) => crate::usage::consume_openai_usage_reset(pending)
-            .await
-            .map(|outcome| outcome.message()),
-        Pending::Claude(pending) => crate::usage::consume_anthropic_limit_reset(pending)
-            .await
-            .map(|outcome| outcome.message()),
-    }
+async fn redeem(pending: &Pending) -> Reply<Pending> {
+    Reply::Redeemed(match pending {
+        Pending::OpenAi(pending) => match crate::usage::consume_openai_usage_reset(pending).await {
+            Ok(outcome) if !outcome.redeemed_now() => return Reply::Unchanged(outcome.message()),
+            result => result.map(|outcome| outcome.message()),
+        },
+        Pending::Claude(pending) => {
+            match crate::usage::consume_anthropic_limit_reset(pending).await {
+                Ok(outcome) if !outcome.limits_cleared() => {
+                    return Reply::Unchanged(outcome.message());
+                }
+                result => result.map(|outcome| outcome.message()),
+            }
+        }
+    })
 }
 
 impl App {
@@ -384,7 +396,7 @@ impl App {
                     .and_then(|pending| pending.account_label().map(str::to_owned));
                 runtime.spawn(async move {
                     let reply = if let Some(pending) = pending {
-                        Reply::Redeemed(redeem(&pending).await)
+                        redeem(&pending).await
                     } else {
                         Reply::Prepared(prepare(provider).await)
                     };
@@ -440,8 +452,8 @@ impl App {
                 }
             }
         };
-        let redeemed = matches!(reply, Reply::Redeemed(_));
-        if redeemed {
+        let attempted = matches!(reply, Reply::Redeemed(_) | Reply::Unchanged(_));
+        if attempted {
             // Use the login pinned at confirmation, not a masked name or the
             // currently active account, which may have changed by now.
             let account = self.usage_reset.redeem_account.take();
@@ -451,12 +463,12 @@ impl App {
             };
             let label = account.as_deref().unwrap_or("default");
             self.usage_reset.display_source_key = Some(format!("{provider}:oauth:{label}"));
-            if self.is_remote {
+            if self.is_remote && matches!(reply, Reply::Redeemed(Ok(_))) {
                 self.usage_reset.invalidate_account = Some((self.usage_reset.provider, account));
             }
         }
         let message = self.usage_reset.finish(reply);
-        let message = if !redeemed {
+        let message = if !attempted {
             self.usage_reset
                 .pending
                 .as_ref()
@@ -466,7 +478,7 @@ impl App {
             message
         };
         self.push_display_message(DisplayMessage::system(message));
-        if redeemed {
+        if attempted {
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             self.push_usage_loading_card();
             self.usage_reset.refresh_usage = true;
@@ -567,7 +579,7 @@ mod tests {
             state.pending.as_deref(),
             Some("same-account-credit-and-uuid")
         );
-        state.finish(Reply::Redeemed(Ok("already redeemed".into())));
+        state.finish(Reply::Unchanged("already redeemed".into()));
         assert!(state.pending.is_none());
     }
 
@@ -753,6 +765,27 @@ mod tests {
             .send(Reply::Redeemed(Ok("Reset complete".into())))
             .unwrap();
         assert!(app.poll_usage_reset());
+    }
+
+    #[test]
+    fn failed_usage_reset_refreshes_display_without_clearing_daemon_quota() {
+        for provider in [Provider::Claude, Provider::OpenAi] {
+            for reply in [
+                Reply::Unchanged("Already used".into()),
+                Reply::Redeemed(Err(anyhow::anyhow!("timeout"))),
+            ] {
+                let mut app = openai_oauth_app();
+                let (sender, receiver) = oneshot::channel();
+                app.usage_reset.provider = provider;
+                app.usage_reset.receiver = Some(receiver);
+                app.usage_reset.redeeming = true;
+                app.usage_reset.redeem_account = Some("work".into());
+                sender.send(reply).unwrap();
+                assert!(app.poll_usage_reset());
+                assert!(app.usage_reset.refresh_usage);
+                assert!(app.usage_reset.invalidate_account.is_none());
+            }
+        }
     }
 
     fn report(name: &str, key: Option<&str>) -> crate::usage::ProviderUsage {

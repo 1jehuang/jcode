@@ -16,5 +16,8 @@ tokio = { version = "1", features = ["rt"] }
 jcode-core = { path = "../jcode-core" }
 jcode-storage = { path = "../jcode-storage" }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
 [lints]
 workspace = true

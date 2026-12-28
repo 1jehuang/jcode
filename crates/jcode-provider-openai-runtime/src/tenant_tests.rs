@@ -11,6 +11,7 @@ fn spec(oauth: bool) -> TenantNativeProviderSpec {
     TenantNativeProviderSpec {
         model: "gpt-tenant-future-model".to_owned(),
         allow_model_fallback: false,
+        fallbacks: Default::default(),
         access_token: "injected-token".to_owned(),
         oauth,
         account_id: Some("injected-account".to_owned()),
@@ -172,6 +173,72 @@ async fn tenant_rejected_oauth_fails_without_local_refresh() {
 }
 
 #[tokio::test]
+async fn tenant_sse_overload_preserves_bounded_retry_hint() {
+    use jcode_provider_core::retry_after::{MAX_RETRY_AFTER, retry_after_from_error};
+
+    let failed = json!({"type":"response.failed", "response":{"error":{
+        "type":"service_unavailable_error", "code":"server_is_overloaded",
+        "message":"Please try again later.", "retry_after":600
+    }}});
+    let (endpoint, server) = mock(200, format!("data: {failed}\n\n")).await;
+    let mut injected = spec(true);
+    injected.endpoint = Some(endpoint);
+    let provider = TenantOpenAIProvider::new(injected).unwrap();
+    let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+    let error = loop {
+        if let Err(error) = stream.next().await.expect("expected a retryable error") {
+            break error;
+        }
+    };
+    assert!(error.to_string().contains("server_is_overloaded"));
+    let wait = retry_after_from_error(&error).expect("lost the SSE overload hint");
+    assert!(!wait.is_zero() && wait <= MAX_RETRY_AFTER);
+    assert!(stream.next().await.is_none());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn tenant_https_eof_is_typed_only_for_interrupted_drafts() {
+    use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+    let draft = json!({"type":"response.output_text.delta","delta":"draft"});
+    let thinking = json!({"type":"response.reasoning_summary_text.delta","delta":"thinking"});
+    let tool = json!({"type":"response.output_item.added","item":{
+        "type":"web_search_call","id":"search","status":"in_progress"
+    }});
+    let failure = json!({"type":"response.failed","response":{"error":{
+        "message":TenantOpenAIHttpsEof.to_string(),"retry_after":1
+    }}});
+    for (frames, eligible) in [
+        (vec![draft.clone()], true),
+        (vec![thinking], true),
+        (
+            vec![json!({"type":"response.created","response":{"id":"r"}})],
+            false,
+        ),
+        (vec![tool, draft.clone()], false),
+        (vec![draft, failure], false),
+    ] {
+        let body = frames
+            .into_iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect();
+        let (endpoint, server) = mock(200, body).await;
+        let mut injected = spec(true);
+        injected.endpoint = Some(endpoint);
+        let provider = TenantOpenAIProvider::new(injected).unwrap();
+        let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+        let error = loop {
+            if let Err(error) = stream.next().await.expect("missing terminal error") {
+                break error;
+            }
+        };
+        server.await.unwrap();
+        assert_eq!(error.is::<TenantOpenAIHttpsEof>(), eligible, "{error:#}");
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
 async fn truncated_sse_preserves_transport_cause() {
     let (endpoint, server) = mock_response(200, ": ping\n\n".into(), 100).await;
     let mut injected = spec(true);
@@ -192,6 +259,55 @@ async fn truncated_sse_preserves_transport_cause() {
 }
 
 const PLAN_REJECTION: &str = r#"{"error":{"code":"model_not_in_account"}}"#;
+
+#[tokio::test]
+async fn failed_repair_does_not_teach_the_next_tenant_request() {
+    let partial = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+        "data: {\"type\":\"error\",\"error\":{\"message\":\"server_error\"}}\n\n"
+    );
+    for (oauth, denial) in [
+        (true, PLAN_REJECTION),
+        (false, r#"{"detail":"Unsupported tool type: clock"}"#),
+        (
+            false,
+            r#"{"error":{"message":"Tool updates require the full tool history.","type":"invalid_request_error","param":null,"code":null}}"#,
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut route = spec(oauth);
+        route.endpoint = Some(format!(
+            "http://{}/responses",
+            listener.local_addr().unwrap()
+        ));
+        route.model = "gpt-6.3-astra".into();
+        route.allow_model_fallback = true;
+        route.fallbacks = Some(Default::default());
+        let provider = TenantOpenAIProvider::new(route.clone()).unwrap();
+        provider.set_reasoning_effort("persistent").unwrap();
+        let expected = provider.request(&[], &[], "");
+        let server = tokio::spawn(async move {
+            serve(&listener, 400, denial, 0).await;
+            serve(&listener, 200, partial, 0).await
+        });
+        let events: Vec<_> = provider
+            .complete(&[], &[], "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Ok(StreamEvent::TextDelta(t)) if t == "partial"))
+        );
+        assert!(events.iter().any(Result::is_err));
+        assert_ne!(server.await.unwrap().1, expected);
+        let next = TenantOpenAIProvider::new(route).unwrap();
+        next.set_reasoning_effort("persistent").unwrap();
+        assert_eq!(next.request(&[], &[], ""), expected);
+    }
+}
 
 #[tokio::test]
 async fn terminal_detail_prevents_quota_reformatting_and_request_repair() {
@@ -296,7 +412,14 @@ async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming
         assert_eq!(second["model"], provider.model());
         if oauth {
             assert_eq!(first["reasoning"]["effort"], "disabled");
-            assert_eq!(provider.model(), CHATGPT_PLAN_FALLBACK_MODELS[0]);
+            // Astra itself may now be the bootstrap model. Never retry the
+            // model that this account just rejected.
+            let expected = CHATGPT_PLAN_FALLBACK_MODELS
+                .iter()
+                .copied()
+                .find(|model| first["model"] != *model)
+                .unwrap();
+            assert_eq!(provider.model(), expected);
             assert_eq!(second["instructions"], "system");
             assert!(!second["input"].to_string().contains("persistent_mode"));
             assert_ne!(second["reasoning"]["effort"], "disabled");

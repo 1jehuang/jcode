@@ -182,7 +182,7 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(self.latest, 'v1.2.3')
         self.assertFalse(worker.pending(self.root))
 
-    def test_real_driver_publishes_despite_red_ci(self):
+    def test_real_driver_waits_for_green_ci_before_tagging_same_pin(self):
         # Stub GitHub, not the driver's exact-SHA checks, tag creation or watcher.
         gh = self.base / 'gh'
         gh.write_text(FAKE_GH)
@@ -202,13 +202,14 @@ class PatchTests(unittest.TestCase):
                            check=True, timeout=25, capture_output=True, text=True)
         self.driver.side_effect = release
         state = self.queue()
-        # Red CI is advisory: the tag is pushed anyway. This fake also fails the
-        # release workflow, which still blocks until it is rerun green.
         with self.assertRaises(worker.ci.Rejected):
             worker.tick(self.root)
-        self.assertTrue(git(self.origin, 'tag', '--list', 'v1.2.3'))
+        pinned = git(self.origin, 'rev-parse', 'master')
+        self.assertFalse(git(self.origin, 'tag', '--list', 'v1.2.3'))
+        self.assertFalse(downloaded.exists())
         scenario = 'success'
         worker.tick(self.root)
+        self.assertEqual(git(self.origin, 'rev-parse', 'v1.2.3^{}'), pinned)
         self.assertTrue(downloaded.exists())
         self.assertEqual(json.loads(state.read_text())['state'], 'verified')
 

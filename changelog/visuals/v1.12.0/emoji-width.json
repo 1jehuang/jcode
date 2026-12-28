@@ -1,0 +1,33 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Wrapping filenames with emoji",
+  "caption": "Jcode accounts for the full emoji as one unit, keeping the filename and extension on one line.",
+  "alt_before": "The PNG extension of a path containing a developer emoji wraps after the letter p.",
+  "alt_after": "The entire filename, including the emoji and the PNG extension, fits on one row.",
+  "size": [
+    64,
+    24
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Where is the developer icon?"
+      },
+      {
+        "role": "assistant",
+        "content": "docs/contributors/terminal/preview/images/emoji-preview-👩‍💻.png"
+      }
+    ]
+  },
+  "ready": "Where is the developer",
+  "expect": {
+    "before": "emoji-preview-👩‍💻\\s*\\.p\\s+ng$",
+    "after": "emoji-preview-👩‍💻\\s*\\.png$"
+  },
+  "focus": {
+    "first": "docs/contributors/terminal",
+    "last": "(?:\\.png|^\\s*ng)$"
+  }
+}

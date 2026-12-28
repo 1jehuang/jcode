@@ -85,9 +85,9 @@ fn deferred_render_supersedes_prefix_stream_updates_only() {
     ));
 }
 
-#[cfg(all(feature = "mmdr-size-api", mmdr_size_api_available))]
+#[cfg(feature = "renderer")]
 #[test]
-fn mmdr_size_api_fits_natural_aspect_into_target_canvas() {
+fn form_fits_natural_aspect_into_target_canvas() {
     let _stats_guard = render_stats_test_lock();
     super::reset_debug_stats();
     let unique = std::time::SystemTime::now()
@@ -107,6 +107,7 @@ fn mmdr_size_api_fits_natural_aspect_into_target_canvas() {
     };
     let stats = super::debug_stats();
 
+    assert_eq!(stats.render_size_backend, "form-mermaid");
     let target_width = stats.last_target_width.expect("target width");
     let target_height = stats.last_target_height.expect("target height");
     let measured_width = stats.last_measured_width.expect("measured width");
@@ -587,50 +588,35 @@ fn layout_cache_reuses_layout_across_terminal_widths() {
     );
 }
 
-/// Different aspect profiles produce different layouts (the aspect goal feeds
-/// `LayoutConfig::preferred_aspect_ratio`), so each profile is its own layout
-/// cache entry: two profiles -> exactly two layout computations.
+/// A pane aspect changes the output budget, not Form's routing.
 #[cfg(feature = "renderer")]
 #[test]
-fn layout_cache_keys_on_aspect_profile() {
+fn layout_cache_reuses_svg_across_distinct_aspect_profiles() {
     let _stats_guard = render_stats_test_lock();
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let content = format!(
-        "flowchart LR\n    P{unique}[Input] --> Q{unique}[Transform] --> R{unique}[Output]"
-    );
+    let content = format!("flowchart TD\n    P{unique}[Input] --> Q[Transform] --> R[Output]");
     let hash = super::hash_content(&content);
-
-    super::with_preferred_aspect_ratio(Some(2.0), || {
-        assert!(matches!(
-            super::render_mermaid_untracked(&content, Some(80)),
-            super::RenderResult::Image { .. }
-        ));
-    });
+    let render = |ratio| {
+        super::with_preferred_aspect_ratio(Some(ratio), || {
+            match super::render_mermaid_untracked(&content, Some(100)) {
+                super::RenderResult::Image { path, height, .. } => (path, height),
+                super::RenderResult::Error(error) => panic!("render failed: {error}"),
+            }
+        })
+    };
+    let wide = render(2.0);
+    let tall = render(0.5);
+    assert_ne!(wide.0, tall.0);
+    assert!(wide.1 < tall.1);
+    assert_eq!(wide, render(2.0));
     assert_eq!(super::cache_render::layout_computations_for_test(hash), 1);
-
-    super::with_preferred_aspect_ratio(Some(1.0), || {
-        assert!(matches!(
-            super::render_mermaid_untracked(&content, Some(80)),
-            super::RenderResult::Image { .. }
-        ));
-    });
     assert_eq!(
-        super::cache_render::layout_computations_for_test(hash),
-        2,
-        "a different aspect profile must re-run layout"
+        super::mermaid_source_for_hash(hash).as_deref(),
+        Some(content.as_str())
     );
-
-    // Same profile again: layout tier hit, still two computations.
-    super::with_preferred_aspect_ratio(Some(2.0), || {
-        assert!(matches!(
-            super::render_mermaid_untracked(&content, Some(80)),
-            super::RenderResult::Image { .. }
-        ));
-    });
-    assert_eq!(super::cache_render::layout_computations_for_test(hash), 2);
 }
 
 /// A layout-cache hit must rasterize a byte-identical PNG to the uncached
@@ -677,66 +663,68 @@ fn layout_cache_hit_renders_byte_identical_png() {
     );
 }
 
-/// LRU eviction and theme-change clearing for the layout tier, exercised
-/// directly on the cache struct so the test does not need 33 real renders.
 #[cfg(feature = "renderer")]
 #[test]
-fn layout_cache_evicts_lru_and_clears_on_theme_change() {
-    use mermaid_rs_renderer::ir::DiagramKind;
-    use mermaid_rs_renderer::layout::{DiagramData, Layout};
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
+fn layout_cache_refreshes_entries_and_evicts_lru() {
+    use super::cache_render::{LAYOUT_CACHE_MAX, LayoutCache};
 
-    let empty_layout = || {
-        Arc::new(Layout {
-            kind: DiagramKind::Flowchart,
-            nodes: BTreeMap::new(),
-            edges: Vec::new(),
-            subgraphs: Vec::new(),
-            width: 10.0,
-            height: 10.0,
-            diagram: DiagramData::Graph {
-                state_notes: Vec::new(),
-            },
-        })
-    };
-    let key = |source_hash: u64, theme_fingerprint: u64| super::cache_render::LayoutCacheKey {
-        source_hash,
-        theme_fingerprint,
-        profile: super::RenderProfile::default(),
-        layout_config_fingerprint: 7,
-    };
-
-    let mut cache = super::cache_render::LayoutCache::new();
-    for idx in 0..super::cache_render::LAYOUT_CACHE_MAX as u64 {
-        cache.insert(key(idx, 1), empty_layout());
+    let mut cache = LayoutCache::default();
+    for idx in 0..LAYOUT_CACHE_MAX as u64 {
+        cache.insert(idx, "first".into());
     }
-    assert_eq!(cache.entries.len(), super::cache_render::LAYOUT_CACHE_MAX);
+    assert_eq!(cache.get(0).as_deref(), Some("first"));
+    cache.insert(LAYOUT_CACHE_MAX as u64, "new".into());
+    assert_eq!(cache.get(0).as_deref(), Some("first"));
+    assert!(cache.get(1).is_none(), "LRU entry is evicted");
+    cache.insert(0, "updated".into());
+    assert_eq!(cache.get(0).as_deref(), Some("updated"));
+    assert_eq!(cache.entries.len(), LAYOUT_CACHE_MAX);
+}
 
-    // Touch entry 0 so it becomes most-recently used, then overflow: entry 1
-    // (now the LRU) must be evicted, entry 0 retained.
-    assert!(cache.get(&key(0, 1)).is_some());
-    cache.insert(
-        key(super::cache_render::LAYOUT_CACHE_MAX as u64, 1),
-        empty_layout(),
-    );
-    assert_eq!(cache.entries.len(), super::cache_render::LAYOUT_CACHE_MAX);
-    assert!(
-        cache.get(&key(0, 1)).is_some(),
-        "recently used entry survives"
-    );
-    assert!(cache.get(&key(1, 1)).is_none(), "LRU entry is evicted");
+#[cfg(feature = "renderer")]
+#[test]
+fn form_cache_keys_exclude_legacy_images_and_distinguish_terminal_palettes() {
+    use std::hash::{Hash, Hasher};
+    let source = "graph LR; A --> B";
+    let mut legacy = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut legacy);
+    let dark = super::hash_for_theme(source, false);
+    let light = super::hash_for_theme(source, true);
+    assert_ne!(legacy.finish(), dark);
+    assert_ne!(legacy.finish(), light);
+    assert_ne!(dark, light);
+}
 
-    // Theme change: a lookup with a new theme fingerprint clears stale entries.
-    assert!(cache.get(&key(0, 2)).is_none());
-    assert_eq!(
-        cache.entries.len(),
-        0,
-        "theme change must clear the layout cache"
-    );
-    cache.insert(key(0, 2), empty_layout());
-    assert_eq!(cache.entries.len(), 1);
-    assert!(cache.get(&key(0, 2)).is_some());
+#[cfg(feature = "renderer")]
+#[test]
+fn form_rejection_is_never_a_partial_image_or_an_active_diagram() {
+    let _stats_guard = render_stats_test_lock();
+    for source in [
+        "graph TD; Start --> Finish; Finish -->",
+        "sequenceDiagram\nA->>B: Hi",
+    ] {
+        let hash = super::hash_content(source);
+        assert!(matches!(
+            super::render_mermaid(source),
+            super::RenderResult::Error(_)
+        ));
+        assert!(matches!(
+            super::render_mermaid_deferred(source, Some(80)),
+            Some(super::RenderResult::Error(_))
+        ));
+        assert!(super::get_cached_path(hash).is_none());
+        assert!(!super::get_active_diagrams().iter().any(|d| d.hash == hash));
+    }
+    let oversized = format!("graph TD; A\n%%{}", " ".repeat(form_mermaid::MAX_INPUT));
+    assert!(matches!(
+        super::render_mermaid_deferred(&oversized, None),
+        Some(super::RenderResult::Error(_))
+    ));
+    assert!(matches!(
+        super::render_mermaid(&oversized),
+        super::RenderResult::Error(_)
+    ));
+    assert!(super::mermaid_source_for_hash(super::hash_content(&oversized)).is_none());
 }
 
 #[test]

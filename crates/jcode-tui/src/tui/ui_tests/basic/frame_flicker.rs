@@ -279,7 +279,6 @@ fn make_prepared_messages_with_content_bytes(bytes: usize, marker: &str) -> Arc<
     );
     Arc::new(PreparedMessages {
         wrapped_lines: vec![Line::from(content.clone())],
-        wrapped_plain_lines: Arc::new(vec![content.clone()]),
         wrapped_copy_offsets: Arc::new(vec![0]),
         raw_plain_lines: Arc::new(vec![content]),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -296,7 +295,9 @@ fn make_prepared_messages_with_content_bytes(bytes: usize, marker: &str) -> Arc<
 }
 
 fn make_oversized_prepared_messages(marker: &str) -> Arc<PreparedMessages> {
-    make_prepared_messages_with_content_bytes(12 * 1024 * 1024, marker)
+    // One styled span and one logical raw string hold the payload.
+    let bytes = BODY_CACHE_MAX_BYTES.max(FULL_PREP_CACHE_MAX_BYTES) / 2 + 1;
+    make_prepared_messages_with_content_bytes(bytes, marker)
 }
 
 fn make_prepared_chat_frame(prepared: Arc<PreparedMessages>) -> Arc<PreparedChatFrame> {

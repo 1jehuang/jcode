@@ -29,19 +29,27 @@ else
 fi
 run() {
   local config=$1 invariant=${2:-} action=${3:-} model=${4:-ReloadRecovery} status=0
+  local log="$logs/$config.log" evidence
+  [[ ! -e "$work/$config.checked" ]] || { echo "Duplicate TLC case: $config" >&2; exit 1; }
+  printf '\nRunning %s with %s.cfg\n' "$model" "$config"
   java -Xmx1g -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
     -workers 1 -seed 1 -fp 0 -config "$config.cfg" \
-    -metadir "$work/$config" "$model.tla" >"$logs/$config.log" 2>&1 || status=$?
-  cat -- "$logs/$config.log"
+    -metadir "$work/$config" "$model.tla" >"$log" 2>&1 || status=$?
+  cat -- "$log"
   if [[ -z $invariant ]]; then
-    [[ $status == 0 ]] && grep -q 'Model checking completed. No error has been found.' "$logs/$config.log"
+    [[ $status == 0 ]]
+    grep -Fq 'Model checking completed. No error has been found.' "$log"
+    grep -Fq ', 0 states left on queue.' "$log"
   else
     # TLC exit 12 is an invariant violation, not a parser/network/Java failure.
-    [[ $status == 12 ]] &&
-      grep -q "Invariant $invariant is violated" "$logs/$config.log" &&
-      grep -q 'State 1: <Initial predicate>' "$logs/$config.log" &&
-      { [[ -z $action ]] || grep -q "last |-> \"$action\"" "$logs/$config.log"; }
+    [[ $status == 12 ]]
+    grep -Fxq "Error: Invariant $invariant is violated." "$log"
+    grep -Fq 'State 1: <Initial predicate>' "$log"
+    if [[ -n $action ]]; then grep -Fq "last |-> \"$action\"" "$log"; fi
+    # Additional literal trace evidence distinguishes mutations of one invariant.
+    for evidence in "${@:5}"; do grep -Fq -- "$evidence" "$log"; done
   fi
+  touch "$work/$config.checked"
 }
 run fixed
 run recovered-upgrade
@@ -65,3 +73,39 @@ run turn-fixed '' '' TurnIsolation
 run turn-cancel SameTurn '' TurnIsolation
 run turn-inject SameTurn '' TurnIsolation
 printf '\nPASS: solo/shared turn equivalence and both interference controls checked.\n'
+
+# The witness configurations use the fixed protocol and negate a desired
+# reachable state. A dead or always-denying protocol cannot pass these checks.
+run owner-fixed '' '' OwnerDevice
+run owner-witness NoOwnerWitness FinishAfterCancel OwnerDevice \
+  '<Replace ' '<NewTurn ' '<Select ' '<Dispatch ' '<Cancel '
+run owner-tenant OwnerDispatchAuthorized Dispatch OwnerDevice \
+  'caller |-> "B"' 'used |-> [owner |-> "A"'
+run owner-implicit OwnerDispatchAuthorized Dispatch OwnerDevice 'State 2: <Dispatch '
+run owner-name OwnerDispatchAuthorized Dispatch OwnerDevice '<Replace '
+run owner-expired OwnerDispatchAuthorized Dispatch OwnerDevice '<Expire '
+run owner-cancelled OwnerDispatchAuthorized Dispatch OwnerDevice '<Cancel '
+run owner-ended OwnerDispatchAuthorized Dispatch OwnerDevice '<EndTurn '
+run owner-inherit OwnerDispatchAuthorized Dispatch OwnerDevice '<NewTurn '
+printf '\nPASS: owner dispatch, late completion witness and seven controls checked.\n'
+
+run github-fixed '' '' GitHubCommand
+run github-witness NoGitWitness FinishAfterEnd GitHubCommand \
+  'last |-> "BeginUpload"' '<Forward ' '<EndTurn '
+run github-owner PrivateSandboxOnly Issue GitHubCommand 'target |-> "owner"'
+run github-unverified PrivateSandboxOnly Issue GitHubCommand 'target |-> "unverified"'
+run github-egress GitUseAuthorized BeginUpload GitHubCommand \
+  'guest |-> "192.0.2.1"' 'peer |-> "192.0.2.2"'
+run github-turn GitUseAuthorized BeginUpload GitHubCommand '<NewTurn '
+run github-command GitUseAuthorized BeginUpload GitHubCommand '<DropCommand ' 'command |-> 2'
+run github-post-command GitUseAuthorized Forward GitHubCommand 'last |-> "BeginUpload"' '<DropCommand '
+run github-post-turn GitUseAuthorized Forward GitHubCommand 'last |-> "BeginUpload"' '<Cancel '
+printf '\nPASS: GitHub issue and use, late completion witness and seven controls checked.\n'
+
+# A stale artifact from an earlier run is not evidence for this checkout.
+for cfg in *.cfg; do
+  if [[ ! -e "$work/${cfg%.cfg}.checked" ]]; then
+    echo "Missing TLC case: $cfg" >&2
+    exit 1
+  fi
+done

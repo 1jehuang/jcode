@@ -66,8 +66,8 @@ jobs:
     # Keep *all* debug tests on their native runner. Hosted precompilation
     # cannot populate the local target directory used by later test steps.
     runs-on: ${{ matrix.os }}
-    # Leave room for reruns with a cold compiler cache.
-    timeout-minutes: 75
+    # Preserve the cold-cache build budget alongside Linux's 35-minute proof step.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 110 || 75 }}
     # Some dependencies (e.g. convert_case 0.10.0 via derive_more/crossterm, and
     # proc-macro2/quote) accidentally ship a `rust-toolchain.toml` *inside their
     # published crate*. When cargo builds such a crate its CWD is that crate dir,
@@ -119,6 +119,14 @@ jobs:
           # artifacts produced before RUSTUP_TOOLCHAIN=stable pinned the job.
           key: ${{ matrix.os }}-stablepin
 
+      # Check the exact same tree as the Rust, SMT and TLC consumers below.
+      - name: Check native Form workspace specification and generated bindings
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          python3 -B -m unittest discover -s verification/hosted/form
+          python3 -B verification/hosted/form/verify.py
+
       - name: Install mold linker (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -155,13 +163,33 @@ jobs:
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
             --test provider_matrix --test e2e --no-run
 
+      # Exercise the exact release ref, not a previous successful formal run.
+      - name: Check owner-device and GitHub access proofs
+        if: runner.os == 'Linux'
+        shell: bash
+        # The scope harnesses are CPU intensive even before the fault controls.
+        timeout-minutes: 35
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          python3 -m venv "$RUNNER_TEMP/workspace-solver"
+          "$RUNNER_TEMP/workspace-solver/bin/pip" install z3-solver==4.13.4.0
+          "$RUNNER_TEMP/workspace-solver/bin/python" verification/hosted/workspace.py
+          python3 -m unittest discover -s verification/kani -p 'test_*.py'
+          python3 verification/kani/hosted.py --workspace-only --artifacts "$RUNNER_TEMP/workspace-kani"
+          verification/tla/run.sh
+
       - name: Check shared hosted agent and reverse-worker isolation
         if: runner.os == 'Linux'
         shell: bash
         run: |
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
-            -p jcode-app-core --lib serverless
+            -p jcode-app-core --lib -- serverless tool::remote_exec::mobile_device \
+            tool::remote_exec::sandbox --test-threads=1
+          python3 .github/scripts/run_with_timeout.py 600 \
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-serverless --lib -- gateway::github gateway::mobile_device --test-threads=1
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
             -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress

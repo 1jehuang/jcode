@@ -114,6 +114,150 @@ async fn batch_read_images_reach_mobile_receipt_and_live_pane_in_call_order() ->
     check_images(&[("wide.png", WIDE), ("tall.png", TALL)]).await
 }
 
+#[tokio::test]
+async fn queued_image_reaches_hosted_model_and_reloaded_local_session_once() -> Result<()> {
+    use jcode_agent_runtime::{InterruptSignal, SoftInterruptSource};
+    use tokio::sync::{mpsc, oneshot};
+
+    const CAPTION: &str = "Is this cropped?";
+    #[derive(Clone)]
+    struct BusyModel(mpsc::UnboundedSender<(Vec<Message>, oneshot::Sender<()>)>);
+
+    #[async_trait::async_trait]
+    impl Provider for BusyModel {
+        fn name(&self) -> &str {
+            "queued-image-test"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        async fn complete(
+            &self,
+            messages: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            let (release, wait) = oneshot::channel();
+            self.0.send((messages.to_vec(), release))?;
+            wait.await?;
+            Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::TextDelta("done".into())),
+                Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                }),
+            ])))
+        }
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let storage = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let mut session = Session::create(None, None);
+    session.working_dir = Some(workspace.path().display().to_string());
+    let (calls, mut model) = mpsc::unbounded_channel();
+    let (_gateway, provider, scoped) = live_worker(
+        &session.id,
+        storage.path(),
+        workspace.path(),
+        Arc::new(BusyModel(calls)),
+    )
+    .await?;
+    let mut agent = Agent::new_with_session(provider, Registry::empty(), session, None);
+    let control = crate::server::SessionControlHandle::cancel_only(
+        agent.session_id(),
+        agent.soft_interrupt_queue(),
+        InterruptSignal::new(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let phone = async {
+        let (_, release) = model.recv().await.unwrap();
+        // Keep the remote model busy until the hosted queue receives the image.
+        let arrived = crate::wait_registry::user_input_arrived(&scoped);
+        assert!(control.queue_soft_interrupt_with_id(
+            CAPTION.into(),
+            vec![("image/png".into(), WIDE.into())],
+            false,
+            SoftInterruptSource::User,
+            Some("phone-1".into()),
+        ));
+        arrived.await;
+        release.send(()).unwrap();
+        // Both the immediate injection and a fresh hosted turn must see it once.
+        for _ in 0..2 {
+            let (messages, release) = model.recv().await.unwrap();
+            assert!(messages.iter().flat_map(|m| pngs(&m.content)).eq([WIDE]));
+            let blocks = messages.iter().flat_map(|m| m.content.iter());
+            assert_eq!(
+                blocks
+                    .filter(
+                        |b| matches!(b, ContentBlock::Text { text, .. } if text.contains(CAPTION))
+                    )
+                    .count(),
+                1
+            );
+            release.send(()).unwrap();
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(phone, async {
+            agent
+                .run_once_streaming_mpsc("start", vec![], None, tx.clone())
+                .await?;
+            agent
+                .run_once_streaming_mpsc("continue", vec![], None, tx)
+                .await
+        })
+    })
+    .await;
+    crate::tool::remote_exec::unregister_session_worker(&scoped).await;
+    result??;
+    assert_eq!(control.pending_soft_interrupt_count(), 0);
+    let mut receipts = vec![];
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::SoftInterruptInjected {
+            content,
+            client_ids,
+            point,
+            ..
+        } = event
+        {
+            receipts.push((content, client_ids, point));
+        }
+    }
+    assert_eq!(
+        receipts,
+        [(CAPTION.into(), vec!["phone-1".into()], "remote".into())]
+    );
+    let saved = Session::load(agent.session_id())?;
+    let mut captions = saved.messages.iter().filter(|m| {
+        m.content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text, .. } if text == CAPTION))
+    });
+    let row = captions.next().context("missing saved caption")?;
+    assert!(captions.next().is_none(), "duplicate saved caption");
+    assert_eq!(row.role, Role::User);
+    assert_eq!(row.display_role, None);
+    assert_eq!(
+        row.content.len(),
+        2,
+        "queued image missing from saved caption"
+    );
+    assert!(
+        matches!(&row.content[0], ContentBlock::Image { media_type, data } if media_type == "image/png" && data == WIDE)
+    );
+    assert!(
+        saved
+            .messages
+            .iter()
+            .flat_map(|m| pngs(&m.content))
+            .eq([WIDE])
+    );
+    Ok(())
+}
+
 async fn check_images(files: Files) -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let storage = tempfile::tempdir()?;

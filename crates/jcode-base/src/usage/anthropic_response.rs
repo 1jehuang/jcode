@@ -24,6 +24,16 @@ fn window(headers: &reqwest::header::HeaderMap, name: &str) -> Option<(f32, Stri
     (reset > chrono::Utc::now()).then(|| (ratio, reset.to_rfc3339()))
 }
 
+/// Exact ordinary quota deadline for a confirmed Anthropic OAuth 429. Each
+/// window must independently report both exhaustion and a future reset.
+pub fn anthropic_response_quota_reset_unix_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    ["5h", "7d"]
+        .into_iter()
+        .filter_map(|name| window(headers, name))
+        .filter_map(|(ratio, reset)| cache::exhausted_window_reset(ratio, Some(&reset)))
+        .max()
+}
+
 /// Record real quota ratios, not token-count estimates, from an official
 /// Anthropic OAuth success or quota-wall response. Call on a blocking worker, never from a
 /// renderer. Incomplete, malformed, or expired header sets are ignored rather
@@ -67,6 +77,7 @@ pub(crate) fn invalidate_auth_failure(label: &str) {
             .is_some_and(is_auth_failure)
     {
         cache.remove(&key);
+        cache::routing_usage_changed();
     }
 }
 
@@ -113,6 +124,43 @@ mod tests {
             headers.insert(name, value.parse().unwrap());
         }
         headers
+    }
+
+    #[test]
+    fn oauth_429_deadline_requires_matching_ordinary_window_pairs() {
+        let mut headers = headers();
+        let reset = anthropic_response_quota_reset_unix_ms;
+        for (key, value) in [
+            ("anthropic-ratelimit-unified-5h-reset", "4000000013"),
+            ("anthropic-ratelimit-unified-7d-reset", "4000100013"),
+            ("anthropic-ratelimit-unified-7d-opus-utilization", "1"),
+            ("anthropic-ratelimit-unified-7d-opus-reset", "4000200013"),
+        ] {
+            headers.insert(key, value.parse().unwrap());
+        }
+        assert_eq!(reset(&headers), None);
+        headers.insert(
+            "anthropic-ratelimit-unified-5h-utilization",
+            "1".parse().unwrap(),
+        );
+        assert_eq!(reset(&headers), Some(4_000_000_013_000));
+        headers.remove("anthropic-ratelimit-unified-5h-reset");
+        assert_eq!(reset(&headers), None);
+        headers.insert(
+            "anthropic-ratelimit-unified-5h-reset",
+            "4000000013".parse().unwrap(),
+        );
+        headers.insert(
+            "anthropic-ratelimit-unified-7d-utilization",
+            "1".parse().unwrap(),
+        );
+        assert_eq!(reset(&headers), Some(4_000_100_013_000));
+        headers.insert("anthropic-ratelimit-unified-7d-reset", "1".parse().unwrap());
+        headers.insert(
+            "anthropic-ratelimit-unified-5h-utilization",
+            "NaN".parse().unwrap(),
+        );
+        assert_eq!(reset(&headers), None);
     }
 
     #[test]

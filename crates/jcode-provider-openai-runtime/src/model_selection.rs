@@ -3,6 +3,57 @@
 use super::*;
 
 impl OpenAIProvider {
+    /// Check the final bound credential once, after prefetch but not during
+    /// speculative prewarm. Preserve requested reasoning, speed and video.
+    pub(super) async fn finalize_catalog_default(
+        &self,
+        messages: &[ChatMessage],
+        resume: Option<&str>,
+    ) {
+        if !self.catalog_default.pending() {
+            return;
+        }
+        let scope = self.catalog_scope_async().await;
+        let mut current = self.model.write().await;
+        if !self.catalog_default.take_first_turn(messages, resume) {
+            return;
+        }
+        let Some(model) = jcode_base::provider::get_best_available_openai_model_for_scope(&scope)
+        else {
+            return;
+        };
+        if model == *current
+            || is_chatgpt_web_model(&model)
+            || jcode_provider_core::is_openai_api_only_pro_model(&model)
+            || (!jcode_base::message::video::astra(&model)
+                && messages
+                    .iter()
+                    .flat_map(|m| &m.content)
+                    .any(|block| matches!(block, jcode_message_types::ContentBlock::Video { .. })))
+        {
+            return;
+        }
+        let effort = self
+            .reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if effort
+            .as_deref()
+            .is_some_and(|e| !self.efforts_for_model(&model).contains(&e))
+            || self
+                .effective_service_tier(&current)
+                .is_some_and(|tier| !self.supports_service_tier(&model, &tier))
+        {
+            return;
+        }
+        *current = model;
+        drop(current);
+        self.prewarm.clear();
+        self.clear_persistent_ws("initial OpenAI catalog selection")
+            .await;
+    }
+
     pub(super) fn select_model(&self, model: &str) -> Result<()> {
         let model = model.trim();
         if self.is_browser_only() && !is_chatgpt_web_model(model) {
@@ -62,6 +113,7 @@ impl OpenAIProvider {
         }
         if let Ok(mut current) = self.model.try_write() {
             let changed = current.as_str() != model;
+            self.catalog_default.set_pending(false);
             *current = model.to_string();
             jcode_base::provider::clear_model_unavailable_for_scope(&self.catalog_scope(), model);
             drop(current);

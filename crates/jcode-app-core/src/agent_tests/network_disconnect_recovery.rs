@@ -1,5 +1,6 @@
 use super::*;
 use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
+use jcode_provider_core::transport::TenantOpenAIHttpsEof;
 
 #[derive(Clone)]
 enum MockCallScript {
@@ -7,11 +8,13 @@ enum MockCallScript {
     ConnectError(String),
     StreamErrorAfterPartial { partial: String, error: String },
     StreamEventError { message: String },
+    TenantEof(Vec<StreamEvent>, Option<&'static str>),
     SuccessText(String),
 }
 
 struct ScriptedNetworkProvider {
     relay: bool,
+    internal_tools: bool,
     scripts: Arc<std::sync::Mutex<std::collections::VecDeque<MockCallScript>>>,
     calls: Arc<std::sync::Mutex<usize>>,
 }
@@ -20,6 +23,7 @@ impl ScriptedNetworkProvider {
     fn new(scripts: Vec<MockCallScript>) -> Self {
         Self {
             relay: false,
+            internal_tools: false,
             scripts: Arc::new(std::sync::Mutex::new(scripts.into())),
             calls: Arc::new(std::sync::Mutex::new(0)),
         }
@@ -51,6 +55,15 @@ impl Provider for ScriptedNetworkProvider {
                 Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
             }
             MockCallScript::ConnectError(err) => Err(anyhow::anyhow!(err)),
+            MockCallScript::TenantEof(events, context) => {
+                let mut error = anyhow::Error::new(TenantOpenAIHttpsEof);
+                if let Some(context) = context {
+                    error = error.context(context);
+                }
+                Ok(Box::pin(futures::stream::iter(
+                    events.into_iter().map(Ok).chain([Err(error)]),
+                )))
+            }
             MockCallScript::StreamErrorAfterPartial { partial, error } => {
                 let events: Vec<Result<StreamEvent>> = vec![
                     Ok(StreamEvent::TextDelta(partial)),
@@ -87,6 +100,9 @@ impl Provider for ScriptedNetworkProvider {
     fn owns_agent_loop(&self) -> bool {
         self.relay
     }
+    fn handles_tools_internally(&self) -> bool {
+        self.internal_tools
+    }
     fn relays_remote_agent_activity(&self) -> bool {
         self.relay
     }
@@ -94,6 +110,7 @@ impl Provider for ScriptedNetworkProvider {
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             relay: self.relay,
+            internal_tools: self.internal_tools,
             scripts: self.scripts.clone(),
             calls: self.calls.clone(),
         })
@@ -373,6 +390,137 @@ async fn both_agent_loops_keep_omitted_response_history_incomplete() -> Result<(
                 .iter()
                 .all(|row| row.response_stats.is_none())
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tenant_https_eof_rolls_back_only_the_current_draft_in_both_loops() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for streaming in [false, true] {
+        let draft =
+            MockCallScript::TenantEof(vec![StreamEvent::TextDelta("truncated".into())], None);
+        let provider = ScriptedNetworkProvider::new(vec![
+            draft.clone(),
+            MockCallScript::SuccessText("clean answer".into()),
+        ]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        if streaming {
+            let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+            with_test_network_hooks(
+                TestNetworkHooks::from_probe_sequence(vec![true]),
+                agent.run_once_streaming_mpsc("continue", Vec::new(), None, tx),
+            )
+            .await?;
+            let mut rollbacks = 0;
+            let mut text = String::new();
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    ServerEvent::RetryRollback { .. } => {
+                        rollbacks += 1;
+                        text.clear();
+                    }
+                    ServerEvent::TextDelta { text: delta } => text.push_str(&delta),
+                    _ => {}
+                }
+            }
+            assert_eq!(rollbacks, 1);
+            assert_eq!(text, "clean answer");
+        } else {
+            run_script(&mut agent, false).await?;
+        }
+        assert_eq!(*calls.lock().unwrap(), 2);
+        let answers: Vec<_> = agent
+            .session
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .flat_map(|m| &m.content)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, ["clean answer"]);
+
+        let max = crate::network_retry::MAX_ONLINE_NETWORK_RETRIES as usize + 1;
+        let provider = ScriptedNetworkProvider::new(vec![draft; max + 1]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        run_script(&mut agent, streaming).await.unwrap_err();
+        assert_eq!(*calls.lock().unwrap(), max);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tenant_https_eof_cannot_override_ownership_or_execution_fences() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for streaming in [false, true] {
+        let draft = StreamEvent::TextDelta("truncated".into());
+        let eof = |context| MockCallScript::TenantEof(vec![draft.clone()], context);
+        let after = |event| MockCallScript::TenantEof(vec![draft.clone(), event], None);
+        let untyped = |error| MockCallScript::StreamErrorAfterPartial {
+            partial: "draft".into(),
+            error,
+        };
+        let local = |script| (false, false, script);
+        for (relay, internal_tools, script) in [
+            (true, false, eof(None)),
+            (false, true, eof(None)),
+            local(after(StreamEvent::MessageEnd { stop_reason: None })),
+            local(after(StreamEvent::ToolResult {
+                tool_use_id: "already-ran".into(),
+                content: "ok".into(),
+                is_error: false,
+            })),
+            local(eof(Some("wrapped"))),
+            local(eof(Some(
+                "hosted turn outcome unknown: worker failed after dispatch",
+            ))),
+            local(eof(Some("hosted turn not replayable"))),
+            local(untyped(TenantOpenAIHttpsEof.to_string())),
+            local(untyped(format!("provider quoted '{TenantOpenAIHttpsEof}'"))),
+            local(untyped(format!(
+                "turn execution or persistence failed: hosted turn not replayable: {TenantOpenAIHttpsEof}"
+            ))),
+            local(MockCallScript::Events(vec![
+                draft.clone(),
+                StreamEvent::Error {
+                    message: TenantOpenAIHttpsEof.to_string(),
+                    retry_after_secs: Some(1),
+                },
+            ])),
+        ] {
+            let mut provider = ScriptedNetworkProvider::new(vec![script]);
+            provider.relay = relay;
+            provider.internal_tools = internal_tools;
+            let calls = provider.calls.clone();
+            let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+            run_script(&mut agent, streaming).await.unwrap_err();
+            assert_eq!(*calls.lock().unwrap(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn neither_agent_loop_retries_an_overload_after_visible_output() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let message =
+        "Stream error: service_unavailable_error (server_is_overloaded): upstream connection reset";
+    for streaming in [false, true] {
+        let provider =
+            ScriptedNetworkProvider::new(vec![MockCallScript::StreamErrorAfterPartial {
+                partial: "visible draft".into(),
+                error: message.into(),
+            }]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        let error = run_script(&mut agent, streaming).await.unwrap_err();
+        assert!(format!("{error:#}").contains(message));
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
     Ok(())
 }

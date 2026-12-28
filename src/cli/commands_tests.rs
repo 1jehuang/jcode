@@ -1298,7 +1298,7 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
 }
 
 #[tokio::test]
-async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
+async fn incomplete_todo_followups_stop_after_two_tool_free_replies_in_all_output_modes() {
     check_followup_dispatch_all_modes(false).await;
 }
 
@@ -1364,7 +1364,9 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
                 match (enabled, goal_only) {
                     (false, _) => 0,
                     (true, true) => 1,
-                    (true, false) => 3,
+                    // TestProvider never calls a tool. The no-progress guard
+                    // stops these replies before the three-turn state cap.
+                    (true, false) => 2,
                 },
                 "{mode}, enabled={enabled}, goal_only={goal_only}"
             );

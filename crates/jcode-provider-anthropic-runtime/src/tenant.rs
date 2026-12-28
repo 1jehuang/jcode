@@ -16,6 +16,7 @@ impl AnthropicProvider {
         Ok(Self {
             client: Client::new(),
             model: Arc::new(std::sync::RwLock::new(spec.model.clone())),
+            catalog_default: Default::default(),
             reasoning_effort: Arc::new(std::sync::RwLock::new(None)),
             service_tier: Arc::new(std::sync::RwLock::new(None)),
             credentials: Arc::new(RwLock::new(None)),

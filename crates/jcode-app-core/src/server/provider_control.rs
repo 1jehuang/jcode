@@ -5,48 +5,19 @@ use crate::auth::lifecycle::{AuthActivationRequest, AuthActivationResult};
 use crate::protocol::{AuthChanged, NotificationType, ServerEvent};
 use crate::provider::{ModelCatalogRefreshSummary, ModelRoute, Provider, RouteSelection};
 use jcode_provider_core::ModelCatalogSnapshot;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
 
 use super::SessionAgents;
-static AUTH_REFRESH_GENERATIONS: OnceLock<StdMutex<HashMap<String, u64>>> = OnceLock::new();
-static NEXT_AUTH_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+mod auth_refresh;
+use auth_refresh::{auth_refresh_is_current, begin_auth_refresh, finish_auth_refresh};
 
 struct AuthRefreshTargets {
     providers: Vec<Arc<dyn Provider>>,
     session_providers: Vec<Arc<dyn Provider>>,
     deferred_agents: Vec<Arc<Mutex<Agent>>>,
-}
-
-fn begin_auth_refresh(session_id: &str) -> u64 {
-    let generation = NEXT_AUTH_REFRESH_GENERATION.fetch_add(1, Ordering::Relaxed);
-    let mut generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generations.insert(session_id.to_string(), generation);
-    generation
-}
-
-fn auth_refresh_is_current(session_id: &str, generation: u64) -> bool {
-    let generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generations.get(session_id).copied() == Some(generation)
-}
-
-fn finish_auth_refresh(session_id: &str, generation: u64) {
-    let mut generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if generations.get(session_id).copied() == Some(generation) {
-        generations.remove(session_id);
-    }
 }
 
 fn available_models_snapshot_into_event(snapshot: ModelCatalogSnapshot) -> ServerEvent {
@@ -244,7 +215,25 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
     let Some(route) = AuthRoute::parse_explicit_credential_prefix(base) else {
         return false;
     };
-    if provider.active_resolved_credential() != Some(route.resolved_credential()) {
+    let bound = provider.oauth_account_label();
+    // A quota rejection can arrive before the gateway identifies any serving
+    // account. In that case the selected subscription is still the source of
+    // the request, but is NOT evidence of who served it. Keep this fallback
+    // local to the consent check and never infer a login from the local CLI.
+    let credential = provider.active_resolved_credential().or_else(|| {
+        if route.mode.is_subscription()
+            && (label.is_none() || provider.automatic_account_failover())
+            && label == bound.as_deref()
+            && provider.active_route_api_method().as_deref() == Some(method)
+            && provider.serving_account_key().is_none()
+            && provider.serving_auth_method().is_none()
+        {
+            provider.active_explicit_credential()
+        } else {
+            None
+        }
+    });
+    if credential != Some(route.resolved_credential()) {
         return false;
     }
     let pool = AccountPool::load();
@@ -253,7 +242,6 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
             .is_some_and(|key| pool.is_member(&key, false));
     }
     let family = route.provider.bare_model_prefix();
-    let bound = provider.oauth_account_label();
     if label.zip(bound.as_deref()).is_some_and(|(a, b)| a != b) {
         return false;
     }
@@ -1208,7 +1196,7 @@ pub(super) async fn handle_invalidate_openai_usage(
     // Only local state changes here. A retry of this request is harmless and
     // cannot spend another reset. Acknowledge after invalidation so a following
     // prompt cannot be rejected by the pre-reset quota cooldown.
-    crate::usage::invalidate_openai_usage_reset_state(account_label.as_deref()).await;
+    crate::usage::apply_openai_usage_reset_notification(account_label.as_deref()).await;
     let _ = client_event_tx.send(ServerEvent::Done { id });
     // Push a fresh AccountUsage snapshot (and update the startup snapshot) so
     // the Account router UI reflects the redeemed banked reset immediately.

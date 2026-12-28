@@ -1,10 +1,10 @@
 use super::{
-    apply_or_defer_subscribe_working_dir, claim_live_target_agent, effective_subscribe_working_dir,
-    handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
-    mark_remote_reload_started, prewarm_idle_agent, remove_detached_source_if_unclaimed,
-    rename_shutdown_signal, rename_swarm_member_session, restored_session_was_interrupted,
-    session_was_interrupted_by_reload, subscribe_should_mark_ready,
-    subscribe_working_dir_replacement,
+    ResumeTarget, apply_or_defer_subscribe_working_dir, claim_live_target_agent,
+    effective_subscribe_working_dir, handle_clear_session, handle_reload, handle_resume_session,
+    handle_subscribe, mark_remote_reload_started, prewarm_idle_agent,
+    remove_detached_source_if_unclaimed, rename_shutdown_signal, rename_swarm_member_session,
+    restored_session_was_interrupted, session_was_interrupted_by_reload,
+    subscribe_should_mark_ready, subscribe_working_dir_replacement,
 };
 use crate::agent::Agent;
 use crate::message::ContentBlock;
@@ -28,6 +28,32 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 mod concurrency;
 
 struct MockProvider;
+
+#[test]
+fn switching_sessions_retires_only_the_departing_sdk_owner() -> Result<()> {
+    use crate::tool::sdk;
+
+    let source = "sdk_switch_source";
+    let owner = "sdk_switch_owner";
+    let mut current = source.to_owned();
+    let (tx, rx) = mpsc::unbounded_channel();
+    sdk::configure(
+        source,
+        owner,
+        crate::protocol::SessionToolConfig {
+            system_prompt_append: Some("Session-only instructions".into()),
+            ..Default::default()
+        },
+        tx,
+    )?;
+    super::switch_client_session(&mut current, owner, source);
+    assert!(!rx.is_closed());
+    super::switch_client_session(&mut current, owner, "sdk_switch_target");
+    assert_eq!(current, "sdk_switch_target");
+    assert!(rx.is_closed());
+    assert!(sdk::config(source).is_none());
+    Ok(())
+}
 
 #[tokio::test]
 async fn user_response_capability_does_not_block_busy_attachment() {

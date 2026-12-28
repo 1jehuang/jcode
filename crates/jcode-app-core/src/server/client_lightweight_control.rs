@@ -144,15 +144,8 @@ async fn ensure_lightweight_swarm_member(
     let swarm_id = super::util::swarm_id_for_session(session_id);
     let now = std::time::Instant::now();
 
-    // Create a dedicated event channel for the member with a lifecycle-owned
-    // drain task, mirroring create_headless_session's pattern: the channel
-    // stays open for as long as the member exists in swarm_members. Without
-    // the drain task, dropping the receiver would close the channel
-    // immediately, and a shared-swarm root replacement would treat the
-    // still-running coordinator as unreachable (review: "Live coordinator
-    // gets replaced"). When the member is removed (comm stop / daemon
-    // shutdown), dropping the last sender closes the channel and the drain
-    // task exits naturally.
+    // Use the same discard-only sink as a headless worker. A closed
+    // placeholder would mark a still-running coordinator as unreachable.
     //
     // KNOWN LIMITATION (design follow-up): the drain task keeps the channel
     // open after the headless caller exits, so the member stays "ready". In
@@ -163,13 +156,6 @@ async fn ensure_lightweight_swarm_member(
     // proxy (it only proves one request finished, not that the session
     // exited). Tracked as a follow-up; the single-caller case (the primary
     // use case: headless run + swarm spawn) works correctly.
-    let (member_event_tx, mut member_event_rx) = mpsc::unbounded_channel::<ServerEvent>();
-    tokio::spawn(async move {
-        while member_event_rx.recv().await.is_some() {
-            // Drain events to keep the channel alive
-        }
-    });
-
     let mut members = swarm_members.write().await;
     // Re-check under the write lock: another request may have registered
     // this session while we were waiting.
@@ -180,7 +166,7 @@ async fn ensure_lightweight_swarm_member(
         session_id.to_string(),
         SwarmMember {
             session_id: session_id.to_string(),
-            event_tx: member_event_tx,
+            event_tx: sessions.headless_event_sink(),
             event_txs: HashMap::new(),
             working_dir: working_dir.clone(),
             swarm_id: swarm_id.clone(),

@@ -14,6 +14,12 @@ use std::path::PathBuf;
 
 const REPLAY_HORIZON_SECONDS: i64 = 7 * 24 * 60 * 60;
 
+/// A delivery can wait on the lease or back off between HTTP attempts.
+/// Neither the consent at enqueue nor the age at first attempt is sufficient.
+pub(super) fn may_attempt(payload: &Value) -> bool {
+    TelemetryCategory::Cost.enabled() && !expired(payload, Utc::now())
+}
+
 fn expired(payload: &Value, now: DateTime<Utc>) -> bool {
     payload["occurred_at"]
         .as_str()
@@ -98,13 +104,13 @@ fn sync_directory(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn drain(dir: &Path, mut deliver: impl FnMut(Value) -> bool) -> io::Result<()> {
-    drain_at(dir, Utc::now(), &mut deliver)
+fn drain(dir: &Path, deliver: impl FnMut(Value) -> bool) -> io::Result<()> {
+    drain_with_clock(dir, Utc::now, deliver)
 }
 
-fn drain_at(
+fn drain_with_clock(
     dir: &Path,
-    now: DateTime<Utc>,
+    now: impl Fn() -> DateTime<Utc>,
     mut deliver: impl FnMut(Value) -> bool,
 ) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -132,9 +138,9 @@ fn drain_at(
         if payload["event"] != "usage_report" {
             continue;
         }
-        // Preserve the original bytes for inspection, but do not spend network
-        // time retrying records the server can no longer accept.
-        if expired(&payload, now) {
+        // Waiting for the lease and replaying earlier reports can take hours.
+        // Check each report just before delivery, preserving expired files.
+        if expired(&payload, now()) {
             warn_expired();
             continue;
         }
@@ -147,7 +153,7 @@ fn drain_at(
 }
 
 fn clear(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
+    if !dir.try_exists()? {
         return Ok(());
     }
     let _lease = concurrency::lock_path(&dir.join("delivery.lock"))?;
@@ -164,14 +170,14 @@ fn clear(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(test))]
-pub(super) fn clear_pending() {
-    if let Ok(dir) = directory()
-        && let Err(error) = clear(&dir)
-    {
+pub(super) fn clear_pending() -> bool {
+    if let Err(error) = directory().and_then(|dir| clear(&dir)) {
         logging::warn(&format!(
             "could not remove opted-out usage telemetry backlog: {error}"
         ));
+        return false;
     }
+    true
 }
 
 #[cfg(not(test))]
@@ -188,10 +194,11 @@ pub(super) fn wake() {
                         // than retaining it for a future opt-in.
                         clear_pending();
                     }
-                    if is_enabled()
+                    if TelemetryCategory::Cost.enabled()
                         && let Ok(dir) = directory()
                         && let Err(error) = drain(&dir, |payload| {
-                            is_enabled() && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT)
+                            TelemetryCategory::Cost.enabled()
+                                && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT)
                         })
                     {
                         logging::warn(&format!("usage telemetry outbox replay failed: {error}"));
@@ -215,7 +222,7 @@ pub(super) fn wake() {
 
 #[cfg(not(test))]
 pub(super) fn has_pending() -> bool {
-    is_enabled()
+    TelemetryCategory::Cost.enabled()
         && directory()
             .ok()
             .and_then(|dir| std::fs::read_dir(dir).ok())
@@ -312,17 +319,62 @@ mod tests {
             .join(format!("{}.json", stale["event_id"].as_str().unwrap()));
         let bytes = std::fs::read(&path).unwrap();
         let mut delivered = Vec::new();
-        drain_at(dir.path(), now, |event| {
-            delivered.push(event);
-            true
-        })
+        drain_with_clock(
+            dir.path(),
+            || now,
+            |event| {
+                delivered.push(event);
+                true
+            },
+        )
         .unwrap();
         assert_eq!(delivered, vec![fresh]);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        drain_at(dir.path(), now, |_| panic!("expired report retried")).unwrap();
+        drain_with_clock(dir.path(), || now, |_| panic!("expired report retried")).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         clear(dir.path()).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn slow_delivery_can_expire_the_next_report_in_the_same_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = std::cell::Cell::new(
+            DateTime::parse_from_rfc3339("2026-10-17T10:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        );
+        // Both are initially eligible, regardless of directory enumeration order.
+        let mut events = [payload(), payload()];
+        for event in &mut events {
+            event["occurred_at"] = serde_json::json!("2026-10-10T10:00:01Z");
+            persist(dir.path(), event).unwrap();
+        }
+        let mut delivered = None;
+        drain_with_clock(
+            dir.path(),
+            || now.get(),
+            |event| {
+                assert!(delivered.replace(event).is_none(), "expired report retried");
+                now.set(now.get() + chrono::Duration::seconds(2));
+                true
+            },
+        )
+        .unwrap();
+        let delivered = delivered.unwrap();
+        for event in events {
+            let path = dir
+                .path()
+                .join(format!("{}.json", event["event_id"].as_str().unwrap()));
+            if event == delivered {
+                assert!(!path.exists());
+            } else {
+                assert_eq!(
+                    std::fs::read(path).unwrap(),
+                    serde_json::to_vec(&event).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

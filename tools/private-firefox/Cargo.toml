@@ -1,0 +1,28 @@
+[package]
+name = "jcode-private-firefox"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Biometric, phone-only control of an isolated local Firefox"
+
+# Deliberately not linked into jcode, its tools, or any hosted service.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+qrcode = { version = "0.14", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = "1"
+rustix = { version = "1", features = ["process"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tempfile = "3"
+url = "2"
+x11rb = { version = "0.13", features = ["xtest"] }
+xkeysym = "0.2"
+zbus = "5"
+zeroize = "1"

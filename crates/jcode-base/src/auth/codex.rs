@@ -264,6 +264,10 @@ pub fn upsert_account(account: OpenAiAccount) -> Result<String> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
+    let replacing = auth
+        .openai_accounts
+        .iter()
+        .any(|a| a.label == account.label);
     let label = crate::auth::account_store::upsert_account(
         ACCOUNT_LABEL_PREFIX,
         &mut auth.openai_accounts,
@@ -273,6 +277,9 @@ pub fn upsert_account(account: OpenAiAccount) -> Result<String> {
         |account, label| account.label = label,
     );
     save_auth_file(&auth)?;
+    if replacing {
+        crate::usage::forget_openai_login(&label);
+    }
     Ok(label)
 }
 
@@ -292,6 +299,7 @@ pub fn remove_account(label: &str) -> Result<()> {
     }
 
     save_auth_file(&auth)?;
+    crate::usage::forget_openai_login(label);
 
     if get_active_account_override().as_deref() == Some(label) {
         set_active_account_override(auth.active_openai_account.clone());
@@ -304,12 +312,14 @@ pub fn clear_accounts() -> Result<usize> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
-    let removed = auth.openai_accounts.len();
-    auth.openai_accounts.clear();
+    let removed = std::mem::take(&mut auth.openai_accounts);
     auth.active_openai_account = None;
     save_auth_file(&auth)?;
+    for account in &removed {
+        crate::usage::forget_openai_login(&account.label);
+    }
     set_active_account_override(None);
-    Ok(removed)
+    Ok(removed.len())
 }
 
 pub fn update_account_tokens(

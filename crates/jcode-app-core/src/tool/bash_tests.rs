@@ -35,6 +35,20 @@ fn bash_definition_directs_searches_to_agentgrep() {
     assert!(!definition.description.contains("--no-ignore"));
 }
 
+#[tokio::test]
+async fn state_search_refuses_custom_home_before_foreground_or_background_dispatch() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let command = format!("grep -R needle '{}' | head", home.root().display());
+    for background in [false, true] {
+        let input = json!({"command": command, "run_in_background": background});
+        let error = BashTool::new()
+            .execute(input, make_ctx(None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("session_search"));
+    }
+}
+
 #[test]
 fn bash_optional_nulls_use_omitted_defaults() {
     let omitted: BashInput = serde_json::from_value(json!({"command": "printf ok"})).unwrap();
@@ -993,29 +1007,25 @@ fn gate_ctx(working_dir: &str) -> ToolContext {
     }
 }
 
-#[tokio::test]
-async fn bash_refuses_to_delete_the_home_directory() {
-    // The #604 incident, at the real tool boundary.
+fn assert_home_deletion_refused(background: bool) {
+    // The foreground and background cases run in parallel, but HOME is a
+    // process-wide overlay. Keep it stable until the dispatch decision.
+    let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    let previous = jcode_env::var("HOME").ok();
-    // SAFETY: single-threaded test setup; restored below.
-    jcode_env::set_var("HOME", &home);
+    let _home = jcode_env::EnvVarGuard::set("HOME", &home);
 
     let canary = temp.path().join("precious.txt");
     std::fs::write(&canary, "user data").expect("write canary");
 
-    let result = BashTool::new()
-        .execute(
-            serde_json::json!({ "command": format!("rm -rf {home}") }),
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(BashTool::new().execute(
+            json!({"command": format!("rm -rf {home}"), "run_in_background": background}),
             gate_ctx("/tmp"),
-        )
-        .await;
-
-    match previous {
-        Some(value) => jcode_env::set_var("HOME", value),
-        None => jcode_env::remove_var("HOME"),
-    }
+        ));
 
     let error = result.expect_err("deleting HOME must be refused");
     assert!(
@@ -1026,6 +1036,12 @@ async fn bash_refuses_to_delete_the_home_directory() {
         canary.exists(),
         "the gate must refuse before the process runs; the file was deleted"
     );
+}
+
+#[test]
+fn bash_refuses_to_delete_the_home_directory() {
+    // The #604 incident, at the real tool boundary.
+    assert_home_deletion_refused(false);
 }
 
 #[tokio::test]
@@ -1097,40 +1113,13 @@ async fn bash_does_not_interfere_with_ordinary_commands() {
     }
 }
 
-#[tokio::test]
-async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
+#[test]
+fn indirect_dispatch_paths_cannot_bypass_the_gate() {
     // batch, and every other caller, dispatch through Tool::execute rather than
     // reimplementing it, so the gate lives at the only chokepoint. Assert that
     // directly: calling execute for a background job (the one path that returns
     // early) is still gated.
-    let temp = tempfile::tempdir().expect("temp home");
-    let home = temp.path().to_string_lossy().to_string();
-    let previous = jcode_env::var("HOME").ok();
-    // SAFETY: single-threaded test setup; restored below.
-    jcode_env::set_var("HOME", &home);
-    let canary = temp.path().join("precious.txt");
-    std::fs::write(&canary, "user data").expect("canary");
-
-    let result = BashTool::new()
-        .execute(
-            serde_json::json!({
-                "command": format!("rm -rf {home}"),
-                "run_in_background": true,
-            }),
-            gate_ctx("/tmp"),
-        )
-        .await;
-
-    match previous {
-        Some(value) => jcode_env::set_var("HOME", value),
-        None => jcode_env::remove_var("HOME"),
-    }
-
-    assert!(
-        result.is_err(),
-        "background dispatch must be gated too, not just foreground"
-    );
-    assert!(canary.exists(), "the file must survive a backgrounded call");
+    assert_home_deletion_refused(true);
 }
 
 #[test]

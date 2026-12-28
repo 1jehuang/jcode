@@ -230,7 +230,8 @@ pub(super) async fn dispatch_background_task_stalled(
                 event_history,
                 event_counter,
                 swarm_event_tx,
-            ),
+            )
+            .for_stall(task),
         )
         .await
         && !queue_soft_interrupt_for_session(

@@ -20,6 +20,10 @@ fn viewport_snapshot_test_lock() -> crate::tui::ui::RenderStateTestGuard {
     crate::tui::ui::render_state_test_lock()
 }
 
+fn wrapped_row_texts(body: &PreparedMessages) -> Vec<String> {
+    body.wrapped_lines.iter().map(line_plain_text).collect()
+}
+
 #[test]
 fn parse_changelog_from_supports_timestamped_entries() {
     let changelog = concat!(

@@ -318,24 +318,6 @@ pub(super) async fn fetch_openai_usage_for_account(
 
     let parsed = parse_openai_usage_payload(&json);
 
-    if let Some(label) = account_label
-        && generation == openai_usage_generation()
-        && !parsed.hard_limit_reached
-        && !parsed.limits.is_empty()
-        && !super::display::usage_reset_passed(
-            parsed.limits.iter().map(|limit| limit.resets_at.as_deref()),
-        )
-        && parsed.limits.iter().all(|limit| {
-            limit.usage_percent.is_finite() && (0.0..99.0).contains(&limit.usage_percent)
-        })
-    {
-        crate::provider::models::clear_quota_unavailability_after_probe(
-            "openai",
-            label,
-            probe_started,
-        );
-    }
-
     // Read-only detail lookup. Failure must not hide otherwise valid usage.
     let available_expirations = if parsed.available_reset_count.is_some_and(|count| count > 0) {
         super::openai_reset::fetch_available_expirations(&client, &creds)
@@ -364,11 +346,20 @@ pub(super) async fn fetch_openai_usage_for_account(
         oauth_source_key: None,
         last_used_unix_secs: None,
     };
-    store_openai_usage_for_generation(
+    if store_openai_probe(
         generation,
         cache_key,
         openai_usage_data_from_provider_report(&report),
-    );
+        probe_started,
+    ) && let Some(label) = account_label
+        && generation == openai_usage_generation()
+    {
+        crate::provider::models::clear_quota_unavailability_after_probe(
+            "openai",
+            label,
+            probe_started,
+        );
+    }
     report
 }
 
