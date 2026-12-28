@@ -62,6 +62,20 @@ Manual priority overrides take precedence over detected subscription metadata.
 Resetting an account's priority to automatic removes only its override, not its
 pool membership. Setting a priority never enrolls an account in automatic routing.
 
+### Mobile new tabs
+
+Direct Cloud previews the first eligible account for the selected provider when
+a blank tab connects or changes models. The preview is not a pin. If health or
+quota changes before sending, the runtime can still choose another account.
+Mobile shows limits only for a unique, fresh match to the provider and masked
+login. The full inventory remains available in the accounts drawer.
+
+Existing serverless vaults receive the new priorities and optional masked login
+on the next routing manifest upload from an updated client. Older manifests
+still work, but may only identify the authentication method.
+
+### Adjusting priorities
+
 In `/account`, select a credential and press `[` for higher priority, `]` for
 lower priority, or `Ctrl+R` to restore automatic plan-based priority. The picker
 shows the plan when known and labels unknown plans explicitly. Normalized

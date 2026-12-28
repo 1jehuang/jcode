@@ -443,12 +443,22 @@ pub(super) async fn handle(
         if let (Some(routing), Some(resolve)) = (routing, handlers.mobile_oauth)
             && output.get("auth_method").is_none()
             && let Some(provider) = output["provider"].as_str()
-            && let Ok(Some(oauth)) = ctx
+            && let Ok(Some(preview)) = ctx
                 .store()
                 .with_account_health(false, || resolve(ctx.store(), &routing, provider))
                 .await
         {
-            output["event"]["auth_method"] = if oauth { "oauth" } else { "api_key" }.into();
+            match preview {
+                MobileAccountPreview::ApiKey => output["event"]["auth_method"] = "api_key".into(),
+                MobileAccountPreview::OAuth(mask) => {
+                    output["event"]["auth_method"] = "oauth".into();
+                    if let Some(mask) = mask
+                        && jcode_provider_core::account_routing::valid_masked_email(&mask)
+                    {
+                        output["selected_account_masked_email"] = mask.into();
+                    }
+                }
+            }
         }
         return respond(
             stream,

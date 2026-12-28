@@ -302,6 +302,33 @@ async fn mobile_keeps_its_private_scope_and_directory() {
     assert!(f.executed.try_recv().is_err());
 }
 
+#[test]
+fn mobile_preview_rejects_raw_invalid_and_ambiguous_login_hints() {
+    use jcode_provider_core::VaultRoutingManifest;
+    use serde_json::json;
+    let selected = |mask| {
+        let m: VaultRoutingManifest = serde_json::from_value(json!({"routes":[
+            {"provider":"openai", "account_key":"openai:one", "masked_email":mask},
+            {"provider":"openai", "account_key":"openai:two", "masked_email":"a***z@example.test"}
+        ]}))
+        .unwrap();
+        MobileAccountPreview::for_route(&m.routes[0], &m).unwrap()
+    };
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!("a***z@example.test"),
+        json!("user@example.test"),
+        json!("private-label"),
+    ] {
+        assert_eq!(selected(invalid), MobileAccountPreview::OAuth(None));
+    }
+    assert_eq!(
+        selected(json!("p*@example.test")),
+        MobileAccountPreview::OAuth(Some("p*@example.test".into()))
+    );
+}
+
 #[tokio::test]
 async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
@@ -321,7 +348,7 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
         handlers.mobile_oauth = Some(|_, manifest, provider| {
             assert_eq!(provider, "openai", "must use the selection, not the grant");
             let selected = manifest.routes.iter().find(|r| r.slot == provider).unwrap();
-            account_oauth_mode(provider, &selected.account_key).map(Some)
+            MobileAccountPreview::for_route(selected, manifest).map(Some)
         });
     })
     .await;
@@ -331,8 +358,8 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
         "account_token":"account-canary", "provider":"anthropic",
         "credentials":{"anthropic":"old-test-login", "openai":"preferred-test-login"},
         "routing":{"version":1,"failover_enabled":true,"routes":[
-            {"slot":"anthropic","provider":"anthropic","account_key":"claude:old","priority":2,"auto_switch":true},
-            {"slot":"openai","provider":"openai","account_key":"openai:preferred","priority":0,"auto_switch":true}
+            {"slot":"anthropic","provider":"anthropic","account_key":"claude:old","priority":2,"auto_switch":true,"masked_email":"o***d@work.test"},
+            {"slot":"openai","provider":"openai","account_key":"openai:preferred","priority":0,"auto_switch":true,"masked_email":"p***l@example.test"}
         ]}
     });
     let exchange = http_call(
@@ -365,11 +392,18 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
         assert_eq!(reply["provider"], "openai");
         if req == "get_runtime_info" {
             assert_eq!(reply["event"]["auth_method"], "oauth");
+            assert_eq!(reply["selected_account_masked_email"], "p***l@example.test");
             assert!(reply.get("auth_method").is_none());
             assert!(reply.get("served_model").is_none());
             assert!(reply.get("session_api_cost").is_none());
             let wire = reply.to_string();
-            assert!(!wire.contains("preferred") && !wire.contains("account_key"));
+            assert!(
+                !wire.contains("preferred")
+                    && !wire.contains("account_key")
+                    && !wire.contains("work.test")
+            );
+        } else {
+            assert!(reply.get("selected_account_masked_email").is_none());
         }
         if let Some(key) = model_key {
             assert_eq!(
@@ -395,11 +429,13 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     let full = json!({"req":"get_runtime_info", "session_id":id});
     let reply = decode(&f.post(cloud, "anthropic", "", &full.to_string()).await);
     assert_eq!(reply["event"]["auth_method"], "api_key");
+    assert!(reply.get("selected_account_masked_email").is_none());
     assert!(reply.get("auth_method").is_none() && reply.get("session_api_cost").is_none());
     let info = json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]});
     let passive = decode(&f.post(cloud, "anthropic", "", &info.to_string()).await);
     assert_eq!(passive["event"]["model"], reply["event"]["model"]);
     assert!(passive["event"].get("auth_method").is_none());
+    assert!(passive.get("selected_account_masked_email").is_none());
     assert!(f.executed.try_recv().is_err());
     let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
     let headers = format!("{ID}{AUTH}X-Jcode-Stream-Turn: 1\r\n");

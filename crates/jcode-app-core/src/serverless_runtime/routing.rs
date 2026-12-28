@@ -6,6 +6,7 @@ use jcode_provider_core::{
     rotate_account_candidates,
 };
 use jcode_serverless::TenantStore;
+use jcode_serverless::gateway::MobileAccountPreview;
 use std::collections::BTreeMap;
 
 /// A snapshot is useful only until the next admission or outcome. Never
@@ -160,7 +161,7 @@ pub(super) fn mobile_oauth(
     store: &TenantStore,
     manifest: &VaultRoutingManifest,
     provider: &str,
-) -> anyhow::Result<Option<bool>> {
+) -> anyhow::Result<Option<MobileAccountPreview>> {
     let mut health = RoutingState::load(store)?;
     let now = now_unix_ms();
     health.recover(manifest, provider, now);
@@ -172,7 +173,7 @@ pub(super) fn mobile_oauth(
             .find(|r| r.provider == provider && r.slot == provider),
     };
     selected
-        .map(|r| jcode_serverless::gateway::account_oauth_mode(provider, &r.account_key))
+        .map(|route| MobileAccountPreview::for_route(route, manifest))
         .transpose()
 }
 
@@ -514,7 +515,13 @@ mod tests {
             keys(initial.candidates(&manifest, "openai", now).unwrap()),
             ["openai-api"]
         );
-        assert_eq!(mobile_oauth(&store, &manifest, "openai")?, Some(true));
+        manifest.routes[0].masked_email = Some("p***l@example.test".into());
+        assert_eq!(
+            mobile_oauth(&store, &manifest, "openai")?,
+            Some(MobileAccountPreview::OAuth(Some(
+                "p***l@example.test".into()
+            )))
+        );
         let fresh = health.reconcile(Some(&manifest), "openai").await?;
         assert_eq!(
             keys(fresh.candidates(&manifest, "openai", now).unwrap()),
@@ -839,7 +846,8 @@ mod tests {
     }
 
     #[test]
-    fn mobile_method_tracks_real_pool_health_and_manual_primary() -> anyhow::Result<()> {
+    fn mobile_preview_tracks_real_pool_health_and_manual_primary() -> anyhow::Result<()> {
+        use MobileAccountPreview::{ApiKey, OAuth};
         let root = tempfile::tempdir()?;
         let store = TenantStore::for_tenant(
             root.path(),
@@ -847,21 +855,35 @@ mod tests {
         )?;
         let mut m = manifest();
         m.routes.truncate(2);
-        m.routes[1].account_key = "anthropic-api".into();
         let preview = |m: &VaultRoutingManifest| mobile_oauth(&store, m, "anthropic");
-        assert_eq!(preview(&m)?, Some(true));
-        assert_eq!(mobile_oauth(&store, &m, "openai")?, None);
         let now = now_unix_ms();
         let mut state = RoutingState::default();
+        // The primary slot and the last successful login are both work.
+        // Neither beats a ready personal subscription, even on the same provider.
+        m.routes[0].priority = 3;
+        m.routes[0].masked_email = Some("w***k@work.test".into());
+        m.routes[1].masked_email = Some("p***l@example.test".into());
+        state.mark_success(&m.routes[0], now);
+        state.save(&store)?;
+        assert_eq!(preview(&m)?, Some(OAuth(m.routes[1].masked_email.clone())));
+        m.routes[1].known_exhausted = true;
+        assert_eq!(preview(&m)?, Some(OAuth(m.routes[0].masked_email.clone())));
+
+        // Older snapshots can still report the method without an identity.
+        let mut m = manifest();
+        m.routes.truncate(2);
+        m.routes[1].account_key = "anthropic-api".into();
+        assert_eq!(preview(&m)?, Some(OAuth(None)));
+        assert_eq!(mobile_oauth(&store, &m, "openai")?, None);
         state.mark_success(&m.routes[1], now);
         state.save(&store)?;
-        assert_eq!(preview(&m)?, Some(false));
+        assert_eq!(preview(&m)?, Some(ApiKey));
         m.routes[1].auto_switch = false;
-        assert_eq!(preview(&m)?, Some(true));
+        assert_eq!(preview(&m)?, Some(OAuth(None)));
         m.routes[1].auto_switch = true;
         state.mark_unavailable(&m.routes[1], now + 60_000, now);
         state.save(&store)?;
-        assert_eq!(preview(&m)?, Some(true));
+        assert_eq!(preview(&m)?, Some(OAuth(None)));
         m.routes[0].known_exhausted = true;
         assert_eq!(preview(&m)?, None, "no eligible pool member");
         m.routes.swap(0, 1);
@@ -869,7 +891,7 @@ mod tests {
         m.routes[0].auto_switch = false;
         m.routes[1].slot = "anthropic#2".into();
         m.routes[1].known_exhausted = false;
-        assert_eq!(preview(&m)?, Some(false), "manual primary cannot rotate");
+        assert_eq!(preview(&m)?, Some(ApiKey), "manual primary cannot rotate");
         m.routes[0].account_key = "unsupported".into();
         assert!(preview(&m).is_err());
         Ok(())
