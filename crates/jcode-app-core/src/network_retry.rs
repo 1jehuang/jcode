@@ -17,6 +17,16 @@ pub const WAITING_FOR_NETWORK_PHASE_PREFIX: &str = "waiting for network";
 /// this budget and reset it once connectivity returns.
 pub const MAX_ONLINE_NETWORK_RETRIES: u32 = 3;
 
+/// A gateway quota stop *after* progress is not a preflight rejection. Keep
+/// this exact so other tool failures and ambiguous outcomes retain their rules.
+pub fn committed_hosted_quota_error(error: &str) -> bool {
+    error
+        == concat!(
+            "turn failed (409 Conflict): turn execution or persistence failed: ",
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota"
+        )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkWaitPlan {
     pub reason: String,
@@ -144,24 +154,76 @@ pub fn classify_network_interruption(error: &(dyn std::error::Error + 'static)) 
     let mut parts = Vec::new();
     let mut current = Some(error);
     while let Some(err) = current {
-        let text = err.to_string().to_ascii_lowercase();
-        parts.push(text);
+        parts.push(network_diagnostic(&err.to_string())?);
         current = err.source();
     }
     classify_text(&parts.join(" | "))
 }
 
 pub fn classify_message(message: &str) -> Option<String> {
-    classify_text(&message.to_ascii_lowercase())
+    classify_text(&network_diagnostic(message)?)
+}
+
+// Check each cause before flattening the chain. The gateway client can also
+// receive the same provider failure as a single, already wrapped receipt.
+fn network_diagnostic(message: &str) -> Option<String> {
+    // Check the exact receipt before lowercasing its "timed out" wording.
+    if serverless_upload_exhausted(message) {
+        return None;
+    }
+    let cause = message
+        .strip_prefix("turn failed (502 Bad Gateway): turn execution or persistence failed: ")
+        .unwrap_or(message);
+    provider_overload(cause)
+        .is_none()
+        .then(|| message.to_ascii_lowercase())
+}
+
+pub(crate) enum ProviderOverload {
+    Server,
+    // Not a local disconnect, but don't override auth or quota classification
+    // when the provider also supplied a different error type.
+    OtherType,
+}
+
+/// Only provider preflight may retry overloads. Match the stream error header,
+/// not an upstream reset in its prose or a past overload quoted by a later fault.
+pub(crate) fn provider_overload(message: &str) -> Option<ProviderOverload> {
+    if let Some(body) = message.strip_prefix("Retryable stream error: ") {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(body) else {
+            // A malformed frame is not evidence of provider overload.
+            return None;
+        };
+        return (frame["type"] == "overloaded_error"
+            || (frame["type"] == "error" && frame["error"]["type"] == "overloaded_error"))
+            .then_some(ProviderOverload::Server);
+    }
+    let detail = message.strip_prefix("Stream error: ").unwrap_or(message);
+    let header = detail.split(':').next()?;
+    if header == "server_is_overloaded" {
+        return Some(ProviderOverload::Server);
+    }
+    let kind = header.strip_suffix(" (server_is_overloaded)")?;
+    match kind {
+        "service_unavailable_error" | "server_error" => Some(ProviderOverload::Server),
+        "" => None,
+        _ if kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+        {
+            Some(ProviderOverload::OtherType)
+        }
+        _ => None,
+    }
 }
 
 pub use jcode_provider_core::recovery::{
     HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, INFERENCE_NO_REPLAY, TurnStop as HostedTurnStop,
 };
 
-/// The local serverless client has already waited for its own endpoint. Do not
-/// let an outer retry or account switch start another wait for the same draft.
-pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
+pub use jcode_provider_core::recovery::{
+    SERVERLESS_RECONNECT_EXHAUSTED, SERVERLESS_UPLOAD_EXHAUSTED, serverless_upload_exhausted,
+};
 
 /// Only for requests made before submitting a turn. A 502 from a turn POST
 /// is not evidence that the gateway didn't execute it.
@@ -170,6 +232,9 @@ pub(crate) fn transient_gateway_status(code: u16) -> bool {
 }
 
 pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
+    if serverless_upload_exhausted(message) {
+        return Some(HostedTurnStop::RetryBudget);
+    }
     jcode_provider_core::recovery::turn_stop(message).or_else(|| {
         message
             .contains(SERVERLESS_RECONNECT_EXHAUSTED)
@@ -679,6 +744,52 @@ mod tests {
         assert!(classify_message("temporary failure in name resolution").is_some());
         assert!(classify_message("network is unreachable").is_some());
         assert!(classify_message("401 unauthorized").is_none());
+    }
+
+    #[test]
+    fn provider_overload_is_not_a_local_disconnect() {
+        for message in [
+            "Stream error: service_unavailable_error (server_is_overloaded): upstream connection reset",
+            "Stream error: server_error (server_is_overloaded): upstream timeout after 401ms",
+            "Stream error: upstream_error (server_is_overloaded): upstream connection reset",
+            "server_is_overloaded: upstream timeout",
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: Stream error: server_is_overloaded: connection reset",
+            r#"Retryable stream error: {"type":"error","error":{"type":"overloaded_error","message":"connection reset"}}"#,
+            r#"Retryable stream error: {"type":"overloaded_error","message":"timeout"}"#,
+        ] {
+            let error = anyhow::Error::msg(message).context("provider stream failed");
+            assert!(
+                classify_network_interruption(error.as_ref()).is_none(),
+                "{message}"
+            );
+            assert!(classify_message(message).is_none(), "{message}");
+        }
+        for message in [
+            "connection reset while reporting server_is_overloaded: timeout",
+            "OpenAI reported server overload (server_is_overloaded). Earlier in this turn. Latest attempt failed: connection reset",
+            "connection reset (server_is_overloaded): timeout",
+            "Stream error: service_unavailable_error (other): connection reset",
+            r#"Retryable stream error: {"type":"error","error":{"type":"other","message":"connection reset while reporting overloaded_error"}}"#,
+        ] {
+            assert!(classify_message(message).is_some(), "{message}");
+        }
+    }
+
+    #[test]
+    fn serverless_upload_exhaustion_stops_network_recovery() {
+        let message = SERVERLESS_UPLOAD_EXHAUSTED;
+        assert_eq!(hosted_turn_stop(message), Some(HostedTurnStop::RetryBudget));
+        assert!(classify_message(message).is_none());
+        let error = anyhow::Error::msg(message).context("connection reset by peer");
+        assert!(classify_network_interruption(error.as_ref()).is_none());
+        assert_eq!(
+            hosted_turn_stop("408 Request Timeout: body read timeout"),
+            None
+        );
+        assert_eq!(
+            hosted_turn_stop(&format!("hosted turn outcome unknown: {message}")),
+            Some(HostedTurnStop::Unknown)
+        );
     }
 
     #[test]

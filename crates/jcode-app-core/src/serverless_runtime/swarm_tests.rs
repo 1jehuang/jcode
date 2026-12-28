@@ -8,12 +8,19 @@ impl Provider for Mock {
     async fn complete(
         &self,
         messages: &[Message],
-        _: &[ToolDefinition],
+        tools: &[ToolDefinition],
         _: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
         let text = serde_json::to_string(messages)?;
         ensure!(text.contains("worker-test-task"), "missing lane task");
+        if text.contains("worker-scope-probe") {
+            let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+            ensure!(
+                names == ["read", "swarm"],
+                "unexpected worker tool surface: {names:?}"
+            );
+        }
         if text.contains("block-worker") {
             use futures::StreamExt;
             let stream = futures::stream::iter([
@@ -527,6 +534,103 @@ async fn hosted_worker_inherits_automatic_source_or_exact_pin() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tool_scope_applies_to_host_checks_detached_compounds_and_workers() -> Result<()> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", sandbox.root());
+    let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", sandbox.root().join("scope.sock"));
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let hub = Hub::default();
+    let room = hub.room(&ctx, "scope")?;
+    let provider: Arc<dyn Provider> = Arc::new(Mock);
+    let req: TurnRequest = serde_json::from_value(json!({
+        "prompt":"test", "context":{"tool_scope":{"only":["read", "batch", "codemode", "webfetch", "swarm", "selfdev"]}}
+    }))?;
+    let registry = tool_scope::for_turn(provider.clone(), &req).await?;
+    let mut session = Session::create_with_id(room.root.clone(), None, None);
+    session.use_external_store();
+    let host = ["read", "batch", "codemode", "bash", "swarm"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let agent = Agent::new_with_session(provider.clone(), registry.clone(), session, Some(host));
+    assert_eq!(
+        agent.tool_names().await,
+        ["batch", "codemode", "read", "swarm"]
+    );
+    for denied in ["webfetch", "functions.shell_exec"] {
+        let error = agent.execute_tool(denied, json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error:#}");
+    }
+    let _endpoint = hub
+        .attach(
+            &ctx,
+            "scope",
+            &registry,
+            &provider,
+            agent.soft_interrupt_queue(),
+        )
+        .await?;
+    drop(agent);
+    // A strong clone and both weak subcall registries retain the original
+    // turn ceiling even when there is no longer any root session policy.
+    let batch = registry
+        .clone()
+        .execute(
+            "batch",
+            json!({
+                "tool_calls":[{"tool":"functions.shell_exec", "parameters":{}}]
+            }),
+            call(&room.root),
+        )
+        .await?;
+    assert!(
+        batch.output.contains("'bash' is not allowed"),
+        "{}",
+        batch.output
+    );
+    let script = registry
+        .execute(
+            "codemode",
+            json!({"code":"return 'bash' in tools;"}),
+            call(&room.root),
+        )
+        .await?;
+    assert!(script.output.contains("false"), "{}", script.output);
+
+    let (client, _peer) = tokio::io::duplex(8192);
+    let (reader, writer) = tokio::io::split(client);
+    let _disconnect = remote_exec::attach_named_session_worker_stream(
+        &room.root, None, None, reader, writer, None,
+    )
+    .await;
+    let result = registry.execute("swarm", json!({
+        "action":"spawn", "intent":"check worker tools", "label":"scope", "tasks":["worker-test-task worker-scope-probe"]
+    }), call(&room.root)).await?;
+    let id = result.metadata.unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while room.state.lock().unwrap().active.contains_key(&id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    remote_exec::unregister_session_worker(&room.root).await;
+    let state = room.state.lock().unwrap();
+    let worker = &state.saved.members[&id];
+    assert_eq!(
+        worker.status.as_deref(),
+        Some("completed"),
+        "{:?}",
+        worker.latest_completion_report
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let dir = tempfile::tempdir()?;
@@ -586,6 +690,24 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
         assert!(out.output.contains(SPAWN_INHERITANCE), "{}", out.output);
         assert_eq!(crate::todo::load_todos(root)?, before);
         assert!(room.state.lock().unwrap().saved.members.is_empty());
+    }
+    // A long-lived room at the former history ceiling must still be able to
+    // launch and stop workers without discarding earlier completion reports.
+    {
+        let mut state = room.state.lock().unwrap();
+        for i in 0..256 {
+            let session_id = format!("gateway-swarm:::past-{i}");
+            state.saved.members.insert(
+                session_id.clone(),
+                AgentInfo {
+                    session_id,
+                    status: Some("completed".into()),
+                    latest_completion_report: Some(format!("report {i}")),
+                    ..Default::default()
+                },
+            );
+        }
+        room.save(&state)?;
     }
     for (label, expected) in [("Todo hello", "completed"), ("block-worker", "stopped")] {
         let input = json!({"action":"spawn", "intent":"test worker", "label":label,
@@ -655,8 +777,16 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
     drop(room);
     // Keeping the old registry must not pin an idle room.
     let next = Hub::default();
-    let _resumed =
+    let resumed =
         tokio::time::timeout(Duration::from_secs(2), next.acquire_room(&ctx, "real")).await??;
+    let state = resumed.state.lock().unwrap();
+    assert_eq!(state.saved.members.len(), 258);
+    assert_eq!(
+        state.saved.members["gateway-swarm:::past-0"]
+            .latest_completion_report
+            .as_deref(),
+        Some("report 0")
+    );
     drop(registry);
     Ok(())
 }

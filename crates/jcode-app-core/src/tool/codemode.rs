@@ -14,9 +14,11 @@ use futures::future::BoxFuture;
 use jcode_codemode::{Host, Limits, ToolInfo};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// Tools never reachable from inside a script: itself (no recursion) and
 /// `batch` (pointless inside a script that already has `Promise.all`).
@@ -25,11 +27,44 @@ const EXCLUDED: &[&str] = &["codemode", "batch"];
 /// Maximum characters of the final report returned to the model.
 const MAX_REPORT_CHARS: usize = 60_000;
 
+// Leave time for the final status read, post-tool feedback and JS settlement.
+const WAIT_SETTLEMENT_MARGIN: Duration = Duration::from_secs(15);
+
+tokio::task_local! {
+    static WAIT_DEADLINE: Instant;
+    static SCRIPT_CALL: (Arc<Mutex<Dispatch>>, usize);
+}
+
+/// Apply the shared script budget at the actual built-in wait, after hooks,
+/// action inference and defaults. Outside a script the tool's own limit wins.
+pub(super) fn cap_wait_seconds(seconds: u64) -> u64 {
+    WAIT_DEADLINE
+        .try_with(|deadline| {
+            seconds.min(deadline.saturating_duration_since(Instant::now()).as_secs())
+        })
+        .unwrap_or(seconds)
+}
+
+pub(super) const BASH_NOT_RUN: &str = "Bash command was not started: its foreground timeout and receipt do not fit the remaining codemode budget. Run the command separately or use run_in_background: true and check it with bg.";
+
+/// A wait can be shortened, but shortening Bash can move work into the
+/// worker's own background manager. Refuse before launch instead.
+pub(super) fn bash_start_deadline(required: Duration) -> Result<Option<Instant>> {
+    let Ok(deadline) = WAIT_DEADLINE.try_with(|deadline| *deadline) else {
+        return Ok(None);
+    };
+    let latest = deadline
+        .checked_sub(required)
+        .filter(|latest| *latest > Instant::now())
+        .ok_or_else(|| anyhow::anyhow!(BASH_NOT_RUN))?;
+    Ok(Some(latest))
+}
+
 const DESCRIPTION: &str = "Run sandboxed JavaScript to chain, filter, or parallelize tool calls, including MCP. Supply an async function body using await/return; only returned values and console.log reach the conversation.\n\
 For large or repeated searches, filter tools.agentgrep results here and return only relevant paths, line numbers, and matching lines.\n\
 tools.<name>(args) or callTool(name, args) takes normal tool arguments; JSON output becomes objects, and failures throw. Use Promise.all for independent calls.\n\
 listTools(filter?) and describeTool(name) give names and schemas. store(key, value), load(key), storedKeys() persist JSON for the session.\n\
-No direct filesystem, network, timers, or modules. Limits: 64 MB heap, 300 s, 2000 tool calls.";
+No direct filesystem, network, timers, or modules. Limits: 64 MB heap, 300 s, 2000 tool calls. bg/env waits are capped.";
 
 pub struct CodemodeTool {
     registry: WeakRegistry,
@@ -51,6 +86,7 @@ struct RegistryHost {
     registry: Registry,
     ctx: ToolContext,
     dispatch: Arc<Mutex<Dispatch>>,
+    wait_deadline: Instant,
 }
 
 #[derive(Default)]
@@ -58,6 +94,66 @@ struct Dispatch {
     started: usize,
     completed: usize,
     stopped: bool,
+    pending_bash: BTreeMap<usize, String>,
+    on_loss: Option<super::ReceiptReporter>,
+}
+
+/// A gateway admission is not the command's exit. Close new dispatches
+/// before JS can handle the rejection. Already started siblings still drain.
+pub(super) fn record_bash_handoff(id: &str) {
+    let Ok((dispatch, n)) = SCRIPT_CALL.try_with(Clone::clone) else {
+        // Outside a script there is no JS dispatch to stop.
+        return;
+    };
+    let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+    state.pending_bash.insert(n, id.to_owned());
+}
+
+fn handoff_report(tasks: BTreeMap<usize, String>) -> ToolOutput {
+    // Bound the notice independently of script logs. Never truncate a task ID
+    // or suggest repeating an effectful script to recover a smaller result.
+    const SHOWN: usize = 32;
+    let mut text = String::from(
+        "Bash is continuing in the background. The script stopped issuing tools. Other subcalls may have run, so do not rerun the script or commands. Use bg action=wait with the original task IDs.\n",
+    );
+    if tasks.len() > SHOWN {
+        text.push_str(&format!(
+            "Showing {SHOWN} of {} tasks. Use bg action=list for the rest.\n",
+            tasks.len()
+        ));
+    }
+    for (n, id) in tasks.into_iter().take(SHOWN) {
+        text.push_str(&format!("Subcall {n} · Task ID: {id}\n"));
+    }
+    ToolOutput::new(text).with_title("codemode: Bash pending")
+}
+
+fn lost_receipt() -> super::remote_exec::UnknownToolOutcome {
+    super::remote_exec::UnknownToolOutcome::new(
+        "Script lost a tool receipt. Earlier subcalls may have completed. Do not rerun the script.",
+    )
+}
+
+// A host task panic becomes a catchable JS rejection. Stop subsequent dispatches
+// during unwind, before the script can handle that rejection and call again.
+struct PendingReceipt<'a> {
+    dispatch: &'a Mutex<Dispatch>,
+    received: bool,
+}
+
+impl Drop for PendingReceipt<'_> {
+    fn drop(&mut self) {
+        let mut state = self.dispatch.lock().unwrap_or_else(|e| e.into_inner());
+        if self.received {
+            state.completed += 1;
+        } else {
+            state.stopped = true;
+            if let Some(report) = state.on_loss.take() {
+                drop(state);
+                report(&lost_receipt().into());
+            }
+        }
+    }
 }
 
 impl Host for RegistryHost {
@@ -65,32 +161,48 @@ impl Host for RegistryHost {
         let registry = self.registry.clone();
         let ctx = self.ctx.clone();
         let dispatch = self.dispatch.clone();
+        let wait_deadline = self.wait_deadline;
         Box::pin(async move {
             let args = match args {
                 Value::Object(map) => Value::Object(map),
                 other => return Err(format!("arguments must be an object, got {other}")),
             };
+            super::env::check_subcall(&ctx.session_id, &name, &args)
+                .map_err(|error| error.to_string())?;
             let n = {
                 let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
                 if state.stopped {
                     return Err("Script stopped after losing a tool receipt".into());
                 }
+                if !state.pending_bash.is_empty() {
+                    return Err("Script stopped while a Bash result is pending".into());
+                }
                 state.started += 1;
                 state.started
             };
+            let mut receipt = PendingReceipt {
+                dispatch: &dispatch,
+                received: false,
+            };
             let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
-            let result = registry.execute(&name, args, sub_ctx).await;
-            {
-                let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
-                state.completed += 1;
-                state.stopped |= result
-                    .as_ref()
-                    .is_err_and(|err| err.is::<super::remote_exec::UnknownToolOutcome>());
-            }
-            match result {
+            let work = WAIT_DEADLINE.scope(wait_deadline, registry.execute(&name, args, sub_ctx));
+            let result = SCRIPT_CALL.scope((dispatch.clone(), n), work).await;
+            let promoted = dispatch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_bash
+                .contains_key(&n);
+            let reply = match result {
+                Ok(_) if promoted => Err("Bash result pending. Do not rerun the command.".into()),
                 Ok(output) => Ok(jcode_codemode::decode_tool_output(&output.output)),
+                Err(err) if err.is::<super::remote_exec::UnknownToolOutcome>() => {
+                    drop(receipt);
+                    return Err(crate::util::format_error_chain(&err));
+                }
                 Err(err) => Err(crate::util::format_error_chain(&err)),
-            }
+            };
+            receipt.received = true;
+            reply
         })
     }
 }
@@ -245,25 +357,29 @@ impl Tool for CodemodeTool {
             })
             .collect();
 
-        let host = Arc::new(RegistryHost {
-            registry,
-            ctx: ctx.clone(),
-            dispatch: Default::default(),
-        });
         let store = load_store(&ctx.session_id);
         let limits = Limits {
             timeout: Duration::from_secs(300),
             ..Limits::default()
         };
+        let host = Arc::new(RegistryHost {
+            registry,
+            ctx: ctx.clone(),
+            dispatch: Arc::new(Mutex::new(Dispatch {
+                on_loss: super::foreground_receipts::current(),
+                ..Default::default()
+            })),
+            wait_deadline: Instant::now() + limits.timeout.saturating_sub(WAIT_SETTLEMENT_MARGIN),
+        });
         let out = jcode_codemode::run(params.code, host.clone(), tools, store, limits).await;
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
-        let uncertain = {
+        let (uncertain, pending) = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
             let uncertain = state.stopped || state.started != state.completed;
             state.stopped = true;
-            uncertain
+            (uncertain, std::mem::take(&mut state.pending_bash))
         };
         save_store(&ctx.session_id, &out.store);
 
@@ -275,10 +391,18 @@ impl Tool for CodemodeTool {
             out.error.as_deref().unwrap_or("none")
         ));
 
+        // JS can catch or filter its result. Deliver task IDs independently
+        // without downgrading a genuine receipt loss in another subcall.
+        let handoff = (!pending.is_empty()).then(|| handoff_report(pending));
         if uncertain {
-            return Err(super::remote_exec::UnknownToolOutcome::new(
-                "Script lost a tool receipt. Earlier subcalls may have completed. Do not rerun the script."
-            ).into());
+            let mut error = lost_receipt();
+            if let Some(report) = handoff {
+                error = error.with_partial(report);
+            }
+            return Err(error.into());
+        }
+        if let Some(report) = handoff {
+            return Ok(report);
         }
         let report = render_report(&out);
         if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {

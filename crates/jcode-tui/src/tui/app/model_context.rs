@@ -376,10 +376,14 @@ impl App {
         if self.is_processing {
             return false;
         }
-        if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
+        let config = crate::config::Config::load().provider;
+        if config.cross_provider_failover != crate::config::CrossProviderFailoverMode::Countdown
+            || (!config.same_provider_account_failover
+                && pending
+                    .prompt
+                    .target_route
+                    .as_deref()
+                    .is_some_and(|target| self.same_provider_failover_target(target)))
         {
             self.cancel_pending_provider_failover("Auto-switch disabled");
             return true;
@@ -615,26 +619,6 @@ impl App {
             None
         };
         self.offer_fallback_after_error_with_payload(error, remote_resend)
-    }
-
-    /// The pool identity is independent of model availability. A failed source
-    /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
-        let api_key = if key.ends_with("-api") {
-            true
-        } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
-            false
-        } else {
-            crate::provider_catalog::login_providers()
-                .iter()
-                .find(|login| login.id == key)
-                .map(|login| {
-                    login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
-                })
-                .unwrap_or(true)
-        };
-        Some((key, api_key))
     }
 
     pub(super) fn clear_pending_fallback_offer(&mut self) {
@@ -1224,7 +1208,7 @@ impl App {
             self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
                 &error,
             )));
-            self.stop_hosted_resend(Some(stop), &error);
+            self.stop_hosted_resend(Some(stop), &error, false);
             return;
         }
         self.refresh_openai_usage_after_quota_error(&error);

@@ -30,7 +30,6 @@ fn assert_dm_rebuild_matches_full(
     assert_ne!(path, "full", "test must exercise cache reuse");
     let full = prepare::prepare_body(&state, width, false);
     assert_eq!(incremental.wrapped_lines, full.wrapped_lines);
-    assert_eq!(incremental.wrapped_plain_lines, full.wrapped_plain_lines);
     assert_eq!(incremental.raw_plain_lines, full.raw_plain_lines);
     assert_eq!(incremental.wrapped_copy_offsets, full.wrapped_copy_offsets);
     assert_eq!(incremental.user_prompt_texts, full.user_prompt_texts);
@@ -64,11 +63,11 @@ fn dm(sender: &str, body: &str) -> DisplayMessage {
     DisplayMessage::swarm(format!("DM from {sender}"), body)
 }
 
-fn token_rows(body: &PreparedMessages) -> Vec<&str> {
-    body.wrapped_plain_lines
+fn token_rows(body: &PreparedMessages) -> Vec<String> {
+    body.wrapped_lines
         .iter()
+        .map(line_plain_text)
         .filter(|line| line.contains(" tok"))
-        .map(String::as_str)
         .collect()
 }
 
@@ -86,12 +85,13 @@ fn hosted_swarm_waits_never_number_prompts_or_expose_wait_ids() {
     after.push(DisplayMessage::user("next prompt"));
     for width in [24, 100] {
         let body = assert_dm_rebuild_matches_full(before.clone(), after.clone(), width);
-        assert_eq!(body.user_prompt_texts, ["next prompt"]);
+        assert_eq!(body.user_prompt_texts.len(), 1);
+        assert_eq!(body.user_prompt_texts[0].as_ref(), "next prompt");
         assert_eq!(
             body.message_boundaries[0].wrapped_len,
             body.message_boundaries[1].wrapped_len
         );
-        let screen = body.wrapped_plain_lines.join("\n");
+        let screen = wrapped_row_texts(&body).join("\n");
         assert!(screen.contains("1› next prompt"), "{screen}");
         assert!(
             !screen.contains("1b182cd1") && !screen.contains("satisfied"),
@@ -128,8 +128,7 @@ fn compact_dm_routine_await_is_hidden_but_failures_stay_visible() {
         hidden.message_boundaries[1].wrapped_len
     );
     assert!(
-        !hidden
-            .wrapped_plain_lines
+        !wrapped_row_texts(&hidden)
             .join("\n")
             .contains("Swarm await started")
     );
@@ -142,16 +141,15 @@ fn compact_dm_routine_await_is_hidden_but_failures_stay_visible() {
         "1/2 matched · 1 ready, 1 running",
     ));
     let finished = assert_dm_rebuild_matches_full(before, after.clone(), 100);
-    let text = finished.wrapped_plain_lines.join("\n");
+    let text = wrapped_row_texts(&finished).join("\n");
     assert!(!text.contains("Swarm await"), "{text}");
     let before = after.clone();
     after.push(DisplayMessage::swarm(
         "🐝 Swarm await",
         "1/1 matched · 1 failed",
     ));
-    let text = assert_dm_rebuild_matches_full(before, after, 100)
-        .wrapped_plain_lines
-        .join("\n");
+    let failed = assert_dm_rebuild_matches_full(before, after, 100);
+    let text = wrapped_row_texts(&failed).join("\n");
     assert!(text.contains("failed"), "{text}");
 }
 
@@ -237,7 +235,7 @@ fn compact_dm_prepend_merges_with_existing_first_dm() {
     assert!(rows[0].contains(crate::id::session_icon("fox")));
     assert!(rows[0].contains(crate::id::session_icon("sheep")));
     assert!(rows[0].contains(crate::id::session_icon("owl")));
-    assert!(!body.wrapped_plain_lines.join("\n").contains("private"));
+    assert!(!wrapped_row_texts(&body).join("\n").contains("private"));
 }
 
 #[test]
@@ -257,7 +255,7 @@ fn compact_dm_consecutive_append_matches_full_prepare() {
         assert_eq!(rows[0].matches('⊞').count(), 1);
         assert!(rows[0].contains("DMs ·"));
         assert!(rows[0].contains(crate::id::session_icon(sender)));
-        assert!(!body.wrapped_plain_lines.join("\n").contains("private"));
+        assert!(!wrapped_row_texts(&body).join("\n").contains("private"));
         assert_eq!(body.message_boundaries.len(), messages.len());
         let first_dm = &body.message_boundaries[1];
         for boundary in &body.message_boundaries[2..] {
@@ -296,8 +294,7 @@ fn compact_dm_body_edit_matches_full_prepare() {
     );
     assert!(token_rows(&body)[0].contains(&expected));
     assert!(
-        !body
-            .wrapped_plain_lines
+        !wrapped_row_texts(&body)
             .join("\n")
             .contains("edited secret")
     );
@@ -317,9 +314,9 @@ fn compact_dm_assistant_breaks_group_matches_full_prepare() {
     assert!(rows[0].contains("DMs ·"));
     assert!(rows[1].contains("DM ·"));
     assert_eq!(rows[1].matches(" tok").count(), 1);
-    let text = body.wrapped_plain_lines.join("\n");
-    assert!(text.find(rows[0]).unwrap() < text.find("Visible assistant separator").unwrap());
-    assert!(text.find("Visible assistant separator").unwrap() < text.rfind(rows[1]).unwrap());
+    let text = wrapped_row_texts(&body).join("\n");
+    assert!(text.find(&rows[0]).unwrap() < text.find("Visible assistant separator").unwrap());
+    assert!(text.find("Visible assistant separator").unwrap() < text.rfind(&rows[1]).unwrap());
 }
 
 #[test]
@@ -338,7 +335,7 @@ fn compact_dm_expanded_message_excluded_from_group_matches_full_prepare() {
     let mut after = before.clone();
     after[1].content = expanded;
     let body = assert_dm_rebuild_matches_full(before, after, 100);
-    let text = body.wrapped_plain_lines.join("\n");
+    let text = wrapped_row_texts(&body).join("\n");
     assert!(text.contains("Visible expanded DM body"), "{text}");
     assert!(!text.contains("hidden left"));
     assert!(!text.contains("hidden right"));
@@ -362,9 +359,8 @@ fn compact_dm_narrow_unicode_rows_match_full_prepare_without_wrapping() {
         after.push(dm("cow", "追加の本文 🐄"));
         after.push(dm("owl", "more hidden Unicode 🦉"));
         let body = assert_dm_rebuild_matches_full(before, after, width);
-        let rows: Vec<_> = body
-            .wrapped_plain_lines
-            .iter()
+        let rows: Vec<_> = wrapped_row_texts(&body)
+            .into_iter()
             .filter(|line| !line.trim().is_empty())
             .collect();
         assert_eq!(

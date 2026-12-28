@@ -33,6 +33,7 @@ async fn benchmark_unchanged_reconciliation() {
                 mtime_ms: session_mtime_ms(&path),
                 revision: Some(session_revision(&path)),
                 fingerprint: Some(42),
+                turn_notice: None,
             },
         );
     }

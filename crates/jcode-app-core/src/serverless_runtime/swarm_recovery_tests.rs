@@ -52,6 +52,15 @@ fn start_member(room: &Room, worker: &str) -> Result<()> {
 
 #[tokio::test]
 async fn setup_panic_releases_capacity_but_never_replays_the_lane() -> Result<()> {
+    assert_setup_failure(Duration::ZERO, "worker panicked").await
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_launch_releases_capacity_without_starting_or_replaying_the_worker() -> Result<()> {
+    assert_setup_failure(Duration::from_secs(3601), "worker timed out").await
+}
+
+async fn assert_setup_failure(delay: Duration, expected_report: &str) -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let dir = tempfile::tempdir()?;
     let ctx = TenantContext::local(dir.path().to_owned());
@@ -77,6 +86,11 @@ async fn setup_panic_releases_capacity_but_never_replays_the_lane() -> Result<()
     let endpoint = coordinator(&room, &ctx)?;
     let mut changes = room.rescan.subscribe();
     assert!(!endpoint.dispatch_ready());
+    if !delay.is_zero() {
+        // Current-thread runtime: advance before the spawned task's first
+        // poll. If setup runs, PanicOnFork would report a panic instead.
+        tokio::time::advance(delay).await;
+    }
     tokio::time::timeout(Duration::from_secs(5), changes.changed()).await??;
     let mut tasks = todo::load_todos(&root)?;
     let worker = tasks[0].assigned_to.clone().context("missing assignment")?;
@@ -94,7 +108,7 @@ async fn setup_panic_releases_capacity_but_never_replays_the_lane() -> Result<()
         endpoint.statuses(),
         BTreeMap::from([(worker, "failed".into())])
     );
-    assert!(resumed.state.lock().unwrap().saved.notices[0].contains("worker panicked"));
+    assert!(resumed.state.lock().unwrap().saved.notices[0].contains(expected_report));
     for status in ["completed", "cancelled"] {
         tasks[0].status = status.into();
         todo::save_todos(&root, &tasks)?;

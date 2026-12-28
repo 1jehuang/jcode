@@ -571,14 +571,25 @@ async fn interleave_roles_survive_both_agent_loops() {
     for streaming in [true, false] {
         let (mut agent, provider, _) = setup().await;
         for (role, _) in roles {
-            provider
-                .send(Ok(StreamEvent::SoftInterruptRelayed {
-                    content: text.into(),
-                    display_role: Some(role.into()),
-                    client_ids: vec![],
-                }))
-                .await
-                .unwrap();
+            let mut event = StreamEvent::SoftInterruptRelayed {
+                content: text.into(),
+                display_role: Some(role.into()),
+                client_ids: vec![],
+                local_attachments: Default::default(),
+            };
+            if role == "user"
+                && let StreamEvent::SoftInterruptRelayed {
+                    local_attachments, ..
+                } = &mut event
+            {
+                local_attachments.0 = vec![
+                    ("image/webp".into(), "private-image".into()),
+                    ("video/mp4".into(), "private-clip".into()),
+                ];
+                assert!(!format!("{event:?}").contains("private-"));
+                assert!(!serde_json::to_string(&event).unwrap().contains("private-"));
+            }
+            provider.send(Ok(event)).await.unwrap();
         }
         provider
             .send(Ok(StreamEvent::TextDelta("done".into())))
@@ -620,9 +631,18 @@ async fn interleave_roles_survive_both_agent_loops() {
         let stored = restored
             .messages
             .iter()
-            .filter(|m| matches!(&m.content[..], [ContentBlock::Text { text: t, .. }] if t == text))
+            .filter(|m| matches!(m.content.last(), Some(ContentBlock::Text { text: t, .. }) if t == text))
             .map(|m| {
                 assert_eq!(m.role, Role::User);
+                if m.display_role.is_none() {
+                    assert!(matches!(&m.content[..], [
+                        ContentBlock::Image { media_type: image, data },
+                        ContentBlock::Video { media_type: video, data: clip },
+                        ContentBlock::Text { .. },
+                    ] if image == "image/webp" && data == "private-image" && video == "video/mp4" && clip == "private-clip"));
+                } else {
+                    assert_eq!(m.content.len(), 1);
+                }
                 m.display_role
             })
             .collect::<Vec<_>>();

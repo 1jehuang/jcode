@@ -94,7 +94,7 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
 
 /// The lock inode is separate from the JSON file, which atomic writes replace.
 /// Never delete lock files: a second inode would permit concurrent owners.
-fn map_lock(path: &Path) -> std::io::Result<File> {
+pub(super) fn map_lock(path: &Path) -> std::io::Result<File> {
     let lock = open_lock(&path.with_extension("lock"))?;
     lock.lock()?;
     Ok(lock)
@@ -257,7 +257,7 @@ pub(super) fn fresh(key: &str) -> Option<UsageData> {
 
 /// Cold-start routing can reuse a dated last-good quota even after the polling
 /// deadline expired. Never import token scopes or error-only zero placeholders.
-/// The caller runs outside rendering and only fills missing in-memory entries.
+/// The caller runs outside rendering and only replaces older observations.
 pub(super) fn saved_account_last_good() -> HashMap<String, UsageData> {
     load()
         .into_iter()

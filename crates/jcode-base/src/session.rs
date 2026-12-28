@@ -32,6 +32,7 @@ mod persistence;
 pub mod prewarm;
 mod reload_handoff;
 mod render;
+mod snapshot_reader;
 mod storage_paths;
 mod usage;
 pub use crash::{
@@ -51,11 +52,13 @@ use memory_profile::{
 };
 use model::SESSION_CONTEXT_PREFIX;
 pub use model::{StoredReplayEvent, StoredReplayEventKind};
+pub use render::preview::RemoteStartupPreview;
 pub use render::{
     RenderedCompactedHistoryInfo, RenderedImage, RenderedImageAnchor, RenderedImageSource,
-    RenderedMessage, has_rendered_images, is_attached_image_label_text, last_user_prompt,
-    render_images, render_messages, render_messages_and_images,
-    render_messages_and_images_with_compacted_history, summarize_tool_calls,
+    RenderedMessage, RenderedVideoBudget, has_rendered_images, is_attached_image_label_text,
+    last_user_prompt, render_images, render_messages, render_messages_and_images,
+    render_messages_and_images_with_compacted_history, render_messages_and_media,
+    summarize_tool_calls,
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub use usage::stored_token_usage;
@@ -393,51 +396,6 @@ impl Session {
         session.rebuild_memory_profile_cache();
         session.reset_persist_state(true);
         session.persist_state.transcript_stripped = true;
-        session
-    }
-
-    fn session_from_remote_startup_snapshot(snapshot: RemoteStartupSessionSnapshot) -> Self {
-        let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
-        session.created_from_phone = snapshot.created_from_phone;
-        session.custom_title = snapshot.custom_title;
-        session.system_prompt = snapshot.system_prompt;
-        session.tool_allowlist = snapshot.tool_allowlist;
-        session.omitted_response_after = snapshot.omitted_response_after;
-        session.created_at = snapshot.created_at;
-        session.updated_at = snapshot.updated_at;
-        session.messages = snapshot.messages;
-        session.compaction = snapshot.compaction;
-        session.provider_session_id = snapshot.provider_session_id;
-        session.provider_key = snapshot.provider_key;
-        session.model = snapshot.model;
-        session.route_api_method = snapshot.route_api_method;
-        session.allow_account_failover = snapshot.allow_account_failover;
-        session.allow_model_fallback = snapshot.allow_model_fallback;
-        session.reasoning_effort = snapshot.reasoning_effort;
-        session.context_cap = snapshot.context_cap;
-        session.subagent_model = snapshot.subagent_model;
-        session.agent_model_overrides = snapshot.agent_model_overrides;
-        session.improve_mode = snapshot.improve_mode;
-        session.autoreview_enabled = snapshot.autoreview_enabled;
-        session.autojudge_enabled = snapshot.autojudge_enabled;
-        session.is_canary = snapshot.is_canary;
-        session.testing_build = snapshot.testing_build;
-        session.runtime = snapshot.runtime;
-        session.working_dir = snapshot.working_dir;
-        session.original_working_dir = snapshot.original_working_dir;
-        session.short_name = snapshot.short_name;
-        session.status = snapshot.status;
-        session.last_pid = snapshot.last_pid;
-        session.last_active_at = snapshot.last_active_at;
-        session.is_debug = snapshot.is_debug;
-        session.saved = snapshot.saved;
-        session.save_label = snapshot.save_label;
-        session.replay_events.clear();
-        session.env_snapshots.clear();
-        session.memory_injections.clear();
-        session.mark_memory_profile_dirty();
-        session.reset_persist_state(true);
-        session.reset_provider_messages_cache();
         session
     }
 
@@ -1192,6 +1150,23 @@ request in this new forked session, using the inherited conversation only as con
         self.sync_internal_presence_flag();
     }
 
+    /// A viewer leaving an older daemon must not overwrite a simultaneous
+    /// owner's marker, even a malformed marker or one with our own PID.
+    pub fn claim_relay_presence(&self) -> anyhow::Result<()> {
+        use std::io::Write;
+        anyhow::ensure!(!self.externally_stored, "Expected a local relay snapshot");
+        let dir = active_pids_dir().ok_or_else(|| anyhow::anyhow!("Missing presence directory"))?;
+        std::fs::create_dir_all(&dir)?;
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&dir)?.is_dir(),
+            "Invalid presence directory"
+        );
+        let mut marker = std::fs::File::create_new(dir.join(&self.id))?;
+        write!(marker, "{}", std::process::id())?;
+        self.sync_internal_presence_flag();
+        Ok(())
+    }
+
     /// Mark session as active for a specific PID
     pub fn mark_active_with_pid(&mut self, pid: u32) {
         self.status = SessionStatus::Active;
@@ -1697,16 +1672,15 @@ request in this new forked session, using the inherited conversation only as con
         self.provider_messages().to_vec()
     }
 
-    /// Drop heavyweight transcript vectors after remote startup has rendered the
-    /// optimistic local history. The authoritative transcript comes from the
-    /// server once the connection is established, so keeping another owned copy
-    /// in the client only inflates memory during idle remote sessions.
+    /// Keep only the client's metadata stub after rendering local history or
+    /// saving authoritative metadata. The server owns the transcript. Release
+    /// the backing allocations too, since the stub will not refill them.
     pub fn strip_transcript_for_remote_client(&mut self) {
-        self.messages.clear();
+        self.messages = Vec::new();
         self.compaction = None;
-        self.env_snapshots.clear();
-        self.memory_injections.clear();
-        self.replay_events.clear();
+        self.env_snapshots = Vec::new();
+        self.memory_injections = Vec::new();
+        self.replay_events = Vec::new();
         self.rebuild_memory_profile_cache();
         self.reset_provider_messages_cache();
         self.reset_persist_state(true);

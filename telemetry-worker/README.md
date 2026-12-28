@@ -153,12 +153,12 @@ billed pay-as-you-go. The worker uses an 8 GB soft limit, leaving 2 GB of
 headroom for pruning to catch up before the 10 GB hard cap. At the old free-plan cap every insert failed and
 telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
 
-- The worker observes `meta.size_after` on every D1 write. Past the soft
-  budget limit (`D1_SOFT_LIMIT_BYTES`) it
+- The worker observes `meta.size_after` on event writes and scheduled size
+  checks. Past the soft budget limit (`D1_SOFT_LIMIT_BYTES`) it
   triggers an **emergency prune** (halved retention windows, rate-limited to
-  one per 10 minutes per isolate) instead of waiting for the nightly cron.
-- If an insert fails with a SQLITE_FULL-class error, the emergency prune runs
-  immediately, bounding a June-style outage to minutes instead of days.
+  one per 10 minutes per isolate) instead of waiting for the hourly cron.
+- A recognized SQLITE_FULL-class error can also trigger an emergency event
+  prune. This does not free space held by old usage receipts.
 - Hourly retention gives each event family its own bounded deletion budget,
   so a busy `turn_end` family cannot starve `session_start` or later families.
   Each family gets two 2,000-row batches per hour (up to 96,000 expired rows
@@ -168,22 +168,51 @@ telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
   materializing old IDs from the entire event history.
   The separate 04:17 UTC nightly job still performs account expiry, activity
   repair and model-price synchronization once per day.
+- Every five minutes a separate job expires only main-database usage receipts
+  older than eight days, beyond the seven-day client replay window. It uses
+  the creation-time index in batches of 250, spaced 1.7 seconds apart. This
+  limits the job to 1,500 candidates per ten-second window. It stops on a
+  short batch or after 160 batches, and starts no query more than 280 seconds
+  after the scheduled tick. An overload gets one retry after the cooldown if
+  time remains. It never changes usage totals or shortens
+  the receipt window under pressure. Check the oldest receipt with
+  `SELECT datetime(min(created_at), 'unixepoch') FROM usage_report_ledger`.
+  Deploy the handler before adding its trigger. Remove that trigger before
+  rolling back to a version that treats every tick as event maintenance.
 - Both the main and bulk databases are independently observed and protected.
   Scheduled retention re-checks both sizes and escalates a pressured database
   using its existing emergency policy.
-- If a D1 insert still fails, the request returns `{ok, durable:false,
-  firehose:true}` instead of a 500, because the event was captured in the
-  firehose.
+- Ordinary events can return `{ok, durable:false, firehose:true}` when D1
+  fails. Usage reports instead return 503 until storage confirms the receipt.
+  A firehose write alone cannot release a client's durable outbox entry.
 - `GET /v1/health` retains the existing soft-limit fields and additionally
   reports the hard cap and bulk pressure. The 8 GB soft limit is a cleanup
   guardrail, not D1's 10 GB hard capacity.
 
-Operator checks and catch-up, from `telemetry-worker/`:
+**Usage reports returning 503:** Check the main database over several
+five-minute ticks. This read-only query measures the last completed UTC
+interval, capped at 40,000 new receipts. A duplicate ACK is not a new receipt.
+
+```sql
+SELECT count(*) AS receipts FROM (
+  SELECT created_at FROM usage_report_ledger INDEXED BY idx_usage_report_ledger_created
+  WHERE created_at >= (unixepoch() / 300) * 300 - 300
+    AND created_at <  (unixepoch() / 300) * 300
+  LIMIT 40000
+);
+```
+
+Compare the oldest receipt, new receipts, `/v2/usage` 503s and the gateway's
+pending file count together. An advancing oldest timestamp alone does not mean
+the backlog is draining. Do not run a second cleanup job against a busy store.
+
+**Raw event retention**, from `telemetry-worker/`:
 
 ```sh
 # Read-only live health, no credentials required.
 node scripts/run-retention.mjs
-# Explicitly run one bounded hourly pass with existing retention windows.
+# Writes to both stores. Can trigger emergency (halved) event windows.
+# This hourly pass does NOT run usage receipt expiry.
 # Uses CLOUDFLARE_API_TOKEN or the current Wrangler OAuth login.
 node scripts/run-retention.mjs --apply
 ```
@@ -192,9 +221,8 @@ The catch-up runner reuses the worker's scheduled handler instead of keeping a
 second deletion policy. It backs off on D1 overload (code 7429) and circuit-breaks
 an exhausted database after bounded retries rather than flooding it. Its summary
 reports changed rows, failures and retries, and failures produce a nonzero exit.
-It does not migrate databases, shorten ordinary retention
-windows, or delete permanent lifecycle anchors. Check the reported failures and
-recheck the oldest retained events before deciding whether another pass is needed.
+It does not migrate databases or delete permanent lifecycle anchors.
+Check failures and the oldest retained events before considering another pass.
 A stable reported size immediately after cleanup is not by itself evidence of
 failure. Verify expired-row counts, continued ingestion, and subsequent size
 observations together.

@@ -15,6 +15,7 @@ enum Mode {
 #[derive(Clone)]
 struct Script {
     mode: Mode,
+    provider_name: &'static str,
     events: Vec<StreamEvent>,
     sender: Option<NativeToolResultSender>,
     cancel_at_wait: Option<futures::channel::mpsc::UnboundedSender<std::io::Result<Event>>>,
@@ -25,6 +26,7 @@ impl Script {
     fn new(mode: Mode, events: Vec<StreamEvent>) -> Self {
         Self {
             mode,
+            provider_name: "inline-test",
             events,
             sender: None,
             cancel_at_wait: None,
@@ -72,7 +74,7 @@ impl Provider for Script {
         ))))
     }
     fn name(&self) -> &str {
-        "inline-test"
+        self.provider_name
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(self.clone())
@@ -177,6 +179,67 @@ fn rollback() -> StreamEvent {
 
 #[path = "turn_usage_tests.rs"]
 mod usage;
+
+#[tokio::test]
+async fn inline_claude_keeps_signed_thinking_in_stream_order_after_rollback() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let events = vec![
+        StreamEvent::ThinkingStart,
+        StreamEvent::ThinkingDelta("discarded".into()),
+        StreamEvent::ThinkingSignatureDelta("old".into()),
+        StreamEvent::ThinkingEnd,
+        StreamEvent::TextDelta("draft".into()),
+        rollback(),
+        StreamEvent::ThinkingStart,
+        StreamEvent::ThinkingDelta("first".into()),
+        StreamEvent::ThinkingSignatureDelta("a".into()),
+        StreamEvent::ThinkingEnd,
+        StreamEvent::TextDelta("café".into()),
+        StreamEvent::ThinkingStart,
+        StreamEvent::ThinkingDelta("second".into()),
+        StreamEvent::ThinkingSignatureDelta("b".into()),
+        StreamEvent::ThinkingEnd,
+        StreamEvent::TextDelta("answer".into()),
+        end(),
+    ];
+    let mut script = Script::new(Mode::Raw, events);
+    script.provider_name = "claude";
+    let (app, result) = run(&script, 0, 1).await;
+    result?;
+
+    let session = Session::load(&app.session.id)?;
+    let mut assistants = session
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant);
+    let assistant = assistants.next().expect("missing assistant response");
+    assert!(
+        assistants.next().is_none(),
+        "rolled-back response persisted"
+    );
+    assert_eq!(
+        assistant.content.as_slice(),
+        &[
+            ContentBlock::AnthropicThinking {
+                thinking: "first".into(),
+                signature: "a".into(),
+            },
+            ContentBlock::Text {
+                text: "café".into(),
+                cache_control: None,
+            },
+            ContentBlock::AnthropicThinking {
+                thinking: "second".into(),
+                signature: "b".into(),
+            },
+            ContentBlock::Text {
+                text: "answer".into(),
+                cache_control: None,
+            },
+        ]
+    );
+    Ok(())
+}
 
 #[tokio::test]
 async fn receipt_history_inline_mirror_keeps_only_last_response_pricing() -> Result<()> {

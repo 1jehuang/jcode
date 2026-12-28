@@ -2,7 +2,9 @@
 use super::{Agent, HashMap, SessionManager};
 use crate::agent::TurnLease;
 use crate::protocol::{TurnIdentity, TurnStopReason};
-use jcode_provider_core::recovery::{TurnStop, turn_stop_lowercase};
+use jcode_provider_core::recovery::{
+    HostedCause, TurnStop, hosted_cause, hosted_turn_status, turn_stop_lowercase,
+};
 use std::time::{Duration, Instant};
 
 const MAX_FAILURES: usize = 256;
@@ -13,6 +15,7 @@ const FAILURE_TTL: Duration = Duration::from_secs(30 * 60);
 pub(in crate::server) enum FailureCategory {
     Crash,
     OutcomeUnknown,
+    NotSent,
     NotReplayable,
     RetriesExhausted,
     RateLimited,
@@ -22,21 +25,43 @@ pub(in crate::server) enum FailureCategory {
     Failed,
 }
 
+// This fixed schema deliberately holds no message or arbitrary detail. The
+// replay boundary and the underlying hosted failure are independent facts.
+#[derive(Clone, Copy, serde::Serialize)]
+pub(in crate::server) struct FailureReport {
+    category: FailureCategory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hosted_cause: Option<HostedCause>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+}
+
 impl FailureCategory {
     // Provider errors can quote credentials, request bodies or whole prompts.
     // Never retain even a truncated or redacted substring of the error.
     pub(in crate::server) fn classify(
         reason: TurnStopReason,
         error: &anyhow::Error,
-    ) -> Option<Self> {
+    ) -> Option<FailureReport> {
         if !matches!(reason, TurnStopReason::Failure | TurnStopReason::Crash) {
             return None;
         }
-        let message = crate::util::format_error_chain(error).to_ascii_lowercase();
+        let detail = crate::util::format_error_chain(error);
+        let message = detail.to_ascii_lowercase();
         let stream = error.downcast_ref::<jcode_agent_runtime::StreamError>();
-        Some(match turn_stop_lowercase(&message) {
+        let hosted_cause = hosted_cause(&detail);
+        let category = match turn_stop_lowercase(&message) {
             Some(TurnStop::Cancelled) => return None,
             Some(TurnStop::Unknown) => Self::OutcomeUnknown,
+            // Only exact pre-work client notices qualify, including the legacy
+            // upload timeout which carried a committed-work marker.
+            _ if matches!(
+                hosted_cause,
+                Some(HostedCause::UploadTimeout | HostedCause::NotSent)
+            ) =>
+            {
+                Self::NotSent
+            }
             Some(TurnStop::CommittedWork) => Self::NotReplayable,
             Some(TurnStop::RetryBudget) => Self::RetriesExhausted,
             None if reason == TurnStopReason::Crash => Self::Crash,
@@ -47,6 +72,11 @@ impl FailureCategory {
             None if message.contains("timeout") => Self::Timeout,
             None if stream.is_some() => Self::StreamError,
             None => Self::Failed,
+        };
+        Some(FailureReport {
+            category,
+            hosted_cause,
+            http_status: hosted_turn_status(&detail),
         })
     }
 }
@@ -55,7 +85,7 @@ pub(super) struct Record {
     tail_id: String,
     owner: TurnIdentity,
     at: Instant,
-    category: FailureCategory,
+    failure: FailureReport,
 }
 
 impl SessionManager {
@@ -77,7 +107,7 @@ impl SessionManager {
         sid: &str,
         agent: &Agent,
         lease: &TurnLease,
-        category: FailureCategory,
+        failure: FailureReport,
     ) {
         let session = agent.session_for_split();
         if session.id != sid
@@ -106,7 +136,7 @@ impl SessionManager {
                 tail_id: tail.id.clone(),
                 owner: lease.identity().clone(),
                 at: Instant::now(),
-                category,
+                failure,
             },
         );
     }
@@ -146,12 +176,14 @@ impl SessionManager {
             failures.remove(sid);
             return None;
         }
-        let category = record.category;
+        let failure = record.failure;
         drop(failures);
         if agent.server_turn_observer().snapshot().1.is_some() {
             return None;
         }
-        Some(serde_json::json!({ "category": category, "age_secs": age.as_secs() }))
+        let mut row = serde_json::json!(failure);
+        row["age_secs"] = age.as_secs().into();
+        Some(row)
     }
 }
 
@@ -170,7 +202,11 @@ mod tests {
                 turn_id: 1,
             },
             at,
-            category: FailureCategory::Failed,
+            failure: FailureReport {
+                category: FailureCategory::Failed,
+                hosted_cause: None,
+                http_status: None,
+            },
         };
         for i in 0..=MAX_FAILURES {
             SessionManager::insert_turn_failure(
@@ -202,6 +238,45 @@ mod tests {
         assert!(classify(cancelled).is_none());
         let error =
             jcode_agent_runtime::StreamError::new("Bearer secret prompt body".into(), Some(2));
-        assert_eq!(serde_json::json!(classify(error.into())), "rate_limited");
+        assert_eq!(
+            serde_json::json!(classify(error.into())),
+            serde_json::json!({"category":"rate_limited"})
+        );
+    }
+
+    #[test]
+    fn last_turn_failure_separates_a_safe_cause_from_the_replay_boundary() {
+        let classify = |message: &str| {
+            serde_json::json!(FailureCategory::classify(
+                TurnStopReason::Failure,
+                &anyhow::anyhow!(message.to_owned())
+            ))
+        };
+        assert_eq!(
+            classify(crate::network_retry::SERVERLESS_UPLOAD_EXHAUSTED),
+            serde_json::json!({
+                "category":"not_sent", "hosted_cause":"upload_timeout"
+            })
+        );
+        let stopped = "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted turn not replayable: ";
+        let error = format!("{stopped}Could not decode the video. Try an MP4 with H.264 video.");
+        assert_eq!(
+            classify(&error),
+            serde_json::json!({
+                "category":"not_replayable", "http_status":502, "hosted_cause":{"video":"decode"}
+            })
+        );
+        assert_eq!(
+            classify(&format!("{error} Bearer PRIVATE")),
+            serde_json::json!({
+                "category":"not_replayable", "http_status":502
+            })
+        );
+        assert_eq!(
+            classify(&format!("{stopped}tool outcome unknown: {error}")),
+            serde_json::json!({
+                "category":"outcome_unknown", "http_status":502
+            })
+        );
     }
 }

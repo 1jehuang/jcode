@@ -45,6 +45,7 @@ mod openai_ws_connect;
 mod persistent_reasoning;
 mod response_endpoints;
 mod response_request;
+mod service_tier;
 mod video;
 use openai_ws_connect::connect_ws;
 mod native_compaction;
@@ -683,6 +684,7 @@ pub struct OpenAIProvider {
     credential_mode: Arc<RwLock<OpenAICredentialMode>>,
     oauth_account: StdRwLock<Option<String>>,
     model: Arc<RwLock<String>>,
+    catalog_default: jcode_provider_core::CatalogDefault,
     prompt_cache_key: Option<String>,
     cache_session_id: StdRwLock<String>,
     prompt_cache_retention: Option<String>,
@@ -693,6 +695,9 @@ pub struct OpenAIProvider {
     service_tier: Arc<StdRwLock<Option<String>>>,
     native_compaction_mode: OpenAINativeCompactionMode,
     native_compaction_threshold_tokens: usize,
+    /// The last foreground request needed full tool history. Let Jcode
+    /// manage context on follow-ups until native compaction can resume.
+    auto_compaction_suspended: AtomicBool,
     transport_mode: Arc<RwLock<OpenAITransportMode>>,
     websocket_cooldowns: Arc<RwLock<HashMap<String, Instant>>>,
     websocket_failure_streaks: Arc<RwLock<HashMap<String, u32>>>,
@@ -772,11 +777,13 @@ impl OpenAIProvider {
 
         // Check for model override from environment
         let catalog_scope = Self::catalog_scope_for(&credentials);
+        let override_model = jcode_env::var("JCODE_OPENAI_MODEL").ok();
+        let automatic = !browser_only && override_model.is_none();
         let mut model = if browser_only {
             CHATGPT_WEB_MODEL.to_string()
         } else {
-            jcode_env::var("JCODE_OPENAI_MODEL")
-                .unwrap_or_else(|_| {
+            override_model
+                .unwrap_or_else(|| {
                     jcode_base::provider::get_best_available_openai_model_for_scope(&catalog_scope)
                         .unwrap_or_else(|| DEFAULT_MODEL.to_string())
                 })
@@ -847,6 +854,7 @@ impl OpenAIProvider {
             credential_mode: Arc::new(RwLock::new(credential_mode)),
             oauth_account: StdRwLock::new(None),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: jcode_provider_core::CatalogDefault::new(automatic),
             prompt_cache_key,
             cache_session_id: StdRwLock::new(Self::new_cache_session_id()),
             prompt_cache_retention,
@@ -860,6 +868,7 @@ impl OpenAIProvider {
             service_tier: Arc::new(StdRwLock::new(service_tier)),
             native_compaction_mode,
             native_compaction_threshold_tokens,
+            auto_compaction_suspended: AtomicBool::new(false),
             transport_mode: Arc::new(RwLock::new(transport_mode)),
             websocket_cooldowns: Arc::clone(&WEBSOCKET_COOLDOWNS),
             websocket_failure_streaks: Arc::clone(&WEBSOCKET_FAILURE_STREAKS),
@@ -972,47 +981,6 @@ impl OpenAIProvider {
             Err(poisoned) => *poisoned.into_inner() = cached,
         }
         self.revalidate_reasoning_effort();
-    }
-
-    fn supports_service_tier(&self, model: &str, tier: &str) -> bool {
-        if tier == "flex" {
-            return true;
-        }
-        let model = jcode_provider_core::model_id::canonical(model);
-        let tiers = self
-            .model_service_tiers
-            .read()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(advertised) = tiers
-            .get(&model)
-            .or_else(|| tiers.get(jcode_provider_core::model_id::slash_base(&model)))
-        {
-            return advertised.iter().any(|id| id == tier);
-        }
-        tier != "ultrafast"
-            || jcode_provider_core::service_tier::openai_model_supports_ultrafast(&model)
-    }
-
-    fn effective_service_tier(&self, model: &str) -> Option<String> {
-        self.service_tier
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .filter(|tier| self.supports_service_tier(model, tier))
-    }
-
-    fn warn_unsupported_service_tier(&self) {
-        let model = self.model();
-        let stored = self
-            .service_tier
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(tier) = stored.filter(|tier| !self.supports_service_tier(&model, tier)) {
-            jcode_base::logging::warn(&format!(
-                "OpenAI model '{model}' does not advertise configured service tier '{tier}'; omitting it from requests (configuration unchanged)"
-            ));
-        }
     }
 
     pub(crate) fn credential_mode_snapshot(&self) -> OpenAICredentialMode {
@@ -1271,51 +1239,19 @@ impl OpenAIProvider {
         }
     }
 
-    fn normalize_service_tier(raw: &str) -> Result<Option<String>> {
-        let value = raw.trim().to_ascii_lowercase();
-        if value.is_empty() {
-            return Ok(None);
-        }
-
-        match value.as_str() {
-            "fast" | "priority" => Ok(Some("priority".to_string())),
-            "ultrafast" | "ultra" | "ultra-fast" => Ok(Some("ultrafast".to_string())),
-            "flex" => Ok(Some("flex".to_string())),
-            "default" | "auto" | "none" | "off" | "standard" => Ok(None),
-            other => anyhow::bail!(
-                "Unsupported OpenAI service tier '{}'; expected priority|fast|ultrafast|flex|standard|default|off",
-                other
-            ),
-        }
-    }
-
-    fn load_service_tier(raw: Option<&str>) -> Option<String> {
-        let raw = raw?;
-        match Self::normalize_service_tier(raw) {
-            Ok(value) => value,
-            Err(err) => {
-                jcode_base::logging::warn(&format!(
-                    "{}; ignoring configured service tier override",
-                    err
-                ));
-                None
-            }
-        }
-    }
-
     fn load_max_output_tokens() -> Option<u32> {
-        let raw = jcode_env::var("JCODE_OPENAI_MAX_OUTPUT_TOKENS").ok();
-        let parsed = Self::parse_max_output_tokens(raw.as_deref());
-        if raw.is_some() {
-            match parsed {
-                Some(value) => jcode_base::logging::info(&format!(
-                    "OpenAI max_output_tokens configured to {}",
-                    value
-                )),
-                None => jcode_base::logging::info(
-                    "OpenAI max_output_tokens disabled (JCODE_OPENAI_MAX_OUTPUT_TOKENS=0)",
-                ),
-            }
+        let Ok(raw) = jcode_env::var("JCODE_OPENAI_MAX_OUTPUT_TOKENS") else {
+            // Missing or non-Unicode overrides leave the default in effect.
+            return Self::parse_max_output_tokens(None);
+        };
+        let parsed = Self::parse_max_output_tokens(Some(&raw));
+        match parsed {
+            Some(value) => jcode_base::logging::info(&format!(
+                "OpenAI max_output_tokens configured to {value}"
+            )),
+            None => jcode_base::logging::info(
+                "OpenAI max_output_tokens disabled (JCODE_OPENAI_MAX_OUTPUT_TOKENS=0)",
+            ),
         }
         parsed
     }

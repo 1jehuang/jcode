@@ -8,6 +8,7 @@ fn progress(revision: Option<[u64; 4]>, uploaded: usize, mtime_ms: u64) -> Sessi
         mtime_ms,
         revision,
         fingerprint: Some(42),
+        turn_notice: None,
     }
 }
 

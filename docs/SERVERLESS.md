@@ -6,7 +6,251 @@ workers on demand on a single trusted Docker host. It is not a production pool o
 a migration of existing customers. The November measurements and AWS microVM
 design below give historical context and the direction for the managed service.
 
-## Direct mobile Cloud chats
+If a laptop goes offline, see [Keeping the original serverless chat](SERVERLESS_CONTINUITY.md)
+for phone follow-ups, workspace loss, uncertain writes and desktop recovery.
+
+## Choosing an execution environment
+
+The agent runs on the serverless gateway, with or without a workspace. Opening
+a chat, reading history, listing environments, or attempting a workspace tool
+**never provisions a sandbox**. In a native session, keep using the connected
+laptop unless the user asks for isolation. In a standalone mobile Cloud chat,
+use a sandbox for workspace tasks unless the user asks to use their computer.
+If the requested computer is unavailable, say so. Do not substitute a guest.
+
+| `env` tool arguments | Effect |
+| --- | --- |
+| `action=list` | Show available environments and the current selection. |
+| `action=sandbox operation=status` | Check this chat's sandbox without starting it or extending its idle timer. |
+| `action=sandbox` | Connect or reuse the account sandbox and select it. `operation=connect` is the default. |
+| `action=sandbox operation=release` | Disconnect this chat's idle channel. Refuse while work is pending. Other chats keep their channels. |
+| `action=switch name=xps14` | Select a connected computer by its listed name. |
+| `action=wait name=xps14` | Wait for a connection. This does not change the selection. |
+
+Call `env` separately to change environments, then check the result before
+running workspace tools. No files or checkout are copied. In a native chat,
+a selected sandbox stays selected across turns and reconnects, even if
+admission fails, access expires, or the channel closes. Workspace tools then
+fail without running on the laptop or gateway. Explicitly reconnect or switch
+to a device. Retry only calls known not to have run, never a command with an
+unknown outcome.
+
+### Opt-in GitHub on mobile
+
+Choose **Connect GitHub** on the phone and approve Jcode Mobile on GitHub.
+This is a GitHub OAuth App, not an installation: the fixed `repo workflow`
+request covers private and public repositories and changes to Actions workflows
+without a repository picker. GitHub still enforces the user's access, branch
+rules and organization restrictions. Existing fine-grained links remain scoped
+as before until explicitly disconnected. Never put credentials in prompts,
+remotes or commands. The optional `sandbox.github.v1` turn
+envelope is unpacked after authentication and before turn preparation. The
+reusable token stays with the HTTP turn, outside the provider, session, worker
+protocol and durable checkpoint. GitHub enforces repository access. The login
+and numeric ID are for commit attribution only.
+
+On a live computer-backed serverless chat, send a **new message** from the
+linked phone. This requires an updated phone, an updated Jcode process on the
+computer and a gateway advertising both `sandbox.github.v1` and
+`sandbox.github.relay.v1`. The phone sends an authenticated GitHub envelope
+directly to `POST /v1/mobile/github/relay` after the account service accepts
+the local message. The computer forwards only the service's command UUID on
+the initial authorized turn request. Neither the message nor the command
+queue carries GitHub credentials.
+
+The gateway matches the verified account, session and command in memory in
+either arrival order. An unmatched delivery expires after 120 seconds. The
+first sandbox Bash command fixes Git access for the turn. A missing link does
+not retry, delay the turn for a match or fall back to another message. Busy
+queues, slash commands and resume requests do not opt in. If the link was
+missed, send a fresh phone message after the current turn finishes. Check the
+remote ref before repeating a push with an unknown outcome.
+
+Only Bash on the private sandbox socket receives temporary Git config.
+It rewrites GitHub HTTPS and SSH remotes for that process and sends a disposable
+bearer header to the gateway's smart HTTP route. Code in the same account's
+guest can use the grant while active. Receipt, cancellation, lost worker or end
+of turn retires it. No reusable credential is installed on a shared device or
+kept on a warm guest. The route accepts only upload-pack and receive-pack,
+rejects redirects, and caps each request at 32 MiB and each streamed response
+at 1 GiB. This is not a general GitHub API proxy. Mobile disconnect applies to
+future messages.
+
+A ticket alone is insufficient. At issuance the authenticated tenant and scoped
+session must match the original sandbox connection. Before accepting a pack and
+again before adding GitHub authorization, the relay checks the same registered
+command, live turn, original grant deadline and dedicated guest address. Ending
+a command prevents new authorization, not completion of an operation already
+sent. Connecting an owner laptop never forwards the phone's Git configuration.
+Tools on the laptop run as its local user and can use that user's credentials.
+
+**Deployment contract:** use a dedicated public IPv4 per account's active guest.
+The public address verified at SSH admission must also be its egress address
+for the entire lease. The TLS proxy on the gateway host must **replace** client
+`X-Forwarded-For` with a single observed IPv4 and connect via `127.0.0.1` or
+`::1`. Keep this listener private to a trusted host. Do not run behind shared
+NAT, a shared outbound proxy or an ingress that trusts user forwarding headers.
+Missing, ambiguous and unequal source addresses fail closed. Do not silently
+fall back to ticket-only access. The [verification ledger](../verification/hosted/README.md#owner-laptops-and-github)
+records the proof boundaries and repeatable release checks.
+
+The ticket table is local to one gateway generation. Avoid a cutover during
+active Git transfers. If the route changes mid-command, check the remote ref
+before retrying. Never replay a push on a lost receipt.
+
+#### Operator setup: GitHub OAuth
+
+Register the Jcode Mobile OAuth application with expiring tokens enabled, no
+device flow or wildcard matching and one exact redirect URI:
+`https://runtime.jcode.sh/v1/mobile/github/callback`. On each Linux gateway,
+provision `/etc/jcode-mobile-github/oauth.json` from the secret store before
+starting the generation. Use a root-owned directory (0750) and regular file
+(0640), both grouped for the gateway. The only JSON fields are `client_id`
+and `client_secret`. Never include the secret in a mobile build or a release
+archive. Rotate with overlapping GitHub client secrets, roll the gateway,
+verify exchange and let the previous generation drain before retiring its key.
+An absent or invalid file disables the broker, not normal chats or legacy Git.
+
+- `GET /v1/mobile/github/config` publishes only the client ID. The phone
+  generates state and S256 PKCE materials locally and requests `offline_access`
+  in addition to the fixed repository permissions.
+- The HTTPS callback checks GitHub's optional `iss` against
+  `https://github.com/login/oauth` after one percent decode. It redirects only
+  a bounded state and code or denial to `jcode://github/callback`. Duplicate or
+  mismatched issuers fail with a static retry page, never a deep link. Do not
+  enable URL query logging or response caching on this route. The phone matches
+  its pending state, account and visit.
+- `POST /v1/mobile/github/token` requires the production account bearer.
+  The only requests are the client ID with a code and verifier or the client
+  ID with a refresh token. The broker sends these to GitHub over HTTPS with
+  redirects and retries disabled. The phone keeps the rotating refresh grant
+  in protected storage. The turn envelope carries only current access, never
+  the refresh token or OAuth app secret. No grant is stored by the gateway.
+
+### Native serverless chats
+
+On a streaming gateway advertising `env.sandbox.v1`, an eligible signed-in
+native client checks enrollment with a read-only request. The initial hosted
+OpenAI or Anthropic turn opts in with the capability, a turn UUID, a tenant
+grant and a matching account bearer. The gateway verifies the account before
+running the turn. The bearer is not part of history, tool arguments, worker
+frames, checkpoints or handoff resumes. Only the workspace choice persists.
+Older clients, custom gateways and worker-provided inference do not opt in.
+The submitting device still handles its own callbacks when the sandbox is
+selected for workspace tools. A transient failure of the reverse device
+connection does not block an enrolled text chat if the gateway and account
+are reachable. Voice, video and worker inference still require their device.
+
+#### Waiting for a long Bash command
+
+Wait on the **gateway** task ID with `bg`. A foreground timeout does not
+mean the shell stopped. Older native workers such as v1.11.7 can move the
+command to a device-local task after ten minutes. If the original turn
+permits `read`, the gateway can observe that task's status and output over
+the same selected connection. It does not run a helper shell, follow a
+replacement worker or submit the command again.
+
+The gateway checks the session and task owner, then checks the terminal
+record again after reading output. The legacy wrapper's zero is **not**
+the command's exit code. Check the output when the exit is unreported.
+Missing, inconsistent or clipped evidence stays unknown. A hosted `bg cancel`
+can stop waiting without stopping the command. If the outcome is unknown,
+check the original device and logs. Do not rerun the command automatically.
+
+#### Moving a running Bash command to the background on mobile
+
+When `/health` advertises `turns.background.v1`, send a single authenticated
+`POST /v1/sessions/<session>/turns/<turn>/background` with JSON
+`{"tool_call_id":"<running Bash ID>"}` and the executing provider's tenant
+grant. For a native chat, include `X-Jcode-Continuity-View: mobile` as for
+phone interleave. Omit it for a direct `session_exec-` chat. Do not send a
+command, account bearer, replacement turn ID or new turn.
+
+Only HTTP 200 with `{"moved":true,"tool_call_id":"<same ID>"}` confirms
+that the gateway adopted the running command's original receipt. It does not
+confirm an exit. The worker and its deadline are unchanged. A stale call,
+nested Bash, unavailable owner or restricted `bg` returns 409. If delivery
+is uncertain, observe the original turn rather than retrying the POST.
+
+#### Watching an active native reply on mobile
+
+The authenticated mobile `/continuity` history includes the active reply in
+stream order. Consecutive text deltas share a row. Each tool keeps one row at
+its first appearance, even if several calls finish out of order. The roles
+`tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
+succeeded and failed. By default these rows contain only the tool name and call ID.
+On a mobile continuity GET, `X-Jcode-Phone-Tool-Intents: 1` also requests the
+stated purpose of each call. Only a complete, keyed JSON object can supply a
+top-level string `intent`. The gateway sends a fresh `tool.input` object with
+just that single-line, redacted field (up to 200 characters plus an ellipsis).
+It never forwards the command, other arguments, output or private reasoning.
+An intent-bearing success uses `tool_succeeded`, not the result-bearing `tool`
+role. Missing or invalid descriptions keep the original name-only shape.
+Status and visible intent changes invalidate the history cursor even without
+new assistant text. Replace the displayed snapshot on a changed read, including
+on commit. These rows are never execution receipts.
+
+A separate mobile continuity opt-in, `X-Jcode-Phone-Tool-Metrics: 1`, asks for
+numeric display data. A completed live call uses `tool_succeeded` or `tool_failed`
+and carries `output_bytes` in the same display object, even without an intent.
+This is the original UTF-8 size of that result before live relay truncation,
+not input size, provider usage or billing. Only a successful, verified file
+receipt can also carry `changes: [added, removed]`. A missing size (including
+an older owner with a cropped result) is unknown, not zero. Committed failed
+calls use `tool_error` instead of `tool` for these clients. Stored results and
+legacy clients otherwise keep their normal representation.
+
+After a rolling switch the new gateway can make one private, passive progress
+read from the pinned lease holder. It applies the same display filter locally.
+The separate phone progress endpoint still returns only injection receipts.
+
+#### Follow up during an active native reply
+
+An active continuity snapshot is not a writable inbox. A phone must check
+the same tenant, session, provider, prior revision and active turn again,
+then read `GET /v1/sessions/<session>/turns/<turn>/progress` before sending
+text to that turn's `POST .../interleave`. Mark both with
+`X-Jcode-Continuity-View: mobile`. The grant authenticates the tenant, not
+the view header. Reading needs only a hosted account grant. Writing needs
+the original provider and one user message with a fresh client UUID. Don't
+send an account bearer, a replacement turn ID or client history.
+
+The mobile progress response is uncached and includes only a sequence and
+user injection IDs. Only an `interleaved` event for `display_role: user`
+with that client ID proves delivery. A 202 means queued. If the reply ends
+or the connection disappears first, keep the draft for explicit review.
+Never use `/result`, retry a POST, or open another turn to resolve it.
+
+#### Reducing a hosted request
+
+Tool definitions count toward a provider's input allowance even on the first
+message. With a native client and gateway supporting `tool_scope.v1`, use
+`jcode --serverless --tool-profile none run 'Explain recursion'` for text only,
+`--tools read,agentgrep` for a named subset, or `--tool-profile minimal` for
+basic workspace tools. Minimal includes shell and file changes. It is **not**
+a sandbox. `--disabled-tools` removes names after selection.
+
+The client sends a per-turn restriction, not tool definitions or permission
+to use anything the gateway would otherwise block. This also applies to nested
+calls and new hosted workers. A restricted submission fails before inference
+if the gateway lacks the capability or the provider controls its own tool loop.
+Older clients, including v1.11.7, do not forward these restrictions. Updating
+only the gateway cannot make those clients request a smaller tool set.
+
+Restricted turns use `scoped-turn` and `scoped-resume` instead of `turn` and
+`resume` so a rollback between the capability check and submission cannot
+silently drop the policy. They can hand off with the original policy, but a
+gateway restart does not automatically dispatch a queued restricted turn.
+
+An OpenRouter **prompt** rejection requires less input. Lowering the output
+limit alone cannot fix it. For a rejected **output reservation**, an updated
+worker can correct an implicit limit once before inference. It keeps explicit
+limits, the selected account and model. If other requests are holding credits,
+wait for them to finish. Safety refusals are not routing failures. If a worker
+disconnects without a receipt, check the conversation and workspace before
+resubmitting anything. A missing reply does not mean the operation failed.
+
+### Direct mobile Cloud chats
 
 For enrolled accounts, a gateway advertising `mobile.cloud.v1` serves the
 phone directly. `POST /v1/mobile/cloud` handles session operations under a
@@ -15,35 +259,165 @@ and a new turn UUID. The gateway restores committed history under the session
 lease and streams the native turn. The bearer is not saved in the transcript,
 forwarded to an execution guest, or reused for another turn.
 
-Unlike the Docker canary, **a workspace call does not start compute**.
-`env action=list` checks the current chat's connection. Cold workspace tools
-return instructions to call `env action=start` explicitly and then retry.
-This also applies to nested batches and background Bash. There is no fallback
-to the gateway filesystem, a local command pool, or a reverse-attached device.
+On a blank chat, the discovery grant is not a model pin. The gateway reads
+the account's routing snapshot and chooses the highest-ranked eligible pool
+with an automatic Anthropic or OpenAI primary. Missing or unsupported policy
+keeps the discovery default. The phone obtains a matching grant for the same
+tenant **before** submitting the first prompt. This selection neither opens a
+workspace nor changes an existing chat, fork or explicit model choice. A failed
+turn is never replayed to select another provider.
 
-An explicit start can reuse a live channel or use the execution broker to
-obtain the account's sandbox. The runtime pins the guest's SSH host key and
-probes `jcode-sandbox-worker-v1` before exposing it. Each chat has a separate
-channel and working directory. The gateway drops an idle channel 60 seconds
-after the last outstanding call completes. The guest's own idle grace is 180
-seconds after disconnect, with a four-hour hard lifetime. An offline channel
-requires another explicit start. Never replay a command with an unknown result.
+If the proxy cannot renew an OAuth login **before inference**, an automatic
+chat with no account or sign-in method pinned can use the next eligible
+login for that same provider. Both logins must already be enabled for
+automatic switching. This includes API keys only when explicitly enrolled.
+The model, tenant grant and turn stay the same. A changed vault revision,
+an ambiguous proxy failure or a failed login with no eligible alternative
+does not authorize switching accounts. No environment selection is needed.
+
+An awake computer, a native session, a synced chat or a regular reverse
+worker does **not** give Cloud access to the computer. On a gateway with
+`mobile.device.v1`, an owner can explicitly share a computer:
+
+1. Ask the Cloud chat to list environments. If none are shared, the tool
+   includes a command with this chat's exact `session_exec-...` ID.
+2. Sign in to the same account on the laptop (`jcode account login`). From
+   the desired starting directory run, substituting the full ID:
+
+   ```sh
+   jcode server share --session session_exec-REPLACE_ME --name xps14
+   ```
+
+   **This grants full local shell and file access as your user.** Neither
+   the current directory nor `--workdir` is a sandbox. Only share with a
+   trusted chat. Omitting `--name` uses the hostname. Use `--all-chats`
+   *instead* of `--session` only to authorize every current and future
+   direct Cloud chat on the account while this command runs.
+3. Leave the command running and ask the chat to use xps14. The agent must
+   call `env action=switch name=xps14` separately for each turn that needs
+   it. A failed switch or sandbox connection attempt clears the previous
+   route, even if the arguments were invalid. Listing, waiting and status
+   checks do not change the selection. To revoke, press Ctrl-C
+   on the laptop. Stopping access cannot undo already executed commands.
+
+The foreground client connects outbound over HTTPS. The dedicated
+`POST /v1/mobile/device` upgrade requires a signed worker grant and a matching
+account bearer. Each connection expires with the grant (at most one hour).
+The client obtains a fresh grant when reconnecting and stops if the saved
+login is removed or changes. Device names are unique per account (up to
+8 simultaneous shares). A replacement connection needs a new explicit switch.
+Both ends enforce the account and allowed chat. The laptop only accepts
+`bash`, `read`, `write`, `edit`, `apply_patch` and `agentgrep` in the agreed
+starting directory. It cannot act as a callback or inference worker. Swarm
+children cannot inherit the shared laptop. A warm guest can be reused with
+`action=sandbox` but must also be selected on a new direct phone turn.
+A missing selection or lost device
+never routes tools to a warm sandbox, native worker or gateway command pool.
+
+### Persistent owner laptop access (Linux)
+
+On a gateway advertising `env.owner_device.v1`, an installed Linux client
+can make one computer available to **all current and future verified hosted
+chats on the same Jcode account**. This includes direct Cloud chats, phone
+continuations and native hosted turns with fresh account authorization. It
+is separate from a native reverse worker and the foreground shares above.
+Nothing is enabled by signing in, updating, or using `--all-chats`.
+
+**Enrolling grants full shell and file access as your local user.** Use it
+only on a trusted account. The starting directory is not a security boundary.
+With your normal saved production login and a systemd user manager, run the
+installed version once (not a development checkout or a session with
+`JCODE_HOME` set):
+
+```sh
+jcode server laptop enable --name laptop
+jcode server laptop status
+```
+
+The default name is `laptop` and the default starting directory is your home.
+Use `--workdir /absolute/path` to choose another. The service starts with
+your Linux user session, connects outbound and reconnects after network
+loss or sleep. Status checks local enrollment and systemd, not network
+reachability. To check the connection, ask the agent to list environments.
+
+| Turn | Discover and select using the env tool |
+| --- | --- |
+| Direct Cloud chat or phone continuation | `action=list` then `action=switch name=laptop` |
+| Native hosted chat with account verification | `action=list` then `action=switch name=owner:laptop` |
+
+The agent can select an **owner-enrolled** computer without asking for
+permission again. Use the exact listed name. The native prefix distinguishes
+a regular session worker with the same name. Listing and waiting never
+switch. Selection applies only to the current turn and connection. A
+reconnect requires a new switch, not another enrollment. There is no
+fallback to another computer, sandbox or gateway shell. A child agent does
+not inherit the laptop. A tenant grant alone, provider login, device name,
+chat ID, old receipt or matching directory cannot authorize a call.
+
+The gateway checks the independently verified account against the signed
+grant on both connections. Only the current authorized workspace can select
+or use its account's device. The laptop checks the pinned account, login,
+local enrollment, grant lifetime, private worker namespace and directory on
+every call. Neither the service file nor the enrollment stores a bearer token.
+See `verification/hosted/README.md` for the exact bounded policy checks.
+
+To revoke, run `jcode server laptop disable` on the laptop. With an older
+launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes
+local consent before stopping the service. It does not undo completed work.
+Signing out or changing the saved key stops access. To change the account,
+starting directory, name or pinned binary, disable and explicitly re-enable
+using the desired installed build.
+
+### Environment activity on mobile
+
+The row beneath the composer shows **visited** workspaces, not inventory.
+A successful selection or a dispatched workspace tool counts. Listing,
+waiting, connecting a share, model output and failed switches do not. Each
+chat keeps up to 32 entries in visit order. Sandbox numbers follow verified
+guest identities, not SSH connections. The same guest keeps its number
+on reconnect. The current broker leases one live guest per account.
+
+Each entry shows a guest or computer icon and a busy, idle or offline cue.
+Overlapping calls stay busy until the last finishes. An idle or historical
+entry does not imply selection or permission. Display snapshots contain
+only `kind`, `name` and `state`. They travel on progress updates, attachment,
+history and terminal replies. A terminal `/result` lookup must send
+`X-Jcode-Execution-Environments: 1` to request the stored receipt. Clearing
+Cloud history clears its visit list. No snapshot restores workspace access.
+
+A terminal receipt records the state at completion, not a live query. A
+sandbox child can still be working when its coordinator finishes. The phone
+settles its busy indicators on turn exit. Reopening the chat or starting a
+new turn reads current activity, including work that began between turns.
+Reconnecting a visited computer can bring its indicator back to idle without
+adding another entry or authorizing tools on the replacement connection.
+
+### Sandbox lifetime and acceptance test
+
+Only `env action=sandbox` with the connect operation can contact the execution
+broker. The runtime pins the guest's SSH host key and probes
+`jcode-sandbox-worker-v1` before exposing it. Chats have separate channels
+but can share the account's guest and filesystem. The gateway drops an idle
+channel 60 seconds after the last outstanding call completes. The guest's
+own idle grace is 180 seconds after disconnect, with a four-hour hard lifetime.
 
 The gateway, execution image and mobile client are separate releases. Verify
 the worker-capable guest and guarded gateway before distributing the phone
 build. Keep the existing SSH relay for older clients and persistent VMs.
 To run the isolated acceptance test, use a reviewed local execution image,
-the matching backend fixture and the app-core test executable printed by Cargo:
+the matching backend fixture and the app-core test executable returned by the
+hosted build:
 
 ```sh
-cargo test --locked -p jcode-app-core --lib --no-run
+JUSTRUST_REMOTE=force justrust test --locked -p jcode-app-core --lib --no-run
 python3 -B scripts/serverless/test_sandbox.py \
   --guest ../solosystems-backend/infra/jcode-cloud/execution \
   --image "$LOCAL_GUEST_IMAGE" --binary "$APP_CORE_TEST_BINARY" --production-idle
 ```
 
-This uses a scripted provider, synthetic tenant and internal Docker bridge.
-It requires no production account, sandbox admission or model request.
+This exercises both direct Cloud and laptop-connected routing using a scripted
+provider, synthetic tenants and an internal Docker bridge. It requires no
+production account, sandbox admission or model request.
 
 ## Goal
 
@@ -306,6 +680,8 @@ root session, not a workstation daemon. A worker requires a live attached device
 and stays pinned to that named environment across reconnects. It inherits the
 provider route, runs with a restricted tool set, and consumes the same tenant's
 session-hour allowance. At most eight workers per tenant per gateway run at once.
+Completed, failed and stopped workers remain available for status and reports.
+They do not count against capacity, and there is no lifetime worker count limit.
 Only the coordinator can spawn, stop and wait. List, status and direct messages
 are room-local. Cross-room targeting, model overrides and nested spawn are not
 supported. A hosted spawn also inherits the attached workspace. Omit `model`
@@ -351,9 +727,11 @@ external side effects.
 
 ### Reconnecting before the first submission
 
-If a native client's worker attachment, health check, or read-only grant
-renewal hits a transient connection failure, the client keeps the original
-turn locally for up to five minutes. A link or route change (`ip monitor` on
+If a native client's required worker attachment, health check, or read-only
+grant renewal hits a transient connection failure, the client keeps the original
+turn locally for up to five minutes. For enrolled text chat the device is optional:
+if only the reverse channel is down, the verified turn can proceed without a
+workspace. A link or route change (`ip monitor` on
 Linux, `route -n monitor` on macOS) wakes the client to check the configured
 gateway's `/health` and required capabilities immediately. An event is a
 hint, not proof of recovery. Bursts are coalesced, and the next fallback
@@ -366,7 +744,25 @@ for the same session and workspace. Stop interrupts the wait. A rejected
 login or incompatible gateway does not trigger this reconnect loop.
 
 If the wait expires, the TUI restores the unsent draft and attachments without
-offering a model switch. This loop never retries a turn POST. After submission,
+offering a model switch. This loop never issues a turn POST.
+
+### Uploading a conversation on a slow connection
+
+The gateway gives every request 15 seconds plus the upload time at 64 KiB/s.
+For session turn and resume POSTs with a valid signed grant, each complete
+16 KiB block can extend the deadline to 15 seconds from that block. This never
+shortens the original deadline. Total time is capped at 15 seconds plus the
+upload time at 8 KiB/s, or 527 seconds, whichever is less. The gateway still
+checks the grant after reading the body and before dispatch.
+
+If the official gateway explicitly refuses an incomplete initial upload, a
+native desktop client can try once more with the same turn ID and request.
+This requires the exact, complete HTTP 408 `body read timeout` response, no
+observed work, and a matching local submission record. The client rechecks
+the connection, capabilities, workspace and grant. Stop interrupts the wait.
+A second refusal returns the unsent draft and attachments without overwriting
+newer edits. Neither an arbitrary 408, a response inside a stream, a lost
+connection nor a failed handoff permits this retry. For an uncertain outcome,
 the separate turn-result and handoff protocols below apply.
 
 ### Live turn notifications
@@ -403,10 +799,15 @@ keeps the current model and named OAuth login, and lets the gateway try other
 eligible accounts if quota runs out. It does not enroll accounts or override
 `provider.same_provider_account_failover = false`.
 
-Only the failed inference is retried. Earlier tool rounds are not rerun, and
-the gateway does not replay a stream after exposing text or tool calls. If the
-runtime reports `hosted inference retries exhausted`, the client pauses rather
-than resubmitting the whole turn. Check any completed tools before resending.
+Only the failed inference is retried. Earlier tool rounds are not rerun.
+The gateway buffers empty reasoning markers, reasoning items without summary
+text, Persistent deadlines and time reminders until the first substantive
+output. If the provider reports overload during setup, the gateway discards
+that attempt's state and respects a bounded `retry_after` delay from the
+stream. Once reasoning text, an answer or a tool call starts,
+the gateway does not retry that stream. If the runtime reports `hosted
+inference retries exhausted`, the client pauses rather than resubmitting
+the whole turn. Check any completed tools before resending.
 
 ### Vault grants and model switches
 
@@ -415,6 +816,21 @@ in the signed grant. An `anthropic` grant covers that tenant's primary account
 and numbered slots (`anthropic#2`, `anthropic#3`, etc.), not `openai`. A grant
 for `anthropic#2` covers only that slot. The proxy returns **403** for a
 provider mismatch and **404** for a missing slot within scope.
+
+The 24-hour fixed grant lifetime is not a turn limit. During metered execution
+the gateway issues a five-minute grant for the same tenant and authenticated
+provider or slot before each routing, credential or refresh request. Stop or
+completion ends this access, including for provider forks. A separately metered
+swarm worker gets one fixed grant. Its one-hour deadline starts when the gateway
+stages that grant, so setup and scheduling delays reduce the remaining runtime.
+A worker that misses the deadline never starts. This does not extend client
+grants or retry denials, refresh POSTs or inference.
+
+Boot recovery only dispatches an unclaimed queue entry if its verified grant
+scope exactly matches its requested provider, including any slot. The gateway
+checks that proof again under the session lease. A request alone cannot
+authorize even a fixed proxy grant. Legacy entries without proof stay readable
+and untouched, and mismatched submissions are never queued for replay.
 
 When `/model` changes providers, the native client uses a cached grant for the
 new provider or requests one through a read-only exchange without uploading
@@ -429,6 +845,28 @@ even if it moved to another slot. It does not resubmit the prompt, replay tools,
 or switch to a paid API key. A general service outage does not trigger a sync.
 If the login still cannot refresh, use `/login` or select another account with
 `/model` before continuing.
+
+### Subscription quota and account selection (`account_quota.v1`)
+
+The gateway and native client rank eligible accounts by configured priority,
+then known headroom. The last account to serve a request only breaks ties.
+A weekly window by itself is valid. A missing report or window is not proof
+of exhaustion or recovery. Manual selections stay pinned, and metered keys
+need explicit pool membership for automatic use.
+
+For each saved OpenAI login, the relay sends the original quota observation
+time on sign-in and again on live turns. A newer successful ordinary-usage
+probe or confirmed reset retires an older quota denial, not an independent
+credential or transport cooldown. Equal times favor the denial. Headroom
+expires after at most five minutes or the first window rollover. A dated
+denial retired while the probe was fresh cannot return just because the
+vault still has an old copy. Undated legacy limits require a fresh vault sync.
+
+The capability advertises per-turn processing, not vault storage. Upgrade
+the standalone AuthProxy too so sign-ins retain the observation through a
+restart. Older readers still enforce the v1 unavailable deadline. Existing
+relays drain on their original sockets. Start a new window with the updated
+client to send live observations. Never use a cache refresh as a quota reset.
 
 ### Signing in while a native turn is running (`vault.live_routes.v1`)
 
@@ -500,8 +938,13 @@ end of a complete tool round, a draining gateway saves the typed session in its
 tenant directory and returns a one-use receipt instead of a partial answer.
 The client reconnects the same execution environment and posts the same turn
 ID, byte-identical request body and grant to `/v1/sessions/<id>/resume`. The
-gateway checks the receipt and original body digest under an exclusive
-per-session file lock. It runs the saved request, not a reinterpretation of
+gateway checks the receipt, original body digest and exact authenticated
+provider (including any `#slot`) under an exclusive per-session file lock.
+A different scope returns **409** without consuming the receipt, so the
+original scope can still resume. Receipts predating the scope check use a
+fixed proxy grant without renewal, even after another handoff.
+
+The gateway runs the saved request, not a reinterpretation of
 the client's options by the new generation. Legacy receipts can omit the
 feedback and rate-limit retry opt-ins. Those options stay off if the original
 gateway did not record them. The gateway restores the tool results without
@@ -527,15 +970,30 @@ exactly-once crash recovery.
 `X-Jcode-Turn-Result: v1` on a streaming response permits read-only recovery
 on transport failure, early EOF, or 60 seconds without a complete line (the
 gateway normally sends a heartbeat every 15 seconds). The client uses the
-original grant to GET `/v1/sessions/<session>/turns/<turn>/result`. While
+original tenant and provider to GET `/v1/sessions/<session>/turns/<turn>/result`.
+It may renew an expired grant without uploading credentials or changing routes. While
 offline it waits for connectivity without spending the online retry budget.
 It also rechecks the gateway every 20 seconds in case public probes are
 blocked. Stop interrupts the wait.
 
-A 202 carries cumulative live progress. If the original execution connection
-closed, the client can reconnect the same device for subsequent tools, but
-only with the original session, workspace generation, gateway and grant. It
-never redispatches a tool whose outcome is unknown.
+A 202 carries cumulative live progress by default. On a lost stream, a native
+relay can request `X-Jcode-Progress-From: <event-count>:<text-bytes>` on
+`/result`. Count only complete SSE frames for the current leg, using UTF-8
+byte offsets. Only a 202 with a single exact echo of this header contains
+the unread suffix. The worker map and other display state are still complete.
+Old owners and invalid or ambiguous offsets return the full snapshot without
+an echo. Never add that prefix twice or carry offsets across a handoff.
+
+When only the reverse worker disconnects, use `/progress` with
+`X-Jcode-Progress-From: probe` instead. This returns the sequence and, when
+work was observed, `committed: true`, without replaying accumulated events.
+The probe neither replaces the original streaming response nor suppresses a
+handoff. A legacy full snapshot is also valid evidence, not new UI events.
+
+If the original execution connection closed, the client can reconnect the
+same device for subsequent tools, but only with the original session,
+workspace generation, gateway and grant scope. It never redispatches a tool
+whose outcome is unknown.
 A 200 returns the latest committed answer and served account only
 when the session and turn IDs match. A missing or superseded result, an
 expired grant, or an unsupported gateway leaves the outcome unknown. This
@@ -547,6 +1005,30 @@ one-use receipt would have to travel over the lost stream. Ordinary progress
 polls and lookups for other turns do not suppress handoff. A disconnect after
 the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
+
+## Why a hosted turn stopped
+
+A **cause** explains what failed. A **receipt** tells you whether an action
+might already have run. For example, a video preview can fail after a file
+was written. Jcode won't send the prompt again automatically because that
+could repeat the write. Check the file and ask Jcode to continue from the
+last completed step. An **unknown outcome** is different: verify the effects
+in the original workspace before asking for anything that might repeat them.
+Only an explicit **not sent** notice confirms the request never started.
+
+For Codex frame previews, an unavailable decoder for a tool result or an old
+clip no longer stops the chat. Both the model and the user get an omission
+notice. A new direct attachment still requires a successful preview. Video
+decoding happens on the submitting computer, not the gateway. That computer
+needs FFmpeg 6 or newer with both ffprobe and ffmpeg on PATH and fd support.
+
+The local daemon's debug session row can include `last_turn_failure` on an
+idle, unchanged conversation for up to 30 minutes. Look at `category` (for
+example `not_replayable`), `hosted_cause` (for example `{"video":"decode"}`),
+`http_status` (the outer gateway status) and `age_secs` separately. Only
+recognized messages get a cause. A status alone never establishes whether
+work ran. Neither this record nor the phone notice copies arbitrary error
+text or authorizes a resend.
 
 ## Continuing locally after a terminal failure
 
@@ -642,6 +1124,49 @@ place. The tool rechecks the route and never restarts the old gateway. Install t
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.
 
+During a roll, the session lease is shared but live progress and the reverse
+worker belong to the executing process. On Linux, cooperating generations
+with the same dedicated service UID, network namespace and tenant volume
+can pass an already authenticated connection to that exact turn. This uses
+an abstract Unix socket and descriptor passing, not a public redirect. Keep
+`AF_UNIX` and `SCM_RIGHTS` available. No prompt, grant, or client-chosen
+destination is forwarded. The route disappears with its executor.
+
+Use authenticated `GET /v1/sessions/<session>/turns/<turn>/progress` for a
+passive check. `/result` is for a lost response stream: polling it can disable
+that stream's cooperative handoff. Only a reconnecting worker sends the
+original `X-Jcode-Turn-Id` on `/worker`. The owner checks the submitting
+worker's identity, device, workdir and capabilities, and refuses to replace
+a connected worker. A missing route (including a pre-upgrade owner) is not
+proof that a tool failed. Never resubmit a turn to recover its connection.
+
+A forwarded read that races completion receives a retryable error, never a
+worker rejection or a partial terminal receipt. Retry only the read. Explicit
+Stop targets the exact live registration. For older owners, the front uses the
+same verified private listener and session lease checks as Mobile, with an
+empty, single-hop cancellation request. An unconfirmed Stop is not proof
+that a running tool stopped. Already dispatched tools may have completed.
+
+A resumed native UUID stays visible during execution under its lease, but
+has no queue identity or grant for boot dispatch. A missing injection event
+at the desktop is not a rejected input, even if the daemon ACKed it. Check
+held drafts with Ctrl+S in an empty composer before sending anything new.
+
+To let Mobile reach an existing turn across a cutover, install the new
+roll helper **before** the first upgraded gateway. On Linux it rebuilds
+`JCODE_SERVERLESS_PHONE_PEERS` from running, verified private generations
+(PID, process start, loopback port, listener descriptor and socket inode).
+Don't copy old pins or configure client addresses. This route requires a
+loopback gateway with recovery off, shared tenant storage and read access
+to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. Unverified peers are omitted.
+
+Only the exact exclusive session lock holder is eligible. Its identity and
+lock are checked again after connecting and before any grant or input is
+sent. This is a single local hop using the existing tenant grant. Old
+owners can finish without upgrades. The front filters their progress
+responses too. A missing pin, lock or executor leaves the draft on the
+phone. This route never attaches a worker or recovers an abandoned turn.
+
 Failed checks before exposure remove the candidate. After exposure, rollback
 first undrains the old port if necessary, verifies health, disables only the
 new switch and verifies the original route. Both processes stay up for their
@@ -654,6 +1179,94 @@ until its connections and turns have finished.
 
 Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
 units and simulated processes, HTTP responses, systemd and firewall rules.
+
+### Verify the turn, not just the listener
+
+Before approving a gateway, run this on the build host with the exact binary
+that will be checksummed and staged. Set `next` from the reviewed clean source
+revision, **not** from the binary. A source-only builder may not have Git
+metadata. If `--version` is unknown or stale, rebuild with the Git metadata
+from the isolated checkout. Do not relabel a binary with a runtime override.
+
+```sh
+python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode --expected-revision "$next"
+```
+
+The isolated CLI, reverse worker and gateway must
+return a real file receipt and a search result from the restored conversation,
+with nonzero active history. A final HTTP 200 alone can hide a broken tool.
+The fixture also checks that attaching an already bound worker does not try to
+switch models. It does not exercise real provider credentials or account limits.
+
+After the public checks, count terminal receipts on **one** generation. Run
+the following on the gateway host with a reviewed copy of the script. Set
+`unit` to the actual gateway service, not the switch, and `since` and `until`
+to UTC timestamps. Repeat for the previous unit separately during drain.
+
+```bash
+set -o pipefail
+journalctl --no-pager -q -u "$unit" --since "$since" --until "$until" -o cat |
+  python3 -I scripts/serverless/turn_outcomes.py
+```
+
+The report emits fixed categories and counts only. Empty or malformed windows
+return nonzero. `--ledger` accepts raw `gateway-turn-log` JSON lines instead.
+Those files mix generations and stop appending at the per-session size cap.
+Never add journal and ledger counts together. A turn that is still running
+has no terminal receipt. Compare like traffic and client versions over a full
+cycle of the affected job, not the first few minutes after a switch.
+
+* Keep explicit cancellations, rejected logins, usage limits and unresolved
+  execution separate. A 409 is not a cause. Do not repeat an uncertain tool,
+  script or inference to test whether it ran. Verify original receipts first.
+* `unknown_tool_worker_promotion` means the **device** moved a command into
+  its background manager. The gateway received a handoff, not an exit. Check
+  that original device for the result. A legacy worker can return a device
+  handoff at 600,000 ms. When policy allows, the gateway checks the original
+  socket for consistent status and complete output. A successful background
+  wrapper is **not** evidence of exit zero. If the socket changes or the
+  output is clipped, a later wait can report `unknown_tool_no_receipt`.
+  Inspect the original work. Do not start it again to get a receipt.
+* For future long commands, update and reconnect the execution worker first.
+  Look for `bash.terminal.v1` on the **worker**, not just gateway health.
+  On supported Windows builds the worker starts the shell suspended, enrolls
+  it in a private Job Object and then resumes it. A confirmed hard timeout
+  requires an empty job. A normal exit preserves independent detached work.
+  A gateway update alone cannot enable this on an older worker.
+* `lost_inference` includes a model connection lost before the final
+  reply and a model reply deadline. A generic post-dispatch error remains
+  `unknown_turn`. Neither category permits automatic replay.
+* `openrouter_max_cost` and `openrouter_output_reservation` describe
+  rejected reservations, not an outage or a confirmed charge. Check credits
+  and the output limit on the model device. For maximum cost, also check
+  the size of the input.
+* `committed_openai_https_eof` means the HTTPS stream ended before its
+  completion marker on a turn already marked non-replayable. It does not
+  identify which connection failed or prove a tool ran. Check the original
+  receipts and do not repeat the turn automatically.
+* `model_id_or_access` means the worker could not find the requested model
+  or the selected login lacks access. Check the exact ID with `/refresh-model-list`
+  on the model device. This does not establish a plan or login failure.
+* `account_quota_exhausted` is the selected account’s specific quota denial,
+  not a generic provider rate limit. Check `/account` for limits and reset
+  times. The report does not authorize switching accounts or repeating a turn.
+* For `model_plan`, refresh the signed-in model list with
+  `/refresh-model-list` and select a supported model with `/model`.
+  For `account_cooldown` check `/account`. For `login_renewal_unavailable`
+  check the selected login with `/login`. Unavailable renewal is not proof
+  that the provider rejected the credentials.
+* `organization_policy` is an explicit Claude OAuth denial. Repeating token
+  renewal is not a fix. Use an authorized login or contact the administrator.
+* A worker disconnect near a proxy cancellation is a correlation. To attribute
+  it, record the executor generation, delivery phase and disconnect reason on
+  the same operation. Do not log headers, prompts, tool inputs or raw errors.
+* Compare upstream rejections per inference round separately from failed
+  turns. Count accepted repairs by reason on the exact turn and route. Two
+  adjacent requests, even for the same model, need not be a retry pair.
+* Roll out matching native clients to test idle shutdown, worker-side command
+  handling and scheduled review suppression. A new gateway does not upgrade a
+  connected client. The first denied review should remain visible. Verify that
+  manual prompts, a changed login or another task can still run immediately.
 
 ### Protect the proxy and check for a lost route
 
@@ -708,9 +1321,21 @@ systemctl is-enabled jcode-serverless-zram.service
 swapon --show
 ```
 
-For daily log compression, check the user and log path in the cron file first.
+If `telemetry_usage_outbox` grows, compare its file count and free space
+over successive five-minute intervals from the active runtime home:
+
+```sh
+df -h .
+python3 -I -c 'import os; print(sum(f.name.endswith(".json") for f in os.scandir("telemetry_usage_outbox")))'
+```
+
+Check [receipt ingestion and expiry](../telemetry-worker/README.md#d1-size-self-defense)
+before trying to free space. Only a matching durable receipt releases a
+pending report during replay. Expired reports stay on disk for inspection.
+
+For daily log compression, check the user and both log paths in the cron file first.
 The log owner must be able to see gateway file descriptors with `fuser`.
-Requires Bash, psmisc, util-linux, zstd and GNU coreutils. No gateway restart
+Requires Bash, psmisc, util-linux, zstd, gzip and GNU coreutils. No gateway restart
 is needed. Never compress tenant sessions or the durable telemetry outbox.
 
 ```sh
@@ -718,9 +1343,29 @@ install -m 0755 jcode-serverless-compact-logs /usr/local/libexec/
 install -m 0644 jcode-serverless-compact-logs.cron /etc/cron.d/jcode-serverless-compact-logs
 ```
 
+Long-running gateways switch logs on the first write of each new local day.
+If the new file cannot be opened they keep writing to the previous file and
+retry on the next write. Older generations can still hold their startup log
+open until retirement. Do not truncate it or force a disconnect.
+
 The job skips today's file, open or recently written files and files up to
 1 MiB. It compares decompressed bytes before replacing a closed log and keeps
 its modification time. `jcode-YYYY-MM-DD.zst.log` keeps the normal `jcode-*.log`
 seven-day expiry rule. Use `zstd -dc` for these archives, not a plain text reader.
+
+Before each file, the job requires more than twice its size plus 128 MiB
+of free disk. Above 512 MiB `MemAvailable` it can run without kernel pressure
+metrics. Between 320 and 512 MiB it also requires `/proc/pressure/memory`
+to show `some` avg10 of 0.00% and avg60 below 0.50%. At or below 320 MiB it
+defers. Each compression or verification process is limited to 32 MiB of
+address space. A failed comparison leaves the source file in place.
+
+The second entry is for the host daemon, not a tenant. It passes `--memory`
+on the log owner's `$HOME/.jcode/logs/memory` directory. It only archives past
+UTC dates of `server-runtime-memory-` and `client-runtime-memory-` diagnostics.
+The `.gz.jsonl` suffix preserves the daemon's existing count-based rotation.
+Use `scripts/analyze_runtime_memory_log.py` from this revision or `gzip -dc`
+to read these archives. Omit this entry if other readers require plain JSONL.
+
 Remove the cron file to suspend compaction. To disable zram for the **next**
 boot, run `systemctl disable jcode-serverless-zram.service` without `--now`.

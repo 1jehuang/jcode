@@ -168,7 +168,8 @@ impl RetryAfter {
 #[derive(Debug)]
 struct RetryAfterError {
     message: String,
-    retry_after: RetryAfter,
+    retry_after: Option<RetryAfter>,
+    quota_reset_unix_ms: Option<u64>,
 }
 
 impl fmt::Display for RetryAfterError {
@@ -182,24 +183,42 @@ impl std::error::Error for RetryAfterError {}
 /// Build an error with an optional server retry hint without changing its
 /// display text.
 pub fn error_with_retry_after(message: String, retry_after: Option<RetryAfter>) -> Error {
-    match retry_after {
-        Some(retry_after) => Error::new(RetryAfterError {
-            message,
-            retry_after,
-        }),
-        None => Error::msg(message),
+    error_with_provider_timing(message, retry_after, None)
+}
+
+/// A plan reset controls account eligibility, never in-request sleeping.
+pub fn error_with_provider_timing(
+    message: String,
+    retry_after: Option<RetryAfter>,
+    quota_reset_unix_ms: Option<u64>,
+) -> Error {
+    if retry_after.is_none() && quota_reset_unix_ms.is_none() {
+        return Error::msg(message);
     }
+    Error::new(RetryAfterError {
+        message,
+        retry_after,
+        quota_reset_unix_ms,
+    })
+}
+
+fn provider_timing(error: &Error) -> Option<&RetryAfterError> {
+    let timing = error
+        .chain()
+        .find_map(|source| source.downcast_ref::<RetryAfterError>())?;
+    crate::recovery::turn_stop(&format!("{error:#}"))
+        .is_none()
+        .then_some(timing)
+}
+
+pub fn quota_reset_unix_ms_from_error(error: &Error) -> Option<u64> {
+    provider_timing(error)?.quota_reset_unix_ms
 }
 
 /// Recover a server retry hint from a provider error, including through anyhow
 /// context layers.
 pub fn retry_after_from_error(error: &Error) -> Option<Duration> {
-    let hint = error
-        .chain()
-        .find_map(|source| source.downcast_ref::<RetryAfterError>())?;
-    crate::recovery::turn_stop(&format!("{error:#}"))
-        .is_none()
-        .then(|| hint.retry_after.remaining())
+    Some(provider_timing(error)?.retry_after?.remaining())
 }
 
 /// Select the delay before a retry, preferring a validated server hint over

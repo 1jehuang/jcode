@@ -3,7 +3,12 @@ use super::*;
 impl App {
     pub(super) fn restore_remote_startup_history(&mut self, session_id: &str) {
         let load_start = Instant::now();
-        let Ok(mut session) = Session::load_for_remote_startup(session_id) else {
+        let compacted = self
+            .session
+            .compaction
+            .as_ref()
+            .map_or(0, |c| c.compacted_count);
+        let Ok(preview) = crate::session::RemoteStartupPreview::load(session_id, compacted) else {
             return;
         };
 
@@ -11,8 +16,7 @@ impl App {
         // Narrow scope so render intermediates (rendered messages, display
         // message buffers) drop before we strip and retain the session.
         {
-            let (rendered_messages, rendered_images) =
-                crate::session::render_messages_and_images(&session);
+            let (rendered_messages, rendered_images) = preview.render();
             let display_messages =
                 jcode_tui_messages::display_messages_from_rendered_messages(rendered_messages);
             self.replace_display_messages(display_messages);
@@ -34,18 +38,10 @@ impl App {
             self.remote_available_service_tiers = None;
         }
         self.remote_session_id = Some(session_id.to_string());
-        let totals = session.token_usage_totals();
+        let (session, totals) = preview.into_client_stub();
         self.apply_history_usage(totals.has_history().then_some(totals), None, true, false);
-        session.strip_transcript_for_remote_client();
-        // Strip clears transcript vectors but keeps capacity; free buffers.
-        session.messages.shrink_to_fit();
-        session.env_snapshots.shrink_to_fit();
-        session.memory_injections.shrink_to_fit();
-        session.replay_events.shrink_to_fit();
         self.session = session;
-        // The full deserialized transcript (raw file + Session structs) was a
-        // large transient; return the freed arena pages to the OS now instead
-        // of waiting for the post-connect client_history_loaded release.
+        // Return temporary decode and render pages before server History arrives.
         crate::process_memory::release_retained_heap("remote_startup_history_stripped");
         self.autoreview_enabled = self
             .session

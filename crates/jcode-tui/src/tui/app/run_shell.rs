@@ -44,25 +44,6 @@ const STARTUP_TRANSCRIPT_POLL: std::time::Duration = std::time::Duration::from_m
 const EVENT_REDRAW_MIN_INTERVAL: Duration = Duration::from_millis(16);
 pub(super) const STATUS_SPINNER_ONLY_INTERVAL: Duration = Duration::from_millis(80);
 
-/// Keep the spinner/animation snapshot exact without cloning unchanged cells
-/// on sparse frames. Ratatui already counted flushed updates, so dense redraws
-/// retain the straight vector copy rather than paying another diff scan.
-pub(super) fn update_retained_frame(previous: &mut Buffer, rendered: &Buffer, updates: usize) {
-    let sparse = previous.area == rendered.area
-        && previous.content.len() == rendered.content.len()
-        && updates < rendered.content.len() / 4;
-    previous.area = rendered.area;
-    if sparse {
-        for (to, from) in previous.content.iter_mut().zip(&rendered.content) {
-            if to != from {
-                to.clone_from(from);
-            }
-        }
-    } else {
-        previous.content.clone_from(&rendered.content);
-    }
-}
-
 pub(super) fn redraw_timer(period: Duration) -> tokio::time::Interval {
     let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     // Redraw ticks represent visual liveness, not elapsed simulation steps. An
@@ -368,7 +349,9 @@ fn idle_animation_fast_path_blocked_reason(
 
 #[derive(Default)]
 pub(super) struct StatusSpinnerRenderer {
-    last_frame: Option<Buffer>,
+    /// Ratatui's previous buffer owns the cells. Remember only whether a frame
+    /// was presented and its bounds, since a resize resets both buffers.
+    last_frame_area: Option<Rect>,
     last_theme: jcode_tui_style::ThemeMode,
     last_full_frame_at: Option<Instant>,
     /// Animated rectangle whose surrounding cells are currently seeded into
@@ -400,7 +383,7 @@ impl StatusSpinnerRenderer {
     }
 
     pub(super) fn invalidate(&mut self) {
-        self.last_frame = None;
+        self.last_frame_area = None;
         self.last_full_frame_at = None;
         // Nothing is known to be seeded any more, so the next animation-only
         // repaint must do one full seed before it may copy just the animated
@@ -409,12 +392,34 @@ impl StatusSpinnerRenderer {
         self.last_full_frame_input.clear();
     }
 
-    /// Remember only the cells a partial repaint changed, before ratatui resets
-    /// its working buffer. The snapshot must match the flushed frame exactly.
-    fn remember_partial_frame(&mut self, rendered: &Buffer, area: Rect) {
-        if let Some(last) = self.last_frame.as_mut() {
-            copy_cells_in(rendered, last, area);
+    fn partial_buffers<'a, B: ratatui::backend::Backend>(
+        &self,
+        terminal: &'a mut ratatui::Terminal<B>,
+    ) -> Option<(&'a mut Buffer, &'a Buffer)> {
+        let (current, previous) = terminal.current_and_previous_buffers();
+        (self.last_frame_area == Some(previous.area) && current.area == previous.area)
+            .then_some((current, previous))
+    }
+
+    fn seed_animation_buffer<'a, B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &'a mut ratatui::Terminal<B>,
+        area: Rect,
+    ) -> Option<&'a mut Buffer> {
+        let (current, previous) = self.partial_buffers(terminal)?;
+        if !previous.area.contains((area.x, area.y).into())
+            || area.right() > previous.area.right()
+            || area.bottom() > previous.area.bottom()
+        {
+            return None;
         }
+        if self.seeded_animation_area == Some(area) {
+            copy_cells_in(previous, current, area);
+        } else {
+            current.content.clone_from(&previous.content);
+            self.seeded_animation_area = Some(area);
+        }
+        Some(current)
     }
 
     /// Present an animation frame and forget its working-buffer seed.
@@ -451,7 +456,7 @@ impl StatusSpinnerRenderer {
             return false;
         }
         let blocked = idle_animation_fast_path_blocked_reason(&IdleAnimationFastPathInputs {
-            has_previous_frame: self.last_frame.is_some(),
+            has_previous_frame: self.last_frame_area.is_some(),
             animation_active: crate::tui::idle_donut_active(app),
             has_animation_area: crate::tui::ui::last_idle_animation_area().is_some(),
             force_full_redraw: app.force_full_redraw,
@@ -481,14 +486,8 @@ impl StatusSpinnerRenderer {
     /// Returns `false` when the fast path cannot be used, in which case the
     /// caller must fall back to a full redraw.
     ///
-    /// "Cheap" here is relative to a full render, but this used to be far more
-    /// expensive than it needed to be: it cloned the entire screen buffer twice
-    /// per frame (`clone_from` to seed the working buffer, then `clone` to keep a
-    /// copy) even though only `area` changes. At 60fps on a 160x48 terminal that
-    /// is ~920k cell copies a second to update ~2200 cells. Measured on a real
-    /// session, the animation cost 0.257 CPU cores over an idle client and nearly
-    /// doubled keystroke latency (p50 6.6ms vs 3.5ms). Now only the animated rows
-    /// are touched, in both buffers.
+    /// Seed from ratatui's diff baseline. Swapping promotes the rendered cells
+    /// to the next baseline without copying them or sampling the clock again.
     pub(super) fn draw_idle_animation_only(
         &mut self,
         app: &App,
@@ -497,63 +496,38 @@ impl StatusSpinnerRenderer {
         if self.last_theme != jcode_tui_style::theme_mode() {
             return Ok(false);
         }
-        let Some(previous_frame) = self.last_frame.as_ref() else {
-            return Ok(false);
-        };
         let Some(area) = crate::tui::ui::last_idle_animation_area() else {
             return Ok(false);
         };
-        // The terminal may have been resized since that frame was captured.
-        if !previous_frame.area.contains((area.x, area.y).into())
-            || area.right() > previous_frame.area.right()
-            || area.bottom() > previous_frame.area.bottom()
-        {
+        let Some(current_buffer) = self.seed_animation_buffer(terminal, area) else {
             return Ok(false);
-        }
-
-        {
-            let current_buffer = terminal.current_buffer_mut();
-            if current_buffer.area != previous_frame.area {
-                return Ok(false);
-            }
-            // Seed the working buffer from the last known frame. Only the
-            // animated rows can differ once this path owns the screen (it is the
-            // only writer between full frames), so a live seed can reuse just
-            // those rows. `swap_buffers` resets the next working buffer, and the
-            // presentation hook below invalidates the seed at that boundary.
-            if self.seeded_animation_area == Some(area) {
-                copy_cells_in(previous_frame, current_buffer, area);
-            } else {
-                current_buffer.area = previous_frame.area;
-                current_buffer.content.clone_from(&previous_frame.content);
-                self.seeded_animation_area = Some(area);
-            }
-            crate::tui::ui::render_idle_animation_into(
-                current_buffer,
-                area,
-                crate::tui::TuiState::animation_elapsed(app),
-            );
-        }
+        };
+        crate::tui::ui::render_idle_animation_into(
+            current_buffer,
+            area,
+            crate::tui::TuiState::animation_elapsed(app),
+        );
 
         // Same protocol as the one-cell spinner fast path: keep ratatui's
         // virtual buffers authoritative, flush the diff inside a synchronized
         // update, and preserve the user's cursor position.
+        let previous_area = self.last_frame_area.take();
         crossterm::queue!(
             terminal.backend_mut(),
             BeginSynchronizedUpdate,
             SavePosition
         )?;
-        terminal.flush()?;
-        crossterm::queue!(
+        let flush_result = terminal.flush();
+        let cleanup_result = crossterm::queue!(
             terminal.backend_mut(),
             RestorePosition,
             EndSynchronizedUpdate
-        )?;
-        // Retain exactly the flushed cells. Re-rendering samples a later clock
-        // and doubles scene work while potentially diverging from the screen.
-        self.remember_partial_frame(terminal.current_buffer_mut(), area);
+        );
+        flush_result?;
+        cleanup_result?;
         self.swap_after_animation_frame(terminal);
         terminal.backend_mut().flush()?;
+        self.last_frame_area = previous_area;
         // Without this the animation-only path was invisible in `draw-stats`:
         // `partial_repaints` stayed at 0 while this path served ~60 repaints a
         // second, which reads as "the cheap path never runs" and sends anyone
@@ -575,7 +549,12 @@ impl StatusSpinnerRenderer {
         app.refresh_terminal_title_metrics();
         app.sync_herdr_agent_state();
         app.poll_oauth_account_telemetry();
-        app.enter_idle_hibernation(self.last_frame.as_ref());
+        // Hibernation may freeze the last completed frame. Borrow it before
+        // either invalidation path clears the terminal's diff baseline.
+        let previous = terminal.previous_buffer();
+        app.enter_idle_hibernation(
+            (self.last_frame_area == Some(previous.area)).then_some(previous),
+        );
         let invalidation = full_frame_invalidation(app.force_full_redraw, app.force_full_repaint);
         let force_full_redraw = invalidation != FullFrameInvalidation::None;
         // Wrap the whole frame (optional clear + diff flush) in a synchronized update so the
@@ -585,8 +564,8 @@ impl StatusSpinnerRenderer {
         let sync = crossterm::execute!(terminal.backend_mut(), BeginSynchronizedUpdate).is_ok();
         match invalidation {
             FullFrameInvalidation::HardClear => {
-                terminal.clear()?;
                 self.invalidate();
+                terminal.clear()?;
             }
             FullFrameInvalidation::SoftRepaint => {
                 invalidate_previous_terminal_buffer(terminal);
@@ -597,10 +576,9 @@ impl StatusSpinnerRenderer {
         app.force_full_redraw = false;
         app.force_full_repaint = false;
 
-        // Take the previous frame so its allocation can be reused below
-        // (`clone_from`) instead of allocating a whole new buffer per frame.
-        let stored_frame = self.last_frame.take();
-        let previous_frame = stored_frame.as_ref();
+        // A failing draw may already have resized or swapped the buffers.
+        // Do not allow partial paints again until presentation succeeds.
+        let previous_area = self.last_frame_area.take();
         let draw_start = Instant::now();
         let mut render_elapsed = Duration::ZERO;
         super::oauth_telemetry::begin_frame();
@@ -612,25 +590,18 @@ impl StatusSpinnerRenderer {
         let total_elapsed = draw_start.elapsed();
         // ratatui-jcode reports how many cells its own diff emitted, so there is
         // no second full-buffer comparison here.
-        let changed_cells = previous_frame
+        let changed_cells = previous_area
             .filter(|_| crate::tui::ui::changed_cells_wanted())
-            .filter(|previous| previous.area == completed.buffer.area)
+            .filter(|area| *area == completed.buffer.area)
             .map(|_| completed.flushed_updates);
         let total_cells = Some(completed.buffer.content.len());
-        let completed_buffer = match stored_frame {
-            Some(mut buffer) => {
-                // Reuse the Vec and skip unchanged cells on sparse frames.
-                update_retained_frame(&mut buffer, completed.buffer, completed.flushed_updates);
-                buffer
-            }
-            None => completed.buffer.clone(),
-        };
-        // `completed` borrows the terminal; it is unused past this point, so the
-        // borrow ends here (NLL) before we touch the backend again below.
+        // Reborrow the completed buffer after releasing the synchronized update.
         let frame_released =
             !sync || crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate).is_ok();
         if frame_released {
-            app.acknowledge_rendered_oauth_notice(&completed_buffer);
+            let completed_buffer = terminal.previous_buffer();
+            self.last_frame_area = Some(completed_buffer.area);
+            app.acknowledge_rendered_oauth_notice(completed_buffer);
             app.note_displayed_frame(completed_buffer.area);
         }
         crate::tui::ui::record_draw_call_attribution(crate::tui::ui::DrawCallAttribution {
@@ -647,12 +618,9 @@ impl StatusSpinnerRenderer {
             crate::tui::ui::note_idle_animation_full_repaint();
         }
         self.last_theme = jcode_tui_style::theme_mode();
-        self.last_frame = Some(completed_buffer);
         app.finish_idle_hibernation_frame();
         self.last_full_frame_at = Some(Instant::now());
-        // A full frame rewrote the whole surface, so ratatui's working buffer no
-        // longer matches `last_frame` outside the animated rows. Force the next
-        // animation-only repaint to re-seed before it trusts that again.
+        // A full frame swapped and reset the working buffer.
         self.seeded_animation_area = None;
         // This frame drew the composer as it is now, so the animation-only path
         // may reuse it again until the input changes.
@@ -679,7 +647,7 @@ impl StatusSpinnerRenderer {
         if self.last_theme != jcode_tui_style::theme_mode() {
             return Ok(false);
         }
-        let Some(previous_frame) = self.last_frame.as_ref() else {
+        let Some((_, previous_frame)) = self.partial_buffers(terminal) else {
             return Ok(false);
         };
         let status_area = crate::tui::ui::last_status_area();
@@ -690,9 +658,6 @@ impl StatusSpinnerRenderer {
             return Ok(false);
         }
 
-        if terminal.current_buffer_mut().area != previous_frame.area {
-            return Ok(false);
-        }
         let mut cell = previous_frame[(area.x, area.y)].clone();
         cell.set_symbol(symbol)
             .set_style(status_spinner_patch_style());
@@ -701,12 +666,13 @@ impl StatusSpinnerRenderer {
         // The only terminal mutation outside ratatui here is cursor save/restore; cell contents still
         // go through Terminal's retained-cell API so the next full-frame diff stays synchronized. Wrap the
         // single-cell update in a synchronized update so it applies atomically (see issue #282).
+        let previous_area = self.last_frame_area.take();
         crossterm::queue!(
             terminal.backend_mut(),
             BeginSynchronizedUpdate,
             SavePosition
         )?;
-        let patch_result = terminal.draw_retained_cell((area.x, area.y).into(), cell.clone());
+        let patch_result = terminal.draw_retained_cell((area.x, area.y).into(), cell);
         let cleanup_result = crossterm::queue!(
             terminal.backend_mut(),
             RestorePosition,
@@ -714,10 +680,8 @@ impl StatusSpinnerRenderer {
         );
         let patched = patch_result?;
         cleanup_result?;
-        if patched && let Some(previous) = self.last_frame.as_mut() {
-            previous[(area.x, area.y)] = cell;
-        }
         terminal.backend_mut().flush()?;
+        self.last_frame_area = previous_area;
         // The working buffer remains reset. A later animation repaint must seed it.
         self.seeded_animation_area = None;
         if !patched {

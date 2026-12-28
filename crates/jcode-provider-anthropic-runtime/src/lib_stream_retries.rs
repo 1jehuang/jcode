@@ -294,19 +294,25 @@ pub(super) async fn run_stream_with_retries(
                     }
                 }
 
+                // Resolve the local catalog only on model recovery, never on the
+                // tenant path or from a union of other credentials' model IDs.
+                let recovery_scope =
+                    || catalog::local_scope_for_route(is_oauth, oauth_account_label.as_deref());
+
                 // Model not found (e.g. a retired or renamed model id): the
                 // server rejects the request up front with a 404 before any
                 // output streams. Transparently fall back to the *best* available
                 // model so the in-flight request still completes instead of
                 // hard-failing, and persist the switch so later turns reuse the
                 // working model. The fallback honors any server "Please use X"
-                // recommendation, then the curated flagship-first quality order,
+                // recommendation, then the shared flagship-first quality order,
                 // and never downgrades to a cheaper tier when a stronger model is
                 // available (see `anthropic_fallback_model`).
                 if !direct_transport.tenant
                     && is_model_not_found_error(&error_str)
                     && !saw_output
-                    && let Some(fallback) = anthropic_fallback_model(&tried_models, &error_str)
+                    && let Some(fallback) =
+                        anthropic_fallback_model(&tried_models, &error_str, &recovery_scope())
                 {
                     jcode_base::logging::warn(&format!(
                         "Anthropic model '{}' is not available ({}); retrying with fallback '{}'",
@@ -341,7 +347,7 @@ pub(super) async fn run_stream_with_retries(
                     && !saw_output
                     && is_fable_scoped_limit_error(&model_name, &error_str)
                     && let Some(fallback) =
-                        AnthropicProvider::best_available_opus_model(&model_name)
+                        AnthropicProvider::best_available_opus_model(&model_name, &recovery_scope())
                 {
                     jcode_base::logging::warn(&format!(
                         "Anthropic Fable weekly quota is exhausted ({}); retrying with '{}'",

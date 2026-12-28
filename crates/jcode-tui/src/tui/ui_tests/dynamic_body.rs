@@ -37,7 +37,6 @@ fn assert_live_body(state: &TestState, width: u16) -> Arc<PreparedMessages> {
         .prepared;
     let full = prepare::prepare_body(state, width, false);
     assert_eq!(body.wrapped_lines, full.wrapped_lines);
-    assert_eq!(body.wrapped_plain_lines, full.wrapped_plain_lines);
     assert_eq!(body.raw_plain_lines, full.raw_plain_lines);
     assert_eq!(body.wrapped_copy_offsets, full.wrapped_copy_offsets);
     assert_eq!(body.message_boundaries, full.message_boundaries);

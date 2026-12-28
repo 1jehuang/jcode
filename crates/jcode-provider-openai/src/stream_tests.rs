@@ -368,6 +368,38 @@ fn terminal_details_beat_retry_hints_but_quoted_output_is_not_an_error() {
 }
 
 #[test]
+fn overload_code_stays_in_the_header_when_repeated_in_prose() {
+    let frame = serde_json::json!({"response":{"error":{
+        "type":"server_error", "code":"server_is_overloaded", "retry_after":3,
+        "message":"Upstream timeout [server_is_overloaded]"
+    }}});
+    let (message, hint) = extract_error_with_retry(&frame);
+    assert_eq!(
+        message,
+        "server_error (server_is_overloaded): Upstream timeout [server_is_overloaded]"
+    );
+    assert_eq!(hint, Some(3));
+
+    let conflict = serde_json::json!({"error":{
+        "type":"insufficient_quota", "code":"server_is_overloaded", "message":"insufficient_quota"
+    }});
+    assert_eq!(
+        extract_error_with_retry(&conflict).0,
+        "insufficient_quota (server_is_overloaded): insufficient_quota"
+    );
+
+    for kind in ["", "  ", "error"] {
+        let frame = serde_json::json!({"error":{
+            "type":kind, "code":"server_is_overloaded", "message":"upstream connection reset"
+        }});
+        assert_eq!(
+            extract_error_with_retry(&frame).0,
+            "server_is_overloaded: upstream connection reset"
+        );
+    }
+}
+
+#[test]
 fn structured_stream_read_error_is_extracted_and_classified_as_transient() {
     let error = serde_json::json!({
         "type": "upstream_error",

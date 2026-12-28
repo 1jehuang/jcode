@@ -13,7 +13,7 @@ pub(super) async fn disconnected_input<B: Backend>(
     app: &mut App,
     terminal: &mut Terminal<B>,
     events: &mut (impl Stream<Item = std::io::Result<Event>> + Unpin),
-    bus: &mut broadcast::Receiver<BusEvent>,
+    bus: &mut crate::bus::BusReceiver,
     redraw: &mut tokio::time::Interval,
 ) -> Result<bool>
 where
@@ -47,15 +47,15 @@ mod tests {
         let mut app = App::new_for_remote(None);
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         let mut events = futures::stream::pending();
-        let (tx, mut rx) = broadcast::channel(4);
+        let source = crate::bus::Bus::new_isolated_for_tests();
+        let mut rx = source.subscribe();
         let delay = Duration::from_secs(60);
         let mut redraw = tokio::time::interval_at(Instant::now() + delay, delay);
-        tx.send(BusEvent::ClipboardPasteCompleted(ClipboardPasteCompleted {
+        source.publish(BusEvent::ClipboardPasteCompleted(ClipboardPasteCompleted {
             session_id: app.remote_client_instance_id.clone(),
             kind: ClipboardPasteKind::Smart,
             content: ClipboardPasteContent::Text("early paste".into()),
-        }))
-        .unwrap();
+        }));
 
         let wake = disconnected_input(&mut app, &mut terminal, &mut events, &mut rx, &mut redraw);
         let quit = tokio::time::timeout(Duration::from_secs(2), wake)

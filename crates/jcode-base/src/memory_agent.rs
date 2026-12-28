@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 const CONTEXT_CHANNEL_CAPACITY: usize = 16;
 const PERIODIC_EXTRACTION_INTERVAL: usize = 12;
+const FINAL_EXTRACTION_SHUTDOWN_GRACE: Duration = Duration::from_secs(120);
 const REPEAT_SUPPRESSION: Duration = Duration::from_secs(30);
 const FAILURE_BACKOFF: Duration = Duration::from_secs(60);
 static MEMORY_AGENT: tokio::sync::OnceCell<MemoryAgentHandle> = tokio::sync::OnceCell::const_new();
@@ -93,6 +94,7 @@ async fn run_final_extraction(transcript: String, session_id: String, working_di
     if !memory::memory_llm_judge_available() {
         return;
     }
+    crate::memory_log::log_final_extraction(&session_id, transcript.len());
     let manager = manager_for_working_dir(working_dir.as_deref());
     match manager
         .extract_from_transcript(&transcript, &session_id)
@@ -384,19 +386,22 @@ pub fn trigger_final_extraction_with_dir(
         return;
     }
 
-    crate::memory_log::log_final_extraction(&session_id, transcript.len());
+    let extraction = run_final_extraction(transcript, session_id.clone(), working_dir);
+    let Some(task) =
+        guard_final_extraction(crate::runtime_activity::global(), &session_id, extraction)
+    else {
+        return;
+    };
 
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(run_final_extraction(transcript, session_id, working_dir));
+        handle.spawn(task);
     } else {
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => {
-                    runtime.block_on(run_final_extraction(transcript, session_id, working_dir))
-                }
+                Ok(runtime) => runtime.block_on(task),
                 Err(err) => crate::logging::info(&format!(
                     "Final extraction runtime startup failed: {}",
                     err
@@ -404,6 +409,32 @@ pub fn trigger_final_extraction_with_dir(
             }
         });
     }
+}
+
+/// The last client can leave as soon as this function returns. Reserve before
+/// spawning so an idle shutdown cannot cut off a forked provider mid-request.
+fn guard_final_extraction<F: Future<Output = ()>>(
+    gate: &crate::runtime_activity::ActivityGate,
+    session_id: &str,
+    extraction: F,
+) -> Option<impl Future<Output = ()> + use<F>> {
+    let activity = match gate.try_enter_session(session_id) {
+        Ok(activity) => activity,
+        Err(error) => {
+            crate::logging::debug(&format!("Skipping optional memory extraction: {error}"));
+            return None;
+        }
+    };
+    Some(async move {
+        // Limit only the idle reservation. A stalled sidecar cannot keep an
+        // otherwise idle daemon alive forever, and a busy daemon continues
+        // polling the same request without cancelling or resubmitting it.
+        tokio::pin!(extraction);
+        let protected = tokio::time::timeout(FINAL_EXTRACTION_SHUTDOWN_GRACE, extraction.as_mut());
+        if activity.scope(protected).await.is_err() {
+            extraction.await;
+        }
+    })
 }
 
 /// Check if the memory agent is currently processing (has been initialized)
@@ -422,3 +453,7 @@ pub fn stats() -> MemoryAgentStats {
 #[cfg(test)]
 #[path = "memory_agent_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "memory_agent_extraction_tests.rs"]
+mod extraction_tests;

@@ -136,10 +136,19 @@ fn test_request_roundtrip() -> Result<()> {
         system_reminder: None,
         active_skill: Some("verification".to_string()),
         no_reply: false,
+        reconcile_turn: None,
     };
     let json = serde_json::to_string(&req)?;
+    assert!(!json.contains("reconcile_turn"));
     let decoded = parse_request_json(&json)?;
     assert_eq!(decoded.id(), 1);
+    assert!(matches!(
+        decoded,
+        Request::Message {
+            reconcile_turn: None,
+            ..
+        }
+    ));
     Ok(())
 }
 

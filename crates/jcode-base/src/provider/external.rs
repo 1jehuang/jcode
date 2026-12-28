@@ -245,6 +245,14 @@ pub(crate) fn instantiate_expected_external_provider(key: &str) -> Option<Arc<dy
     provider
 }
 
+/// Negotiated wire choices for one route within one hosted turn. Nothing here
+/// is an access decision, a credential, a provider reply or a retry permit.
+#[derive(Default)]
+pub struct TenantNativeFallbacks {
+    pub plan_model: Option<&'static str>,
+    pub persistent_at_max: bool,
+}
+
 /// Explicit, request-owner supplied credentials for a native cloud transport.
 /// Never resolved from the process environment or local account stores.
 #[derive(Clone)]
@@ -253,6 +261,9 @@ pub struct TenantNativeProviderSpec {
     /// Only an implicit gateway default may be replaced by a compatible model.
     /// Account failover permission does not imply model substitution permission.
     pub allow_model_fallback: bool,
+    /// Only the turn owner can opt in to cross-request reuse. Standalone
+    /// providers do not know where a new turn begins.
+    pub fallbacks: Option<Arc<RwLock<TenantNativeFallbacks>>>,
     pub access_token: String,
     pub oauth: bool,
     pub account_id: Option<String>,

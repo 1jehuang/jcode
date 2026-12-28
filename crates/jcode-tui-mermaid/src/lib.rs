@@ -1,9 +1,9 @@
 #![deny(unsafe_code)]
 //! Mermaid diagram rendering for terminal display
 //!
-//! Renders mermaid diagrams to PNG images, then displays them using
-//! ratatui-image which supports Kitty, Sixel, iTerm2, and halfblock protocols.
-//! The protocol is auto-detected based on terminal capabilities.
+//! Runs Mobile's Form filter on ASCII Mermaid flowcharts and graphs, then
+//! rasterizes the resulting SVG for Kitty, Sixel or iTerm2. Markdown keeps
+//! the source on unsupported terminals or when Form rejects the input.
 //!
 //! ## Optimizations
 //! - Adaptive PNG sizing based on terminal dimensions and diagram complexity
@@ -23,27 +23,6 @@ mod svg;
 use base64::Engine as _;
 use image::DynamicImage;
 use image::GenericImageView;
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-use mermaid_rs_renderer::render::render_svg;
-#[cfg(all(
-    feature = "renderer",
-    feature = "mmdr-size-api",
-    mmdr_size_api_available
-))]
-use mermaid_rs_renderer::render::{
-    measure_svg_dimensions as mmdr_measure_svg_dimensions,
-    render_svg_with_dimensions as mmdr_render_svg_with_dimensions,
-};
-#[cfg(feature = "renderer")]
-use mermaid_rs_renderer::{
-    config::{LayoutConfig, RenderConfig},
-    layout::{Layout, compute_layout},
-    parser::parse_mermaid,
-    theme::Theme,
-};
 use ratatui::prelude::*;
 use ratatui::widgets::StatefulWidget;
 use ratatui_image::{
@@ -238,8 +217,6 @@ pub use cache_render::{
     render_mermaid_deferred_with_registration, render_mermaid_deferred_with_stream_scope,
     render_mermaid_sized, render_mermaid_untracked,
 };
-#[cfg(feature = "renderer")]
-pub use content_render::terminal_theme;
 pub use content_render::{
     INLINE_DIAGRAM_MAX_ROWS, INLINE_FIT_MIN_ROWS, MermaidContent, TERMINAL_IMAGE_FALLBACK_NOTE,
     diagram_placeholder_lines, error_to_lines, estimate_image_height,
@@ -283,126 +260,11 @@ use cache_render::{
 use viewport_render::clear_image_area;
 use widget_render::{BORDER_WIDTH, draw_left_border, render_stateful_image_safe};
 
-#[cfg(feature = "renderer")]
-#[derive(Debug, Clone, Copy)]
-struct MeasuredSvgDimensions {
-    width: f32,
-    height: f32,
-    viewbox_width: f32,
-    viewbox_height: f32,
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-fn measure_svg_dimensions_from_svg(
-    svg_source: &str,
-    output_dimensions: Option<(f32, f32)>,
-) -> MeasuredSvgDimensions {
-    let root_tag = svg_source
-        .find("<svg")
-        .and_then(|start| {
-            let end = svg_source[start..].find('>')? + start;
-            Some(&svg_source[start..=end])
-        })
-        .unwrap_or("");
-
-    let (viewbox_width, viewbox_height) = svg::parse_svg_viewbox_size(root_tag)
-        .or_else(|| svg::parse_svg_explicit_size(root_tag))
-        .unwrap_or((DEFAULT_RENDER_WIDTH as f32, DEFAULT_RENDER_HEIGHT as f32));
-
-    let (width, height) = if let Some((target_width, target_height)) = output_dimensions {
-        let target_width = target_width.max(1.0);
-        let target_height = target_height.max(1.0);
-        let scale = (target_width / viewbox_width.max(1.0))
-            .min(target_height / viewbox_height.max(1.0))
-            .max(0.0001);
-        (
-            (viewbox_width * scale).max(1.0),
-            (viewbox_height * scale).max(1.0),
-        )
-    } else {
-        svg::parse_svg_explicit_size(root_tag).unwrap_or((viewbox_width, viewbox_height))
-    };
-
-    MeasuredSvgDimensions {
-        width,
-        height,
-        viewbox_width,
-        viewbox_height,
-    }
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-fn render_svg_for_png(
-    layout: &Layout,
-    theme: &Theme,
-    layout_config: &LayoutConfig,
-    output_dimensions: Option<(f32, f32)>,
-) -> (String, MeasuredSvgDimensions) {
-    let svg_source = render_svg(layout, theme, layout_config);
-    let dimensions = measure_svg_dimensions_from_svg(&svg_source, output_dimensions);
-    let svg = if let Some((target_width, target_height)) = output_dimensions {
-        svg::retarget_svg_for_png(&svg_source, target_width as f64, target_height as f64)
-    } else {
-        svg_source
-    };
-    (svg, dimensions)
-}
-
-#[cfg(all(
-    feature = "renderer",
-    feature = "mmdr-size-api",
-    mmdr_size_api_available
-))]
-fn render_svg_for_png(
-    layout: &Layout,
-    theme: &Theme,
-    layout_config: &LayoutConfig,
-    output_dimensions: Option<(f32, f32)>,
-) -> (String, MeasuredSvgDimensions) {
-    // Measure the natural (content-hugging) canvas first, then fit it into the
-    // requested target box while preserving aspect ratio. Forcing the raw
-    // target dimensions letterboxes wide diagrams inside the ~4:3 request box:
-    // the PNG (and therefore the transcript placeholder) reserves huge
-    // transparent bands above/below the ink. This mirrors the legacy
-    // `retarget_svg_for_png` fit semantics.
-    let natural = mmdr_measure_svg_dimensions(layout, layout_config, None);
-    let fitted = output_dimensions.map(|(target_width, target_height)| {
-        let target_width = target_width.max(1.0);
-        let target_height = target_height.max(1.0);
-        let natural_width = natural.width.max(1.0);
-        let natural_height = natural.height.max(1.0);
-        let scale = (target_width / natural_width)
-            .min(target_height / natural_height)
-            .max(0.0001);
-        (
-            (natural_width * scale).max(1.0),
-            (natural_height * scale).max(1.0),
-        )
-    });
-    let dimensions = mmdr_measure_svg_dimensions(layout, layout_config, fitted);
-    let svg = mmdr_render_svg_with_dimensions(layout, theme, layout_config, fitted);
-    (
-        svg,
-        MeasuredSvgDimensions {
-            width: dimensions.width,
-            height: dimensions.height,
-            viewbox_width: dimensions.viewbox_width,
-            viewbox_height: dimensions.viewbox_height,
-        },
-    )
-}
-
 fn render_size_backend() -> &'static str {
-    if cfg!(all(feature = "mmdr-size-api", mmdr_size_api_available)) {
-        "mmdr-size-api"
+    if cfg!(feature = "renderer") {
+        "form-mermaid"
     } else {
-        "svg-retarget-fallback"
+        "disabled"
     }
 }
 
@@ -577,12 +439,8 @@ static PENDING_RENDER_REQUESTS: LazyLock<Mutex<PendingRenderMap>> =
 static DEFERRED_RENDER_TX: OnceLock<mpsc::Sender<DeferredRenderTask>> = OnceLock::new();
 static SVG_FONT_DB_PREWARM_STARTED: OnceLock<()> = OnceLock::new();
 
-/// Serialize the actual Mermaid parse/layout/png pipeline.
-///
-/// The render path temporarily swaps the panic hook around the renderer for
-/// defense-in-depth, so we keep only one active render at a time. This also
-/// prevents duplicate expensive work when a background streaming render and a
-/// foreground final render race for the same diagram.
+/// Run at most one bounded Form arena at a time. Rechecking the PNG cache
+/// under this lock also coalesces a streaming render and a final render.
 #[cfg(feature = "renderer")]
 static RENDER_WORK_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -1249,10 +1107,9 @@ pub struct MermaidDebugStats {
     pub total_requests: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
-    /// Layout-tier cache hits: the PNG cache missed but the computed layout
-    /// was reused, so only SVG+PNG rasterization ran (no parse/compute_layout).
+    /// PNG misses satisfied by an already routed Form SVG.
     pub layout_cache_hits: u64,
-    /// Layout-tier cache misses: full parse + compute_layout executed.
+    /// Requests that had to run the Form filter.
     pub layout_cache_misses: u64,
     pub deferred_enqueued: u64,
     pub deferred_deduped: u64,
@@ -1263,8 +1120,11 @@ pub struct MermaidDebugStats {
     pub render_success: u64,
     pub render_errors: u64,
     pub last_render_ms: Option<f32>,
+    /// None for Form, which has no separate parser stage.
     pub last_parse_ms: Option<f32>,
+    /// Bounded Form filter (parse, route and write SVG), zero on reuse.
     pub last_layout_ms: Option<f32>,
+    /// Converting the Form SVG to a render tree.
     pub last_svg_ms: Option<f32>,
     pub last_png_ms: Option<f32>,
     pub last_error: Option<String>,
@@ -1298,7 +1158,7 @@ pub struct MermaidDebugStats {
     /// Layout-tier cache resident entries (see `layout_cache_hits`).
     pub layout_cache_entries: usize,
     pub layout_cache_limit: usize,
-    /// Approximate resident bytes held by cached layouts.
+    /// Bytes held by cached Form SVGs, excluding cache bookkeeping.
     pub layout_cache_approx_bytes: u64,
 }
 
@@ -1328,7 +1188,6 @@ struct DeferredRenderTask {
 #[cfg(feature = "renderer")]
 #[derive(Debug, Clone, Copy, Default)]
 struct RenderStageBreakdown {
-    parse_ms: f32,
     layout_ms: f32,
     svg_ms: f32,
     png_ms: f32,
@@ -1397,7 +1256,7 @@ pub struct MermaidMemoryProfile {
     /// Number of computed layouts cached in the layout tier.
     pub layout_cache_entries: usize,
     pub layout_cache_limit: usize,
-    /// Approximate resident bytes held by cached layouts (nodes+edges+labels walk).
+    /// Bytes held by cached Form SVGs, excluding cache bookkeeping.
     pub layout_cache_approx_bytes: u64,
 }
 
@@ -1495,11 +1354,26 @@ pub use debug::{
     debug_test_render, debug_test_resize_stability, debug_test_scroll, reset_debug_stats,
 };
 
-fn hash_content(content: &str) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
+fn terminal_is_light() -> bool {
+    #[cfg(feature = "renderer")]
+    {
+        jcode_tui_style::is_light_theme()
+    }
+    #[cfg(not(feature = "renderer"))]
+    {
+        false
+    }
+}
 
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
+fn hash_content(content: &str) -> u64 {
+    hash_for_theme(content, terminal_is_light())
+}
+
+fn hash_for_theme(content: &str, light: bool) -> u64 {
+    // Namespace only Mermaid artifacts. Old source-only PNGs, even those for
+    // unsupported diagrams, must not bypass the new renderer on disk lookup.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (render_size_backend(), 1u8, light, content).hash(&mut hasher);
     hasher.finish()
 }
 

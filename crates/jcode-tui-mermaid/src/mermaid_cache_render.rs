@@ -16,17 +16,9 @@ pub(super) const CACHE_WIDTH_MATCH_PERCENT: u32 = 85;
 /// Quantize requested Mermaid render widths so tiny pane-width changes, like a
 /// 1-cell scrollbar reservation, reuse the same cold render/cache entry.
 pub(super) const RENDER_WIDTH_BUCKET_CELLS: u32 = 4;
-/// Maximum in-memory LAYOUT_CACHE entries.
-///
-/// Unlike `RENDER_CACHE` (metadata-only), each entry owns a full mermaid
-/// `Layout`: node/edge geometry plus label text blocks. Measured via
-/// [`approx_layout_bytes`]: a small 5-node flowchart is ~4 KB and a
-/// complexity-capped diagram (100 nodes / 99 edges) is ~75 KB, so 32 entries
-/// are bounded by ~2.4 MB worst case and typically a few hundred KB. Layout
-/// is the dominant render stage (~580 ms in a debug build for a medium
-/// diagram vs ~125 ms PNG rasterization and ~0.2 ms SVG) and is
-/// terminal-width independent, so caching it means a resize that crosses a PNG
-/// width bucket only re-rasterizes instead of re-running parse+layout.
+/// Form caps one SVG at 64 KiB. A resize or a new pane aspect can reuse it
+/// without retaining the evaluator's arena or rerunning the layout search.
+/// At 32 entries the total payload is bounded by 2 MiB.
 pub(super) const LAYOUT_CACHE_MAX: usize = 32;
 
 /// Mermaid rendering cache
@@ -49,6 +41,18 @@ pub(super) struct CachedDiagram {
     pub(super) path: PathBuf,
     pub(super) width: u32,
     pub(super) height: u32,
+}
+
+impl CachedDiagram {
+    fn matches_width(&self, hash: u64, min_width: Option<u32>) -> bool {
+        // A tall diagram fits by height. Its actual PNG can be much narrower
+        // than the requested box. Use the same width bucket as disk discovery
+        // instead of evicting and rediscovering it on every redraw.
+        cached_width_satisfies(self.width, min_width)
+            || parse_cache_filename(&self.path).is_some_and(|(file_hash, target, _)| {
+                file_hash == hash && cached_width_satisfies(target, min_width)
+            })
+    }
 }
 
 impl MermaidCache {
@@ -88,7 +92,7 @@ impl MermaidCache {
         if let Some((key, existing)) = self.order.iter().rev().find_map(|key| {
             let (entry_hash, _) = *key;
             let existing = self.entries.get(key)?;
-            if entry_hash == hash && cached_width_satisfies(existing.width, min_width) {
+            if entry_hash == hash && existing.matches_width(hash, min_width) {
                 Some((*key, existing.clone()))
             } else {
                 None
@@ -123,7 +127,7 @@ impl MermaidCache {
         let key = (hash, profile);
         if let Some(existing) = self.entries.get(&key).cloned() {
             super::record_cache_stat_syscall();
-            if existing.path.exists() && cached_width_satisfies(existing.width, min_width) {
+            if existing.path.exists() && existing.matches_width(hash, min_width) {
                 self.touch(key);
                 return Some(existing);
             }
@@ -175,7 +179,7 @@ impl MermaidCache {
                     && self
                         .entries
                         .get(key)
-                        .is_some_and(|entry| cached_width_satisfies(entry.width, min_width))
+                        .is_some_and(|entry| entry.matches_width(hash, min_width))
             })
             .copied()?;
         let existing = self.entries.get(&key).cloned()?;
@@ -329,148 +333,43 @@ pub(super) fn parse_cache_filename(path: &Path) -> Option<(u64, u32, RenderProfi
     Some((hash, width, profile))
 }
 
-/// Cache key for the layout tier. A layout depends on the diagram source, the
-/// theme (text metrics via font family/size), the requested aspect goal, and
-/// the effective spacing/density `LayoutConfig`, but *not* on the terminal
-/// width, which only affects rasterization.
+/// Source-keyed LRU of the complete, size-independent Form output. With only
+/// 32 entries a single queue suffices for both lookup and eviction.
 #[cfg(feature = "renderer")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct LayoutCacheKey {
-    pub(super) source_hash: u64,
-    pub(super) theme_fingerprint: u64,
-    /// Aspect bucket (per-mille) carried by the ambient render profile.
-    pub(super) profile: RenderProfile,
-    /// Fingerprint of the effective spacing/density `LayoutConfig`.
-    pub(super) layout_config_fingerprint: u64,
-}
-
-/// LRU cache of computed layouts (see [`LAYOUT_CACHE_MAX`] for sizing notes).
-///
-/// `render_svg_for_png` takes `&Layout`, so a cached layout is reusable across
-/// any number of SVG/PNG renders at different output dimensions.
-#[cfg(feature = "renderer")]
+#[derive(Default)]
 pub(super) struct LayoutCache {
-    pub(super) entries: HashMap<LayoutCacheKey, Arc<Layout>>,
-    pub(super) order: VecDeque<LayoutCacheKey>,
-    /// Theme fingerprint of resident entries. A theme change clears the cache
-    /// eagerly (stale-theme layouts would only ever waste LRU slots because
-    /// the fingerprint is also part of the key).
-    pub(super) theme_fingerprint: Option<u64>,
+    pub(super) entries: VecDeque<(u64, Arc<str>)>,
 }
 
 #[cfg(feature = "renderer")]
 impl LayoutCache {
-    pub(super) fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-            theme_fingerprint: None,
+    pub(super) fn get(&mut self, hash: u64) -> Option<Arc<str>> {
+        let index = self.entries.iter().position(|(key, _)| *key == hash)?;
+        let entry = self.entries.remove(index)?;
+        let svg = Arc::clone(&entry.1);
+        self.entries.push_back(entry);
+        Some(svg)
+    }
+
+    pub(super) fn insert(&mut self, hash: u64, svg: Arc<str>) {
+        self.entries.retain(|(key, _)| *key != hash);
+        self.entries.push_back((hash, svg));
+        if self.entries.len() > LAYOUT_CACHE_MAX {
+            self.entries.pop_front();
         }
-    }
-
-    /// Clear resident entries when the theme fingerprint changes.
-    fn enforce_theme(&mut self, theme_fingerprint: u64) {
-        if self.theme_fingerprint != Some(theme_fingerprint) {
-            self.entries.clear();
-            self.order.clear();
-            self.theme_fingerprint = Some(theme_fingerprint);
-        }
-    }
-
-    fn touch(&mut self, key: LayoutCacheKey) {
-        if let Some(pos) = self.order.iter().position(|entry| *entry == key) {
-            self.order.remove(pos);
-        }
-        self.order.push_back(key);
-    }
-
-    pub(super) fn get(&mut self, key: &LayoutCacheKey) -> Option<Arc<Layout>> {
-        self.enforce_theme(key.theme_fingerprint);
-        let layout = self.entries.get(key).cloned()?;
-        self.touch(*key);
-        Some(layout)
-    }
-
-    pub(super) fn insert(&mut self, key: LayoutCacheKey, layout: Arc<Layout>) {
-        self.enforce_theme(key.theme_fingerprint);
-        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.entries.entry(key) {
-            entry.insert(layout);
-            self.touch(key);
-        } else {
-            self.entries.insert(key, layout);
-            self.order.push_back(key);
-            while self.order.len() > LAYOUT_CACHE_MAX {
-                if let Some(old) = self.order.pop_front() {
-                    self.entries.remove(&old);
-                }
-            }
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-        self.theme_fingerprint = None;
-    }
-}
-
-/// Layout-tier cache: (source, theme, aspect, density config) -> computed layout.
-#[cfg(feature = "renderer")]
-pub(super) static LAYOUT_CACHE: LazyLock<Mutex<LayoutCache>> =
-    LazyLock::new(|| Mutex::new(LayoutCache::new()));
-
-/// Fingerprint a serializable config/theme value. Stability across processes
-/// is irrelevant (in-memory cache), only in-process consistency matters.
-#[cfg(feature = "renderer")]
-fn serialize_fingerprint<T: serde::Serialize>(value: &T) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    match serde_json::to_string(value) {
-        Ok(text) => text.hash(&mut hasher),
-        Err(_) => std::any::type_name::<T>().hash(&mut hasher),
-    }
-    hasher.finish()
-}
-
-/// Build the effective `LayoutConfig` for a diagram of the given complexity.
-/// Single source of truth for the render path and the layout cache key.
-#[cfg(feature = "renderer")]
-pub(super) fn build_layout_config(
-    complexity: usize,
-    render_profile: RenderProfile,
-) -> LayoutConfig {
-    // Adaptive spacing based on complexity
-    let spacing_factor = if complexity > 30 { 1.2 } else { 1.0 };
-    LayoutConfig {
-        node_spacing: 80.0 * spacing_factor,
-        rank_spacing: 80.0 * spacing_factor,
-        node_padding_x: 40.0,
-        node_padding_y: 20.0,
-        preferred_aspect_ratio: render_profile.preferred_aspect_ratio(),
-        ..Default::default()
     }
 }
 
 #[cfg(feature = "renderer")]
-pub(super) fn layout_cache_key(
-    source_hash: u64,
-    theme: &Theme,
-    layout_config: &LayoutConfig,
-    profile: RenderProfile,
-) -> LayoutCacheKey {
-    LayoutCacheKey {
-        source_hash,
-        theme_fingerprint: serialize_fingerprint(theme),
-        profile,
-        layout_config_fingerprint: serialize_fingerprint(layout_config),
-    }
-}
+static LAYOUT_CACHE: LazyLock<Mutex<LayoutCache>> =
+    LazyLock::new(|| Mutex::new(LayoutCache::default()));
 
 #[cfg(feature = "renderer")]
-fn layout_cache_get(key: &LayoutCacheKey) -> Option<Arc<Layout>> {
+fn form_svg(hash: u64, source: &str) -> anyhow::Result<(Arc<str>, f32)> {
     let cached = LAYOUT_CACHE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(key);
+        .unwrap_or_else(|e| e.into_inner())
+        .get(hash);
     if let Ok(mut state) = MERMAID_DEBUG.lock() {
         if cached.is_some() {
             state.stats.layout_cache_hits += 1;
@@ -478,97 +377,48 @@ fn layout_cache_get(key: &LayoutCacheKey) -> Option<Arc<Layout>> {
             state.stats.layout_cache_misses += 1;
         }
     }
-    cached
-}
+    if let Some(svg) = cached {
+        return Ok((svg, 0.0));
+    }
 
-#[cfg(feature = "renderer")]
-fn layout_cache_insert(key: LayoutCacheKey, layout: Arc<Layout>) {
+    let start = Instant::now();
+    let bytes = form_mermaid::render(source).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Form couldn't render this diagram. Use a supported ASCII flowchart or graph."
+        )
+    })?;
+    let svg: Arc<str> = std::str::from_utf8(&bytes)?.into();
+    let layout_ms = start.elapsed().as_secs_f32() * 1000.0;
+    #[cfg(test)]
+    record_layout_computation_for_test(hash);
     LAYOUT_CACHE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key, layout);
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hash, Arc::clone(&svg));
+    Ok((svg, layout_ms))
 }
 
-/// Clear the layout tier (used by `mermaid:evict` / theme resets).
 pub(super) fn clear_layout_cache() {
     #[cfg(feature = "renderer")]
     LAYOUT_CACHE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
         .clear();
 }
 
-/// (entry count, approximate resident bytes) for the layout cache.
+/// Entry count and exact payload bytes, excluding the small LRU bookkeeping.
 pub(super) fn layout_cache_usage() -> (usize, u64) {
     #[cfg(feature = "renderer")]
     {
-        let cache = LAYOUT_CACHE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let bytes = cache
-            .entries
-            .values()
-            .map(|layout| approx_layout_bytes(layout))
-            .sum();
+        let cache = LAYOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = cache.entries.iter().map(|(_, svg)| svg.len() as u64).sum();
         (cache.entries.len(), bytes)
     }
     #[cfg(not(feature = "renderer"))]
     {
         (0, 0)
     }
-}
-
-#[cfg(feature = "renderer")]
-fn text_block_bytes(block: &mermaid_rs_renderer::layout::TextBlock) -> u64 {
-    std::mem::size_of::<mermaid_rs_renderer::layout::TextBlock>() as u64
-        + block
-            .lines
-            .iter()
-            .map(|line| line.len() as u64 + std::mem::size_of::<String>() as u64)
-            .sum::<u64>()
-}
-
-/// Approximate resident size of a computed `Layout`.
-///
-/// Walks nodes (struct + id strings + label text blocks), edges (struct +
-/// endpoint ids + routed points + labels), and subgraphs. Diagram-specific
-/// payloads (`DiagramData::Sequence`, pie slices, ...) are counted only at
-/// enum size, so this is a flowchart-accurate estimate and a lower bound for
-/// other diagram kinds; those payloads scale with the same MAX_NODES/MAX_EDGES
-/// caps, so the LAYOUT_CACHE_MAX budget analysis still holds.
-#[cfg(feature = "renderer")]
-pub(super) fn approx_layout_bytes(layout: &Layout) -> u64 {
-    use mermaid_rs_renderer::layout::{EdgeLayout, NodeLayout, SubgraphLayout};
-    let mut bytes = std::mem::size_of::<Layout>() as u64;
-    for (id, node) in &layout.nodes {
-        bytes += std::mem::size_of::<NodeLayout>() as u64
-            + id.len() as u64
-            + node.id.len() as u64
-            + text_block_bytes(&node.label);
-    }
-    for edge in &layout.edges {
-        bytes += std::mem::size_of::<EdgeLayout>() as u64
-            + edge.from.len() as u64
-            + edge.to.len() as u64
-            + (edge.points.len() as u64) * (std::mem::size_of::<(f32, f32)>() as u64);
-        for label in [&edge.label, &edge.start_label, &edge.end_label]
-            .into_iter()
-            .flatten()
-        {
-            bytes += text_block_bytes(label);
-        }
-    }
-    for subgraph in &layout.subgraphs {
-        bytes += std::mem::size_of::<SubgraphLayout>() as u64
-            + subgraph.label.len() as u64
-            + text_block_bytes(&subgraph.label_block)
-            + subgraph
-                .nodes
-                .iter()
-                .map(|node| node.len() as u64 + std::mem::size_of::<String>() as u64)
-                .sum::<u64>();
-    }
-    bytes
 }
 
 /// Test-only per-content layout computation counter. Unlike the global
@@ -769,14 +619,18 @@ pub fn is_mermaid_lang(lang: &str) -> bool {
     is_mermaid
 }
 
-/// Maximum allowed nodes in a diagram (prevents OOM on complex diagrams)
-const MAX_NODES: usize = 100;
-/// Maximum allowed edges in a diagram
-const MAX_EDGES: usize = 200;
-
-/// Count nodes and edges in mermaid content (rough estimate)
-pub(super) fn estimate_diagram_size(content: &str) -> (usize, usize) {
-    svg::estimate_diagram_size(content)
+/// Check the worker's input bound before copying source into a cache or
+/// a deferred task. The estimate is only a sizing hint: repeated references
+/// need not add nodes. Form enforces the actual memory and work limits.
+fn diagram_size(content: &str) -> Result<(usize, usize), String> {
+    #[cfg(feature = "renderer")]
+    if content.len() > form_mermaid::MAX_INPUT {
+        return Err(format!(
+            "Diagram exceeds Form's {} byte limit",
+            form_mermaid::MAX_INPUT
+        ));
+    }
+    Ok(svg::estimate_diagram_size(content))
 }
 
 /// Calculate optimal PNG dimensions based on terminal and diagram complexity
@@ -792,25 +646,6 @@ pub(super) fn calculate_render_size(
     } else {
         (width, height)
     }
-}
-
-#[cfg(feature = "renderer")]
-fn svg_dimension_to_u32(value: f32) -> u32 {
-    if value.is_finite() && value > 0.0 {
-        value.round().clamp(1.0, u32::MAX as f32) as u32
-    } else {
-        1
-    }
-}
-
-#[cfg(feature = "renderer")]
-fn write_output_png_cached_fonts(
-    svg: &str,
-    output: &Path,
-    render_cfg: &RenderConfig,
-    theme: &Theme,
-) -> anyhow::Result<()> {
-    svg::write_output_png_cached_fonts(svg, output, render_cfg, theme)
 }
 
 /// Render a mermaid code block to PNG (cached)
@@ -1033,16 +868,12 @@ fn render_mermaid_deferred_inner(
     register_active: bool,
     stream_scope: Option<u64>,
 ) -> Option<RenderResult> {
+    let (node_count, edge_count) = match diagram_size(content) {
+        Ok(size) => size,
+        Err(error) => return Some(RenderResult::Error(error)),
+    };
     let hash = hash_content(content);
     crate::remember_mermaid_source(hash, content);
-    let (node_count, edge_count) = estimate_diagram_size(content);
-
-    if node_count > MAX_NODES || edge_count > MAX_EDGES {
-        return Some(RenderResult::Error(format!(
-            "Diagram too complex ({} nodes, {} edges). Max: {} nodes, {} edges.",
-            node_count, edge_count, MAX_NODES, MAX_EDGES
-        )));
-    }
 
     let (target_width, _) = calculate_render_size(node_count, edge_count, terminal_width);
     let target_width_u32 = target_width as u32;
@@ -1185,32 +1016,24 @@ fn render_mermaid_sized_internal(
         state.stats.last_png_ms = None;
     }
 
-    // Calculate content hash for caching
-    let hash = hash_content(content);
+    let (node_count, edge_count) = match diagram_size(content) {
+        Ok(size) => size,
+        Err(error) => {
+            if let Ok(mut state) = MERMAID_DEBUG.lock() {
+                state.stats.render_errors += 1;
+                state.stats.last_error = Some(error.clone());
+            }
+            return RenderResult::Error(error);
+        }
+    };
+    let light = terminal_is_light();
+    let hash = hash_for_theme(content, light);
     crate::remember_mermaid_source(hash, content);
     let render_profile = current_render_profile();
-
-    // Estimate complexity for sizing
-    let (node_count, edge_count) = estimate_diagram_size(content);
-    #[cfg(feature = "renderer")]
-    let complexity = node_count + edge_count;
 
     if let Ok(mut state) = MERMAID_DEBUG.lock() {
         state.stats.last_nodes = Some(node_count);
         state.stats.last_edges = Some(edge_count);
-    }
-
-    // Check complexity limits
-    if node_count > MAX_NODES || edge_count > MAX_EDGES {
-        let msg = format!(
-            "Diagram too complex ({} nodes, {} edges). Max: {} nodes, {} edges.",
-            node_count, edge_count, MAX_NODES, MAX_EDGES
-        );
-        if let Ok(mut state) = MERMAID_DEBUG.lock() {
-            state.stats.render_errors += 1;
-            state.stats.last_error = Some(msg.clone());
-        }
-        return RenderResult::Error(msg);
     }
 
     // Calculate target size
@@ -1271,8 +1094,6 @@ fn render_mermaid_sized_internal(
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             cache.cache_path(hash, target_width_u32, render_profile)
         };
-        let png_path_clone = png_path.clone();
-
         let _render_guard = RENDER_WORK_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1300,149 +1121,59 @@ fn render_mermaid_sized_internal(
             };
         }
 
-        // Wrap mermaid library calls in catch_unwind for defense-in-depth
-        let content_owned = content.to_string();
-
-        let prev_hook = panic::take_hook();
-        panic::set_hook(Box::new(|_| {
-            // Silently ignore panics from mermaid renderer
-        }));
-
         let render_start = Instant::now();
-        let render_result = panic::catch_unwind(move || -> Result<RenderStageBreakdown, String> {
-            // Configure theme for terminal (dark background friendly)
-            let theme = terminal_theme();
-            let layout_config = build_layout_config(complexity, render_profile);
-
-            // Layout tier: parse+layout dominate render cost (~580 ms layout vs
-            // ~125 ms PNG in a debug build) and are terminal-width independent,
-            // so a PNG-cache miss caused by a width-bucket-crossing resize can
-            // reuse the computed layout and only re-rasterize.
-            let cache_key = layout_cache_key(hash, &theme, &layout_config, render_profile);
-            let (layout, parse_ms, layout_ms) = if let Some(layout) = layout_cache_get(&cache_key) {
-                (layout, 0.0, 0.0)
-            } else {
-                let parse_start = Instant::now();
-                // Parse mermaid
-                let parsed =
-                    parse_mermaid(&content_owned).map_err(|e| format!("Parse error: {}", e))?;
-                let parse_ms = parse_start.elapsed().as_secs_f32() * 1000.0;
-
-                let layout_start = Instant::now();
-                // Compute layout
-                let layout = Arc::new(compute_layout(&parsed.graph, &theme, &layout_config));
-                let layout_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
-                #[cfg(test)]
-                record_layout_computation_for_test(hash);
-                layout_cache_insert(cache_key, Arc::clone(&layout));
-                (layout, parse_ms, layout_ms)
-            };
-
-            let svg_start = Instant::now();
-            let output_dimensions = Some((target_width as f32, target_height as f32));
-            // Render and collect size metadata. With the mmdr size API enabled this
-            // comes directly from the renderer; the default compatibility path keeps
-            // the old SVG retargeting behavior until the dependency is updated.
-            let (svg, dimensions) =
-                render_svg_for_png(&layout, &theme, &layout_config, output_dimensions);
-            let svg_ms = svg_start.elapsed().as_secs_f32() * 1000.0;
-
-            // Convert SVG to PNG with adaptive dimensions
-            let render_config = RenderConfig {
-                width: dimensions.width,
-                height: dimensions.height,
-                background: theme.background.clone(),
-            };
-
-            // Ensure parent directory exists
-            if let Some(parent) = png_path_clone.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create cache directory: {}", e))?;
+        let render_result = jcode_tui_style::catch_recoverable_panic(|| -> anyhow::Result<_> {
+            let (svg, layout_ms) = form_svg(hash, content)?;
+            if let Some(parent) = png_path.parent() {
+                fs::create_dir_all(parent)?;
             }
-
-            let png_start = Instant::now();
-            write_output_png_cached_fonts(&svg, &png_path_clone, &render_config, &theme)
-                .map_err(|e| format!("Render error: {}", e))?;
-            let png_ms = png_start.elapsed().as_secs_f32() * 1000.0;
-
-            Ok(RenderStageBreakdown {
-                parse_ms,
-                layout_ms,
-                svg_ms,
-                png_ms,
-                measured_width: svg_dimension_to_u32(dimensions.width),
-                measured_height: svg_dimension_to_u32(dimensions.height),
-                viewbox_width: svg_dimension_to_u32(dimensions.viewbox_width),
-                viewbox_height: svg_dimension_to_u32(dimensions.viewbox_height),
-            })
+            let mut stages = svg::write_form_png(
+                &svg,
+                &png_path,
+                (target_width_u32, target_height_u32),
+                light,
+            )?;
+            stages.layout_ms = layout_ms;
+            Ok(stages)
+        })
+        .unwrap_or_else(|payload| {
+            Err(anyhow::anyhow!(
+                "Renderer panic: {}",
+                panic_payload_to_string(payload.as_ref())
+            ))
         });
-
-        // Restore the original panic hook
-        panic::set_hook(prev_hook);
-
-        // Handle the result
         let render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
-        let stage_breakdown = match render_result {
-            Ok(Ok(stage_breakdown)) => {
+        let stages = match render_result {
+            Ok(stages) => stages,
+            Err(error) => {
+                let message = error.to_string();
                 if let Ok(mut errors) = RENDER_ERRORS.lock() {
-                    errors.remove(&hash);
-                }
-                if let Ok(mut state) = MERMAID_DEBUG.lock() {
-                    state.stats.render_success += 1;
-                    state.stats.last_render_ms = Some(render_ms);
-                    state.stats.last_parse_ms = Some(stage_breakdown.parse_ms);
-                    state.stats.last_layout_ms = Some(stage_breakdown.layout_ms);
-                    state.stats.last_svg_ms = Some(stage_breakdown.svg_ms);
-                    state.stats.last_png_ms = Some(stage_breakdown.png_ms);
-                    state.stats.last_measured_width = Some(stage_breakdown.measured_width);
-                    state.stats.last_measured_height = Some(stage_breakdown.measured_height);
-                    state.stats.last_viewbox_width = Some(stage_breakdown.viewbox_width);
-                    state.stats.last_viewbox_height = Some(stage_breakdown.viewbox_height);
-                }
-                stage_breakdown
-            }
-            Ok(Err(e)) => {
-                if let Ok(mut errors) = RENDER_ERRORS.lock() {
-                    super::bounded_bookkeeping_insert(&mut errors, hash, e.clone());
+                    super::bounded_bookkeeping_insert(&mut errors, hash, message.clone());
                 }
                 if let Ok(mut state) = MERMAID_DEBUG.lock() {
                     state.stats.render_errors += 1;
                     state.stats.last_render_ms = Some(render_ms);
-                    state.stats.last_error = Some(e.clone());
+                    state.stats.last_error = Some(message.clone());
                 }
-                return RenderResult::Error(e);
-            }
-            Err(panic_info) => {
-                let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
-                    s.to_string()
-                } else if let Some(s) = panic_info.downcast_ref::<String>() {
-                    s.clone()
-                } else {
-                    "unknown panic in mermaid renderer".to_string()
-                };
-                if let Ok(mut errors) = RENDER_ERRORS.lock() {
-                    super::bounded_bookkeeping_insert(
-                        &mut errors,
-                        hash,
-                        format!("Renderer panic: {}", msg),
-                    );
-                }
-                if let Ok(mut state) = MERMAID_DEBUG.lock() {
-                    state.stats.render_errors += 1;
-                    state.stats.last_render_ms = Some(render_ms);
-                    state.stats.last_error = Some(format!("Renderer panic: {}", msg));
-                }
-                return RenderResult::Error(format!("Renderer panic: {}", msg));
+                return RenderResult::Error(message);
             }
         };
 
-        // Get actual dimensions from rendered PNG
-        let (width, height) = get_png_dimensions(&png_path).unwrap_or((
-            stage_breakdown.measured_width,
-            stage_breakdown.measured_height,
-        ));
-
+        // These are the pixmap's actual dimensions, not the requested box.
+        let (width, height) = (stages.measured_width, stages.measured_height);
+        if let Ok(mut errors) = RENDER_ERRORS.lock() {
+            errors.remove(&hash);
+        }
         if let Ok(mut state) = MERMAID_DEBUG.lock() {
+            state.stats.render_success += 1;
+            state.stats.last_render_ms = Some(render_ms);
+            state.stats.last_layout_ms = Some(stages.layout_ms);
+            state.stats.last_svg_ms = Some(stages.svg_ms);
+            state.stats.last_png_ms = Some(stages.png_ms);
+            state.stats.last_measured_width = Some(width);
+            state.stats.last_measured_height = Some(height);
+            state.stats.last_viewbox_width = Some(stages.viewbox_width);
+            state.stats.last_viewbox_height = Some(stages.viewbox_height);
             state.stats.last_png_width = Some(width);
             state.stats.last_png_height = Some(height);
         }

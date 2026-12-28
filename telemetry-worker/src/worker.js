@@ -697,6 +697,11 @@ export default {
   // database inside its paid-plan storage budget. Aggregate signal is preserved
   // in the daily_active_users rollup and in long-retention lifecycle events.
   async scheduled(event, env, ctx) {
+    // Never fan a receipt tick out to pricing, event retention or DB_BULK.
+    if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(pruneUsageReceipts(env.DB, event.scheduledTime));
+      return;
+    }
     ctx.waitUntil(
       (async () => {
         if (event.cron === "17 4 * * *") {
@@ -713,20 +718,7 @@ export default {
             console.warn("private OAuth account retention failed");
           }
           // Price recently seen labels so new models are not silently valued at $0.
-          // Runs before the ledger retention loop: pricing is three small reads
-          // and a few batches, and it stopped on 2026-11-03, the first night the
-          // ledger had rows past its 8-day window, because it sat behind that loop.
           await syncModelPricesWithRetry(env);
-          try {
-            for (let batch = 0; batch < 100; batch++) {
-              const result = await env.DB.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
-                SELECT receipt_key FROM usage_report_ledger WHERE created_at < unixepoch('now', '-8 days') LIMIT 10000
-              )`).run();
-              if ((result.meta?.changes || 0) < 10000) break;
-            }
-          } catch (err) {
-            console.warn("usage ledger retention failed", err?.message || err);
-          }
           await repairDailyActivityYesterday(env);
         }
         await pruneOldEvents(env);
@@ -1048,7 +1040,7 @@ const PRUNE_BATCH_LIMIT = 2000;
 // reduce D1 CPU bursts while leaving room for both stores and emergency passes.
 const PRUNE_MAX_BATCHES_PER_FAMILY = 2;
 
-async function runRetentionStatement(statement) {
+async function runRetentionStatement(statement, deadline = Infinity) {
   try {
     return await statement.run();
   } catch (err) {
@@ -1056,7 +1048,31 @@ async function runRetentionStatement(statement) {
     // D1's overload protection uses a ten-second resource window. Retry only
     // this idempotent retention statement, once, after that window clears.
     await new Promise((resolve) => setTimeout(resolve, 11000));
+    if (Date.now() >= deadline) throw err;
     return statement.run();
+  }
+}
+
+// Receipt keys are scattered across the primary index. At capacity, 500
+// deletions every 3s can touch 2,000 keys in D1's ten-second resource window,
+// then leave a minute with no space for inserts. Spread smaller batches over
+// the tick (at most 6 x 250 keys per window), including during catch-up.
+// Keep eight full days even under pressure: clients can replay for seven.
+async function pruneUsageReceipts(db, scheduledTime = Date.now()) {
+  const limit = 250;
+  // Anchor to the scheduled tick, not delivery: a delayed start must not
+  // spill into the next pass. Reserve 20 seconds for the last in-flight query.
+  const deadline = Math.min(scheduledTime, Date.now()) + 280_000;
+  if (Date.now() >= deadline) return;
+  const statement = db.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
+    SELECT receipt_key FROM usage_report_ledger INDEXED BY idx_usage_report_ledger_created
+    WHERE created_at < unixepoch('now', '-8 days') ORDER BY created_at LIMIT ?
+  )`).bind(limit);
+  for (let batch = 0; batch < 160; batch++) {
+    if (batch) await new Promise((resolve) => setTimeout(resolve, 1700));
+    if (Date.now() >= deadline) break;
+    const result = await runRetentionStatement(statement, deadline);
+    if ((result.meta?.changes ?? 0) < limit) break;
   }
 }
 

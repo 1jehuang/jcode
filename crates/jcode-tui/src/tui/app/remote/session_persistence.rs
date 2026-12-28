@@ -59,6 +59,9 @@ where
     let mut session = crate::session::Session::load(session_id)?;
     update(&mut session);
     session.save()?;
+    // The write above needs the complete authoritative session. Do not undo
+    // the startup stub by retaining a second transcript on /save or mode changes.
+    session.strip_transcript_for_remote_client();
     app.session = session;
     Ok(())
 }
@@ -103,6 +106,43 @@ pub(super) fn flush_pending_improve_mode(app: &mut App) {
     app.push_display_message(DisplayMessage::error(format!(
         "Could not save the loop mode. Resume may not work after reopening this session: {error}"
     )));
+}
+
+#[test]
+fn remote_metadata_changes_keep_history_on_disk_but_not_in_the_stub() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+    let id = "session_metadata_stub";
+    let mut session = crate::session::Session::create_with_id(id.into(), None, None);
+    session.add_message(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "preserve this history".repeat(1024),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    let expected = serde_json::to_value(&session.messages)?;
+    let mut app = App::new_for_remote(Some(id.to_owned()));
+    let displayed = app.display_messages()[0].content.clone();
+    for save in [true, false] {
+        persist_remote_session_metadata(&mut app, |full| {
+            assert_eq!(full.messages.len(), 1);
+            if save {
+                full.mark_saved(Some("bookmark".into()));
+            } else {
+                full.unmark_saved();
+            }
+        })?;
+        assert_eq!(app.session.saved, save);
+        assert_eq!(app.display_messages()[0].content, displayed);
+        assert_eq!(app.session.messages.capacity(), 0);
+        let on_disk = crate::session::Session::load(id)?;
+        assert_eq!(on_disk.saved, save);
+        assert_eq!(serde_json::to_value(&on_disk.messages)?, expected);
+    }
+    Ok(())
 }
 
 pub(super) fn reload_marker_active() -> bool {
