@@ -28,21 +28,16 @@ pub mod linux {
     }
 
     fn check_inner(pid: u32, strict: bool) -> StdinState {
-        // First try /proc/PID/syscall (most accurate - shows exact syscall + fd)
+        // /proc/PID/syscall reports the syscall number followed by its arguments.
+        let mut splice_stdin = false;
         if let Ok(contents) = std::fs::read_to_string(format!("/proc/{}/syscall", pid)) {
-            // Format: "syscall_nr fd ..."
-            // read = 0 on x86_64, 63 on aarch64
-            // We want: read(0, ...) i.e. syscall read on fd 0 (stdin)
-            let parts: Vec<&str> = contents.split_whitespace().collect();
-            if parts.len() >= 2 {
-                let syscall_nr = parts[0];
-                let fd = parts[1];
-                // read syscall: 0 on x86_64, 63 on aarch64
-                let is_read = syscall_nr == "0" || syscall_nr == "63";
-                let is_stdin = fd == "0x0";
-                if is_read && is_stdin {
+            let mut parts = contents.split_whitespace();
+            let syscall = parts.next().and_then(|n| n.parse::<libc::c_long>().ok());
+            if parts.next() == Some("0x0") {
+                if syscall == Some(libc::SYS_read) {
                     return StdinState::Reading;
                 }
+                splice_stdin = syscall == Some(libc::SYS_splice);
             }
         }
 
@@ -52,6 +47,12 @@ pub mod linux {
         // the child shares the parent's stdin pipe before calling strict mode.
         if let Ok(wchan) = std::fs::read_to_string(format!("/proc/{}/wchan", pid)) {
             let wchan = wchan.trim();
+            // Recent GNU cat splices fd 0 into an internal pipe, so it also
+            // holds another readable fd. Only count the input side of splice:
+            // waiting for space in the output pipe is not an input prompt.
+            if splice_stdin && matches!(wchan, "pipe_read" | "pipe_wait_readable") {
+                return StdinState::Reading;
+            }
             if (wchan == "n_tty_read"
                 || wchan == "wait_woken"
                 || wchan == "pipe_read"
