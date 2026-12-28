@@ -235,6 +235,12 @@ def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
         # next `mod` opens, so `mod empty {} mod tests {` records `tests` alone.
         openers = {match.end() - 1: match.group(1) for match in MOD_OPEN.finditer(line)}
         bare = line.strip()
+        # A `mod x;` resolves in the scope that encloses its own position. On a
+        # line like `mod child; mod tests {` the `tests` block opens after the
+        # declaration, so taking the end-of-line scope would look for
+        # `tests/child.rs` and miss a real `child.rs` beside the file.
+        decl_at = len(line) - len(line.lstrip()) if MOD_DECL.match(bare) else None
+        line_scope: tuple[str, ...] | None = None
         if pending is not None:
             if bare.startswith("{"):
                 openers.setdefault(line.index("{"), pending)
@@ -242,6 +248,8 @@ def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
             elif bare:
                 pending = None
         for index, char in enumerate(line):
+            if index == decl_at and line_scope is None:
+                line_scope = tuple(name for name, _ in stack)
             if char == "{":
                 depth += 1
                 if index in openers:
@@ -253,7 +261,9 @@ def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
         delayed = MOD_OPEN_DELAYED.fullmatch(bare)
         if delayed:
             pending = delayed.group(1)
-        scopes.append(tuple(name for name, _ in stack))
+        if line_scope is None:
+            line_scope = tuple(name for name, _ in stack)
+        scopes.append(line_scope)
     return scopes
 
 

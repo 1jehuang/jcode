@@ -213,6 +213,31 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_declaration_before_a_same_line_opener_resolves_outside_it(self):
+        # `mod child;` sits before `mod tests {` opens, so it resolves beside
+        # lib.rs; only the following declaration lives inside `tests`.
+        code, output = self.scan(
+            {
+                "src/lib.rs": "mod child; mod tests {\n    mod inside;\n}\n",
+                "src/child.rs": "",
+                "src/tests/inside.rs": "",
+            },
+            ["src/lib.rs", "src/child.rs", "src/tests/inside.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_declaration_before_a_same_line_opener_still_reports_a_missing_file(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": "mod child; mod tests {\n    mod inside;\n}\n",
+                "src/tests/inside.rs": "",
+            },
+            ["src/lib.rs", "src/tests/inside.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod child; has no file", output)
+        self.assertNotIn("mod inside;", output)
+
 
 if __name__ == "__main__":
     unittest.main()
