@@ -518,7 +518,10 @@ impl PermissionsApp {
         // The main jcode TUI is paused while this viewer runs, so it cannot
         // emit its own status. A single emission on entry is sufficient
         // because herdr reads the OSC 9 side-channel persistently.
-        let terminal_status_osc9 = jcode_base::config::config().terminal_status_osc9;
+        let terminal_status_osc9 = jcode_base::config::config().terminal_status_osc9
+            // Native iTerm2 turns OSC 9 payloads into desktop notifications;
+            // only integrations that consume the channel (herdr panes) get it.
+            && jcode_core::console::osc9_status_channel_active();
         if terminal_status_osc9 {
             emit_osc9_status_ignored("blocked");
         }

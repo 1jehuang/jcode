@@ -743,8 +743,12 @@ impl App {
         // condition holds, so Drop (the idle emission) cannot fire when the
         // OSC channel is disabled or this is a replay session.
         let _exit_osc_idle: Option<ExitStatusOscIdle> =
-            (crate::config::config().terminal_status_osc9 && !self.is_replay)
-                .then(|| ExitStatusOscIdle);
+            (crate::config::config().terminal_status_osc9
+                    && !self.is_replay
+                    // Native iTerm2 turns OSC 9 payloads into desktop
+                    // notifications; only herdr panes consume the channel.
+                    && jcode_core::console::osc9_status_channel_active())
+            .then(|| ExitStatusOscIdle);
         super::terminal_liveness::capture_initial_tty();
         let mut event_stream = EventStream::new();
         let mut redraw_period = crate::tui::redraw_interval(&self);

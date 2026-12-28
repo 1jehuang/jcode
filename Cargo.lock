@@ -5052,6 +5052,7 @@ dependencies = [
  "jcode-plan",
  "jcode-tui-style",
  "jcode-tui-workspace",
+ "libc",
  "ratatui 0.30.0",
  "ratatui-image",
  "resvg",

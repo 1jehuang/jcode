@@ -81,6 +81,30 @@ fn write_osc9_status(writer: &mut impl std::io::Write, state: &str) -> std::io::
     writer.write_all(osc.as_bytes())
 }
 
+/// OSC 9 in this process's terminal. Native iTerm2 shows a desktop
+/// notification for every `ESC ] 9 ; text BEL`, so emitting the status
+/// channel there would notify the user on every working/idle flip with
+/// `jcode:idle`/`jcode:working` payloads, regardless of the turn-notification
+/// setting. Restrict the channel to integrations that consume it (herdr),
+/// which the user opted into by launching jcode from a herdr pane.
+/// Best-effort and cheap: it runs on every redraw, so the env probe result
+/// is cached in a `OnceLock` instead of hitting the environment each time.
+pub fn osc9_status_channel_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| {
+        // Same detection contract as the herdr reporter: HERDR_ENV=1 plus the
+        // socket and pane coordinates. Only there is the side-channel consumed.
+        let non_empty = |key: &str| match jcode_env::var(key) {
+            Ok(value) if !value.trim().is_empty() => Some(value),
+            _ => None,
+        };
+        non_empty("HERDR_ENV").as_deref() == Some("1")
+            && non_empty("HERDR_SOCKET_PATH").is_some()
+            && non_empty("HERDR_BIN_PATH").is_some()
+            && non_empty("HERDR_PANE_ID").is_some()
+    })
+}
+
 /// Emit an OSC 9 progress sequence and explicitly ignore any write error.
 ///
 /// Stdout write failures are expected here (piped output, closed terminal) and

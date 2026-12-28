@@ -2956,7 +2956,7 @@
       "let_underscore": 0,
       "unwrap_or_default": 2
     },
-    "crates/jcode-tui/src/tui/terminal_events.rs": {
+    "crates/jcode-tui/src/tui/terminal_events/csi_tail_guard.rs": {
       "dot_ok": 8,
       "let_underscore": 0,
       "unwrap_or_default": 0

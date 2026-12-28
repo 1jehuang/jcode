@@ -245,6 +245,12 @@ impl App {
     /// The actual escape format lives in [`jcode_core::console::emit_osc9_status`]
     /// so the main TUI and the permissions viewer cannot drift apart.
     pub(super) fn emit_agent_status_osc(&mut self) {
+        // Native iTerm2 turns every OSC 9 payload into a desktop
+        // notification, so the channel is restricted to integrations
+        // that consume it (herdr panes) instead of every terminal.
+        if !jcode_core::console::osc9_status_channel_active() {
+            return;
+        }
         let Some(state) = self.agent_osc_state() else {
             return;
         };
