@@ -25,17 +25,16 @@ impl super::Sidecar {
             return Some(provider);
         }
         if crate::provider::set_model_with_auth_refresh(provider.as_ref(), &request).is_ok() {
-            return Some(Self::refork_after_route_restore(provider));
+            // Keep the restored provider: set_model mutates this fork in place
+            // (swapping its internal runtimes and active-provider flag), and
+            // reforking from the global registry would replay the daemon's
+            // startup route, losing the session route just restored. With an
+            // explicit `provider` backend and no memory-model override,
+            // `complete_via_provider` only re-applies the override, so nothing
+            // else would restore the session route.
+            return Some(provider);
         }
         Some(provider)
-    }
-
-    /// set_model can swap provider identity when the session's route differs
-    /// from the daemon's startup provider. (Greptile 4835853556)
-    pub(super) fn refork_after_route_restore(
-        provider: Arc<dyn crate::provider::Provider>,
-    ) -> Arc<dyn crate::provider::Provider> {
-        crate::provider::active_provider_fork().unwrap_or(provider)
     }
 
     pub fn for_session(session: &crate::session::Session) -> Self {

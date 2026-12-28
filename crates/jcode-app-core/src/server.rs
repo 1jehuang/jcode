@@ -413,8 +413,9 @@ pub use self::state::{
 };
 use self::state::{
     SessionInterruptQueues, fanout_live_client_event, fanout_session_event,
-    queue_soft_interrupt_for_session, register_background_tool_signal,
-    register_session_event_sender, register_session_interrupt_queue, remove_background_tool_signal,
+    queue_soft_interrupt_for_session, queue_soft_interrupt_with_images_for_session,
+    register_background_tool_signal, register_session_event_sender,
+    register_session_interrupt_queue, remove_background_tool_signal,
     remove_session_interrupt_queue, rename_background_tool_signal, rename_session_interrupt_queue,
     unregister_session_event_sender,
 };

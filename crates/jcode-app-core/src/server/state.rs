@@ -779,6 +779,7 @@ pub(super) fn enqueue_soft_interrupt(
 /// is healthy, so a poisoned lock leaves the caller holding the original and
 /// free to persist it to disk instead of silently dropping it.
 fn enqueue_soft_interrupt_ref(
+    session_id: &str,
     queue: &SoftInterruptQueue,
     content: &str,
     images: &[(String, String)],
@@ -807,6 +808,16 @@ fn enqueue_soft_interrupt_ref(
         pending_before,
         pending.len()
     ));
+    drop(pending);
+    // Same rule as `enqueue_soft_interrupt`: an agent blocked in `bg wait`
+    // or a user-prompt wait only wakes on this notification, so a queued
+    // user message alone would sit unanswered until the wait times out.
+    if matches!(
+        source,
+        SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+    ) {
+        crate::wait_registry::notify_user_input(session_id);
+    }
     true
 }
 
@@ -1145,7 +1156,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     sessions: &super::SessionAgents,
 ) -> QueueOutcome {
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        if enqueue_soft_interrupt_ref(&queue, &content, &images, urgent, source) {
+        if enqueue_soft_interrupt_ref(session_id, &queue, &content, &images, urgent, source) {
             return QueueOutcome::Delivered;
         }
     } else {
@@ -1161,7 +1172,7 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
 
         if let Some(queue) = queue {
             register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-            if enqueue_soft_interrupt_ref(&queue, &content, &images, urgent, source) {
+            if enqueue_soft_interrupt_ref(session_id, &queue, &content, &images, urgent, source) {
                 return QueueOutcome::Delivered;
             }
         }

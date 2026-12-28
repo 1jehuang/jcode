@@ -526,7 +526,7 @@ impl Sidecar {
     /// exact resolution from [`Sidecar::with_session_memory_model`] so the
     /// availability gate can never disagree with the sidecar it gates.
     pub fn llm_backend_available() -> bool {
-        if Self::cached_memory_sidecar_dormant_for(None) {
+        if Self::cached_memory_sidecar_dormant_for() {
             return false;
         }
         Self::cached_llm_backend_credentials_available()
@@ -567,27 +567,42 @@ impl Sidecar {
         if !crate::config::config().agents.memory_sidecar_enabled {
             return false;
         }
-        if Self::cached_memory_sidecar_dormant_for(session) {
+        if session
+            .and_then(|session| {
+                session
+                    .memory_model
+                    .as_deref()
+                    .filter(|model| !model.trim().is_empty())
+            })
+            .is_some()
+        {
+            // A session with its own Alt+M marker never depends on the
+            // session-independent facts the cache holds.
+            return Self::cached_llm_backend_credentials_available();
+        }
+        if session.is_some() {
+            // A session without its own marker may still carry a
+            // `/agents memory` override, which the shared cached answer
+            // cannot see: compute the session-dependent part directly.
+            if Self::memory_sidecar_dormant_for(session) {
+                return false;
+            }
+            return Self::cached_llm_backend_credentials_available();
+        }
+        if Self::cached_memory_sidecar_dormant_for() {
             return false;
         }
         Self::cached_llm_backend_credentials_available()
     }
 
-    /// TTL-cached dormant decision. The uncached check re-reads config plus
+    /// TTL-cached dormant decision for session-independent inputs only
+    /// (`session` must be `None` here). The uncached check re-reads config plus
     /// the persisted memory-model marker (disk), which is exactly what the
     /// cache exists to avoid on every availability poll. A session that
-    /// carries its own Alt+M marker bypasses the cache: its answer never
-    /// touches the persisted marker, and the marker can flip per keystroke
-    /// of the toggle.
-    fn cached_memory_sidecar_dormant_for(session: Option<&crate::session::Session>) -> bool {
-        if session.is_some_and(|session| {
-            session
-                .memory_model
-                .as_deref()
-                .is_some_and(|model| !model.trim().is_empty())
-        }) {
-            return Self::memory_sidecar_dormant_for(session);
-        }
+    /// carries its own choice (the `/agents memory` override or the Alt+M
+    /// marker) never uses this cache: its answer is session-dependent, and
+    /// caching it would leak one session's answer into another.
+    fn cached_memory_sidecar_dormant_for() -> bool {
         let now = Instant::now();
         if let Ok(cache) = MEMORY_SIDECAR_DORMANT_CACHE.lock()
             && let Some(cache) = *cache
@@ -595,7 +610,7 @@ impl Sidecar {
         {
             return cache.dormant;
         }
-        let dormant = Self::memory_sidecar_dormant_for(session);
+        let dormant = Self::memory_sidecar_dormant_for(None);
         if let Ok(mut cache) = MEMORY_SIDECAR_DORMANT_CACHE.lock() {
             *cache = Some(MemorySidecarDormantCache {
                 checked_at: now,

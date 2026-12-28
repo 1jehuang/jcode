@@ -3131,7 +3131,7 @@ impl App {
         if super::commands_dispatch::ssh_local_action_blocked(self, "Marking the memory model") {
             return;
         }
-        let Some((entry_name, is_memory_model, store)) = (|| {
+        let Some((entry_name, is_memory_model, spec, store)) = (|| {
             let picker = self.inline_interactive_state.as_mut()?;
             if !picker_is_runtime_model_picker(picker) || picker.filtered.is_empty() {
                 return None;
@@ -3158,10 +3158,27 @@ impl App {
                 true
             };
             entry.is_memory_model = is_memory_model;
-            Some((entry.name.clone(), is_memory_model, store))
+            Some((entry.name.clone(), is_memory_model, spec, store))
         })() else {
             return;
         };
+        // Pin the choice in session-owned state so this session stops
+        // rereading the global marker: another window marking a different
+        // model, or a configured `memory_model`, would otherwise silently
+        // override what this session just marked. SSH already bailed out
+        // above, and the remote path has no session-local store to pin.
+        if !self.is_remote {
+            self.session.memory_model = if is_memory_model {
+                Some(spec.clone())
+            } else {
+                None
+            };
+            // A failed session pin must be visible too: the pin is what stops
+            // cross-window drift, so losing it silently reverts the fix.
+            if let Err(error) = self.session.save_prepared() {
+                self.set_status_notice(format!("Failed to pin memory model in session: {error}"));
+            }
+        }
         // Surface a failed persistence instead of claiming success: a lost
         // mark would otherwise reload as unmarked with no hint. (Greptile 4307810523)
         if let Err(error) = save_memory_model_store(&store) {

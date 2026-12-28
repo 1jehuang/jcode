@@ -156,12 +156,16 @@ impl Tool for MemoryTool {
                 if let Some(tags) = input.tags {
                     entry = entry.with_tags(tags);
                 }
+                // The store generates the entry id inside `remember_in_graph`;
+                // a returned id different from this fresh id means an exact
+                // duplicate matched an existing entry.
+                let created_id = entry.id.clone();
                 let id = if scope == "global" {
                     manager.remember_global(entry)?
                 } else {
                     manager.remember_project(entry)?
                 };
-                let deduped = input.id.as_deref().is_some_and(|supplied| supplied != id);
+                let deduped = id != created_id;
                 // The agent just wrote this memory itself; the content is in
                 // the transcript (tool call + result), so auto-recall should
                 // not inject it back into this session.
