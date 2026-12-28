@@ -58,7 +58,9 @@ and on status checks when needed. Attached guests are checked only on demand.
 Echoes and resource requests have separate three-second deadlines and cannot
 authorize or cancel workspace calls. Older workers still appear, with timings
 from existing native liveness probes when available. Update and reconnect the
-worker for full readings. The gateway alone cannot upgrade a pinned laptop.
+worker for full readings. After updating the CLI, launch a new serverless
+window to use the new worker. Existing windows keep their original relay.
+The gateway alone cannot upgrade a pinned laptop.
 
 ### Opt-in GitHub on mobile
 
