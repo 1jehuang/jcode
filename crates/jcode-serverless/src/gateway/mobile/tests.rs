@@ -136,6 +136,102 @@ fn compacted_history_uses_display_pairs_not_private_summary_and_binds_legacy_pro
 }
 
 #[test]
+fn compacted_mid_turn_restores_the_prompt_before_its_tools_even_after_a_follow_up() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    let message = |role, text| json!({"role":role,"content":[{"type":"text","text":text}]});
+    let mut saved = json!({
+        "turns":[{"prompt":"first", "response":"earlier"},
+                 {"prompt":"run<system-reminder>private", "response":"finished"}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"open_a_i_compaction","encrypted_content":"private"}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"c","name":"todo","input":{"update":[]}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"receipt"}]},
+            message("assistant", "progress"), message("assistant", "finished")
+        ]},
+        "relay_history":[message("user", "private"),message("assistant", "finished")]
+    });
+    let read = |value: &Value| {
+        client.save(&id, value.clone());
+        let event = client.event(json!({"req":"get_history", "session_id":id}));
+        assert!(!event.to_string().contains("private"));
+        event["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut expected = vec!["first", "earlier", "run", "receipt", "progress", "finished"];
+    assert_eq!(read(&saved), expected);
+    saved["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"prompt":"next","response":"reply"}));
+    saved["context"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .extend([message("user", "next"), message("assistant", "reply")]);
+    expected.extend(["next", "reply"]);
+    assert_eq!(read(&saved), expected);
+    let peek = client.event(json!({"req":"peek_session", "session_id":id, "limit":3}));
+    assert_eq!(peek["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(peek["messages"][0]["content"], "finished");
+
+    // A matched follow-up alone isn't evidence about the earlier partial turn.
+    saved["turns"][1]["response"] = json!("unrelated");
+    assert_eq!(read(&saved), &expected[3..]);
+    saved["turns"][1]["response"] = json!("finished");
+    saved["turns"][2]["prompt"] = json!("unrelated");
+    assert_eq!(read(&saved), &expected[3..]);
+
+    // An active follow-up has an input but no stored reply yet.
+    saved["turns"][2] = json!({"prompt":"next", "response":""});
+    let history = saved["context"]["history"].as_array_mut().unwrap();
+    history.pop();
+    history.last_mut().unwrap()["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"image", "media_type":"image/png", "data":"AQID"}));
+    assert_eq!(read(&saved), &expected[..7]);
+    let event = client.event(json!({"req":"get_history", "session_id":id}));
+    assert_eq!(event["images"][0]["anchor"]["ordinal"], 2);
+
+    saved["turns"][1]["prompt"] = json!("<system-reminder>private");
+    assert_eq!(
+        read(&saved),
+        [
+            "first", "earlier", "receipt", "progress", "finished", "next"
+        ]
+    );
+    saved["context"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    assert_eq!(read(&saved), &expected[3..7]);
+}
+
+#[test]
+fn compacted_repeated_prompts_match_from_the_newest_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    client.save(&id, json!({
+        "turns":[{"prompt":"again","response":"done"},{"prompt":"again","response":"done"}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"text","text":"## Previous Conversation Summary\n\nprivate\n\n---\n\n"}]},
+            {"role":"user","content":[{"type":"text","text":"again"}]},
+            {"role":"assistant","content":[{"type":"text","text":"done"}]}
+        ]}
+    }));
+    let history = client.event(json!({"req":"get_history", "session_id":id}));
+    assert_eq!(history["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(history["messages"][0], history["messages"][2]);
+    assert_eq!(history["messages"][1], history["messages"][3]);
+}
+
+#[test]
 fn parallel_preferences_do_not_clobber_each_other() {
     let root = tempfile::tempdir().unwrap();
     let client = Client::new(root.path(), "a");

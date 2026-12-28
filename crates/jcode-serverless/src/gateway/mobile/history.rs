@@ -2,7 +2,7 @@
 //! checkpoint data, and credentials never become fields of a history reply.
 
 use super::valid_media;
-use crate::gateway::turns::StoredTranscript;
+use crate::gateway::turns::{StoredTranscript, StoredTurn};
 use jcode_harness_api::{
     ApiEvent, HistoryMessage, HistoryTool, RenderedImage, RenderedImageAnchor, RenderedImageSource,
     transcript::user_prompt_text,
@@ -145,6 +145,36 @@ fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
     (rows, compacted)
 }
 
+/// Align from the newest turn, not the first occurrence of a repeated prompt.
+/// Only the oldest retained turn can be missing its input. Its final answer
+/// must still match, even when the cut leaves tools and progress text first.
+fn compacted_prefix(mut turns: &[StoredTurn], mut tail: &[Row]) -> Option<(usize, Option<String>)> {
+    let end = tail.len();
+    while let Some(last) = tail.last() {
+        let (turn, earlier) = turns.split_last()?;
+        let reply_matches =
+            last.message.role == "assistant" && last.message.content == turn.response;
+        let Some(start) = tail.iter().rposition(|row| row.message.role == "user") else {
+            return reply_matches.then(|| {
+                (
+                    earlier.len(),
+                    visible_prompt(&turn.prompt).map(str::to_owned),
+                )
+            });
+        };
+        // A continuity read can append the active input before live rows.
+        let pending = turn.response.is_empty() && start + 1 == end;
+        if !(reply_matches || pending)
+            || visible_prompt(&turn.prompt) != Some(tail[start].message.content.as_str())
+        {
+            return None;
+        }
+        tail = &tail[..start];
+        turns = earlier;
+    }
+    Some((turns.len(), None))
+}
+
 fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
     let native = saved
         .context
@@ -155,20 +185,13 @@ fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
     let (tail, compacted) = native
         .map(|history| native_rows(history, tool_metrics))
         .unwrap_or_default();
-    // Compaction replaces the prefix with a private model summary. Recover
-    // preceding display pairs only where the retained tail has a clear start.
-    let prefix = if legacy || (compacted && tail.is_empty()) {
-        saved.turns.len()
-    } else if compacted && let Some(first) = tail.first().filter(|row| row.message.role == "user") {
-        saved
-            .turns
-            .iter()
-            .position(|t| visible_prompt(&t.prompt) == Some(first.message.content.as_str()))
-            .unwrap_or(0)
-    } else {
-        0
+    if !legacy && !compacted {
+        return tail;
+    }
+    let Some((prefix, missing_prompt)) = compacted_prefix(&saved.turns, &tail) else {
+        return tail;
     };
-    if prefix == 0 {
+    if prefix == 0 && missing_prompt.is_none() {
         return tail;
     }
     let mut rows = Vec::new();
@@ -179,6 +202,9 @@ fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
         if !turn.response.trim().is_empty() {
             rows.push(Row::new("assistant", turn.response, None));
         }
+    }
+    if let Some(prompt) = missing_prompt.filter(|s| !s.trim().is_empty()) {
+        rows.push(Row::new("user", prompt, None));
     }
     rows.extend(tail);
     rows

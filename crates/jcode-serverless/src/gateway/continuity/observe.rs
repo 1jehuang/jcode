@@ -318,6 +318,9 @@ fn snapshot(
         // Saved failures use a different role for receipt-aware phones even
         // without a live tail. Never let an old cursor hide that transition.
         let mut hash = Sha256::new();
+        // Older projections could start in the middle of a compacted turn,
+        // omitting its prompt even though the committed revision is unchanged.
+        hash.update(b"compacted-prompts-v1:");
         if viewer.tool_metrics {
             hash.update(b"tool-metrics-v1:");
         }
