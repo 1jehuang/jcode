@@ -1278,6 +1278,9 @@ fn auth_doctor_provider_arg<'a>(
 
 mod resume;
 use resume::resolve_resume_arg;
+
+mod default_command;
+use default_command::run_default_command;
 #[cfg(test)]
 use resume::{ResumeResolutionFailureAction, resolve_resume_id, resume_resolution_failure_action};
 
