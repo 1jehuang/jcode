@@ -104,6 +104,44 @@ fn legacy_setup_rejections_are_actionable_without_changing_accounts_or_retrying(
 }
 
 #[test]
+fn only_a_standalone_missing_exact_manifest_is_a_setup_conflict() {
+    use super::VaultRouteError;
+    let reason = VaultRouteError::ExactManifestMissing;
+    for error in [
+        anyhow::Error::new(reason),
+        anyhow::Error::msg(reason.to_string()),
+    ] {
+        let (status, error) = super::execution_failure(error, false);
+        assert_eq!(status, "409 Conflict");
+        let body = client_error_body(&format!("{error:#}"));
+        assert!(body.contains("/login") && body.contains("sync") && !body.contains("manifest"));
+        assert!(!body.contains(VaultRouteError::Missing.message()));
+        assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        assert!(!jcode_provider_core::error_looks_like_credential_failure(
+            &body
+        ));
+        assert!(jcode_provider_core::parse_failover_prompt_message(&body).is_none());
+    }
+    for error in [
+        anyhow::anyhow!("provider reported: {reason}"),
+        anyhow::anyhow!("{reason} additional text"),
+        anyhow::Error::new(reason).context("provider error"),
+        anyhow::anyhow!("another failure").context(reason),
+        anyhow::anyhow!("hosted turn outcome unknown: {reason}"),
+        anyhow::anyhow!("automatic routes require a fresh vault routing manifest"),
+        anyhow::anyhow!("auth proxy routing unavailable (503 Service Unavailable)"),
+        anyhow::anyhow!("malformed AuthProxy routing response"),
+        anyhow::anyhow!("unsupported exact routing manifest version"),
+    ] {
+        assert_eq!(
+            upstream_failure_status(&error),
+            "502 Bad Gateway",
+            "{error:#}"
+        );
+    }
+}
+
+#[test]
 fn first_login_errors_explain_the_required_action_without_upstream_payloads() {
     for (error, hint) in [
         ("no BYOK pool account currently available", "/account"),

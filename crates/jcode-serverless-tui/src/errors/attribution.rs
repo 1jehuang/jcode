@@ -39,6 +39,9 @@ impl Attribution {
             && code.len() == 3
             && code.bytes().all(|b| b.is_ascii_digit())
         {
+            if let Some(preview) = gateway_preview(header, detail) {
+                return (Self::Unclear, Some((code, preview)));
+            }
             status = Some(code);
             cause = detail;
         }
@@ -67,12 +70,25 @@ impl Attribution {
             };
             return unknown(Self::Jcode, labels);
         }
-        if let Some((_, turn)) = cause.split_once("hosted turn outcome unknown:") {
+        if let Some((context, turn)) = cause.split_once("hosted turn outcome unknown:") {
+            let turn = turn.trim_start();
+            // Keep the stop even when nested, but only identify the new model
+            // failures from the gateway's own leading diagnostic, not a quote.
+            let diagnosis = |text: &str| context.is_empty() && turn.starts_with(text);
             let labels: &[&str] = if turn
-                .trim_start()
                 .starts_with("the device running the model stopped responding")
             {
                 &["device silent", "no reply", "device", "dev", "dv"]
+            } else if diagnosis(
+                "the connection to the device running the model closed before a final reply arrived.",
+            ) {
+                &["model link", "link", "LK"]
+            } else if diagnosis(
+                "the device running the model did not reply in time (reply deadline expired).",
+            ) {
+                &["model timeout", "timeout", "time", "TO"]
+            } else if diagnosis("the model worker reported an error after the request was sent.") {
+                &["post-dispatch", "sent", "TX"]
             } else {
                 &["turn result", "turn", "op"]
             };
@@ -138,10 +154,121 @@ impl Attribution {
         let preview = match (labels, committed) {
             (Some(labels), true) => Some(Preview::Committed(labels)),
             (None, true) => Some(Preview::Known(&["no replay", "no redo", "×"])),
-            (_, false) => None,
+            (_, false) => status.and_then(|code| plain_preview(code, cause)),
         };
         (fault, status.zip(preview))
     }
+}
+
+// Match complete gateway messages before case folding or removing wrappers.
+// A 409 may follow completed work. The stream EOF is only a hint with that stop.
+fn gateway_preview(header: &str, detail: &str) -> Option<Preview> {
+    let detail = detail
+        .strip_prefix("turn execution or persistence failed: ")
+        .unwrap_or(detail);
+    let committed = detail
+        .strip_prefix(jcode_serverless::gateway::HOSTED_NO_REPLAY)
+        .and_then(|s| s.strip_prefix(' '));
+    let labels: &[&str] = match (header, committed.unwrap_or(detail)) {
+        (
+            "409" | "409 Conflict",
+            "OpenRouter cannot reserve the maximum cost of this request with the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model with /model.",
+        ) => &[
+            "OpenRouter max cost · trim input",
+            "OpenRouter max cost",
+            "max cost",
+            "cost",
+            "max",
+        ],
+        (
+            "409" | "409 Conflict",
+            "OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, check your provider credits, or choose a lower-cost model with /model.",
+        ) => &[
+            "OpenRouter · lower output tokens",
+            "output reservation",
+            "reserve",
+            "out",
+        ],
+        (
+            "409" | "409 Conflict",
+            "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.",
+        ) => &["login refresh · /login", "login refresh", "renewal", "auth"],
+        (
+            "502" | "502 Bad Gateway",
+            "OpenAI HTTPS stream ended before message completion marker"
+            | "inference already performed work: OpenAI HTTPS stream ended before message completion marker",
+        ) if committed.is_some() => {
+            return Some(Preview::Committed(&[
+                "OpenAI EOF · review",
+                "OpenAI EOF",
+                "EOF",
+            ]));
+        }
+        _ => return None,
+    };
+    Some(if committed.is_some() {
+        // Each conflict's first label suggests a change. After work, show
+        // only the condition and reserve room for the no-replay warning.
+        Preview::Committed(&labels[1..])
+    } else {
+        Preview::Known(labels)
+    })
+}
+
+// These messages identify a condition, not whose fault it is. Match the whole
+// gateway diagnosis so an arbitrary upstream status cannot become a hint.
+fn plain_preview(status: &str, cause: &str) -> Option<Preview> {
+    let labels: &[&str] = match (status, cause) {
+        (
+            "409",
+            "the selected serverless account is cooling down. check /account for limits and reset times, or choose another login with /model.",
+        ) => &[
+            "account cooldown · /account",
+            "account cooldown",
+            "cooldown",
+            "cool",
+            "cd",
+        ],
+        (
+            "400",
+            "the model does not exist or this login cannot use it. run /refresh-model-list and choose an available model with /model.",
+        ) => &["model ID · check access", "model ID", "ID"],
+        (
+            "400",
+            "this model isn't available on your chatgpt account. use /model to choose an available model, then resend."
+            | "this model isn't available on your chatgpt account. run /refresh-model-list on the signed-in device, then use /model to choose a model listed for that login.",
+        ) => &[
+            "ChatGPT plan · /model",
+            "ChatGPT plan",
+            "GPT plan",
+            "plan",
+            "GPT",
+        ],
+        (
+            "400",
+            "the model provider rejected the request (http 404). check that the model accepts the supplied input and parameters."
+            | "the model provider returned http 404. check the configured base url on the device running the model. run /refresh-model-list and select the exact model id with /model."
+            | "the model provider could not find the endpoint or model (http 404). check the api base url and version (usually /v1) on the device running the model. run /refresh-model-list and select the exact model id with /model.",
+        ) => &[
+            "provider 404 · check URL/model",
+            "provider 404",
+            "prov 404",
+            "P404",
+            "404",
+        ],
+        (
+            "400",
+            "the model provider rejected the request (http 400). check that the model accepts the supplied input and parameters.",
+        ) => &[
+            "provider 400 · check model/input",
+            "provider 400",
+            "prov 400",
+            "P400",
+            "400",
+        ],
+        _ => return None,
+    };
+    Some(Preview::Known(labels))
 }
 
 // Older workers include endpoint, model and raw response in one flattened

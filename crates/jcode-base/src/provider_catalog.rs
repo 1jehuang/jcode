@@ -183,6 +183,7 @@ pub(crate) fn newest_eligible_profile_model(
 
 #[path = "provider_catalog/model_ranking.rs"]
 mod model_ranking;
+pub(crate) use model_ranking::local_model_requires_selection;
 use model_ranking::newest_released_model_for_resolved_openai_compatible_profile;
 #[cfg(test)]
 use model_ranking::openai_compatible_model_quality_tier;

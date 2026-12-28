@@ -8,10 +8,14 @@ pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
 pub const CAP_NATIVE_CONTINUITY_V1: &str = "native.continuity.v1";
 /// Explicitly shared, account-verified laptop workers for direct Cloud chats.
 pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
+/// A separate, locally enrolled computer for account-verified hosted turns.
+pub const CAP_OWNER_DEVICE_V1: &str = "env.owner_device.v1";
 /// Request-local sandbox access for a native turn with a matching account bearer.
 pub const CAP_ENV_SANDBOX_V1: &str = "env.sandbox.v1";
 /// Separate, transient GitHub authorization for phone-submitted sandbox work.
 pub const CAP_SANDBOX_GITHUB_V1: &str = "sandbox.github.v1";
+/// An exact live computer message can carry Git authority to its sandbox.
+pub const CAP_SANDBOX_GITHUB_RELAY_V1: &str = "sandbox.github.relay.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
 pub const CAP_WORKER_CALLBACKS_V1: &str = "worker_callbacks.v1";
 /// Credential-bearing sign-ins preserve identities backing active native turns.
@@ -48,8 +52,10 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_MOBILE_CLOUD_V1,
     CAP_NATIVE_CONTINUITY_V1,
     CAP_MOBILE_DEVICE_V1,
+    CAP_OWNER_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,
     CAP_SANDBOX_GITHUB_V1,
+    CAP_SANDBOX_GITHUB_RELAY_V1,
     "client_view.v1",
     "handoff.v1",
     "handoff.guarded.v1",
@@ -60,6 +66,9 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_JARVIS_V1,
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
+    // Accepts dated per-turn headroom for a named OpenAI subscription.
+    // Not an assertion about the version of the separate vault process.
+    "account_quota.v1",
     CAP_LIVE_VAULT_ROUTES_V1,
     CAP_LIVE_OAUTH_V1,
     CAP_WORKER_INFERENCE_V1,

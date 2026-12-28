@@ -72,6 +72,9 @@ pub(crate) async fn stream_response_explicit(
     loop {
         let mut round = Round {
             tenant,
+            // Local requests have their own retry owner. Video previews and
+            // continuations can do work invisible to the agent's event loop.
+            allow_draft_eof: tenant.is_some() && video.is_none(),
             repaired_persistent,
             video: exchange.as_mut(),
             persistent_fallback: persistent_fallback.as_ref(),
@@ -139,6 +142,7 @@ pub(crate) async fn stream_response_explicit(
 
 struct Round<'a> {
     tenant: Option<TenantHttp<'a>>,
+    allow_draft_eof: bool,
     repaired_persistent: bool,
     video: Option<&'a mut video::Exchange>,
     persistent_fallback: Option<&'a persistent_reasoning::Fallback>,
@@ -477,6 +481,11 @@ async fn stream_one(
     }
 
     // Stream the response
+    let mut draft_only = round.allow_draft_eof
+        && !response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER);
+    let mut saw_draft = false;
     let mut stream = OpenAIResponsesStream::new(response.bytes_stream())
         .with_persistent_reasoning(persistent_reasoning::enabled(request));
     if round.video.is_some() {
@@ -599,6 +608,24 @@ async fn stream_one(
                     drop(tx.send(Ok(event)).await);
                     return Ok(());
                 }
+                // Fail closed on every tool (including a draft or a read-only
+                // action), compaction, and any future unrecognized event.
+                if draft_only {
+                    match &event {
+                        StreamEvent::TextDelta(text) | StreamEvent::ThinkingDelta(text) => {
+                            saw_draft |= !text.is_empty();
+                        }
+                        StreamEvent::TextDone
+                        | StreamEvent::ThinkingStart
+                        | StreamEvent::ThinkingEnd
+                        | StreamEvent::ThinkingDone { .. }
+                        | StreamEvent::OpenAIReasoning { .. }
+                        | StreamEvent::ResolvedModel { .. }
+                        | StreamEvent::ServiceTier { .. }
+                        | StreamEvent::TokenUsage { .. } => {}
+                        _ => draft_only = false,
+                    }
+                }
                 progress.record_event(&event);
                 if let Some(recorder) = &mut usage_recorder {
                     recorder.observe_and_send(&event, &tx).await;
@@ -688,9 +715,12 @@ async fn stream_one(
                 ),
             ],
         );
-        return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
-            "OpenAI HTTPS stream ended before message completion marker"
-        )));
+        use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+        return Err(OpenAIStreamFailure::Other(if draft_only && saw_draft {
+            TenantOpenAIHttpsEof.into()
+        } else {
+            anyhow::Error::msg(TenantOpenAIHttpsEof.to_string())
+        }));
     }
 
     log_openai_stream_lifecycle(

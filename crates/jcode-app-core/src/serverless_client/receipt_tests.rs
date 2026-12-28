@@ -1113,7 +1113,6 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
             vault_sync: Default::default(),
             supersede_stale: None,
             cancel: cancellation::register(
-                &client,
                 &gateway,
                 session,
                 expired,

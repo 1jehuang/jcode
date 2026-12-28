@@ -5,9 +5,12 @@ use super::*;
 use anyhow::{Context, bail};
 
 mod guidance;
+mod history;
 mod recovery;
 mod worker_rejection;
 use guidance::{client_error_body, login_conflict};
+pub(super) use history::load_transcript;
+use history::{UPLOAD_CONFLICT, load_submission_history};
 #[cfg(target_os = "linux")]
 pub(super) use recovery::respond_pending;
 use recovery::{cancellation_token, seal_dispatch, store_checkpoint, store_result};
@@ -63,33 +66,6 @@ pub(super) struct StoredTurn {
 /// serving receipt. Never treat a route, transcript prompt or usage cost as one.
 fn receipt_model<'a>(provider: &str, model: &'a str) -> Option<&'a str> {
     (matches!(provider, "anthropic" | "openai") && valid_served_model(model)).then_some(model)
-}
-
-pub(super) fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTranscript> {
-    let rel = format!("sessions/{session_id}.json");
-    match ctx.store().read_scoped(&rel) {
-        Ok(bytes) => {
-            let mut transcript: StoredTranscript =
-                serde_json::from_slice(&bytes).context("decode stored transcript")?;
-            // The legacy session API also accepts arbitrary arrays. Only a
-            // named, gateway-reserved field can ever carry a response receipt.
-            if !bytes.trim_ascii_start().starts_with(b"{") {
-                transcript.last_response_usage = None;
-                transcript.last_execution_environments = None;
-                transcript.last_session_api_cost = None;
-                transcript.native_commits.clear();
-            }
-            Ok(transcript)
-        }
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            Ok(StoredTranscript::default())
-        }
-        Err(error) => Err(error).context("read stored transcript"),
-    }
 }
 
 async fn execute_turn(
@@ -225,6 +201,7 @@ pub(super) struct SandboxAuth<'a> {
     pub(super) account: &'a Arc<SecretString>,
     pub(super) verify: AccountVerifier,
     pub(super) grant_provider: &'a str,
+    pub(super) mobile_command: Option<uuid::Uuid>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -271,6 +248,8 @@ pub(super) async fn handle_live_turn(
     // Authenticate after local validation but before superseding any active
     // turn, acquiring a lease, committing SSE, or writing a checkpoint.
     let mut authorized;
+    // As on direct Mobile turns, this HTTP request alone owns Git access.
+    let _git;
     let ctx = if let Some(auth) = sandbox {
         if !turn_id.is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()) {
             return errors
@@ -287,16 +266,27 @@ pub(super) async fn handle_live_turn(
                 .plain(stream, "403 Forbidden", "hosted provider required")
                 .await;
         }
-        if !(auth.verify)(auth.account.expose().to_owned())
-            .await
-            .is_ok_and(|tenant| &tenant == ctx.tenant_id())
-        {
+        let verified = (auth.verify)(auth.account.expose().to_owned()).await.ok();
+        if !workspace_access::authenticated(
+            ctx.tenant_id().as_key(),
+            verified.as_ref().map(TenantId::as_key),
+        ) {
             return errors
                 .plain(stream, "403 Forbidden", "cloud account mismatch")
                 .await;
         }
         authorized = ctx.clone();
-        authorized.sandbox = Some(MobileWorkspace::native(ctx, session_id, auth.account));
+        let mut workspace =
+            MobileWorkspace::native(ctx, session_id, auth.account, migration.grant_expires);
+        _git = auth.mobile_command.and_then(|command| {
+            let deliveries = metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .github_deliveries
+                .clone();
+            deliveries.native(&mut workspace, command)
+        });
+        authorized.sandbox = Some(workspace);
         &authorized
     } else {
         ctx
@@ -320,11 +310,15 @@ pub(super) async fn handle_live_turn(
             && continuity::uuid(id)
     });
     // A handoff continues the original clock, never the new executor's leg.
-    let submitted_at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .filter(|ms| *ms > 0);
+    let submitted_at_ms = if let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH)
+        && let Ok(ms) = u64::try_from(elapsed.as_millis())
+        && ms > 0
+    {
+        Some(ms)
+    } else {
+        oplog::log("gateway: invalid clock, omitting turn start");
+        None
+    };
     let registered = if let Some(previous) = supersede_stale {
         if !continuity::can_supersede(ctx, session_id, token) {
             return errors
@@ -423,7 +417,7 @@ pub(super) async fn handle_live_turn(
         submitted_at_ms.filter(|_| !token.is_empty())
     };
     if let Some(ms) = started_at_ms {
-        let _ = active.progress.started_at_ms.set(ms);
+        active.progress.started_at_ms.get_or_init(|| ms);
     }
     let native_phone = ctx
         .mobile_workspace(session_id)
@@ -443,14 +437,16 @@ pub(super) async fn handle_live_turn(
                 "{marker} The previous turn could not be verified. Reopen the original chat and check the workspace before continuing."
             )).await;
         }
-        let Ok(mut saved) = load_transcript(ctx, session_id) else {
-            return errors
-                .plain(
-                    stream,
-                    "500 Internal Server Error",
-                    "session history unavailable",
-                )
-                .await;
+        let mut saved = match load_submission_history(ctx, session_id) {
+            Ok(saved) => saved,
+            Err((status, _)) => {
+                let message = if status == "409 Conflict" {
+                    UPLOAD_CONFLICT
+                } else {
+                    "session history unavailable"
+                };
+                return errors.plain(stream, status, message).await;
+            }
         };
         let Ok(submitted) = continuity::admit(
             ctx,
@@ -642,6 +638,7 @@ pub(super) async fn handle_live_turn(
     let outcome_future = async {
         let mut transcript = match prepared {
             Some(saved) => saved,
+            None if migration.resume.is_none() => load_submission_history(ctx, session_id)?,
             None => load_transcript(ctx, session_id)
                 .map_err(|error| ("500 Internal Server Error", error))?,
         };
@@ -985,6 +982,7 @@ pub(super) async fn handle_live_turn(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VaultRouteError {
     Missing,
+    ExactManifestMissing,
     RenewalUnavailable,
     Exhausted,
     CoolingDown,
@@ -996,6 +994,9 @@ impl VaultRouteError {
     fn message(self) -> &'static str {
         match self {
             Self::Missing => "selected serverless account is not in the uploaded vault",
+            Self::ExactManifestMissing => {
+                "Jcode can't select a login for this model yet. Check /login on your device and sync your serverless accounts."
+            }
             Self::RenewalUnavailable => {
                 "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model."
             }
@@ -1006,11 +1007,11 @@ impl VaultRouteError {
         }
     }
 
-    fn from_error(error: &anyhow::Error) -> Option<Self> {
-        // Never promote an embedded reason in a provider, consent or stop envelope.
-        let detail = error.to_string();
+    fn from_detail(detail: &str) -> Option<Self> {
+        // Match the entire chain, never a provider's quote or an outer context.
         [
             Self::Missing,
+            Self::ExactManifestMissing,
             Self::RenewalUnavailable,
             Self::Exhausted,
             Self::CoolingDown,
@@ -1094,7 +1095,7 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
         // A provider can also report a definitive plan reset between two
         // rounds, before the vault has recorded the depleted account. A
         // generic 429, transport error or uncertain outcome is not proof.
-        let status = if VaultRouteError::from_error(&error).is_some()
+        let status = if VaultRouteError::from_detail(&detail).is_some()
             || guidance::worker_binding_conflict(&detail)
             || jcode_provider_core::is_definitive_usage_exhaustion(&detail)
         {
@@ -1133,7 +1134,7 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     if jcode_provider_core::parse_failover_prompt_message(&error.to_string()).is_some() {
         return "409 Conflict";
     }
-    if let Some(route) = VaultRouteError::from_error(error) {
+    if let Some(route) = VaultRouteError::from_detail(&raw) {
         return match route {
             VaultRouteError::Exhausted => "429 Too Many Requests",
             _ => "409 Conflict",

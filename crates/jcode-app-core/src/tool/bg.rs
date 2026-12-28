@@ -371,10 +371,12 @@ fn missing_receipt_notice(ctx: &ToolContext, task: &background::TaskStatusFile) 
     (ctx.execution_mode == super::ToolExecutionMode::AgentTurn
         && task.session_id == ctx.session_id
         && task.outcome_unknown())
-        .then(|| format!(
-            "Task: {}\nStatus: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically.\n",
-            task.task_id
-        ))
+        .then(|| {
+            let reason = task.error.as_deref().filter(|_| task.tool_name == "bash")
+                .and_then(super::remote_exec::receipt_hint)
+                .unwrap_or("The command may have completed.");
+            format!("Task: {}\nStatus: unknown (no receipt). {reason} Check the workspace and logs on the original device. Do not rerun it automatically.\n", task.task_id)
+        })
 }
 
 /// Waiting for completion gates further execution on the original receipt.

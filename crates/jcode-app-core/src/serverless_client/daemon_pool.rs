@@ -11,12 +11,16 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "jcode-sl-";
-const CURRENT: &[u8] = b"jcode-interactive-relay-v3";
+// Keep active windows on their original relay. New launches should not
+// silently inherit the serial connection setup of a long-lived v3 process.
+const CURRENT: &[u8] = b"jcode-interactive-relay-v4";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     // A v2 relay can spend the full deadline on one stalled receipt read.
     // Let existing windows drain without routing a new launch back to it.
     "desktop.reconcile-turn.v3",
+    // Long-lived older relays cannot send updated quota on a new turn.
+    "desktop.account-quota.v1",
     // Old relays promote long commands into a worker-local task. A new
     // client must not silently reuse one and lose its terminal receipt.
     jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
@@ -291,6 +295,19 @@ mod tests {
     }
 
     #[test]
+    fn new_launches_leave_serial_preflight_relays_to_drain() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for provider in ["anthropic", "openai", "worker"] {
+            let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
+            let old = pool_path_for_relay("auto", b"jcode-interactive-relay-v3", NATIVE_PROTOCOLS)?;
+            assert_ne!(old, pool_path("auto")?);
+            assert!(is_pool_path(&old));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn compatible_launches_share_across_renewals_but_not_authority_or_tool_changes() -> Result<()> {
         let home = AuthTestSandbox::new()?;
         let _env = context(home.root());
@@ -391,6 +408,11 @@ mod tests {
                     &[
                         continuity,
                         "desktop.reconcile-turn.v2",
+                        jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
+                    ],
+                    &[
+                        continuity,
+                        "desktop.reconcile-turn.v3",
                         jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
                     ],
                 ] {

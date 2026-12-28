@@ -37,15 +37,36 @@ unknown outcome.
 
 ### Opt-in GitHub on mobile
 
-On a phone, link a fine-grained GitHub token in Settings, limit it to selected
-repositories and grant only the Contents access needed. Do not put credentials
-in prompts, remotes or shell commands. The optional `sandbox.github.v1` turn
+Choose **Connect GitHub** on the phone and approve Jcode Mobile on GitHub.
+This is a GitHub OAuth App, not an installation: the fixed `repo workflow`
+request covers private and public repositories and changes to Actions workflows
+without a repository picker. GitHub still enforces the user's access, branch
+rules and organization restrictions. Existing fine-grained links remain scoped
+as before until explicitly disconnected. Never put credentials in prompts,
+remotes or commands. The optional `sandbox.github.v1` turn
 envelope is unpacked after authentication and before turn preparation. The
 reusable token stays with the HTTP turn, outside the provider, session, worker
 protocol and durable checkpoint. GitHub enforces repository access. The login
 and numeric ID are for commit attribution only.
 
-Only Bash on the private mobile sandbox socket receives temporary Git config.
+On a live computer-backed serverless chat, send a **new message** from the
+linked phone. This requires an updated phone, an updated Jcode process on the
+computer and a gateway advertising both `sandbox.github.v1` and
+`sandbox.github.relay.v1`. The phone sends an authenticated GitHub envelope
+directly to `POST /v1/mobile/github/relay` after the account service accepts
+the local message. The computer forwards only the service's command UUID on
+the initial authorized turn request. Neither the message nor the command
+queue carries GitHub credentials.
+
+The gateway matches the verified account, session and command in memory in
+either arrival order. An unmatched delivery expires after 120 seconds. The
+first sandbox Bash command fixes Git access for the turn. A missing link does
+not retry, delay the turn for a match or fall back to another message. Busy
+queues, slash commands and resume requests do not opt in. If the link was
+missed, send a fresh phone message after the current turn finishes. Check the
+remote ref before repeating a push with an unknown outcome.
+
+Only Bash on the private sandbox socket receives temporary Git config.
 It rewrites GitHub HTTPS and SSH remotes for that process and sends a disposable
 bearer header to the gateway's smart HTTP route. Code in the same account's
 guest can use the grant while active. Receipt, cancellation, lost worker or end
@@ -55,9 +76,56 @@ rejects redirects, and caps each request at 32 MiB and each streamed response
 at 1 GiB. This is not a general GitHub API proxy. Mobile disconnect applies to
 future messages.
 
+A ticket alone is insufficient. At issuance the authenticated tenant and scoped
+session must match the original sandbox connection. Before accepting a pack and
+again before adding GitHub authorization, the relay checks the same registered
+command, live turn, original grant deadline and dedicated guest address. Ending
+a command prevents new authorization, not completion of an operation already
+sent. Connecting an owner laptop never forwards the phone's Git configuration.
+Tools on the laptop run as its local user and can use that user's credentials.
+
+**Deployment contract:** use a dedicated public IPv4 per account's active guest.
+The public address verified at SSH admission must also be its egress address
+for the entire lease. The TLS proxy on the gateway host must **replace** client
+`X-Forwarded-For` with a single observed IPv4 and connect via `127.0.0.1` or
+`::1`. Keep this listener private to a trusted host. Do not run behind shared
+NAT, a shared outbound proxy or an ingress that trusts user forwarding headers.
+Missing, ambiguous and unequal source addresses fail closed. Do not silently
+fall back to ticket-only access. The [verification ledger](../verification/hosted/README.md#owner-laptops-and-github)
+records the proof boundaries and repeatable release checks.
+
 The ticket table is local to one gateway generation. Avoid a cutover during
 active Git transfers. If the route changes mid-command, check the remote ref
 before retrying. Never replay a push on a lost receipt.
+
+#### Operator setup: GitHub OAuth
+
+Register the Jcode Mobile OAuth application with expiring tokens enabled, no
+device flow or wildcard matching and one exact redirect URI:
+`https://runtime.jcode.sh/v1/mobile/github/callback`. On each Linux gateway,
+provision `/etc/jcode-mobile-github/oauth.json` from the secret store before
+starting the generation. Use a root-owned directory (0750) and regular file
+(0640), both grouped for the gateway. The only JSON fields are `client_id`
+and `client_secret`. Never include the secret in a mobile build or a release
+archive. Rotate with overlapping GitHub client secrets, roll the gateway,
+verify exchange and let the previous generation drain before retiring its key.
+An absent or invalid file disables the broker, not normal chats or legacy Git.
+
+- `GET /v1/mobile/github/config` publishes only the client ID. The phone
+  generates state and S256 PKCE materials locally and requests `offline_access`
+  in addition to the fixed repository permissions.
+- The HTTPS callback checks GitHub's optional `iss` against
+  `https://github.com/login/oauth` after one percent decode. It redirects only
+  a bounded state and code or denial to `jcode://github/callback`. Duplicate or
+  mismatched issuers fail with a static retry page, never a deep link. Do not
+  enable URL query logging or response caching on this route. The phone matches
+  its pending state, account and visit.
+- `POST /v1/mobile/github/token` requires the production account bearer.
+  The only requests are the client ID with a code and verifier or the client
+  ID with a refresh token. The broker sends these to GitHub over HTTPS with
+  redirects and retries disabled. The phone keeps the rotating refresh grant
+  in protected storage. The turn envelope carries only current access, never
+  the refresh token or OAuth app secret. No grant is stored by the gateway.
 
 ### Native serverless chats
 
@@ -245,6 +313,60 @@ children cannot inherit the shared laptop. A warm guest can be reused with
 `action=sandbox` but must also be selected on a new direct phone turn.
 A missing selection or lost device
 never routes tools to a warm sandbox, native worker or gateway command pool.
+
+### Persistent owner laptop access (Linux)
+
+On a gateway advertising `env.owner_device.v1`, an installed Linux client
+can make one computer available to **all current and future verified hosted
+chats on the same Jcode account**. This includes direct Cloud chats, phone
+continuations and native hosted turns with fresh account authorization. It
+is separate from a native reverse worker and the foreground shares above.
+Nothing is enabled by signing in, updating, or using `--all-chats`.
+
+**Enrolling grants full shell and file access as your local user.** Use it
+only on a trusted account. The starting directory is not a security boundary.
+With your normal saved production login and a systemd user manager, run the
+installed version once (not a development checkout or a session with
+`JCODE_HOME` set):
+
+```sh
+jcode server laptop enable --name laptop
+jcode server laptop status
+```
+
+The default name is `laptop` and the default starting directory is your home.
+Use `--workdir /absolute/path` to choose another. The service starts with
+your Linux user session, connects outbound and reconnects after network
+loss or sleep. Status checks local enrollment and systemd, not network
+reachability. To check the connection, ask the agent to list environments.
+
+| Turn | Discover and select using the env tool |
+| --- | --- |
+| Direct Cloud chat or phone continuation | `action=list` then `action=switch name=laptop` |
+| Native hosted chat with account verification | `action=list` then `action=switch name=owner:laptop` |
+
+The agent can select an **owner-enrolled** computer without asking for
+permission again. Use the exact listed name. The native prefix distinguishes
+a regular session worker with the same name. Listing and waiting never
+switch. Selection applies only to the current turn and connection. A
+reconnect requires a new switch, not another enrollment. There is no
+fallback to another computer, sandbox or gateway shell. A child agent does
+not inherit the laptop. A tenant grant alone, provider login, device name,
+chat ID, old receipt or matching directory cannot authorize a call.
+
+The gateway checks the independently verified account against the signed
+grant on both connections. Only the current authorized workspace can select
+or use its account's device. The laptop checks the pinned account, login,
+local enrollment, grant lifetime, private worker namespace and directory on
+every call. Neither the service file nor the enrollment stores a bearer token.
+See `verification/hosted/README.md` for the exact bounded policy checks.
+
+To revoke, run `jcode server laptop disable` on the laptop. With an older
+launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes
+local consent before stopping the service. It does not undo completed work.
+Signing out or changing the saved key stops access. To change the account,
+starting directory, name or pinned binary, disable and explicitly re-enable
+using the desired installed build.
 
 ### Environment activity on mobile
 
@@ -724,6 +846,28 @@ or switch to a paid API key. A general service outage does not trigger a sync.
 If the login still cannot refresh, use `/login` or select another account with
 `/model` before continuing.
 
+### Subscription quota and account selection (`account_quota.v1`)
+
+The gateway and native client rank eligible accounts by configured priority,
+then known headroom. The last account to serve a request only breaks ties.
+A weekly window by itself is valid. A missing report or window is not proof
+of exhaustion or recovery. Manual selections stay pinned, and metered keys
+need explicit pool membership for automatic use.
+
+For each saved OpenAI login, the relay sends the original quota observation
+time on sign-in and again on live turns. A newer successful ordinary-usage
+probe or confirmed reset retires an older quota denial, not an independent
+credential or transport cooldown. Equal times favor the denial. Headroom
+expires after at most five minutes or the first window rollover. A dated
+denial retired while the probe was fresh cannot return just because the
+vault still has an old copy. Undated legacy limits require a fresh vault sync.
+
+The capability advertises per-turn processing, not vault storage. Upgrade
+the standalone AuthProxy too so sign-ins retain the observation through a
+restart. Older readers still enforce the v1 unavailable deadline. Existing
+relays drain on their original sockets. Start a new window with the updated
+client to send live observations. Never use a cache refresh as a quota reset.
+
 ### Signing in while a native turn is running (`vault.live_routes.v1`)
 
 An upload replaces the account snapshot for the whole tenant. After checking
@@ -1077,10 +1221,40 @@ cycle of the affected job, not the first few minutes after a switch.
   script or inference to test whether it ran. Verify original receipts first.
 * `unknown_tool_worker_promotion` means the **device** moved a command into
   its background manager. The gateway received a handoff, not an exit. Check
-  that original device for the result. Neither a longer gateway reply deadline
-  nor polling a new gateway task can recover a device-only job. For future
-  long commands request `run_in_background: true` at dispatch so the gateway
-  owns the waiter. A device timeout can still prevent a final receipt.
+  that original device for the result. A legacy worker can return a device
+  handoff at 600,000 ms. When policy allows, the gateway checks the original
+  socket for consistent status and complete output. A successful background
+  wrapper is **not** evidence of exit zero. If the socket changes or the
+  output is clipped, a later wait can report `unknown_tool_no_receipt`.
+  Inspect the original work. Do not start it again to get a receipt.
+* For future long commands, update and reconnect the execution worker first.
+  Look for `bash.terminal.v1` on the **worker**, not just gateway health.
+  On supported Windows builds the worker starts the shell suspended, enrolls
+  it in a private Job Object and then resumes it. A confirmed hard timeout
+  requires an empty job. A normal exit preserves independent detached work.
+  A gateway update alone cannot enable this on an older worker.
+* `lost_inference` includes a model connection lost before the final
+  reply and a model reply deadline. A generic post-dispatch error remains
+  `unknown_turn`. Neither category permits automatic replay.
+* `openrouter_max_cost` and `openrouter_output_reservation` describe
+  rejected reservations, not an outage or a confirmed charge. Check credits
+  and the output limit on the model device. For maximum cost, also check
+  the size of the input.
+* `committed_openai_https_eof` means the HTTPS stream ended before its
+  completion marker on a turn already marked non-replayable. It does not
+  identify which connection failed or prove a tool ran. Check the original
+  receipts and do not repeat the turn automatically.
+* `model_id_or_access` means the worker could not find the requested model
+  or the selected login lacks access. Check the exact ID with `/refresh-model-list`
+  on the model device. This does not establish a plan or login failure.
+* `account_quota_exhausted` is the selected account’s specific quota denial,
+  not a generic provider rate limit. Check `/account` for limits and reset
+  times. The report does not authorize switching accounts or repeating a turn.
+* For `model_plan`, refresh the signed-in model list with
+  `/refresh-model-list` and select a supported model with `/model`.
+  For `account_cooldown` check `/account`. For `login_renewal_unavailable`
+  check the selected login with `/login`. Unavailable renewal is not proof
+  that the provider rejected the credentials.
 * `organization_policy` is an explicit Claude OAuth denial. Repeating token
   renewal is not a fix. Use an authorized login or contact the administrator.
 * A worker disconnect near a proxy cancellation is a correlation. To attribute

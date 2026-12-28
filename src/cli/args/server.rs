@@ -52,6 +52,13 @@ pub(crate) enum ServerCommand {
         workdir: Option<std::path::PathBuf>,
     },
 
+    /// Manage persistent access to this Linux computer for your signed-in Jcode account.
+    #[cfg(target_os = "linux")]
+    Laptop {
+        #[command(subcommand)]
+        action: LaptopCommand,
+    },
+
     /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)
     /// wired to the real Agent loop and reverse-connected exec-workers.
     ServerlessGateway {
@@ -94,10 +101,7 @@ pub(crate) enum ServerCommand {
     ///
     /// This is the preferred way to pick up an upgrade: the daemon hands its
     /// live sessions off to a freshly exec'd server (the same path `/reload`
-    /// uses), so headless/swarm work is preserved instead of being killed. It
-    /// does not wait for idle: running turns are interrupted and resumed, and
-    /// Bash commands keep running. A hosted relay is the exception. It reloads
-    /// once idle, because nothing else can reattach to its running turns. If
+    /// uses), so headless/swarm work is preserved instead of being killed. If
     /// no server is running, this is a no-op. Use `server stop --force` only
     /// when you need to hard-retire a wedged daemon.
     Reload {
@@ -125,6 +129,30 @@ pub(crate) enum ServerCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Subcommand, Debug)]
+pub(crate) enum LaptopCommand {
+    /// Give all your current and future Cloud sessions full local shell access.
+    ///
+    /// Requires a saved `jcode account login`. Starts with your systemd user
+    /// manager until `jcode server laptop disable`. Not a sandbox.
+    Enable {
+        /// Device name for the env tool
+        #[arg(long, default_value = "laptop", value_parser = parse_share_name)]
+        name: String,
+        /// Local starting directory (default: your home directory)
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+    },
+    /// Revoke local access and remove the service, even when signed out
+    Disable,
+    /// Show local enrollment and service status without contacting Cloud
+    Status,
+    /// Internal entrypoint for the enrolled systemd user service
+    #[command(hide = true)]
+    Run,
 }
 
 fn parse_share_session(value: &str) -> Result<String, &'static str> {

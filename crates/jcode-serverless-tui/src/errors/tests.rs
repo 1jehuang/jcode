@@ -218,6 +218,7 @@ fn errors_tab_follows_latest_occurrence_not_last_success_or_row_order() {
             message: message.into(),
             at_unix_s: now - [60, 90000, 3][i],
             occurrence_id: format!("{:032x}", i + 1),
+            later_reply: false,
             resolution: (i == 2).then(fixed),
         });
         snap.session_usage.push(row);
@@ -335,6 +336,198 @@ fn sessions_show_the_cause_before_the_hosted_turn_wrappers() {
         }
         assert!(report(&snap, true).contains(&message));
     }
+}
+
+#[test]
+fn earlier_error_with_a_later_reply_remains_open_and_retains_the_replay_warning() {
+    let mut raw = demo_snapshot();
+    let row = &mut raw.session_usage[0];
+    let e = row.last_error.as_mut().unwrap();
+    e.at_unix_s = 100;
+    e.message = "409: hosted turn not replayable: The model provider rejected your API key.".into();
+    e.later_reply = true;
+    assert_eq!(State::of(e), State::Open);
+    let compact = cell(e, 225, 16);
+    assert!(
+        compact.starts_with("~2m 409:") && compact.ends_with('×'),
+        "{compact}"
+    );
+    assert!(cell(e, 225, 64).starts_with("Earlier 2m 409:"));
+    let selected = detail(e, 225, 120).to_string();
+    assert!(selected.contains("Open") && selected.contains("later reply"));
+    assert_eq!(session_columns::closed_status_color(Some(row)), MUTED);
+    assert!(report(&raw, true).contains("later reply recorded"));
+}
+
+const MAX_COST: &str = "OpenRouter cannot reserve the maximum cost of this request with the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model with /model.";
+const OUTPUT_RESERVATION: &str = "OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, check your provider credits, or choose a lower-cost model with /model.";
+const LOGIN_RENEWAL: &str = "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.";
+const OPENAI_EOF: &str = "OpenAI HTTPS stream ended before message completion marker";
+
+#[test]
+fn activity_distinguishes_model_loss_and_request_hints_without_assigning_blame() {
+    let unknown = "502: hosted turn outcome unknown:";
+    let review = "The request may have run. Check the conversation and workspace before continuing. Do not repeat the request automatically.";
+    let mut snap = demo_snapshot();
+    for (message, narrow, compact, full) in [
+        (
+            format!("{unknown} The connection to the device running the model closed before a final reply arrived. Reconnect that device. {review}"),
+            "LK?", "link?", "model link · unknown/no replay",
+        ),
+        (
+            format!("{unknown} The device running the model did not reply in time (reply deadline expired). Reconnect that device. {review}"),
+            "TO?", "timeout?", "model timeout · unknown/no replay",
+        ),
+        (
+            format!("{unknown} The model worker reported an error after the request was sent. {review}"),
+            "TX?", "sent?", "post-dispatch · unknown/no replay",
+        ),
+        (
+            format!("409: {MAX_COST}"),
+            "cost", "max cost", "OpenRouter max cost · trim input",
+        ),
+        (
+            format!("409: {OUTPUT_RESERVATION}"),
+            "out", "reserve", "OpenRouter · lower output tokens",
+        ),
+        (
+            format!("409: {LOGIN_RENEWAL}"),
+            "auth", "renewal", "login refresh · /login",
+        ),
+        (
+            format!("502: hosted turn not replayable: {OPENAI_EOF}"),
+            "EOF×", "EOF×", "OpenAI EOF · review · no replay",
+        ),
+        (
+            "409: The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.".into(),
+            "cool", "cooldown", "account cooldown · /account",
+        ),
+        (
+            "400: The model provider returned HTTP 404. Check the configured base URL on the device running the model. Run /refresh-model-list and select the exact model ID with /model.".into(),
+            "P404", "prov 404", "provider 404 · check URL/model",
+        ),
+        (
+            "400: The model provider could not find the endpoint or model (HTTP 404). Check the API base URL and version (usually /v1) on the device running the model. Run /refresh-model-list and select the exact model ID with /model.".into(),
+            "P404", "prov 404", "provider 404 · check URL/model",
+        ),
+        (
+            "400: The model does not exist or this login cannot use it. Run /refresh-model-list and choose an available model with /model.".into(),
+            "ID", "model ID", "model ID · check access",
+        ),
+        (
+            "400: This model isn't available on your ChatGPT account. Use /model to choose an available model, then resend.".into(),
+            "plan", "GPT plan", "ChatGPT plan · /model",
+        ),
+        (
+            "400: This model isn't available on your ChatGPT account. Run /refresh-model-list on the signed-in device, then use /model to choose a model listed for that login.".into(),
+            "plan", "GPT plan", "ChatGPT plan · /model",
+        ),
+        (
+            "400: The model provider rejected the request (HTTP 404). Check that the model accepts the supplied input and parameters.".into(),
+            "P404", "prov 404", "provider 404 · check URL/model",
+        ),
+        (
+            "400: The model provider rejected the request (HTTP 400). Check that the model accepts the supplied input and parameters.".into(),
+            "P400", "prov 400", "provider 400 · check model/input",
+        ),
+    ] {
+        let e = snap.session_usage[0].last_error.as_mut().unwrap();
+        e.message = message.clone();
+        e.at_unix_s = 100;
+        assert_eq!(badge(e), ("Open · Unclear", WARN), "{message}");
+        for (width, label) in [(56, narrow), (100, compact), (360, full)] {
+            let rows = session_lines(&snap, width, 5, 0, true, 225);
+            let row = rows[1].to_string();
+            let preview = row.rsplit_once(&message[..4]).unwrap().1.trim();
+            assert_eq!(preview, label, "{row}");
+            if width == 360 {
+                assert!(rows.last().unwrap().to_string().contains(&message));
+            }
+        }
+        assert!(report(&snap, true).contains(&message));
+    }
+}
+
+#[test]
+fn cost_renewal_and_eof_hints_require_exact_gateway_messages_and_keep_stops() {
+    let stop = "hosted turn not replayable:";
+    let mut e = SessionErrorSnapshot {
+        at_unix_s: 100,
+        occurrence_id: "0123456789abcdef0123456789abcdef".into(),
+        ..Default::default()
+    };
+    for (code, cause, compact, full) in [
+        ("409", MAX_COST, "cost×", "OpenRouter max cost"),
+        ("409", OUTPUT_RESERVATION, "reserve×", "output reservation"),
+        ("409", LOGIN_RENEWAL, "renewal×", "login refresh"),
+        ("502", OPENAI_EOF, "EOF×", "OpenAI EOF · review"),
+    ] {
+        e.message = format!("{code}: {stop} {cause}");
+        assert!(cell(&e, 225, 16).ends_with(compact));
+        assert_eq!(
+            cell(&e, 225, 46),
+            format!("Open 2m {code}: {full} · no replay")
+        );
+        for message in [
+            format!("{code}: quoting {cause}"),
+            format!("{code} quoted: {cause}"),
+            format!("{code}: {cause} private detail"),
+            format!("400: {cause}"),
+        ] {
+            let (fault, preview) = Attribution::classify(&message);
+            assert_eq!(fault, Attribution::Unclear, "{message}");
+            assert!(preview.is_none(), "{message}");
+        }
+        e.message = format!("{code}: {stop} {cause} private detail");
+        assert_eq!(cell(&e, 225, 46), format!("Open 2m {code}: no replay"));
+        e.message = format!("{code}: hosted turn outcome unknown: {stop} {cause}");
+        assert!(cell(&e, 225, 16).ends_with("turn?"));
+    }
+    assert!(
+        Attribution::classify(&format!("502: {OPENAI_EOF}"))
+            .1
+            .is_none()
+    );
+    e.message = format!(
+        "502 Bad Gateway: turn execution or persistence failed: {stop} inference already performed work: {OPENAI_EOF}"
+    );
+    assert!(cell(&e, 225, 12).ends_with("EOF×"));
+}
+
+#[test]
+fn plain_previews_require_the_exact_diagnosis_and_never_replace_a_stop() {
+    let rejected = "The model provider rejected the request (HTTP 404). Check that the model accepts the supplied input and parameters.";
+    let cooldown = "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.";
+    let dispatched = "The model worker reported an error after the request was sent.";
+    for message in [
+        format!("409: {rejected}"),
+        format!("400: {cooldown}"),
+        format!("400: quoting {rejected}"),
+        format!("409: {cooldown} private detail"),
+        format!("502: {dispatched}"),
+    ] {
+        assert!(Attribution::classify(&message).1.is_none(), "{message}");
+    }
+    let mut e = SessionErrorSnapshot {
+        at_unix_s: 100,
+        resolution: Some(fixed()),
+        ..Default::default()
+    };
+    for (code, cause) in [("400", rejected), ("409", cooldown)] {
+        e.message = format!("{code}: hosted turn not replayable: {cause}");
+        assert_eq!(cell(&e, 225, 46), format!("Resolved 2m {code}: no replay"));
+        e.message = format!("{code}: hosted turn outcome unknown: {cause}");
+        assert_eq!(
+            cell(&e, 225, 46),
+            format!("Resolved 2m {code}: turn result? no replay")
+        );
+    }
+    e.message = format!("502: quoting hosted turn outcome unknown: {dispatched}");
+    assert!(cell(&e, 225, 16).ends_with("turn?"));
+    e.message = format!(
+        "502: turn execution or persistence failed: hosted turn outcome unknown: {dispatched}"
+    );
+    assert_eq!(cell(&e, 225, 16), "✓2m 502: sent?");
 }
 
 #[test]

@@ -77,6 +77,30 @@ fn login(
 }
 
 impl GrantLifecycle {
+    /// Called only after an anonymous probe advertised sandbox support. A
+    /// subscription must not sign in, renew a grant, or provision a sandbox.
+    pub(in crate::serverless_client) async fn prime_enrollment(
+        &self,
+        gateway: &str,
+        provider: &str,
+    ) {
+        if gateway != DEFAULT_SERVERLESS_URL
+            || self.gateway_url != gateway
+            || !matches!(provider, "openai" | "anthropic")
+            || jcode_serverless::TenantId::remote(&self.tenant_id).is_err()
+        {
+            return;
+        }
+        let current = self.current(provider);
+        if !current
+            .try_lock()
+            .is_ok_and(|grant| grant.expires_at > now_unix_s())
+        {
+            return;
+        }
+        self.enrollment_with(active_login, discover).await;
+    }
+
     // This is a local scope check. Only the runtime verifies grant signatures
     // and the actual account behind the bearer.
     fn eligible(&self, gateway: &str, session: &str, grant: &str, request: &TurnRequest) -> bool {

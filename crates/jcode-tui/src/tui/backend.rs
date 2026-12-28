@@ -12,6 +12,7 @@ use poll_policy::{
 };
 
 mod debug_events;
+mod focus;
 mod model_requests;
 #[path = "backend_screen.rs"]
 mod screen;
@@ -209,6 +210,8 @@ pub struct RemoteConnection {
     server_accepts_video: Option<bool>,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
+    /// None until History for the current attachment. Only real edits check it.
+    composer_focus_after: Option<Instant>,
     last_account_usage_poll: Option<Instant>,
     call_output_tokens_seen: u64,
 }
@@ -216,6 +219,8 @@ pub struct RemoteConnection {
 const DETACHED_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest a request send waits for its own write result before returning.
 const OUTBOUND_RESULT_WAIT: Duration = Duration::from_millis(250);
+// Shorter than the hosted dial's final 15s renewal window, even for long drafts.
+const COMPOSER_FOCUS_INTERVAL: Duration = Duration::from_secs(10);
 type OutboundWrite = (
     Vec<u8>,
     tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
@@ -423,6 +428,7 @@ impl RemoteConnection {
             server_accepts_focus: false,
             server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         };
@@ -730,6 +736,7 @@ impl RemoteConnection {
 
     /// Clear the server-side conversation and replace it with a fresh session.
     pub async fn clear(&mut self) -> Result<u64> {
+        self.composer_focus_after = None;
         let had_cloud_authority = self.cloud_authority.is_some()
             || self.jarvis_tools_configured
             || self.local_tools_request.is_some();
@@ -908,30 +915,6 @@ impl RemoteConnection {
 
     pub(crate) fn video_capability_pending(&self) -> bool {
         self.server_accepts_video.is_none()
-    }
-
-    /// Tell the server whether this window has focus, and whether an
-    /// unfocused window is out of sight, once per change, so it can batch
-    /// streamed text for sessions nobody is looking at. A no-op until the
-    /// server has advertised support.
-    pub async fn sync_focus(&mut self, focused: bool, hidden: bool) {
-        let hidden = hidden && !focused;
-        if !self.server_accepts_focus || self.reported_focus == Some((focused, hidden)) {
-            return;
-        }
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        if self
-            .send_request(Request::ClientFocus {
-                id,
-                focused,
-                hidden,
-            })
-            .await
-            .is_ok()
-        {
-            self.reported_focus = Some((focused, hidden));
-        }
     }
 
     /// Ask the server for the fully route-expanded model catalog.
@@ -1370,6 +1353,7 @@ impl RemoteConnection {
             server_accepts_focus: false,
             server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         }
@@ -1388,6 +1372,7 @@ impl RemoteConnection {
     /// Set session ID
     pub fn set_session_id(&mut self, id: String) {
         if self.session_id.as_deref() != Some(id.as_str()) {
+            self.composer_focus_after = None;
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
             self.local_tools_request = None;
@@ -1411,6 +1396,8 @@ impl RemoteConnection {
     /// Mark history as loaded
     pub fn mark_history_loaded(&mut self) {
         self.has_loaded_history = true;
+        self.composer_focus_after
+            .get_or_insert_with(|| Instant::now() + COMPOSER_FOCUS_INTERVAL);
     }
 
     /// Handle tool start - begin tracking for diff generation

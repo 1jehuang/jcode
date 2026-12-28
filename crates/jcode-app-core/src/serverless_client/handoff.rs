@@ -196,10 +196,8 @@ pub(super) async fn submit(
         input.validate(session_id, gateway_url, grant)?;
         input.require_revision_support(revision_supported)?;
     }
-    // Stop always targets the same turn, even while the worker is reattaching.
-    // Keep its connection pool separate from the retiring gateway's sockets.
+    // Register Stop now. Its separate HTTP pool is only needed if it fires.
     let cancel = cancellation::register(
-        &build_client(gateway_url, None)?,
         gateway_url,
         session_id,
         grant,
@@ -322,12 +320,15 @@ fn turn_post(
     session: &str,
     kind: PostKind,
     scoped: bool,
+    transport: Option<&prewarm::TurnClient>,
+    input: Option<&continuity::LocalInput>,
     authorization: impl FnOnce() -> Option<reqwest::header::HeaderValue>,
 ) -> Result<(reqwest::Client, reqwest::RequestBuilder, String)> {
     use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, valid_session_id};
     const BASE: &str = "turns.v1,turns.recovery.v1";
-    // Health is a separate connection. During a rollback an older executor
-    // would accept /turn or /resume and ignore the unknown tool_scope field.
+    // Even on the same TLS connection the edge can route to a different
+    // executor. Never trust a legacy route to enforce a tool restriction.
+    let transport = transport.filter(|_| kind != PostKind::Resume);
     let path = match (kind == PostKind::Resume, scoped) {
         (false, false) => "turn",
         (true, false) => "resume",
@@ -342,19 +343,37 @@ fn turn_post(
         && gateway == DEFAULT_SERVERLESS_URL
         && valid_session_id(session)
         && let Some(bearer) = authorization()
-        && let Ok(client) = sandbox::direct_client()
+        && let Some(client) = transport
+            .and_then(prewarm::TurnClient::for_account)
+            .or_else(|| match sandbox::direct_client() {
+                Ok(client) => Some(client),
+                Err(_) => {
+                    // Never send the bearer via a proxy-capable fallback. Only
+                    // a turn with a device can proceed without the sandbox.
+                    crate::logging::debug("Sandbox direct client unavailable, withholding bearer");
+                    None
+                }
+            })
     {
-        let post = client
+        let mut post = client
             .post(&url)
             .header(CAPABILITIES_HEADER, format!("{BASE},{CAP_ENV_SANDBOX_V1}"))
             .header(reqwest::header::AUTHORIZATION, bearer);
+        // Correlate only this authenticated native submission. Never put the
+        // receipt on the shared client, in the turn body, or on a resume.
+        if let Some(command) = input.and_then(|input| input.mobile_command(session)) {
+            post = post.header("x-jcode-mobile-command", command.to_string());
+        }
         return Ok((client, post, url));
     }
     anyhow::ensure!(
         kind != PostKind::WithoutDevice,
         "Device unavailable and sandbox authorization changed before submission. No turn was sent."
     );
-    let client = build_client(gateway, None)?;
+    let client = match transport {
+        Some(transport) => transport.http.clone(),
+        None => build_client(gateway, None)?,
+    };
     let post = client.post(&url).header(CAPABILITIES_HEADER, BASE);
     Ok((client, post, url))
 }
@@ -658,10 +677,16 @@ impl Submission<'_> {
         } else {
             PostKind::Initial
         };
-        let (client, post, url) =
-            turn_post(self.gateway_url, self.session_id, kind, scoped, || {
-                enrollment?.authorization(initial?.grant_lifecycle?)
-            })?;
+        let input = initial.and_then(|native| native.local_input);
+        let (client, post, url) = turn_post(
+            self.gateway_url,
+            self.session_id,
+            kind,
+            scoped,
+            prepared.map(|p| &p.client),
+            input,
+            || enrollment?.authorization(initial?.grant_lifecycle?),
+        )?;
         let mut post = post
             .header(jcode_serverless::gateway::TURN_ID_HEADER, self.turn_id)
             .header("x-jcode-client-os", std::env::consts::OS)
@@ -690,7 +715,7 @@ impl Submission<'_> {
             "execution workspace changed before turn submission"
         );
         let _pending_body;
-        if let Some(input) = initial.and_then(|native| native.local_input) {
+        if let Some(input) = input {
             // Worker attachment can outlive a session or cursor change.
             input.validate(self.session_id, self.gateway_url, self.grant)?;
             (post, _pending_body) = input.submit(post, self.turn_id, &self.request)?;
@@ -730,6 +755,7 @@ impl Submission<'_> {
         // A receipt is issued only after a completed tool round. Its work
         // predates this leg's progress frames and must not be replayed.
         let mut observed = resumed;
+        let sent = std::time::Instant::now();
         let send = post.send();
         tokio::pin!(send);
         // Streaming gateways send headers before executing the turn. Don't
@@ -778,6 +804,15 @@ impl Submission<'_> {
             }
         };
         let status = resp.status();
+        crate::logging::event_info(
+            "HOSTED_TURN_HEADERS",
+            [
+                ("session", self.session_id.to_owned()),
+                ("resume", resumed.to_string()),
+                ("status", status.as_u16().to_string()),
+                ("elapsed_ms", sent.elapsed().as_millis().to_string()),
+            ],
+        );
         let body_refusal = self.revision_supported
             && local.is_some()
             && jcode_serverless::gateway::valid_session_id(self.session_id)
@@ -796,6 +831,20 @@ impl Submission<'_> {
                     })
                 });
         let (status, body) = if streamed {
+            // A follow-up can arrive as soon as the final frame is shown.
+            // Prepare only the next independent transports during this body.
+            // These headers say nothing about the outcome of the current turn.
+            if !resumed
+                && resp.url().as_str() == url
+                && let Some(native) = self.native
+                && native.generation == native.execution.generation()
+            {
+                native.execution.warmup.replenish(
+                    self.gateway_url,
+                    native.grant_lifecycle,
+                    &self.request.provider,
+                );
+            }
             let can_lookup = resp
                 .headers()
                 .get("x-jcode-turn-result")

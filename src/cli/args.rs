@@ -15,6 +15,8 @@ pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
 
 mod server;
+#[cfg(target_os = "linux")]
+pub(crate) use server::LaptopCommand;
 pub(crate) use server::ServerCommand;
 mod telemetry_mobile;
 pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};

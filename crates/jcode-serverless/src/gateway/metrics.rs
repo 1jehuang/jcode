@@ -350,6 +350,8 @@ fn sample_host_resources(
 
 pub(super) struct GatewayMetrics {
     pub(super) github: github::Relay,
+    pub(super) github_deliveries: Arc<github::delivery::Deliveries>,
+    pub(super) github_oauth: Option<Arc<github_oauth::Broker>>,
     #[cfg(target_os = "linux")]
     pub(super) phone_peers: continuity::phone::Peers,
     pub(super) hardware: super::hardware::Hardware,
@@ -385,6 +387,8 @@ impl GatewayMetrics {
         session_usage.backfill(&storage_root, &stored);
         Self {
             github: Default::default(),
+            github_deliveries: Default::default(),
+            github_oauth: github_oauth::Broker::from_host(),
             #[cfg(target_os = "linux")]
             phone_peers: Default::default(),
             hardware: Default::default(),

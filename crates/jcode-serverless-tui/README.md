@@ -34,6 +34,12 @@ explicit cancellation, **?** untracked (old gateway or unavailable resolution
 store). A dash means no recorded error. Select a row for the occurrence ID
 and, if resolved, the fix reference and when it was recorded.
 
+**Earlier** (compact **~**) means a later reply was saved in that session.
+The closed-session status returns to gray. The original error, any no-replay
+warning and its review status remain visible. A later reply does not prove
+that earlier work finished or that the bug is fixed. Older gateways may not
+report this signal. Only a new error replaces the previous occurrence.
+
 For hosted failures the preview names the cause before the repeated turn
 markers. A suffix `?` means the result is unknown, and `×` means the turn
 must not be replayed. For example, `worker?` means the connection was lost

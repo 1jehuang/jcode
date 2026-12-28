@@ -1163,7 +1163,7 @@ fn handle_server_event_inner(
             // resending to the spent account can never succeed.
             if !is_failover_prompt
                 && jcode_provider_core::classify_failover_error_message(&message)
-                    .should_mark_provider_unavailable()
+                    .should_try_another_account()
                 && !crate::tui::app::commands::is_auto_poke_connectivity_error(&message)
                 && app.offer_fallback_after_error_with_payload(
                     &message,

@@ -48,6 +48,13 @@ fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result
 }
 
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(Command::Server {
+        action: ServerCommand::Laptop { action },
+    }) = &args.command
+    {
+        return server_lifecycle::run_laptop(&args, action).await;
+    }
     #[cfg(unix)]
     if let Some(Command::ApiBridge {
         require_serverless_context,
@@ -621,6 +628,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 }
             }
             ServerCommand::Share { .. } => unreachable!("share is handled before bootstrap"),
+            #[cfg(target_os = "linux")]
+            ServerCommand::Laptop { .. } => unreachable!("laptop is handled before bootstrap"),
             ServerCommand::ExecWorker {
                 connect,
                 session,

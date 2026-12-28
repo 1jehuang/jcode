@@ -291,7 +291,7 @@ async fn resume_under_lease(
         active
     };
     if let Some(ms) = checkpoint.started_at_ms(token) {
-        let _ = active.progress.started_at_ms.set(ms);
+        active.progress.started_at_ms.get_or_init(|| ms);
     }
     active
         .progress

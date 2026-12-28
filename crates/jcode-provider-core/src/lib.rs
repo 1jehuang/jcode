@@ -26,6 +26,7 @@ pub mod transport;
 pub mod ws_deflate;
 
 pub use account_routing::{
+    AccountAdmission, AccountBlock, AccountEvent, AccountHealth, AccountQuota, QuotaObservation,
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
     oauth_account_label, order_account_candidates, rotate_account_candidates,
 };
@@ -394,6 +395,8 @@ pub trait Provider: Send + Sync {
 
     /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Evidence for this turn's existing vault identities only. Not a route or consent.
+    fn set_turn_quota(&self, _quota: &std::collections::BTreeMap<String, QuotaObservation>) {}
     /// Some(true) identifies an automatic default. None means a legacy client
     /// whose choice is unknown, never permission to change models silently.
     fn set_automatic_model_fallback(&self, _enabled: Option<bool>) {}

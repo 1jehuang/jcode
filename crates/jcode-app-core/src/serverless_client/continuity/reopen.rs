@@ -296,7 +296,7 @@ pub(crate) struct Recovery {
     volatile_only: bool,
 }
 
-fn native_session(sid: &str) -> bool {
+pub(super) fn native_session(sid: &str) -> bool {
     jcode_serverless::gateway::valid_session_id(sid)
         && sid
             .strip_prefix("session_")

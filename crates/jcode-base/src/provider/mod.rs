@@ -546,14 +546,11 @@ impl MultiProvider {
                 );
             }
             if let Some(reason) =
-                models::provider_unavailability_detail_for_account_label(key, Some(&bound_label))
-                    .or_else(|| {
-                        account_failover::multi_account_provider_kind(active)
-                            .filter(|kind| {
-                                crate::usage::request_account_exhausted(*kind, &bound_label)
-                            })
-                            .map(|_| "OAuth usage exhausted".to_string())
-                    })
+                models::request_unavailability(key, Some(&bound_label)).or_else(|| {
+                    account_failover::multi_account_provider_kind(active)
+                        .filter(|kind| crate::usage::request_account_exhausted(*kind, &bound_label))
+                        .map(|_| "OAuth usage exhausted".to_string())
+                })
                 && !self
                     .try_auto_banked_reset(active, &reason, messages, tools, mode)
                     .await?
@@ -662,7 +659,7 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = provider_unavailability_detail_for_account(key);
+            let cached_unavailability = models::request_unavailability(key, None);
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -750,7 +747,7 @@ impl MultiProvider {
                             record_provider_unavailable_for_account(key, &summary);
                         }
                         if candidate == active
-                            && decision.should_mark_provider_unavailable()
+                            && decision.should_try_another_account()
                             && let Some(stream) = self
                                 .try_same_provider_account_failover(
                                     candidate, messages, tools, mode, &summary, &mut notes,

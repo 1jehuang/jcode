@@ -426,6 +426,17 @@ struct SwarmTarget {
 }
 
 impl SessionEnvs {
+    /// A shared device is a turn-local override. Keep the ordinary native
+    /// preference underneath, but never use or display it as the current
+    /// route while a share is selected, lost, or awaiting admission.
+    fn active_slot(&self) -> Option<&str> {
+        if self.shared.is_some() {
+            None
+        } else {
+            self.active.as_deref()
+        }
+    }
+
     // A pinned slot is not permission to use a warm native sandbox once
     // the parent has lost authorization. Never follow its mutable selection.
     fn swarm_slot(&self, parent: &str, name: &str) -> Option<&EnvSlot> {
@@ -473,7 +484,7 @@ pub(crate) fn bind_swarm_child(
     let name = envs
         .get(parent)
         .and_then(|entry| {
-            let name = entry.active.as_ref()?;
+            let name = entry.active_slot()?;
             entry.swarm_slot(parent, name).map(|_| name)
         })
         .context(
@@ -501,7 +512,7 @@ pub(crate) fn bind_swarm_child(
         child.to_owned(),
         Arc::new(SwarmTarget {
             parent: parent.to_owned(),
-            name: name.clone(),
+            name: name.to_owned(),
         }),
     );
     let activity = jcode_serverless::gateway::EnvironmentActivity::worker_lifetime(parent);
@@ -586,7 +597,7 @@ pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_fo
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 fn env_hint(session_id: &str) -> String {
-    if sandbox::managed(session_id) {
+    if mobile_device::routed(session_id) {
         return " Verify the previous outcome before retrying. Use env action=list to check the current device or sandbox.".into();
     }
     if sandbox::selected(session_id) {
@@ -643,6 +654,7 @@ pub(crate) use policy::scoped as reserved_worker_scope;
 mod dispatch;
 mod legacy_bash;
 use dispatch::{Target, session_worker_config};
+pub(super) use legacy_bash::receipt_hint;
 
 /// Whether this tool call should leave the runtime for `session_id`.
 pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
@@ -701,9 +713,9 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let managed = sandbox::managed(session_id);
-    let client = if managed || dispatch::native(session_id) {
-        let selected = if managed {
+    let private = mobile_device::routed(session_id);
+    let client = if private || dispatch::native(session_id) {
+        let selected = if private {
             mobile_device::current(session_id)
         } else {
             dispatch::native_client(session_id)
@@ -734,6 +746,11 @@ pub(crate) async fn selected_worker_usage(
     let Some(client) = client else {
         return (None, None);
     };
+    // Even if a native worker and a share announce identical hostnames, a
+    // share can never be the submitting worker for callbacks or handoff.
+    if private && dispatch::native(session_id) {
+        return (client.announced_name.clone(), Some(false));
+    }
     let local = submitting_env
         .filter(|id| !id.is_empty())
         .zip(client.client_env.as_deref().filter(|id| !id.is_empty()))
@@ -865,13 +882,13 @@ async fn submit_with_budget(
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
     };
-    let (client, mut request) = if dispatch::native(&ctx.session_id) {
+    let (client, mut request) = if mobile_device::routed(&ctx.session_id) {
+        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+        mobile_device::submit(&ctx.session_id, call)?
+    } else if dispatch::native(&ctx.session_id) {
         dispatch::submit_native(&ctx.session_id, call).await?
     } else if ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
         dispatch::submit_swarm(&ctx.session_id, call).await?
-    } else if sandbox::managed(&ctx.session_id) {
-        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
-        mobile_device::submit(&ctx.session_id, call)?
     } else {
         let (client, configured_dir) = client_for(&ctx.session_id).await?;
         let request = client.submit(call(configured_dir))?;
@@ -943,13 +960,13 @@ async fn receive_watched(
         if error.is_none()
             && request.terminal_ms.is_none()
             && let Some(watch) = watch
-            && let Some(result) = watch.finish(&request, session_id, &receipt).await
         {
-            return Ok(result);
+            return watch
+                .finish(&request, session_id, &receipt)
+                .await
+                .map_err(|missing| missing.unknown().into());
         }
-        return Err(UnknownToolOutcome::new(
-            "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
-        ).into());
+        return Err(legacy_bash::Missing::Promotion.unknown().into());
     }
     // Older Alt+B acknowledgements have no metadata or title, unlike Bash
     // output (always titled). Never interpret arbitrary command stdout as
@@ -1068,11 +1085,13 @@ mod worker;
 mod worker_callbacks;
 #[cfg(unix)]
 pub(super) use worker::RequestGroup;
+#[cfg(target_os = "linux")]
+pub use worker::laptop;
 #[cfg(test)]
 pub(crate) use worker::serve_test_share;
 #[cfg(test)]
 use worker::*;
-pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
+pub(crate) use worker::{WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
     share_mobile_device,
@@ -1105,99 +1124,4 @@ mod delivery_tests;
 mod tests;
 
 #[cfg(test)]
-mod swarm_binding_tests {
-    use super::*;
-
-    fn child_id() -> String {
-        format!("gateway-swarm:::{}", uuid::Uuid::new_v4())
-    }
-
-    async fn attach(
-        parent: &str,
-        name: &str,
-        dir: &str,
-    ) -> (tokio::io::DuplexStream, oneshot::Receiver<()>) {
-        let (stream, peer) = tokio::io::duplex(256);
-        let (reader, writer) = tokio::io::split(stream);
-        let disconnected = attach_named_session_worker_stream(
-            parent,
-            Some(name.into()),
-            None,
-            reader,
-            writer,
-            Some(dir.into()),
-        )
-        .await;
-        (peer, disconnected)
-    }
-
-    #[tokio::test]
-    async fn reserved_children_require_a_live_attached_parent() {
-        let parent = "tenant-sw-test::command";
-        let child = child_id();
-        assert!(routes("bash", &child));
-        assert!(has_remote_worker(&child));
-        assert!(client_for(&child).await.is_err());
-        assert!(bind_swarm_child(parent, &child).is_err());
-        register_session_worker(parent, "false", None);
-        assert!(bind_swarm_child(parent, &child).is_err());
-        let _peer = attach(parent, "device", "/workspace").await;
-        for invalid in [parent, "gateway-swarm:::bad", "tenant::gateway-swarm:::bad"] {
-            assert!(bind_swarm_child(parent, invalid).is_err());
-        }
-        let guard = bind_swarm_child(parent, &child).unwrap();
-        assert!(bind_swarm_child(parent, &child).is_err());
-        assert!(bind_swarm_child(&child, &child_id()).is_err());
-        drop(guard);
-        assert!(routes("read", &child));
-        assert!(client_for(&child).await.is_err());
-        assert!(client_for(parent).await.is_ok());
-        unregister_session_worker(parent).await;
-    }
-
-    #[tokio::test]
-    async fn child_follows_only_the_bound_slot_across_reconnect() {
-        let parent = "tenant-sw-a::shared";
-        let other = "tenant-sw-b::shared";
-        let child = child_id();
-        let (peer, disconnected) = attach(parent, "device", "/first").await;
-        let _other = attach(other, "device", "/other").await;
-        let guard = bind_swarm_child(parent, &child).unwrap();
-        let (original, _) = client_for(parent).await.unwrap();
-        let _second = attach(parent, "second", "/second").await;
-        switch_env(parent, "second").await.unwrap();
-        let (selected, dir) = client_for(&child).await.unwrap();
-        assert!(Arc::ptr_eq(&original, &selected));
-        assert_eq!(dir, Some(PathBuf::from("/first")));
-        drop(peer);
-        let _ = disconnected.await;
-        let waiting = client_for(&child);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        let (replacement, disconnected) = attach(parent, "device", "/new").await;
-        let (selected, dir) = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(dir, Some(PathBuf::from("/new")));
-        assert!(!Arc::ptr_eq(&original, &selected));
-        assert_eq!(
-            selected_worker_usage(&child, None).await.0.as_deref(),
-            Some("device")
-        );
-        drop(replacement);
-        let _ = disconnected.await;
-        let waiting = client_for(&child);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        drop(guard);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-                .await
-                .unwrap()
-                .is_err()
-        );
-        unregister_session_worker(parent).await;
-        unregister_session_worker(other).await;
-    }
-}
+mod swarm_binding_tests;

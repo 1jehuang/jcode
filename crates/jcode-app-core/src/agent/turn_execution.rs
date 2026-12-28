@@ -237,7 +237,11 @@ impl Agent {
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
         crate::session_metrics::record_turn(&self.session.id);
-        crate::telemetry::record_turn();
+        if self.provider.name() == "serverless" {
+            crate::telemetry::record_relay_turn();
+        } else {
+            crate::telemetry::record_turn();
+        }
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
@@ -571,6 +575,9 @@ impl Agent {
         self.provider.set_session_id(&self.session.id);
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
+            if self.provider.name() == "serverless" {
+                self.provider.prewarm(&[], "").await;
+            }
             return;
         }
         if self.session.is_canary {

@@ -20,7 +20,6 @@ impl Registration {
 }
 
 pub(super) fn register(
-    client: &reqwest::Client,
     gateway_url: &str,
     session_id: &str,
     grant: &str,
@@ -31,7 +30,12 @@ pub(super) fn register(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
         gateway_url.trim_end_matches('/')
     );
-    let client = client.clone();
+    // Capture the original gateway's transport policy, not the session URL
+    // or the turn's connection pool. Most turns never need a Stop client.
+    let client = {
+        let gateway = gateway_url.to_owned();
+        move || build_client(&gateway, None)
+    };
     let grant = grant.to_string();
     let renewal = renewal.map(|(grants, provider)| (grants.clone(), provider.to_owned()));
     let fired = AtomicBool::new(false);
@@ -59,6 +63,7 @@ pub(super) fn register(
                 // Stop. Bound the read-only grant exchange and the single
                 // cancel POST together, independent of that task's lifetime.
                 let send = async {
+                    let client = client()?;
                     let grant = match renewal {
                         Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
                         None => grant,
@@ -117,14 +122,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let session = "stop_delivery";
-            let cancel = register(
-                &build_client(&url, None).unwrap(),
-                &url,
-                session,
-                "test-grant",
-                "turn-1",
-                None,
-            );
+            let cancel = register(&url, session, "test-grant", "turn-1", None);
             let send = fire_and_wait(session);
             tokio::pin!(send);
             let handshake = async {
@@ -244,6 +242,7 @@ mod tests {
                     supports_inline_html: false,
                     submitting_client_env: None,
                     route: None,
+                    account_quota: Default::default(),
                     allow_account_failover: false,
                     allow_model_fallback: None,
                     retry_recoverable_rate_limits: false,

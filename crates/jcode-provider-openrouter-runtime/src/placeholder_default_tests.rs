@@ -239,3 +239,251 @@ fn placeholder_default_stays_when_catalog_has_nothing_better() {
     assert_eq!(promoted(&[]), None);
     assert_eq!(promoted(&[DEFAULT_MODEL]), None);
 }
+
+#[test]
+fn local_profiles_never_offer_an_implicit_openrouter_model() {
+    use jcode_base::provider_catalog::{
+        LMSTUDIO_PROFILE, OLLAMA_PROFILE, force_apply_openai_compatible_profile_env,
+    };
+
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_openrouter_autodetect_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let model = "future-local:42b";
+    let catalog = parse_openai_compatible_models_response(
+        r#"{"object":"list","data":[{"id":"text-embedding-local","object":"model"},{"id":"future-local:42b","object":"model"}]}"#,
+    ).unwrap();
+    for profile in [OLLAMA_PROFILE, LMSTUDIO_PROFILE] {
+        jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+            profile.id,
+            &catalog,
+            Some("https://foreign.example.test/v1"),
+        );
+        force_apply_openai_compatible_profile_env(Some(profile));
+        let automatic = OpenRouterProvider::new().unwrap();
+        let direct = OpenRouterProvider::new_openai_compatible_profile_runtime(profile).unwrap();
+        for provider in [automatic, direct] {
+            assert!(!jcode_provider_core::is_listable_model_name(
+                &provider.model()
+            ));
+            assert!(provider.model_routes().is_empty());
+            assert!(provider.available_models_for_switching().is_empty());
+            provider.promote_placeholder_default_model(&catalog[..1]);
+            assert!(!jcode_provider_core::is_listable_model_name(
+                &provider.model()
+            ));
+            provider.promote_placeholder_default_model(&catalog);
+            assert_eq!(provider.model(), model);
+            provider
+                .set_model(&format!("{}:{DEFAULT_MODEL}", profile.id))
+                .unwrap();
+            provider.promote_placeholder_default_model(&catalog);
+            assert_eq!(provider.model(), DEFAULT_MODEL);
+            assert_eq!(provider.fork().model(), DEFAULT_MODEL);
+        }
+        jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+            profile.id,
+            &catalog,
+            Some(profile.api_base),
+        );
+        let warm = OpenRouterProvider::new().unwrap();
+        assert_eq!(warm.model(), model);
+        assert!(warm.model_routes().iter().any(|r| r.available
+            && r.model == model
+            && r.api_method == format!("openai-compatible:{}", profile.id)));
+        // A new catalog that only has embeddings must retire a previously
+        // selected automatic model, not send the old cached ID to the server.
+        warm.promote_placeholder_default_model(&catalog[..1]);
+        assert!(warm.model().is_empty());
+        assert!(warm.catalog_default_pending());
+        {
+            let _base = EnvVarGuard::set(
+                "JCODE_OPENROUTER_API_BASE",
+                "https://foreign.example.test/v1",
+            );
+            let foreign = OpenRouterProvider::new().unwrap();
+            assert!(foreign.model().is_empty());
+            assert!(!foreign.catalog_default_pending());
+        }
+        let _pin = EnvVarGuard::set("JCODE_OPENROUTER_MODEL", "qwen3:8b");
+        let explicit = OpenRouterProvider::new().unwrap();
+        explicit.promote_placeholder_default_model(&catalog);
+        assert_eq!(explicit.model(), "qwen3:8b");
+    }
+}
+
+#[test]
+fn automatic_local_models_require_an_unambiguous_local_chat_choice() {
+    let info = |id: &str| ModelInfo {
+        id: id.into(),
+        ..Default::default()
+    };
+    for id in ["ollama", "lmstudio"] {
+        assert_eq!(select_promoted_default(id, "", &[info("bad\nmodel")]), None);
+        let mut models = [info("future-local:42b"), info("other-future:1b")];
+        for _ in 0..2 {
+            assert_eq!(select_promoted_default(id, "", &models), None);
+            models.reverse();
+        }
+    }
+    for tag in ["future:cloud", "future:42b-cloud", "future:CLOUD"] {
+        let mut cloud = info(tag);
+        for created in [None, Some(1_900_000_000)] {
+            cloud.created = created;
+            assert_eq!(
+                select_promoted_default("ollama", "", std::slice::from_ref(&cloud)),
+                None
+            );
+        }
+    }
+    // A singleton catalog is not a license to set a custom endpoint's default.
+    for id in ["openai-compatible", "custom", "muse-subscription"] {
+        assert_eq!(
+            select_promoted_default(id, "", &[info("future-local:42b")]),
+            None
+        );
+    }
+    // Do not translate paid model IDs based on an undated catalog.
+    assert_eq!(
+        select_promoted_default(
+            "deepseek",
+            "deepseek-v4-flash",
+            &[info("deepseek-flash"), info("deepseek-v4-pro")],
+        ),
+        None
+    );
+}
+
+#[test]
+fn ollama_cloud_routes_are_selectable_but_never_implicit_after_login() {
+    use jcode_base::auth::lifecycle::{
+        AuthActivationResult, globally_preferred_default_route,
+        provider_model_to_select_after_auth,
+        provider_model_to_select_after_auth_with_configured_default,
+    };
+    use jcode_base::provider_catalog::OLLAMA_PROFILE;
+
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_openrouter_autodetect_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    for cloud in ["future:cloud", "future:42B-CLOUD"] {
+        save_disk_cache_with_source_for_namespace(
+            OLLAMA_PROFILE.id,
+            &[ModelInfo {
+                id: cloud.into(),
+                created: Some(1_900_000_000),
+                ..Default::default()
+            }],
+            Some(OLLAMA_PROFILE.api_base),
+        );
+        let provider =
+            OpenRouterProvider::new_openai_compatible_profile_runtime(OLLAMA_PROFILE).unwrap();
+        assert!(provider.model().is_empty());
+        let mut routes = provider.model_routes();
+        assert_eq!(routes.len(), 1);
+        assert!(routes[0].available && routes[0].model == cloud);
+        let activation = AuthActivationResult {
+            provider_id: Some(OLLAMA_PROFILE.id.into()),
+            activated_model: Some(cloud.into()),
+            ..Default::default()
+        };
+        assert!(globally_preferred_default_route(&routes).is_none());
+        assert!(provider_model_to_select_after_auth(&activation, None, &routes).is_none());
+        let configured = |spec: &str| {
+            provider_model_to_select_after_auth_with_configured_default(
+                &activation,
+                Some(spec),
+                None,
+                &routes,
+            )
+        };
+        assert!(configured(&format!("openrouter:{cloud}")).is_none());
+        let pin = format!("ollama:{cloud}");
+        assert_eq!(configured(&pin).as_deref(), Some(cloud));
+        assert_eq!(configured(cloud).as_deref(), Some(cloud));
+        provider.set_model(&pin).unwrap();
+        assert_eq!(provider.fork().model(), cloud);
+
+        let mut local = routes[0].clone();
+        local.model = "future:latest".into();
+        routes.push(local);
+        assert_eq!(
+            globally_preferred_default_route(&routes).unwrap().model,
+            "future:latest"
+        );
+        assert_eq!(
+            provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
+            Some("future:latest")
+        );
+        let mut other = routes[0].clone();
+        other.api_method = "openai-compatible:custom".into();
+        routes.push(other);
+        // A duplicate ID from a different route is not consent to switch.
+        assert!(provider_model_to_select_after_auth(&activation, Some(cloud), &routes).is_none());
+        assert_eq!(
+            globally_preferred_default_route(&routes[2..])
+                .unwrap()
+                .model,
+            cloud
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_model_required_before_any_chat_request() {
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_openrouter_autodetect_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut provider = OpenRouterProvider::new_openai_compatible_profile_runtime(
+        jcode_base::provider_catalog::LMSTUDIO_PROFILE,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    provider.api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    provider.client = Client::builder().no_proxy().build().unwrap();
+    let messages = [Message::user("test")];
+    let result = tokio::select! {
+        _ = listener.accept() => panic!("unselected model opened a connection"),
+        result = provider.complete(&messages, &[], "", None) => result,
+    };
+    let Err(error) = result else {
+        panic!("a local profile without a model must not start inference");
+    };
+    assert_eq!(
+        error.to_string(),
+        jcode_provider_core::models::LOCAL_CHAT_MODEL_REQUIRED
+    );
+    assert!(provider.catalog_default_pending());
+
+    // Simulate the same asynchronous discovery that updates sibling forks.
+    let resumed = provider.fork();
+    {
+        let mut cache = provider.models_cache.write().await;
+        cache.models = vec![ModelInfo {
+            id: "future-model:latest".into(),
+            ..Default::default()
+        }];
+        cache.fetched = true;
+    }
+    assert!(
+        resumed
+            .complete(&messages, &[], "", Some("saved"))
+            .await
+            .is_err()
+    );
+    assert!(!resumed.catalog_default_pending());
+    assert!(resumed.model().is_empty());
+    assert_eq!(
+        provider.model_for_request(&messages, None).await,
+        "future-model:latest"
+    );
+    assert!(!provider.catalog_default_pending());
+    provider.promote_placeholder_default_model(&[ModelInfo {
+        id: "newer-local:7b".into(),
+        ..Default::default()
+    }]);
+    assert_eq!(provider.model(), "future-model:latest");
+}

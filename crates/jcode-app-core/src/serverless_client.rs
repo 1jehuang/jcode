@@ -296,6 +296,7 @@ mod grant_cache_tests;
 mod exec_worker;
 mod handoff;
 mod preflight;
+mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
@@ -405,6 +406,14 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    async fn prewarm(&self, _: &[crate::message::ToolDefinition], _: &str) {
+        self.execution.warmup.subscribe(
+            &self.gateway_url,
+            self.grant_lifecycle.as_ref(),
+            &self.lock_selection().provider,
+        );
+    }
+
     fn supports_video_input(&self) -> bool {
         if let Some(local) = &self.inference {
             return local.supports_video_input();
@@ -577,6 +586,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     {
                         context.allow_account_failover = false;
                     }
+                    if selection.provider == "openai" && !mobile_relay::read_only() {
+                        context.account_quota =
+                            routing_manifest::turn_quota(&Self::vault_provider_keys());
+                    }
                     context.route = selection.route.take();
                 }
                 context.reasoning_effort = selection.reasoning_effort.take();
@@ -667,6 +680,13 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             // interrupt back in the cancellable queue. The TUI holds the rest.
             match outcome {
                 Ok(result) => {
+                    if execution.generation() == generation {
+                        execution.warmup.replenish(
+                            &gateway_url,
+                            grant_lifecycle.as_ref(),
+                            &selection.provider,
+                        );
+                    }
                     live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
                 }
                 Err(error) => {
@@ -799,12 +819,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             local.set_onboarding_route(selection)?;
             self.lock_serving().reset();
         } else {
-            self.set_route_selection(selection)?;
-            self.lock_selection().enable_model_fallback_for(
-                &selection.model,
-                Some(&selection.api_method),
-                true,
-            );
+            let mut current = self.lock_selection();
+            *current = current.select_onboarding(selection, &self.gateway_url)?;
+            self.lock_serving().reset();
         }
         Ok(())
     }
@@ -863,7 +880,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return local.set_automatic_model_fallback_for(model, method);
         }
         self.lock_selection()
-            .enable_model_fallback_for(model, method, false);
+            .enable_model_fallback_for(model, method);
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {

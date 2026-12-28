@@ -75,22 +75,24 @@ to the full release. The full changelog belongs on GitHub.
   sections.
 - For each visible CLI change, including ones in `highlights`, add one scene
   to the release metadata. Use matching example data, keys and terminal size.
-  Assert what should be visible in each version and crop to the relevant rows.
+  Show the **whole terminal** (normally 80×24, minimum 64×24). Assert each
+  state and outline the changed rows with `focus.first` and `focus.last`. Keep
+  the prompt, surrounding output and status line visible. Do not publish strips.
   See the [scene examples and capture instructions](../scripts/release_visuals/README.md).
   Do not invent a visible difference for nonvisual changes.
 - For Discord, each `visual_ui` bullet still needs a separate reviewed PNG
   **before tagging**. When both versioned executables are already available,
   the Kitty renderer's `--bin-dir` and `--discord-dir changelog/discord`
   can generate it from the same scene. Otherwise, capture matching TUI frames
-  (`client:cells:64x34`) showing that change. Use `cargo run --locked -p jcode-compose --`
-  with `--before-cells` and `--after-cells` to make and inspect a separate
-  `changelog/discord/v<version>-<bullet-slug>-before-after.png` for each pair.
-  Use `--sanitize` for cell captures and give each comparison a short `--title`.
-  Keep unrelated state fixed. Crop away live counters with `--before-crop-rows`
-  and `--after-crop-rows` (`start:end`, zero-based), or limit the diff with
-  `--focus LEFT TOP RIGHT BOTTOM` in rendered panel pixels. Use `--highlight-side
-  after` for additions or `--highlight-side before` for removals. Verify that
-  only the intended change is highlighted and no private data is visible.
+  (e.g. `client:cells:80x24`) at the scene size in an isolated example session.
+  Use `jcode-compose --before-cells OLD --after-cells NEW --sanitize` with a
+  short `--title`, versioned `--before-label` and `--after-label`, and **both**
+  `--before-focus LEFT TOP RIGHT BOTTOM` and `--after-focus LEFT TOP RIGHT BOTTOM`.
+  Measure each rectangle in that panel's rendered pixels, excluding right and
+  bottom. Leave room for a thin inside stroke. Never crop the terminal to hide
+  unrelated activity. Settle it and recapture. Inspect every row for private
+  data and check both outlines in the final
+  `--output changelog/discord/v<version>-<bullet-slug>-before-after.png`.
   Create `changelog/discord/v<version>.json` with the current `changelog_sha256`
   and full notes. Use `{"content": "...", "attachments": ["...png"]}` entries
   in `messages`. Copy visual bullets verbatim and attach one distinct comparison

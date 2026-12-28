@@ -20,6 +20,10 @@ pub(crate) const FIRST: &str = "00000000-1111-4222-8333-444444444440";
 pub(crate) const SECOND: &str = "00000000-1111-4222-8333-444444444441";
 const THIRD: &str = "00000000-1111-4222-8333-444444444442";
 
+pub(crate) fn bound_mobile_command(session: &str) -> Option<uuid::Uuid> {
+    Tracking::current()?.mobile_command(session)
+}
+
 pub(crate) struct Fixture {
     listener: TcpListener,
     url: String,

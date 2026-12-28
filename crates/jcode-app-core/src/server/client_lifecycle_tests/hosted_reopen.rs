@@ -22,6 +22,7 @@ type Submission = (String, serde_json::Value);
 #[derive(Clone)]
 enum Hosted {
     ReadOnly,
+    FocusProbe(Arc<AtomicUsize>),
     Pending(mpsc::UnboundedSender<Submission>, Arc<tokio::sync::Notify>),
 }
 
@@ -38,6 +39,12 @@ impl Provider for Hosted {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(self.clone())
+    }
+    async fn prewarm(&self, tools: &[ToolDefinition], system: &str) {
+        if let Self::FocusProbe(calls) = self {
+            assert!(tools.is_empty() && system.is_empty());
+            calls.fetch_add(1, Ordering::SeqCst);
+        }
     }
     async fn complete(
         &self,
@@ -60,6 +67,66 @@ impl Provider for Hosted {
 }
 
 type Reader = BufReader<crate::transport::ReadHalf>;
+
+#[tokio::test]
+async fn hosted_composer_focus_only_prewarms_live_idle_serverless() -> Result<()> {
+    async fn focus(
+        reader: &mut Reader,
+        writer: &mut crate::transport::WriteHalf,
+        id: u64,
+        focused: bool,
+        hidden: bool,
+    ) {
+        let report = json!({"type":"client_focus", "id":id, "focused":focused, "hidden":hidden});
+        send(writer, report).await;
+        // A ping is an ordered barrier. Focus itself must not get a reply.
+        send(writer, json!({"type":"ping", "id":id + 1})).await;
+        loop {
+            match receive(reader).await {
+                ServerEvent::Pong { id: reply, .. } if reply == id + 1 => break,
+                ServerEvent::Ack { id: reply } if reply == id => panic!("focus was acked"),
+                event @ (ServerEvent::Error { .. } | ServerEvent::TurnStarted { .. }) => {
+                    panic!("unexpected {event:?}")
+                }
+                _ => (),
+            }
+        }
+    }
+
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let sessions = SessionAgents::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (task, mut reader, mut writer) = daemon_connections_with_state(
+        Hosted::FocusProbe(calls.clone()),
+        sessions.clone(),
+        Clients::default(),
+        Default::default(),
+    )();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":1, "working_dir":home._home.path()}),
+    )
+    .await;
+    while !matches!(receive(&mut reader).await, ServerEvent::Done { id: 1 }) {}
+    let id = sessions.read().await.keys().next().unwrap().clone();
+    let agent = sessions.read().await[&id].clone();
+    let baseline = calls.load(Ordering::SeqCst);
+    focus(&mut reader, &mut writer, 2, false, false).await;
+    focus(&mut reader, &mut writer, 4, true, true).await;
+    let turn = agent.lock().await.claim_server_turn()?;
+    focus(&mut reader, &mut writer, 6, true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), baseline);
+    drop(turn);
+    focus(&mut reader, &mut writer, 8, true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), baseline + 1);
+    assert!(sessions.remove_if_same(&id, &agent).await);
+    focus(&mut reader, &mut writer, 10, true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), baseline + 1);
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    Ok(())
+}
 
 async fn history(reader: &mut Reader) -> Vec<String> {
     history_with_images(reader, &[]).await

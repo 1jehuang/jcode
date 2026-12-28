@@ -533,7 +533,7 @@ async fn stream_response(
     } else {
         "OpenAI-compatible chat"
     };
-    let url = format!("{}/{}", api_base, route);
+    let url = endpoint_url(&api_base, route)?;
     let mut req = apply_kimi_coding_agent_headers(
         auth.apply(
             client

@@ -195,8 +195,7 @@ pub(super) fn request(
     let (active_id, start) = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
         .then(|| active.active_turn_clock(ctx.tenant_id().as_key(), &id))
         .flatten()
-        .map(|(id, start)| (Some(id), start))
-        .unwrap_or_default();
+        .map_or((None, None), |(id, start)| (Some(id), start));
     let environment_id = matches!(
         input,
         A::AttachSession { .. } | A::GetHistory { .. } | A::GetRuntimeInfo { .. } | A::Clear { .. }
@@ -351,6 +350,7 @@ pub(super) fn turn_context() -> TurnContext {
         worker_handles_tools: false,
         submitting_client_env: None,
         route: None,
+        account_quota: Default::default(),
         allow_account_failover: false,
         allow_model_fallback: None,
         retry_recoverable_rate_limits: false,

@@ -1,5 +1,6 @@
 //! Released native workers report HTTP errors as text, not typed status codes.
 use super::*;
+use jcode_provider_core::models::LOCAL_CHAT_MODEL_REQUIRED;
 use jcode_provider_core::recovery::{HOSTED_NO_REPLAY, TurnStop, turn_stop};
 
 fn compatible(endpoint: &str, status: &str, body: &str) -> String {
@@ -32,6 +33,30 @@ async fn legacy_copilot_exchange_rejection_identifies_the_login() {
             committed,
         )
         .await;
+    }
+}
+
+#[tokio::test]
+async fn unselected_local_model_is_a_setup_error_not_a_transport_retry() {
+    for (committed, status) in [(false, "400 Bad Request"), (true, "409 Conflict")] {
+        assert_worker_failure(
+            LOCAL_CHAT_MODEL_REQUIRED,
+            status,
+            "/refresh-model-list",
+            committed,
+        )
+        .await;
+    }
+    for raw in [
+        format!("quoted: {LOCAL_CHAT_MODEL_REQUIRED}"),
+        format!("{LOCAL_CHAT_MODEL_REQUIRED} extra"),
+        compatible(
+            NVIDIA,
+            "400 Bad Request",
+            &serde_json::json!({"error": {"message":LOCAL_CHAT_MODEL_REQUIRED}}).to_string(),
+        ),
+    ] {
+        assert!(worker_rejection::classify(&raw).is_none());
     }
 }
 
@@ -96,7 +121,12 @@ fn legacy_worker_rejections_require_the_actual_code_or_complete_single_note() {
 fn legacy_worker_rejections_do_not_supersede_unknown_or_cancelled_dispatch() {
     for committed in [false, true] {
         for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
-            for detail in [COPILOT_INTEGRATOR, COPILOT_EXCHANGE, MULTIMODAL_DISABLED] {
+            for detail in [
+                COPILOT_INTEGRATOR,
+                COPILOT_EXCHANGE,
+                MULTIMODAL_DISABLED,
+                LOCAL_CHAT_MODEL_REQUIRED,
+            ] {
                 for raw in [
                     format!("{} {detail}", stop.marker()),
                     format!("{detail} {}", stop.marker()),
@@ -334,7 +364,12 @@ async fn assert_worker_failure(failure: &str, status: &str, action: &str, commit
             assert!(!text.contains("429") && !text.contains("502"), "{text}");
             if matches!(
                 action,
-                "/refresh-model-list" | "/login copilot" | "text-only"
+                "/refresh-model-list"
+                    | "/login copilot"
+                    | "text-only"
+                    | "ollama list"
+                    | "tool calls"
+                    | "base URL"
             ) {
                 assert!(text.contains("/model"), "{text}");
                 assert_eq!(
@@ -352,6 +387,11 @@ async fn assert_worker_failure(failure: &str, status: &str, action: &str, commit
                     "401 Unauthorized",
                     "No tokens/providers",
                     "/usage",
+                    "qwen3",
+                    "llama3",
+                    "phi4-mini",
+                    "localhost",
+                    "registry.ollama.ai",
                 ] {
                     assert!(!text.contains(raw), "{text}");
                 }
@@ -440,6 +480,63 @@ fn provider_rejections_do_not_lose_the_committed_work_boundary() {
 }
 
 #[test]
+fn account_and_endpoint_rejections_have_distinct_private_recovery_guidance() {
+    use jcode_provider_core::models::ChatGptModelUnavailable;
+    let endpoint = compatible(
+        "https://example.invalid/private-token/v1/chat/completions",
+        "404 Not Found",
+        r#"{"error":{"message":"private user 429 invalid_api_key, please retry"}}"#,
+    );
+    for committed in [false, true] {
+        for (error, hint) in [
+            (
+                anyhow::Error::new(ChatGptModelUnavailable),
+                "ChatGPT account",
+            ),
+            (anyhow::Error::msg(endpoint.clone()), "base URL"),
+        ] {
+            let (status, error) = execution_failure(error, committed);
+            let body = client_error_body(&format!("{error:#}"));
+            if !committed {
+                assert_eq!(status, "400 Bad Request");
+            }
+            assert_eq!(
+                turn_stop(&body),
+                committed.then_some(TurnStop::CommittedWork)
+            );
+            assert_eq!(body.contains("workspace"), committed, "{body}");
+            assert!(
+                body.contains(hint)
+                    && body.contains("/refresh-model-list")
+                    && body.contains("/model"),
+                "{body}"
+            );
+            assert_eq!(body.contains("HTTP 404"), hint == "base URL");
+            for private in [
+                "invalid_api_key",
+                "private",
+                "example.invalid",
+                "retry",
+                "resend",
+                "429",
+            ] {
+                assert!(!body.contains(private), "{body}");
+            }
+            assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        }
+    }
+    let bad_input = compatible(
+        NVIDIA,
+        "400 Bad Request",
+        r#"{"error":{"message":"404 Not Found"}}"#,
+    );
+    let shown = client_error_body(&bad_input);
+    assert!(!shown.contains("base URL") && !shown.contains("404"));
+    let quoted = format!("quoted: {ChatGptModelUnavailable}");
+    assert!(!client_error_body(&quoted).contains("/refresh-model-list"));
+}
+
+#[test]
 fn local_model_not_loaded_never_dumps_the_server_inventory() {
     let inventory = "private-checkpoint, ".repeat(80);
     let json = serde_json::json!({"error": {
@@ -459,6 +556,157 @@ fn local_model_not_loaded_never_dumps_the_server_inventory() {
         "{body}"
     );
     assert!(!body.contains("private-") && !body.contains("127.0.0.1"));
+}
+
+const OLLAMA: &str = "http://localhost:11434/v1/chat/completions";
+
+fn ollama_failure(model: &str, status: &str, kind: &str, message: &str) -> String {
+    // Ollama's middleware/openai.go uses json.Encoder.Encode (trailing LF).
+    // Released workers preserve that LF and add their own line before the hint.
+    let body = serde_json::json!({"error": {
+        "message": message, "type": kind, "param": null, "code": null
+    }});
+    compatible(OLLAMA, status, &format!("{body}\n"))
+        .replace("model: private-model", &format!("model: {model}"))
+        .replace("\nHint:", "\nOllama hint:")
+}
+
+#[tokio::test]
+async fn ollama_chat_rejections_preserve_receipts_without_exposing_model_or_retrying() {
+    for (failure, action) in [
+        (
+            ollama_failure(
+                "qwen3:8b",
+                "404 Not Found",
+                "not_found_error",
+                "model 'qwen3:8b' not found",
+            ),
+            "ollama list",
+        ),
+        (
+            ollama_failure(
+                "llama3.2",
+                "404 Not Found",
+                "not_found_error",
+                r#"model "llama3.2" not found, try pulling it first"#,
+            ),
+            "ollama list",
+        ),
+        (
+            ollama_failure(
+                "phi4-mini:latest",
+                "400 Bad Request",
+                "invalid_request_error",
+                "registry.ollama.ai/library/phi4-mini:latest does not support tools",
+            ),
+            "tool calls",
+        ),
+        (
+            compatible(
+                NVIDIA,
+                "404 Not Found",
+                "{\"error\":{\"code\":\"model_not_found\"}}\r\n \t",
+            ),
+            "/refresh-model-list",
+        ),
+    ] {
+        for committed in [false, true] {
+            let status = if committed {
+                "409 Conflict"
+            } else {
+                "400 Bad Request"
+            };
+            assert_worker_failure(&failure, status, action, committed).await;
+        }
+    }
+}
+
+#[test]
+fn compatible_rejections_require_one_response_and_never_trust_quoted_hints() {
+    let missing = ollama_failure(
+        "qwen3:8b",
+        "404 Not Found",
+        "not_found_error",
+        "model 'qwen3:8b' not found",
+    );
+    let tools = ollama_failure(
+        "phi4-mini:latest",
+        "400 Bad Request",
+        "invalid_request_error",
+        "registry.ollama.ai/library/phi4-mini:latest does not support tools",
+    )
+    .replace("Ollama hint:", "Hint:");
+    let latest = tools.replace("model: phi4-mini:latest", "model: phi4-mini");
+    assert!(
+        worker_rejection::classify(&latest)
+            .unwrap()
+            .1
+            .contains("tool calls")
+    );
+    for raw in [
+        missing.replace("\n\nOllama hint:", "\n{}\nOllama hint:"),
+        missing.replace("\n\nOllama hint:", "Ollama hint:"),
+        missing.replace("\n\nOllama hint:", "\n\nOther hint:"),
+        format!("{missing}\n{{}}"),
+        missing.replace("404 Not Found", "503 Service Unavailable"),
+        missing.replace("model: qwen3:8b", "model: qwen3:4b"),
+        missing.replace("not_found_error", "invalid_request_error"),
+        tools.replace("invalid_request_error", "other"),
+        tools.replace("400 Bad Request", "401 Unauthorized"),
+        tools.replace("registry.ollama.ai", "quoted: registry.ollama.ai"),
+        tools.replace("model: phi4-mini:latest", "model: other"),
+        tools.replace("does not support tools", "does not support tools: quoted"),
+    ] {
+        assert!(worker_rejection::classify(&raw).is_none(), "{raw}");
+    }
+    for endpoint in [
+        "https://localhost:11434@private-site.invalid/v1/chat/completions",
+        "https://private-site.invalid/v1/chat/completions?next=http://localhost:11434",
+        "https://localhost.private-site.invalid:11434/v1/chat/completions",
+    ] {
+        let (_, error) =
+            execution_failure(anyhow::Error::msg(missing.replace(OLLAMA, endpoint)), false);
+        let shown = client_error_body(&format!("{error:#}"));
+        assert!(shown.contains("/refresh-model-list"), "{shown}");
+        assert!(
+            !shown.to_lowercase().contains("ollama") && !shown.contains("private-"),
+            "{shown}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn compatible_untyped_404_checks_the_base_url_and_model_not_request_parameters() {
+    let raw = compatible(
+        "https://private-host.invalid/?token=private-url",
+        "404 Not Found",
+        "404 page not found\nprivate-429",
+    );
+    assert_worker_rejection(&raw, "400 Bad Request", "base URL").await;
+    for wrapped in [
+        format!("provider: {raw}"),
+        raw.replace("  auth:", "  invalid:"),
+    ] {
+        let shown = client_error_body(&wrapped);
+        assert!(
+            !shown.contains("private-") && !shown.contains("429"),
+            "{shown}"
+        );
+    }
+    for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+        for failure in [
+            format!("{} worker failed after dispatch: {raw}", stop.marker()),
+            format!("{raw} {}", stop.marker()),
+        ] {
+            let (_, error) = execution_failure(anyhow::Error::msg(failure), true);
+            let shown = client_error_body(&format!("{error:#}"));
+            assert_eq!(turn_stop(&shown), Some(stop));
+            assert!(
+                !shown.contains("private-") && !shown.contains("/model"),
+                "{shown}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -633,6 +881,85 @@ async fn silent_worker_keeps_the_unknown_marker_and_recovery_advice() {
         );
         assert!(body.contains("reply deadline expired"));
         assert!(!body.contains("deadline has elapsed"));
+    }
+}
+
+#[tokio::test]
+async fn committed_worker_loss_retains_one_unknown_boundary_and_specific_advice() {
+    use anyhow::Context;
+    use jcode_provider_core::recovery::{HOSTED_UNKNOWN, INFERENCE_NO_REPLAY};
+    for committed in [false, true] {
+        for deadline in [false, true] {
+            let lost = if deadline {
+                tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>())
+                    .await
+                    .context("worker reply deadline expired")
+                    .unwrap_err()
+            } else {
+                anyhow::anyhow!("execution worker disconnected")
+            };
+            // The reverse RPC, checked stream and agent each preserve their
+            // own boundary. A later inference can also have prior tool work.
+            let lost = lost
+                .context("hosted turn outcome unknown: inference worker disconnected or silent")
+                .context("hosted turn outcome unknown: worker failed after dispatch")
+                .context(INFERENCE_NO_REPLAY);
+            let (status, error) = execution_failure(lost, committed);
+            let body = client_error_body(&format!("{error:#}"));
+            assert_eq!(status, "502 Bad Gateway");
+            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+            assert_eq!(body.matches(HOSTED_UNKNOWN).count(), 1, "{body}");
+            assert_eq!(body.contains("reply deadline expired"), deadline, "{body}");
+            assert_eq!(
+                body.contains("connection to the device"),
+                !deadline,
+                "{body}"
+            );
+            assert!(body.contains("workspace") && body.contains("may have run"));
+            for raw in [
+                "worker failed after dispatch",
+                INFERENCE_NO_REPLAY,
+                "deadline has elapsed",
+                "/login",
+            ] {
+                assert!(!body.contains(raw), "{body}");
+            }
+            assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        }
+    }
+}
+
+#[test]
+fn unverified_worker_error_is_not_a_confirmed_disconnect_or_a_replay_hint() {
+    use jcode_provider_core::recovery::{HOSTED_UNKNOWN, INFERENCE_NO_REPLAY};
+    let loss = "inference worker disconnected or silent: execution worker disconnected";
+    for inner in [
+        format!("provider quoted {HOSTED_UNKNOWN} {loss}"),
+        format!("{HOSTED_UNKNOWN} {loss} with extra details"),
+        "private-provider-detail 429 retry now".to_owned(),
+    ] {
+        let err = anyhow::Error::msg(inner)
+            .context("hosted turn outcome unknown: worker failed after dispatch")
+            .context(INFERENCE_NO_REPLAY);
+        let (status, error) = execution_failure(err, true);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(status, "502 Bad Gateway");
+        assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+        assert_eq!(body.matches(HOSTED_UNKNOWN).count(), 1, "{body}");
+        assert!(
+            body.contains("model worker") && body.contains("workspace"),
+            "{body}"
+        );
+        for text in [
+            "private-provider-detail",
+            "retry now",
+            "connection to the device",
+            "reply deadline",
+            "429",
+        ] {
+            assert!(!body.contains(text), "{body}");
+        }
+        assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
     }
 }
 
