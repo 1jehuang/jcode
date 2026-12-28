@@ -90,7 +90,7 @@ impl RemoteConnection {
         selection: crate::provider::RouteSelection,
         persist_default: bool,
     ) -> Result<u64> {
-        self.set_route_selection_with_retry(selection, persist_default, false)
+        self.set_route_selection_with_retry(selection, persist_default, false, false)
             .await
     }
 
@@ -99,6 +99,7 @@ impl RemoteConnection {
         selection: crate::provider::RouteSelection,
         persist_default: bool,
         retry_failed_input: bool,
+        explicit_default: bool,
     ) -> Result<u64> {
         let id = self.next_request_id;
         let request = Request::SetRoute {
@@ -107,6 +108,7 @@ impl RemoteConnection {
             automatic_failover: false,
             retry_failed_input,
             persist_default,
+            explicit_default,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -127,6 +129,7 @@ impl RemoteConnection {
             automatic_failover: true,
             retry_failed_input: false,
             persist_default: false,
+            explicit_default: false,
         })
         .await?;
         Ok(id)

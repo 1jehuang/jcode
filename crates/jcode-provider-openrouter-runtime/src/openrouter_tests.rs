@@ -23,7 +23,7 @@ impl SharedEnvLock {
     /// process env state, so a panic in one test must not cascade into a
     /// flood of unrelated `PoisonError` failures across every other test
     /// that takes this lock.
-    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn lock(&self) -> jcode_base::storage::TestEnvGuard {
         jcode_base::storage::lock_test_env()
     }
 }
@@ -3076,6 +3076,7 @@ fn midstream_transport_fault_emits_retry_rollback_before_replay() {
             Arc::new(Mutex::new(None)),
             "test-model".to_string(),
             false,
+            "openrouter::test-scope".to_string(),
             None,
         )
         .await;
@@ -3647,6 +3648,7 @@ fn image_modality_rejection_is_retried_with_filtered_request() {
             "text-only-test-model".to_string(),
             false,
             "openrouter::test-scope".to_string(),
+            None,
         )
         .await;
 
@@ -3735,6 +3737,7 @@ fn sse_error_event_image_rejection_is_retried_with_filtered_request() {
             "text-only-test-model".to_string(),
             false,
             "openrouter::test-scope".to_string(),
+            None,
         )
         .await;
 
@@ -3881,6 +3884,7 @@ fn non_image_requests_get_no_modality_retry() {
             "text-only-test-model".to_string(),
             false,
             "openrouter::test-scope".to_string(),
+            None,
         )
         .await;
 
@@ -3944,6 +3948,7 @@ fn image_modality_retry_survives_max_retries_one() {
             "text-only-test-model".to_string(),
             false,
             "openrouter::test-scope".to_string(),
+            None,
         )
         .await;
         drop(_max_retries_guard);

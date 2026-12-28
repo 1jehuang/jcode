@@ -247,10 +247,10 @@ fn model_picker_top_hint(
             .iter()
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
-        Some(
-            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite"
-                .to_string(),
-        )
+        Some(format!(
+            " Ctrl+T target: {} · keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
+            target.label()
+        ))
     } else {
         None
     }
@@ -534,12 +534,13 @@ pub(super) fn model_suggestion_lines(
     // provider, method and scroll-indicator cells first, then bound the
     // model column so every row is exactly one visual row and long ids
     // truncate with an ellipsis instead of hard-clipping.
-    const SUGGESTION_WIDTH_SCAN_LIMIT: usize = 200;
-    let scan = picker.filtered.len().min(SUGGESTION_WIDTH_SCAN_LIMIT);
-    let mut display_names = Vec::with_capacity(scan);
+    // Names are built only for the visible window: filtered lists can be far
+    // longer than any scan cap, so indexing a capped vector by the absolute
+    // row number would panic. Window-relative indexing keeps scrolling safe.
+    let mut display_names = Vec::with_capacity(visible);
     let mut max_method_len = 0usize;
-    for &index in picker.filtered.iter().take(scan) {
-        let entry = &picker.entries[index];
+    for row in start..start + visible {
+        let entry = &picker.entries[picker.filtered[row]];
         display_names.push(picker_entry_display_name(entry));
         if let Some(route) = entry.active_option() {
             max_method_len = max_method_len.max(display_width(&route_method_display(route)));
@@ -556,19 +557,21 @@ pub(super) fn model_suggestion_lines(
             picker.filtered.len() - start - visible
         )));
     }
+    // Fixed spans every rendered row carries before any model text: the
+    // two-cell marker prefix ("▸ ") and, on route rows, the three-cell
+    // " · " separator between provider and method. They must come off the
+    // budget first or long names push the row past max_width.
+    let marker_width = display_width("▸ ");
     let method_span_width = display_width(" · ");
     let mut model_width = 0;
     let mut provider_width = 0;
     for row in start..start + visible {
         let entry = &picker.entries[picker.filtered[row]];
-        model_width = model_width.max(
-            display_width(display_names[row].as_str())
-                + if entry.is_current {
-                    " current".len()
-                } else {
-                    0
-                },
-        );
+        let mut name_width = display_width(display_names[row - start].as_str());
+        if entry.is_current {
+            name_width += display_width(" current");
+        }
+        model_width = model_width.max(name_width);
         if let Some(route) = entry.active_option() {
             provider_width = provider_width.max(display_width(&route_provider_display(
                 &route.provider,
@@ -576,7 +579,9 @@ pub(super) fn model_suggestion_lines(
             )));
         }
     }
-    let budget = max_width.saturating_sub(scroll_indicator_width);
+    let budget = max_width
+        .saturating_sub(scroll_indicator_width)
+        .saturating_sub(marker_width + method_span_width);
     let mut via_width = max_method_len;
     let mut provider_w = provider_width;
     let model_floor = model_width.min(6);
@@ -599,7 +604,7 @@ pub(super) fn model_suggestion_lines(
     let mut lines = Vec::new();
     for row in start..start + visible {
         let entry = &picker.entries[picker.filtered[row]];
-        let display_name = display_names[row].as_str();
+        let display_name = display_names[row - start].as_str();
         let route = entry.active_option();
         let unavailable = route.is_some_and(|r| !r.available);
         let limited = route.is_some_and(|r| route_detail_is_limited(&r.detail));

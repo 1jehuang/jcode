@@ -165,12 +165,14 @@ impl App {
                 false
             }
         };
-        if let Some(effort) = pending.effort.as_deref()
-            && persisted
-        {
+        if let Some(effort) = pending.effort.as_deref() {
             // Same key-to-config mapping the explicit Ctrl+O picker save uses,
             // so a debounced picker auto-save persists the effort variant with
-            // the model instead of dropping it (issue #675).
+            // the model instead of dropping it (issue #675). The effort save
+            // runs even when the model was already the saved default: an
+            // effort-only change would otherwise be lost because the caller
+            // only writes config when `set_default_model_if_changed` reports
+            // a change, and `persisted == false` would skip this block.
             let save_result = match pending.provider_key.as_deref() {
                 Some("claude-oauth") | Some("claude-api") => Some(
                     crate::config::Config::set_anthropic_reasoning_effort(Some(effort)),

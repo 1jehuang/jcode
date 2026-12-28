@@ -57,6 +57,11 @@ impl PickerEntry {
         // Include the pretty name so "opus 4.8" finds `claude-opus-4-8`.
         let pretty = crate::tui::app::helpers::model_names::pretty_known_model_family(name)
             .unwrap_or_default();
-        format!("{name} {pretty} {provider} {method} {detail}")
+        // The configured label replaces the id on screen, so it must be
+        // searchable too: typing `juno` finds the row shown as `Juno`. The
+        // raw id stays first so it keeps matching as before.
+        let label = crate::tui::app::helpers::model_names::named_profile_model_display_label(name)
+            .unwrap_or_default();
+        format!("{name} {pretty} {label} {provider} {method} {detail}")
     }
 }

@@ -210,6 +210,9 @@ fn apply_set_model(
     });
 
     let confirmed = persist_default && result.is_ok();
+    let confirmed_effort = confirmed
+        .then(|| agent.provider_reasoning_effort())
+        .flatten();
     send_model_changed_result(id, result, current, agent, client_event_tx);
     if confirmed {
         let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
@@ -217,7 +220,12 @@ fn apply_set_model(
             &agent.provider_name(),
             agent.session_provider_key().as_deref(),
         );
-        persist_confirmed_model_default(&model, provider_key.as_deref());
+        persist_confirmed_model_default(
+            &model,
+            provider_key.as_deref(),
+            confirmed_effort.as_deref(),
+            false,
+        );
     }
 }
 
@@ -362,6 +370,7 @@ fn apply_set_route(
     selection: crate::provider::RouteSelection,
     automatic_failover: bool,
     persist_default: bool,
+    explicit_default: bool,
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -400,7 +409,15 @@ fn apply_set_route(
             )
         })
     };
-    let confirmed = persist_default && result.is_ok();
+    let confirmed = (persist_default || explicit_default) && result.is_ok();
+    // The route selection carries the effort variant the picker chose (e.g.
+    // "gpt-5.5 (high)"). The client only forwards the effort afterward via
+    // SetReasoningEffort, whose handler saves the session - not the config -
+    // so the confirmed default save must persist both together or new
+    // sessions start with the new model at the old configured effort.
+    let confirmed_effort = confirmed
+        .then(|| agent.provider_reasoning_effort())
+        .flatten();
     send_model_changed_result(id, result, current, agent, client_event_tx);
     if confirmed {
         // The picker already resolved the route into a spec + provider key
@@ -411,7 +428,12 @@ fn apply_set_route(
             selection.api_method.as_str(),
             &selection.provider_label,
         );
-        persist_confirmed_model_default(&selection.model_spec, selection.provider_key.as_deref());
+        persist_confirmed_model_default(
+            &selection.model_spec,
+            selection.provider_key.as_deref(),
+            confirmed_effort.as_deref(),
+            explicit_default,
+        );
     }
 }
 
@@ -448,6 +470,7 @@ pub(super) async fn handle_set_route(
     selection: crate::provider::RouteSelection,
     automatic_failover: bool,
     persist_default: bool,
+    explicit_default: bool,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -457,6 +480,7 @@ pub(super) async fn handle_set_route(
             selection,
             automatic_failover,
             persist_default,
+            explicit_default,
             &mut agent_guard,
             client_event_tx,
         );
@@ -472,6 +496,7 @@ pub(super) async fn handle_set_route(
                     selection,
                     automatic_failover,
                     persist_default,
+                    explicit_default,
                     agent_guard,
                     client_event_tx,
                 );

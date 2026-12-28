@@ -189,16 +189,29 @@ impl App {
     /// SetModel/SetRoute are the only carriers of `persist_default`. Staging a
     /// route lets the remote event loop send SetRoute with persist_default=true,
     /// which persists the server default and also activates the model here.
+    /// `explicit_default` marks this as an explicit default-save action, not
+    /// an automatic switch-save, so the server writes the config even when
+    /// `persist_model_switch=false` would skip automatic saves.
     pub(super) fn stage_remote_default_target(&mut self, entry: &PickerEntry) {
         let Some(route) = entry.options.get(entry.selected_option) else {
             self.set_status_notice("This row has no provider route to persist");
             return;
         };
+        // The effort variant (e.g. "gpt-5.5 (high)") must survive the save:
+        // `picker_route_selection` uses the effort-stripped base name, and
+        // unlike the Current target this path never staged the effort for the
+        // follow-up request. Stage it like the Current target so the remote
+        // dispatcher forwards it right after the route switch and the server
+        // applies the chosen effort to the live session too.
+        if let Some(effort) = entry.effort.as_deref() {
+            self.pending_reasoning_effort = Some(effort.to_string());
+        }
         self.pending_route_selection = Some(picker_route_selection(entry, route));
+        self.pending_explicit_default_save = true;
         // One closure signal for every successful target save.
         self.inline_interactive_state = None;
         self.push_display_message(DisplayMessage::system(format!(
-            "Default (remote) → {}: saved as the server's default model, and active in this session too",
+            "Default (remote) → {}: asking the server to save its default model, and active in this session too",
             model_entry_saved_spec(entry)
         )));
         self.set_status_notice(format!(

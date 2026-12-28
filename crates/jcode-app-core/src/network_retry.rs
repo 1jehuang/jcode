@@ -1,8 +1,6 @@
 use std::future::Future;
 use std::time::Duration;
 use tokio::time::sleep;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use tokio::time::timeout;
 
 mod changes;
 pub use changes::NetworkChanges;
@@ -676,70 +674,14 @@ async fn probe_connectivity() -> bool {
     false
 }
 
+/// Reuses [`NetworkChanges`], whose monitor spans the whole outage and falls
+/// back to the remaining delay when the monitor command is missing, exits
+/// early, or reaches EOF. The previous one-shot helper returned immediately on
+/// a monitor that exited right away, so the retry loop probed both internet
+/// endpoints with no backoff at all.
 async fn wait_for_platform_change_or_delay(delay: Duration) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if command_exists("ip").await {
-            let fut = wait_for_command_output("ip", &["monitor", "link", "address", "route"]);
-            return matches!(timeout(delay, fut).await, Ok(true));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if command_exists("route").await {
-            let fut = wait_for_command_output("route", &["-n", "monitor"]);
-            return matches!(timeout(delay, fut).await, Ok(true));
-        }
-    }
-    sleep(delay).await;
-    false
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn command_exists(command: &str) -> bool {
-    jcode_env::tokio_command("sh")
-        .arg("-c")
-        .arg(format!(
-            "command -v {} >/dev/null 2>&1",
-            shell_escape(command)
-        ))
-        .status()
-        .await
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn shell_escape(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
-    let mut command_builder = jcode_env::tokio_command(command);
-    command_builder
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = match command_builder.spawn() {
-        Ok(child) => child,
-        Err(_) => return false,
-    };
-    let mut saw_event = false;
-    if let Some(mut stdout) = child.stdout.take() {
-        use tokio::io::AsyncReadExt;
-        let mut buf = [0u8; 1];
-        if let Ok(bytes) = stdout.read(&mut buf).await {
-            saw_event = bytes > 0;
-        }
-    }
-    if let Err(err) = child.kill().await {
-        crate::logging::debug(&format!(
-            "Failed to kill network monitor child process: {err}"
-        ));
-    }
-    saw_event
+    let mut changes = changes::NetworkChanges::new();
+    changes.wait(delay).await
 }
 
 #[cfg(test)]

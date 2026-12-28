@@ -441,6 +441,12 @@ pub enum Request {
         /// and auth switches must not override the configured default.
         #[serde(default, skip_serializing_if = "is_false")]
         persist_default: bool,
+        /// An explicit default-save action (picker DEFAULT target / Ctrl+O):
+        /// the server writes the config default even when
+        /// `persist_model_switch=false`, which only disables automatic
+        /// switch-saves. Implies `persist_default` on the sender side.
+        #[serde(default, skip_serializing_if = "is_false")]
+        explicit_default: bool,
     },
 
     /// Set or clear the session-scoped subagent model preference.

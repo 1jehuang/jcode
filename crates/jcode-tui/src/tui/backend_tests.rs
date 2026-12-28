@@ -577,7 +577,7 @@ async fn route_selection_wire_distinguishes_manual_retry_from_automatic_failover
     assert!(manual.get("retry_failed_input").is_none());
     assert!(manual.get("persist_default").is_none());
     remote
-        .set_route_selection_with_retry(selection.clone(), false, true)
+        .set_route_selection_with_retry(selection.clone(), false, true, false)
         .await
         .unwrap();
     line.clear();

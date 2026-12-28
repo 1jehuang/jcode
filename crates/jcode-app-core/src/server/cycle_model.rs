@@ -62,6 +62,9 @@ pub(super) fn apply_cycle_model(
         })
     };
     let confirmed = persist_default && result.is_ok();
+    let confirmed_effort = confirmed
+        .then(|| agent.provider_reasoning_effort())
+        .flatten();
     send_model_changed_result(id, result, current, agent, client_event_tx);
     if confirmed {
         let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
@@ -69,6 +72,11 @@ pub(super) fn apply_cycle_model(
             &agent.provider_name(),
             agent.session_provider_key().as_deref(),
         );
-        super::persist_confirmed_model_default(&next_model, provider_key.as_deref());
+        super::persist_confirmed_model_default(
+            &next_model,
+            provider_key.as_deref(),
+            confirmed_effort.as_deref(),
+            false,
+        );
     }
 }

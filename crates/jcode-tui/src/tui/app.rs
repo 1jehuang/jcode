@@ -1728,6 +1728,11 @@ pub struct App {
     /// target. Remote sessions cannot persist it client-side, and the picker
     /// handler has no connection, so the remote event loop sends it.
     pending_agent_model_selection: Option<(String, Option<String>, bool)>,
+    /// Set by the remote DEFAULT target / Ctrl+O: the staged
+    /// `pending_route_selection` is an explicit default-save request, not an
+    /// automatic switch-save, so the server must persist it even when
+    /// `persist_model_switch=false` (which only disables automatic saves).
+    pending_explicit_default_save: bool,
     /// Last sent account switch, used only as the cycle cursor until acknowledged.
     pending_account_switch_target: Option<crate::tui::AccountPickerAction>,
     // Keybindings for model switching

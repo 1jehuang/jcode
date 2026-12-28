@@ -261,6 +261,7 @@ fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
             Arc::new(Mutex::new(None)),
             "m".to_string(),
             false,
+            "openrouter::wire-test-scope".to_string(),
             None,
         )
         .await;

@@ -778,6 +778,8 @@ async fn apply_terminal_event<B: Backend>(
                 let previous_len = app.input.len();
                 handle_remote_key_event(app, key, remote).await?;
                 if let Some(selection) = app.pending_route_selection.take() {
+                    let explicit_default = app.pending_explicit_default_save;
+                    app.pending_explicit_default_save = false;
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
                     app.pending_model_switch = None;
                     // Manual route selections persist the confirmed model as
@@ -788,8 +790,9 @@ async fn apply_terminal_event<B: Backend>(
                     match remote
                         .set_route_selection_with_retry(
                             selection.clone(),
-                            persist,
+                            persist || explicit_default,
                             retry_failed_input,
+                            explicit_default,
                         )
                         .await
                     {
