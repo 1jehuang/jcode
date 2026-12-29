@@ -1299,12 +1299,13 @@ impl AcpRuntime {
                 Err(err) => Err(err),
             };
             if let Err(err) = response {
-                // A failed command still exits the turn: queued poke
-                // controls were promised a reply once the turn finished, so
-                // settle them now instead of leaving them pending for an
-                // unrelated later prompt.
+                // A failed command still exits the turn: release the claim
+                // taken for it, then settle queued poke controls, which were
+                // promised a reply once the turn finished, instead of leaving
+                // them pending for an unrelated later prompt.
                 self.write_error_value(rpc_id.clone(), JSONRPC_SERVER_ERROR, format!("{err:#}"))
                     .await?;
+                cleanup_prompt_state(&session).await;
                 self.log_poke_drain_failure(
                     Box::pin(self.drain_queued_poke_commands(&session)).await,
                 );
@@ -1323,7 +1324,11 @@ impl AcpRuntime {
             .await?;
             self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                 .await?;
-            let _ = self.drain_queued_poke_commands(&session).await;
+            // The claim taken for this command must go back before the
+            // drain replays queued poke controls, or the session stays
+            // "already processing a prompt" for every later request.
+            cleanup_prompt_state(&session).await;
+            let _ = Box::pin(self.drain_queued_poke_commands(&session)).await;
             return Ok(());
         }
 

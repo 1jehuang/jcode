@@ -1137,6 +1137,56 @@ mod reconnect {
         );
         harness.expect_reattach_update().await;
     }
+
+    /// A generic slash command like `/model` claims the session like any
+    /// other prompt; it must release that claim when it finishes, or every
+    /// later ordinary prompt fails with "already processing a prompt".
+    #[tokio::test]
+    async fn slash_command_releases_the_session_for_later_prompts() {
+        let mut harness = Harness::new();
+        let (session, mut conn) = harness.session().await;
+
+        let daemon = async {
+            let Request::SetModel { id, model } = conn.read().await else {
+                panic!("expected the model change request");
+            };
+            conn.write(json!({
+                "type": "model_changed", "id": id, "model": model,
+            }))
+            .await;
+            conn
+        };
+        session.prompt_running.store(true, Ordering::SeqCst);
+        let slash = harness.runtime.run_prompt(
+            json!(7),
+            Arc::clone(&session),
+            "/model picked".into(),
+            vec![],
+            None,
+        );
+        let (result, mut conn) = timed(async { tokio::join!(slash, daemon) }).await;
+        result.expect("/model must complete its turn");
+
+        // The config update and the command's reply chunk precede the result.
+        let update = timed(harness.next_output()).await;
+        assert_eq!(
+            update["params"]["update"]["sessionUpdate"],
+            "config_option_update"
+        );
+        let chunk = timed(harness.next_output()).await;
+        assert_eq!(chunk["method"], "session/update");
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+        assert!(!session.prompt_running.load(Ordering::SeqCst));
+
+        // The session must accept the next ordinary prompt.
+        let (result, ()) =
+            timed(async { tokio::join!(harness.prompt(&session), conn.complete_prompt()) }).await;
+        result.expect("a later prompt must not be blocked by the slash command");
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+    }
 }
 
 #[cfg(unix)]
