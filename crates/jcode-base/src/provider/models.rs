@@ -167,8 +167,16 @@ static CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> 
 #[derive(Debug, Clone)]
 struct RuntimeProviderUnavailability {
     reason: String,
-    recorded_at: Instant,
     observed_at: SystemTime,
+}
+
+/// The reducer owns ordering and expiry. Diagnostics and absolute snapshot
+/// times stay local to the corresponding blocker, never in shared state.
+#[derive(Default)]
+struct RuntimeProviderHealth {
+    health: jcode_provider_core::AccountHealth<Instant>,
+    quota: Option<RuntimeProviderUnavailability>,
+    cooldown: Option<RuntimeProviderUnavailability>,
 }
 
 /// Dynamic cache of models actually available for this account (populated from provider APIs).
@@ -190,7 +198,7 @@ static ANTHROPIC_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService>
         )
     });
 static ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS: std::sync::LazyLock<
-    RwLock<HashMap<String, RuntimeProviderUnavailability>>,
+    RwLock<HashMap<String, RuntimeProviderHealth>>,
 > = std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 const ACCOUNT_MODEL_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const RUNTIME_UNAVAILABLE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -291,40 +299,26 @@ pub fn reset_model_catalog_services_for_tests() {
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
     // Scoped catalog hydration also seeds the unscoped context fallback.
-    CONTEXT_LIMIT_CACHE.write().unwrap().clear();
+    // A full reset restores the invariant even if a previous writer panicked.
+    let mut cache = CONTEXT_LIMIT_CACHE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.clear();
+    CONTEXT_LIMIT_CACHE.clear_poison();
 }
 
 #[cfg(test)]
 pub(crate) fn merge_openai_model_ids(dynamic_models: Vec<String>) -> Vec<String> {
-    let mut models = openai_static_model_ids();
-    let mut seen: HashSet<String> = models
-        .iter()
-        .map(|model| normalize_model_id(model))
-        .collect();
-    let mut extras = Vec::new();
-
-    for model in dynamic_models {
-        let trimmed = model.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let normalized = normalize_model_id(trimmed);
-        if normalized.is_empty() || !seen.insert(normalized) {
-            continue;
-        }
-
-        extras.push(trimmed.to_string());
-    }
-
-    extras.sort();
-    models.extend(extras);
-    models
+    merge_model_ids(openai_static_model_ids(), dynamic_models)
 }
 
 #[cfg(test)]
 pub(crate) fn merge_anthropic_model_ids(dynamic_models: Vec<String>) -> Vec<String> {
-    let mut models = anthropic_static_model_ids();
+    merge_model_ids(anthropic_static_model_ids(), dynamic_models)
+}
+
+#[cfg(test)]
+fn merge_model_ids(mut models: Vec<String>, dynamic_models: Vec<String>) -> Vec<String> {
     let mut seen: HashSet<String> = models
         .iter()
         .map(|model| normalize_model_id(model))
@@ -641,7 +635,12 @@ pub(super) fn is_agent_model_for_failover(model: &str, provider: &str) -> bool {
         return false;
     }
     if provider == "bedrock" {
-        return super::bedrock::BedrockProvider::model_supports_tools(model);
+        use super::bedrock::BedrockProvider;
+        return BedrockProvider::model_supports_tools(model)
+            && BedrockProvider::is_default_model_eligible(
+                model,
+                BedrockProvider::configured_region().as_deref(),
+            );
     }
     let base = jcode_provider_core::model_id::slash_base(&normalized);
     // These GPT specializations do not implement the normal agent tool API.

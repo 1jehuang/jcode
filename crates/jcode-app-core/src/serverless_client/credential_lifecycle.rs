@@ -161,7 +161,7 @@ impl CurrentGrant {
 }
 
 // Check the cache key, not the signature. Only the gateway can verify the latter.
-fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
+pub(super) fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
     let (payload, _) = token.rsplit_once('.')?;
     let (owner, rest) = payload.split_once(':')?;
     let (scope, timestamp) = rest.split_once(':')?;
@@ -209,6 +209,17 @@ impl GrantLifecycle {
             .entry(provider.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// Stop must not wait for a proactive refresh or a busy cache lock while
+    /// the submitted grant can still cancel the original turn.
+    pub(super) async fn stop_grant(&self, provider: &str, submitted: String) -> Result<String> {
+        let valid_until = expiry(&submitted, &self.tenant_id, provider)
+            .context("Invalid original serverless grant")?;
+        if valid_until > now_unix_s() {
+            return Ok(submitted);
+        }
+        self.grant(provider).await
     }
 
     pub(super) async fn grant(&self, provider: &str) -> Result<String> {
@@ -379,6 +390,39 @@ mod tests {
             imported_providers: 0,
             stored_providers: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn stop_uses_a_live_submission_without_waiting_for_refresh() -> Result<()> {
+        let current = exchange("tenant").grant;
+        let lifecycle = GrantLifecycle::new(
+            "unused".into(),
+            current.clone(),
+            "openai".into(),
+            "tenant".into(),
+        );
+        let state = lifecycle.current("openai");
+        let busy = state.lock().await;
+        let live = format!("tenant:openai:{}.signature", now_unix_s() + 30);
+        let stop = lifecycle.stop_grant("openai", live.clone());
+        tokio::pin!(stop);
+        assert!(
+            matches!(futures::poll!(&mut stop), std::task::Poll::Ready(Ok(token)) if token == live)
+        );
+        drop(busy);
+        assert_eq!(
+            lifecycle
+                .stop_grant("openai", "tenant:openai:1.signature".into())
+                .await?,
+            current
+        );
+        assert!(
+            lifecycle
+                .stop_grant("openai", "other:openai:1.signature".into())
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test]

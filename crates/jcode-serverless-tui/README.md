@@ -10,7 +10,7 @@ The interactive dashboard accepts keys while the first status request is pending
 
 While **Loading session** is shown, `Esc` or moving the selection cancels opening the viewer. An in-flight read may still finish, but it will not open the cancelled session. `q` quits without waiting for the read. `--demo` needs no gateway or AWS access.
 
-The dashboard reuses connections for status, History and replay. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
+The dashboard reuses connections for status, History and replay. A large status snapshot can take up to 60 seconds to transfer as long as each network read makes progress within 8 seconds. The poller waits one second after each result before its next automatic request. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
 
 To measure frame and refresh costs offline with 500 workers, 5,000 historical sessions and 10,000 onboarding events, run:
 
@@ -22,9 +22,77 @@ The frame benchmark reports median and p95 times to acquire a snapshot and redra
 
 ## Sessions card
 
-`TOKENS` uses `12K↑ 840↓` for 12,000 input and 840 output tokens. Input is cyan, output is violet, and measured API estimates are gold. Missing values stay gray. K, M and B mean thousand, million and billion. Older records with only a combined measurement show `total`, never an invented split. Prompt counts in `LAST PROMPT` are red under 10, yellow under 50, green at 50 or more. `TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `MODEL/PROVIDER` (model first) identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. Narrow terminals hide `DIR / REPO` first so usage stays visible.
+### Track verified fixes
 
-`LAST PROMPT` is a single-line preview. A dash means the gateway did not provide a preview for that session. On small terminals the directory and then the email column are hidden to keep the prompt and route visible.
+Press **!** for **Errors**, newest first. The counters cover the last 24 hours,
+the list covers all ages, and both use only the latest recorded error per
+session. This is a review queue, not the total number of failed requests.
+Enter opens the session replay. Press **!** again to return to Sessions.
+
+In the compact Sessions column, **!** means open, **✓** resolved, **Stop** an
+explicit cancellation, **?** untracked (old gateway or unavailable resolution
+store). A dash means no recorded error. Select a row for the occurrence ID
+and, if resolved, the fix reference and when it was recorded.
+
+**Earlier** (compact **~**) means a later reply was saved in that session.
+The closed-session status returns to gray. The original error, any no-replay
+warning and its review status remain visible. A later reply does not prove
+that earlier work finished or that the bug is fixed. Older gateways may not
+report this signal. Only a new error replaces the previous occurrence.
+
+For hosted failures the preview names the cause before the repeated turn
+markers. A suffix `?` means the result is unknown, and `×` means the turn
+must not be replayed. For example, `worker?` means the connection was lost
+before the worker returned a result. Check the original workspace before
+continuing. Select the row or use `--errors` to read the recorded reason.
+
+Open errors are colored by **likely responsibility**, not severity. The Errors
+list also names the category when there is room:
+
+- **Red · Jcode**: investigate our handling first, for example a missing tool
+  receipt, a session storage failure or a vault routing mismatch.
+- **Amber · Unclear**: shared or insufficient evidence, including disconnects,
+  local limits, account cooldowns and unfamiliar errors.
+- **Green · External**: explicit provider usage limits, insufficient provider
+  funds or a provider's explicit credential or organization-policy rejection.
+
+A green **Open** error is still a failed request. Colors do not change counts,
+CLI filters, replay safety or resolution notes. A provider limit can surface
+as 409 or 502 after work has begun. A 429 alone is not proof of a provider
+limit, and an unknown tool outcome always takes precedence over limit text.
+
+After verifying a fix in production, select the occurrence in Errors, press
+**R**, enter a short commit or verification note and press **Ctrl+S**. Escape
+cancels. To undo it press **R**, type `reopen`, then **Ctrl+S**. Do not paste
+credentials, prompts, or personal data. Use a single line of at most 160 UTF-8
+bytes. The note is visible to all gateway admins. Demo is read-only.
+
+For the same operations from a terminal:
+
+```sh
+dash() { jcode-serverless-tui --gateway https://runtime.jcode.sh "$@"; }
+dash --open-errors
+dash --errors
+dash --resolve-error OCCURRENCE --fix 'abc1234 verified on the production canary'
+dash --reopen-error OCCURRENCE
+```
+
+Use the unique occurrence ID printed by the listing. Administration requires
+the configured admin token and HTTPS or loopback. A stale ID or competing
+change is rejected. If a write is interrupted, read status before retrying.
+Resolution notes live outside tenant data in the gateway's private
+`gateway-error-resolutions.json`. A fix never deletes the original failure,
+authorizes a retry or changes the outcome of a command. A successful turn
+does not mark a bug fixed. A repeat gets a new ID and is open again, even if
+the session, second and text are identical.
+
+### Reading the columns
+
+`LAST ERROR` has reserved space on each row, even when the selection is elsewhere. It shows elapsed time and a message preview, or `-` if no error was reported. Select the session for a longer preview below the table. Compact headers such as `STATUS`, `EMAIL`, `PROMPT` and `PLAN` leave space for the error. `Idle ≥20s` means the available history only establishes a lower bound.
+
+`TOKENS` uses `12K↑ 840↓` for 12,000 input and 840 output tokens. Input is cyan, output is violet, and measured API estimates are gold. Missing values stay gray. K, M and B mean thousand, million and billion. Older records with only a combined measurement show `total`, never an invented split. Prompt counts in `LAST PROMPT` are red under 10, yellow under 50, green at 50 or more. `TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `MODEL/PROVIDER` (model first) identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. At 102 columns the table keeps email, paired versions, tokens, the API estimate, model, provider, prompt, plan and last error. Smaller windows drop optional fields before the error preview.
+
+`LAST PROMPT` is a single-line preview. A dash means the gateway did not provide a preview for that session.
 
 ## Historical billing in Runtime → Cost
 
@@ -32,11 +100,11 @@ To opt into Cost Explorer API requests (standard API charges may apply), set all
 
 The actual subtotal spans consecutive non-estimated reporting periods from START. Trailing provisional periods are shown separately, never as billed. The end date is exclusive in UTC. Missing access, a missing monthly tag group, incomplete coverage or unavailable retention yields no total. Even a complete report only includes allocated costs: tags must have been active and applied throughout the deployment. Missing or reused tags, shared resources, credits and untagged charges can prevent reconciliation to an invoice. No infrastructure-wide lifetime amount is inferred. Results and failures are cached for 24 hours per interactive process. Restarting a configured dashboard requests fresh data. Demo and dump make no billing calls.
 
-The header's `Runtime` identifies the gateway answering the status request. The session column `RUNTIME/CLIENT` pairs the gateway that accepted its last turn with the submitting client version, in that order (for example, `1.4.0/1.5.0`). Either half can independently be `-`. Only semantic versions are displayed. A legacy record containing only a commit hash shows `-` for that side. `PLAN TITLE` is the session plan title when supplied, not a summary inferred from the prompt. These values are diagnostic metadata, never proof of identity or authorization. Missing or unreported values show `-`. The version and plan columns are hidden below 74 terminal columns to avoid wrapping. `CPU% DISK` (150+ columns) is the session's executor CPU as a share of host vCPU over the last 10s window, plus its session file size. It is partial attribution: shared RSS, I/O waits and remote workers are not assignable to a session.
+The header's `Runtime` identifies the gateway answering the status request. The session column `RUNTIME/CLIENT` pairs the gateway that accepted its last turn with the submitting client version, in that order (for example, `1.4.0/1.5.0`). Either half can independently be `-`. Only semantic versions are displayed. A legacy record containing only a commit hash shows `-` for that side. `PLAN TITLE` is the session plan title when supplied, not a summary inferred from the prompt. These values are diagnostic metadata, never proof of identity or authorization. Missing or unreported values show `-`. The version and plan columns appear when there is room alongside usage and errors. `CPU% RAM DISK` shows the session's executor CPU as a share of host vCPU over the last 10s window, peak heap for the current or last turn, and session file size. It is partial attribution: shared RSS, I/O waits and remote workers are not assignable to a session.
 
 `RUNTIME` shows `serverless` for gateway sessions, independently of where tools execute. The `EXEC ENV` column labels the last observed selected worker `[local]` when it belongs to the submitting client, or `[remote]` when it belongs to another environment. If locality is unknown, the dashboard shows just the worker name. `-` means no named worker was reported.
 
-Session status: working is green, idle is yellow, connected with unknown activity is cyan, closed is gray (red when its last turn failed or it accepted prompts but no turn ever completed), and offline with unknown close time is red.
+Session status: working is green, idle is yellow, connected with unknown activity is cyan, and offline with unknown close time is red. Closed is gray unless it has an open or untracked error (same color as `LAST ERROR`) or accepted prompts without any recorded reply or error (red).
 
 Usage is greener when higher: tokens are red under 100K input or 2K output, yellow under 1M / 20K, green above. API cost is red under $0.10, yellow under $1, green above. Dashboard colors: OpenAI, Anthropic, and Google routes are green, other login catalog providers are yellow, and custom endpoints are red. Hours left are red at or below 20%, yellow through 50%, and green above 50%. Free subscriptions are yellow, recognized paid tiers green, and other plan labels purple. The last prompt starts with its per-session submission number when known: `1>` through `9>` green, `10>` through `49>` yellow, and `50>` onward red. Older gateways still show the preview without a number. Missing values stay muted; prompt and error text remain readable without relying on color.
 

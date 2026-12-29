@@ -29,9 +29,14 @@ pub(super) fn assert_prepared_equivalent(a: &PreparedMessages, b: &PreparedMessa
         a.wrapped_user_prompt_ends, b.wrapped_user_prompt_ends,
         "{ctx}: wrapped_user_prompt_ends differ"
     );
-    let a_map: Vec<usize> = a.wrapped_line_map.iter().map(|m| m.raw_line).collect();
-    let b_map: Vec<usize> = b.wrapped_line_map.iter().map(|m| m.raw_line).collect();
-    assert_eq!(a_map, b_map, "{ctx}: wrapped_line_map raw_line differ");
+    let columns = |map: &WrappedLineMap| (map.raw_line, map.start_col, map.end_col);
+    assert!(
+        a.wrapped_line_map
+            .iter()
+            .map(columns)
+            .eq(b.wrapped_line_map.iter().map(columns)),
+        "{ctx}: wrapped line positions differ"
+    );
     assert_eq!(
         a.image_regions.len(),
         b.image_regions.len(),
@@ -175,6 +180,113 @@ fn test_prefix_reuse_append_matches_full_build() {
     let reuse = super::super::prepare::prepare_body_incremental(&grown_state, width, base, k);
     let full = super::super::prepare::prepare_body(&grown_state, width, false);
     assert_prepared_equivalent(&reuse, &full, "append");
+}
+
+#[test]
+fn long_incremental_body_bounds_spare_capacity_and_preserves_the_shared_prefix() {
+    use super::super::prepare::{prepare_body, prepare_body_incremental};
+
+    fn check<T>(rows: &Vec<T>) {
+        assert!(rows.len() >= 1024);
+        assert!(
+            rows.capacity() - rows.len() <= rows.len() / 8,
+            "{} rows retained {} slots",
+            rows.len(),
+            rows.capacity()
+        );
+    }
+
+    let mut state = TestState {
+        display_messages: (0..1024)
+            .map(|i| DisplayMessage::system(format!("status {i}")))
+            .collect(),
+        messages_version: 1,
+        ..Default::default()
+    };
+    let width = 48;
+    let original = Arc::new(prepare_body(&state, width, false));
+    let mut body = Arc::clone(&original);
+    for count in [1, 1, 512] {
+        let start = state.display_messages.len();
+        state.display_messages.extend((0..count).map(|i| {
+            DisplayMessage::system(format!("追加 {}: {}", start + i, "wrap ".repeat(15)))
+        }));
+        state.messages_version += 1;
+        body = prepare_body_incremental(&state, width, body, start);
+        assert_prepared_equivalent(&body, &prepare_body(&state, width, false), "long append");
+        check(&body.wrapped_lines);
+        check(&body.wrapped_line_map);
+        check(&body.wrapped_copy_offsets);
+        check(&body.raw_plain_lines);
+        check(&body.message_boundaries);
+    }
+    assert_eq!(original.message_boundaries.len(), 1024);
+    assert!(body.raw_plain_lines.starts_with(&original.raw_plain_lines));
+}
+
+#[test]
+fn oversized_assistant_selection_survives_append_at_both_scrollbar_widths() {
+    use super::super::prepare::{prepare_body, prepare_body_incremental};
+    use crate::tui::ui::{copy_selection_text, record_copy_viewport_frame_snapshot_for_test};
+    use crate::tui::{CopySelectionPane, CopySelectionPoint, CopySelectionRange};
+
+    let _guard = viewport_snapshot_test_lock();
+    let paragraph = "東京 **café** and a line of prose that wraps with Unicode. ".repeat(3);
+    let expected = paragraph.replace("**", "");
+    let text = format!("{}\n\n", paragraph.trim_end()).repeat(500);
+    assert!(text.len() > 64 * 1024);
+    let mut state = TestState {
+        display_messages: vec![
+            DisplayMessage::user("start"),
+            DisplayMessage::assistant(text),
+        ],
+        messages_version: 1,
+        ..Default::default()
+    };
+    let bases = [80, 79].map(|width| (width, Arc::new(prepare_body(&state, width, false))));
+    state.display_messages.push(DisplayMessage::user("after"));
+    state.messages_version += 1;
+    for (width, base) in bases {
+        let body = prepare_body_incremental(&state, width, base, 2);
+        let full = prepare_body(&state, width, false);
+        assert_prepared_equivalent(&body, &full, "large append");
+        let raw = body
+            .raw_plain_lines
+            .iter()
+            .rposition(|s| s == expected.trim_end())
+            .unwrap();
+        let first = body
+            .wrapped_line_map
+            .iter()
+            .position(|m| m.raw_line == raw)
+            .unwrap();
+        let last = body
+            .wrapped_line_map
+            .iter()
+            .rposition(|m| m.raw_line == raw)
+            .unwrap();
+        assert!(first < last);
+        let point = |abs_line, column| CopySelectionPoint {
+            pane: CopySelectionPane::Chat,
+            abs_line,
+            column,
+        };
+        let range = CopySelectionRange {
+            start: point(first, 0),
+            end: point(last, body.wrapped_lines[last].width()),
+        };
+        record_copy_viewport_frame_snapshot_for_test(
+            make_prepared_chat_frame(body),
+            first,
+            last + 1,
+            Rect::new(0, 0, width, 24),
+            &[],
+        );
+        assert_eq!(
+            copy_selection_text(range).as_deref(),
+            Some(expected.trim_end())
+        );
+    }
 }
 
 /// Truncation (transcript shrank, e.g. a rewind) reuses the surviving prefix

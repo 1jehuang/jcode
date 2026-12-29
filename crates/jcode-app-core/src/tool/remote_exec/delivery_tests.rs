@@ -5,6 +5,8 @@ use futures::{StreamExt, TryStreamExt};
 use tokio::io::{DuplexStream, duplex, split};
 use tokio::time::{Duration, timeout};
 
+mod liveness;
+
 type Peer = BufReader<DuplexStream>;
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -49,6 +51,147 @@ fn hook_result(id: u64) -> Frame {
     }
 }
 
+fn bash_call(session: &str, id: u64) -> Frame {
+    Frame::Call {
+        id,
+        name: "bash".into(),
+        bash_terminal_v1: None,
+        input: serde_json::json!({"command":"not executed", "timeout":600000}),
+        session_id: session.into(),
+        message_id: "m".into(),
+        tool_call_id: "t".into(),
+        working_dir: None,
+    }
+}
+
+#[tokio::test]
+async fn bash_receipt_can_use_both_writes_without_following_a_replacement() -> Result<()> {
+    let session = "transport::bash-receipt";
+    let (client, mut original) = attach(session).await;
+    let late = client.submit(bash_call(session, 1))?;
+    let lost = client.submit(bash_call(session, 2))?;
+    for expected in [1, 2] {
+        assert!(matches!(read(&mut original).await, Frame::Call { id, .. } if id == expected));
+    }
+    let (_, mut replacement) = attach(session).await;
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let (late, lost, ()) = tokio::join!(
+        receive_call(late, session),
+        receive_call(lost, session),
+        async {
+            tokio::time::sleep(Duration::from_secs(659)).await;
+            send(
+                &mut original,
+                Frame::Result {
+                    id: 1,
+                    output: "on original worker".into(),
+                    metadata: None,
+                    title: None,
+                    error: None,
+                    images: vec![],
+                },
+            )
+            .await;
+        }
+    );
+    assert!((675..677).contains(&start.elapsed().as_secs()));
+    tokio::time::resume();
+    assert_eq!(late?.output, "on original worker");
+    let error = lost.unwrap_err();
+    assert!(error.is::<UnknownToolOutcome>() && error.to_string().contains("deadline"));
+    assert!(matches!(read(&mut original).await, Frame::Cancel { id: 2 }));
+    assert_eq!(client.pending_count(), 0);
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut replacement))
+            .await??
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bash_receipt_on_worker_timeout_cannot_complete_or_wake_the_gateway_task() -> Result<()> {
+    let session = "transport::bash-promotion";
+    let (client, mut peer) = attach(session).await;
+    let request = client.submit(bash_call(session, 1))?;
+    assert!(matches!(read(&mut peer).await, Frame::Call { id: 1, .. }));
+    let dir = tempfile::tempdir()?;
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let task = manager
+        .adopt_with_options(
+            "bash",
+            None,
+            session,
+            true,
+            true,
+            tokio::spawn(receive_call(request, session)),
+        )
+        .await;
+    send(&mut peer, Frame::Result {
+        id: 1, output: "private worker path".into(),
+        metadata: Some(serde_json::json!({"background":true,"timeout_promoted":true,"task_id":"worker-only"})),
+        title: None, error: None, images: vec![],
+    }).await;
+    let saved = manager
+        .wait(&task.task_id, LIMIT, false)
+        .await
+        .unwrap()
+        .task;
+    assert!(saved.outcome_unknown() && saved.notify && !saved.wake);
+    assert_eq!(saved.exit_code, None);
+    assert!(!saved.error.unwrap().contains("private worker path"));
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_worker_wire_cannot_replay_or_complete_on_replacement() -> Result<()> {
+    let session = "transport::binary-lost";
+    let (local, peer) = duplex(8192);
+    let (r, w) = split(local);
+    let _closed = attach_gateway_worker_stream(
+        session,
+        None,
+        Some("submitter".into()),
+        r,
+        w,
+        None,
+        jcode_serverless::gateway::WorkerCapabilities {
+            form_v1: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (client, _) = client_for(session).await?;
+    let request = client.submit(bash_call(session, 1))?;
+    let mut original = BufReader::new(peer);
+    assert!(matches!(
+        timeout(LIMIT, Wire::FormV1.read(&mut original)).await??,
+        Some(Frame::Call { id: 1, .. })
+    ));
+    let (_, mut replacement) = attach(session).await;
+    // A valid JSON receipt on a binary socket is a protocol error, not an
+    // invitation to downgrade and accept it or to retry the submitted call.
+    original
+        .write_all(b"{\"type\":\"result\",\"id\":1,\"output\":\"not valid\"}\n")
+        .await?;
+    let error = timeout(LIMIT, receive_call(request, session))
+        .await?
+        .unwrap_err();
+    assert!(error.is::<UnknownToolOutcome>());
+    assert!(!client.online());
+    assert_eq!(client.pending_count(), 0);
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut replacement))
+            .await??
+            .is_none()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     for bytes in [
@@ -61,12 +204,14 @@ async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     ] {
         let (local, peer) = duplex(8192);
         let (r, w) = split(local);
-        let (client, closed) = spawn_client_io(r, w, None, None, None);
+        let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, Wire::Json);
         let mut peer = BufReader::new(peer);
         let mut probe = client
             .submit(Frame::ProbeEnv {
                 id: 1,
                 working_dir: None,
+                health_only: false,
+                wire_form_v1: false,
             })
             .unwrap();
         let mut second = client.submit(hook(2)).unwrap();
@@ -137,7 +282,7 @@ async fn hook_timeout_and_dropped_probe_cancel_only_their_own_requests() {
 async fn blocked_writer_is_not_an_infinite_rpc() {
     let (local, _peer) = duplex(8);
     let (r, w) = split(local);
-    let (client, closed) = spawn_client_io(r, w, None, None, None);
+    let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, Wire::Json);
     let mut request = client.submit(hook(1)).unwrap();
     assert!(
         timeout(Duration::from_secs(31), closed)
@@ -158,7 +303,9 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
 
     // The first two requests have crossed the wire. Make their replies readable
     // *during* the third write, so this race is independent of select! ordering.
-    struct PeerWriter(DuplexStream, u64);
+    // One large frame exhausts the old four-poll drain before either receipt.
+    const DELTA_BYTES: usize = 5 * 1024 * 1024;
+    struct PeerWriter(tokio::io::WriteHalf<DuplexStream>, u64);
     impl AsyncWrite for PeerWriter {
         fn poll_write(
             mut self: Pin<&mut Self>,
@@ -170,7 +317,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
             assert_eq!(frame.request_id(), Some(self.1));
             if self.1 == 1 {
                 self.0
-                    .write_all(b"{\"type\":\"infer_")
+                    .write_all(br#"{"type":"infer_event","id":1,"event":{"TextDelta":""#)
                     .now_or_never()
                     .unwrap()
                     .unwrap();
@@ -178,10 +325,15 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
             if self.1 < 3 {
                 return Poll::Ready(Ok(bytes.len()));
             }
-            let replies = b"end\",\"id\":1}\n\
-                            {\"type\":\"result\",\"id\":2,\"output\":\"done\"}\n\
-                            {\"type\":\"result\",\"id\":3,\"output\":\"partial\"}";
-            self.0.write_all(replies).now_or_never().unwrap().unwrap();
+            let mut replies = vec![b'x'; DELTA_BYTES];
+            replies.extend_from_slice(
+                b"\"}}\n\
+                  {\"type\":\"infer_event\",\"id\":1,\"event\":{\"MessageEnd\":{\"stop_reason\":null}}}\n\
+                  {\"type\":\"infer_end\",\"id\":1}\n\
+                  {\"type\":\"result\",\"id\":2,\"output\":\"done\"}\n\
+                  {\"type\":\"result\",\"id\":3,\"output\":\"partial\"}",
+            );
+            self.0.write_all(&replies).now_or_never().unwrap().unwrap();
             Poll::Ready(Err(ErrorKind::BrokenPipe.into()))
         }
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<IoResult<()>> {
@@ -193,7 +345,10 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
     }
 
     let session = "transport::receipt-race";
-    let (reader, replies) = duplex(1024);
+    let (reader, replies) = duplex(DELTA_BYTES + 1024);
+    // Keep the input open after BrokenPipe. Do not wait for EOF or the
+    // missing newline of the last (unconfirmed) reply.
+    let (keep_open, replies) = split(replies);
     let closed = attach_named_session_worker_stream(
         session,
         None,
@@ -219,6 +374,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
             .submit(Frame::Call {
                 id,
                 name: "write".into(),
+                bash_terminal_v1: None,
                 input: Value::Null,
                 session_id: session.into(),
                 message_id: "m".into(),
@@ -236,6 +392,16 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
     ));
     let unknown = call(3);
     assert!(timeout(LIMIT, closed).await.unwrap().is_err());
+    drop(keep_open);
+    assert!(matches!(
+        inference.recv(LIMIT).await.unwrap(),
+        Frame::InferEvent { id: 1, event, .. }
+            if matches!(*event, StreamEvent::TextDelta(ref text) if text.len() == DELTA_BYTES)
+    ));
+    assert!(matches!(
+        inference.recv(LIMIT).await.unwrap(),
+        Frame::InferEvent { id: 1, event, .. } if matches!(*event, StreamEvent::MessageEnd { .. })
+    ));
     assert!(matches!(
         inference.recv(LIMIT).await.unwrap(),
         Frame::InferEnd { id: 1, error: None }
@@ -279,6 +445,7 @@ async fn completed_worker_request_id_cannot_be_reused_for_another_write() {
     let write = |content: &str| Frame::Call {
         id: 7,
         name: "write".into(),
+        bash_terminal_v1: None,
         input: serde_json::json!({"file_path":"marker","content":content}),
         session_id: "duplicate-wire".into(),
         message_id: "m".into(),
@@ -446,7 +613,9 @@ async fn reverse_usage_round_trip_keeps_transport_layout_but_not_prices_across_r
 
         // Inspect the actual worker bytes, including fields the gateway might ignore.
         let mut bytes = Vec::new();
-        transport::write_frames(&mut bytes, rx).await.unwrap();
+        transport::write_frames(&mut bytes, rx, Wire::Json)
+            .await
+            .unwrap();
         peer.get_mut().write_all(&bytes).await.unwrap();
         let mut frames = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
         let mut events = finish_inference(&mut peer, id, stream).await.into_iter();

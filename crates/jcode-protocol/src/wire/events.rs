@@ -668,6 +668,15 @@ pub enum ServerEvent {
     #[serde(rename = "session_close_requested")]
     SessionCloseRequested { reason: String },
 
+    /// An opted-in foreground client may close only this idle attachment,
+    /// without losing drafts or queued work. Expiry is in Unix milliseconds.
+    /// Never downgrade to the unconditional coordinator close for old clients.
+    #[serde(rename = "mobile_session_close_requested")]
+    MobileSessionCloseRequested {
+        session_id: String,
+        expires_at_ms: u64,
+    },
+
     /// Session display title changed.
     #[serde(rename = "session_renamed")]
     SessionRenamed {

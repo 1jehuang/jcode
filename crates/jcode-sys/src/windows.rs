@@ -31,6 +31,18 @@ fn wide_null(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+/// (Available, total) bytes accessible to the calling user on this volume.
+pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path = wide_null(path);
+    let (mut available, mut total) = (0, 0);
+    // SAFETY: NUL-terminated directory and distinct writable outputs live through the call.
+    if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((available, total))
+}
+
 /// Replace the DACL of `path` with one protected full-control ACE for the
 /// current process user. `inheritance` controls ACE propagation to new
 /// children (0 for files).

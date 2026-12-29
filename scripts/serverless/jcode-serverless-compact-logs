@@ -41,6 +41,29 @@ closed() {
     fi
 }
 
+# A 2 GiB gateway can stay below 512 MiB available even while idle. Only
+# use the smaller budget with no recent memory stalls (PSI some avg10=0,
+# avg60<0.5%). Missing or unrecognized PSI must not relax the normal guard.
+memory_ready() {
+    local kib
+    kib=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo) || return 1
+    [[ $kib =~ ^[0-9]+$ ]] || return 1
+    (( kib > 524288 )) && return 0
+    (( kib > 327680 )) || return 1
+    grep -Eq '^some avg10=0\.00 avg60=0\.[0-4][0-9] ' /proc/pressure/memory 2>/dev/null
+}
+
+# Limit each streaming child to 32 MiB of address space. At most two run
+# together (decode and cmp). Never raise a tighter inherited limit.
+bounded() (
+    local limit
+    limit=$(ulimit -Sv) || exit 1
+    if [[ $limit == unlimited ]] || (( limit > 32768 )); then
+        ulimit -v 32768 || exit 1
+    fi
+    exec "$@"
+)
+
 tmp=''
 trap 'if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi' EXIT
 for src in "${sources[@]}"; do
@@ -57,13 +80,12 @@ for src in "${sources[@]}"; do
     before=$(stamp "$src")
     bytes=$(stat -c %s -- "$src")
     (( bytes > 1048576 )) || continue
-    # Leave 512 MiB RAM and at least 128 MiB disk headroom during maintenance.
-    (( $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) > 524288 )) || break
+    memory_ready || break
     (( $(df -B1 --output=avail . | tail -1) > 134217728 + bytes * 2 )) || continue
 
     tmp=$(mktemp .jcode-compress.XXXXXXXX)
-    "${compress[@]}" -- "$src" >"$tmp"
-    if (( $(stat -c %s -- "$tmp") < bytes )) && "${decompress[@]}" -- "$tmp" | cmp -s - "$src"; then
+    bounded "${compress[@]}" -- "$src" >"$tmp"
+    if (( $(stat -c %s -- "$tmp") < bytes )) && bounded "${decompress[@]}" -- "$tmp" | bounded cmp -s - "$src"; then
         touch -r "$src" -- "$tmp"
         ln -T -- "$tmp" "$dst"  # publish without overwriting an existing archive
         sync -d "$dst"

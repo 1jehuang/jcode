@@ -28,25 +28,23 @@ pub mod linux {
     }
 
     fn check_inner(pid: u32, strict: bool) -> StdinState {
-        // First try /proc/PID/syscall (most accurate - shows exact syscall + fd)
+        // /proc/PID/syscall reports the syscall number followed by its arguments.
+        let mut splice_stdin = false;
         if let Ok(contents) = std::fs::read_to_string(format!("/proc/{}/syscall", pid)) {
             // Format: "syscall_nr fd ..."
-            // read = 0 on x86_64, 63 on aarch64
-            // We want: read(0, ...) i.e. syscall read on fd 0 (stdin)
             let parts: Vec<&str> = contents.split_whitespace().collect();
             if parts.len() >= 2 {
-                let syscall_nr = parts[0];
+                let syscall = parts[0].parse::<libc::c_long>().ok();
                 let fd = parts[1];
-                // read syscall: 0 on x86_64, 63 on aarch64
-                let is_read = syscall_nr == "0" || syscall_nr == "63";
                 // fd 0 is the common case. Some readers duplicate stdin to
                 // another descriptor and read that instead (uutils coreutils'
                 // `head` reads a dup at fd 3), so a read on a descriptor that
                 // points at the same pipe/pty endpoint as fd 0 also counts.
-                let is_stdin_read = is_read && (fd == "0x0" || fd_aliases_stdin(pid, fd));
-                if is_stdin_read {
+                let reads_stdin = fd == "0x0" || fd_aliases_stdin(pid, fd);
+                if reads_stdin && syscall == Some(libc::SYS_read) {
                     return StdinState::Reading;
                 }
+                splice_stdin = reads_stdin && syscall == Some(libc::SYS_splice);
             }
         }
 
@@ -59,6 +57,14 @@ pub mod linux {
             // `anon_pipe_read` is the symbol newer kernels report for a read
             // blocked on an anonymous pipe; older kernels report `pipe_read` /
             // `pipe_wait_readable`.
+            // Recent GNU cat splices fd 0 into an internal pipe, so it also
+            // holds another readable fd. Only count the input side of splice:
+            // waiting for space in the output pipe is not an input prompt.
+            if splice_stdin
+                && matches!(wchan, "pipe_read" | "pipe_wait_readable" | "anon_pipe_read")
+            {
+                return StdinState::Reading;
+            }
             if (wchan == "n_tty_read"
                 || wchan == "wait_woken"
                 || wchan == "pipe_read"

@@ -164,6 +164,10 @@ impl<P> Default for ResetState<P> {
 }
 
 impl<P> ResetState<P> {
+    pub(super) fn has_pending_confirmation(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.receiver.is_some() || self.quota_refresh.is_some()
     }
@@ -243,12 +247,17 @@ async fn prepare(provider: Provider) -> anyhow::Result<Result<Pending, String>> 
 async fn redeem(pending: &Pending) -> Reply<Pending> {
     Reply::Redeemed(match pending {
         Pending::OpenAi(pending) => match crate::usage::consume_openai_usage_reset(pending).await {
-            Ok(outcome) if !outcome.restored() => return Reply::Unchanged(outcome.message()),
+            Ok(outcome) if !outcome.redeemed_now() => return Reply::Unchanged(outcome.message()),
             result => result.map(|outcome| outcome.message()),
         },
-        Pending::Claude(pending) => crate::usage::consume_anthropic_limit_reset(pending)
-            .await
-            .map(|outcome| outcome.message()),
+        Pending::Claude(pending) => {
+            match crate::usage::consume_anthropic_limit_reset(pending).await {
+                Ok(outcome) if !outcome.limits_cleared() => {
+                    return Reply::Unchanged(outcome.message());
+                }
+                result => result.map(|outcome| outcome.message()),
+            }
+        }
     })
 }
 
@@ -454,10 +463,7 @@ impl App {
             };
             let label = account.as_deref().unwrap_or("default");
             self.usage_reset.display_source_key = Some(format!("{provider}:oauth:{label}"));
-            if self.is_remote
-                && (self.usage_reset.provider == Provider::Claude
-                    || matches!(reply, Reply::Redeemed(Ok(_))))
-            {
+            if self.is_remote && matches!(reply, Reply::Redeemed(Ok(_))) {
                 self.usage_reset.invalidate_account = Some((self.usage_reset.provider, account));
             }
         }
@@ -573,7 +579,7 @@ mod tests {
             state.pending.as_deref(),
             Some("same-account-credit-and-uuid")
         );
-        state.finish(Reply::Redeemed(Ok("already redeemed".into())));
+        state.finish(Reply::Unchanged("already redeemed".into()));
         assert!(state.pending.is_none());
     }
 
@@ -762,20 +768,23 @@ mod tests {
     }
 
     #[test]
-    fn failed_openai_reset_refreshes_display_without_clearing_daemon_quota() {
-        for reply in [
-            Reply::Unchanged("No credit".into()),
-            Reply::Redeemed(Err(anyhow::anyhow!("timeout"))),
-        ] {
-            let mut app = openai_oauth_app();
-            let (sender, receiver) = oneshot::channel();
-            app.usage_reset.receiver = Some(receiver);
-            app.usage_reset.redeeming = true;
-            app.usage_reset.redeem_account = Some("openai-1".into());
-            sender.send(reply).unwrap();
-            assert!(app.poll_usage_reset());
-            assert!(app.usage_reset.refresh_usage);
-            assert!(app.usage_reset.invalidate_account.is_none());
+    fn failed_usage_reset_refreshes_display_without_clearing_daemon_quota() {
+        for provider in [Provider::Claude, Provider::OpenAi] {
+            for reply in [
+                Reply::Unchanged("Already used".into()),
+                Reply::Redeemed(Err(anyhow::anyhow!("timeout"))),
+            ] {
+                let mut app = openai_oauth_app();
+                let (sender, receiver) = oneshot::channel();
+                app.usage_reset.provider = provider;
+                app.usage_reset.receiver = Some(receiver);
+                app.usage_reset.redeeming = true;
+                app.usage_reset.redeem_account = Some("work".into());
+                sender.send(reply).unwrap();
+                assert!(app.poll_usage_reset());
+                assert!(app.usage_reset.refresh_usage);
+                assert!(app.usage_reset.invalidate_account.is_none());
+            }
         }
     }
 

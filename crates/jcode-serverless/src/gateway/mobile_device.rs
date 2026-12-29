@@ -1,7 +1,10 @@
-//! A device explicitly shared with mobile Cloud is *not* a native session
-//! worker. Neither the session worker upgrade nor a tenant grant on its own
+//! An explicitly shared computer is *not* a native session worker. Neither
+//! the session worker upgrade nor a tenant grant on its own
 //! may publish a device. No worker-supplied string ever selects a tenant.
 use super::*;
+
+mod scope;
+pub use scope::DeviceScope;
 
 #[cfg(test)]
 mod tests;
@@ -16,9 +19,7 @@ pub fn valid_device_name(name: &str) -> bool {
 }
 
 pub fn valid_mobile_id(id: &str) -> bool {
-    id.strip_prefix("session_exec-")
-        .is_some_and(|suffix| !suffix.is_empty())
-        && valid_session_id(id)
+    scope::valid_mobile_id(id)
 }
 
 pub type MobileDeviceHandler = Arc<
@@ -31,9 +32,11 @@ pub type MobileDeviceHandler = Arc<
 /// Not serializable, and never contains either credential.
 pub struct MobileDevice {
     owner: TenantId,
-    chat: Option<String>,
+    scope: DeviceScope,
     name: String,
     directory: PathBuf,
+    status: bool,
+    form_v1: bool,
     expires: Instant,
     draining: Arc<AtomicBool>,
 }
@@ -45,8 +48,17 @@ impl MobileDevice {
     pub fn name(&self) -> &str {
         &self.name
     }
+    pub fn is_owner_device(&self) -> bool {
+        matches!(self.scope, DeviceScope::Owner)
+    }
     pub fn directory(&self) -> &std::path::Path {
         &self.directory
+    }
+    pub fn supports_status(&self) -> bool {
+        self.status
+    }
+    pub fn uses_form_v1(&self) -> bool {
+        self.form_v1
     }
     pub fn remaining(&self) -> Duration {
         self.expires.saturating_duration_since(Instant::now())
@@ -57,7 +69,10 @@ impl MobileDevice {
 
     /// Report only presence, with exactly the scope verified at the upgrade.
     pub fn presence(&self, alive: &Arc<AtomicBool>) -> impl Drop + use<> {
-        let chat = self.chat.as_deref().unwrap_or("*");
+        let chat = match &self.scope {
+            DeviceScope::Chat(id) => id.as_str(),
+            DeviceScope::AllMobile | DeviceScope::Owner => "*",
+        };
         EnvironmentActivity::connected(
             &self.owner.session_key(&format!("mobile::{chat}")),
             ExecutionTarget::Device(self.name.clone()),
@@ -66,12 +81,43 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        self.owner == *workspace.tenant()
-            && workspace
-                .mobile_id()
-                .is_some_and(|id| self.chat.as_deref().is_none_or(|bound| bound == id))
-            && workspace.is_live()
-            && !self.remaining().is_zero()
+        workspace.authority().permits_device(
+            self.scope.permits_turn(
+                self.owner.as_key(),
+                workspace.tenant().as_key(),
+                workspace.session_id(),
+                workspace.mobile_id().is_some(),
+            ),
+            !self.remaining().is_zero(),
+            now_unix_s(),
+        )
+    }
+
+    /// Derive this from the verified turn, never an env argument, device
+    /// announcement or tool input. A native RPC copied to an owner socket
+    /// without going through this admission is not a valid owner frame.
+    pub fn frame_session(&self, workspace: &MobileWorkspace) -> Option<String> {
+        if !self.permits(workspace) {
+            return None;
+        }
+        let id = workspace.session_id();
+        let suffix = if workspace.is_mobile() {
+            format!("mobile::{id}")
+        } else {
+            id.to_owned()
+        };
+        let scoped = self.owner.session_key(&suffix);
+        if scoped != workspace.session() {
+            return None;
+        }
+        let frame = if self.is_owner_device() {
+            self.owner.session_key(&format!("owner::{suffix}"))
+        } else {
+            scoped
+        };
+        self.scope
+            .permits_frame(self.owner.as_key(), &frame)
+            .then_some(frame)
     }
 
     /// The runtime reserves the name and enforces its account cap before 101.
@@ -80,9 +126,10 @@ impl MobileDevice {
             !self.remaining().is_zero() && !self.draining(),
             "device registration expired"
         );
-        let headers = format!(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
-        );
+        if self.form_v1 {
+            let _ = stream.set_nodelay(true);
+        }
+        let headers = WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
     }
@@ -103,9 +150,11 @@ pub(super) struct Headers {
     grant_seen: bool,
     upgrade: bool,
     connection: bool,
-    share: Option<String>,
+    share: Option<DeviceScope>,
     name: Option<String>,
     directory: Option<PathBuf>,
+    status: Option<bool>,
+    form_v1: bool,
 }
 
 impl Headers {
@@ -114,6 +163,11 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            CAPABILITIES_HEADER => {
+                let offers = |name| val.split(',').any(|c| c.trim() == name);
+                self.form_v1 = offers(CAP_WORKER_WIRE_V1);
+                self.status.replace(offers(CAP_ENV_STATUS_V1)).is_none()
+            }
             "upgrade" => {
                 val == MOBILE_DEVICE_PROTOCOL && !std::mem::replace(&mut self.upgrade, true)
             }
@@ -122,7 +176,7 @@ impl Headers {
                     && !std::mem::replace(&mut self.connection, true)
             }
             MOBILE_SHARE_HEADER => {
-                (val == "*" || valid_mobile_id(val)) && self.share.replace(val.to_owned()).is_none()
+                DeviceScope::parse(val).is_some_and(|scope| self.share.replace(scope).is_none())
             }
             ENV_NAME_HEADER => {
                 valid_device_name(val) && self.name.replace(val.to_owned()).is_none()
@@ -201,7 +255,10 @@ impl Headers {
             tokio::time::timeout(REQUEST_READ_TIMEOUT, verify(account.expose().to_owned())).await;
         drop(account);
         let remaining = expires.saturating_sub(now_unix_s()).min(3600);
-        if !matches!(verified, Ok(Ok(ref owner)) if owner == &tenant) || remaining == 0 {
+        let account = verified.ok().and_then(Result::ok);
+        if !workspace_access::authenticated(tenant.as_key(), account.as_ref().map(TenantId::as_key))
+            || remaining == 0
+        {
             return respond(
                 &mut stream,
                 "403 Forbidden",
@@ -212,9 +269,11 @@ impl Headers {
         }
         let device = MobileDevice {
             owner: tenant,
-            chat: (scope != "*").then_some(scope),
+            scope,
             name,
             directory,
+            status: self.status.unwrap_or(false),
+            form_v1: self.form_v1,
             draining,
             expires: Instant::now() + Duration::from_secs(remaining),
         };

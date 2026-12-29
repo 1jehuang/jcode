@@ -230,6 +230,9 @@ class ReleaseCITests(unittest.TestCase):
         self.assertIn('authorize(repository, sha, timeout=0, preview=True)', publisher)
         stable = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertNotIn('--preview', stable)
+        self.assertNotIn('--advisory', stable)
+        self.assertNotIn('--ignore-quality', stable)
+        self.assertIn('check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 10800', stable)
 
     def test_different_sha_branch_or_event_never_authorizes(self):
         for changes in (dict(head_sha="b" * 40), dict(head_branch="feature"), dict(event="pull_request")):
@@ -255,8 +258,16 @@ class ReleaseCITests(unittest.TestCase):
         items = historical_jobs() + [dict(name="Format", status="completed", conclusion="failure")]
         items[2].update(status="queued", conclusion=None)
         api = FakeAPI(detail=run(status="queued", conclusion=None), job_list=items)
-        with self.assertRaisesRegex(gate.Rejected, "CI run 100: Format concluded failure"):
+        with self.assertRaisesRegex(gate.Rejected, "CI run 100: Format.*failure"):
             self.authorize(api)
+
+    def test_extra_jobs_must_also_succeed(self):
+        for conclusion in ('skipped', 'neutral', 'cancelled', 'failure'):
+            extra = dict(name='New job', status='completed', conclusion=conclusion)
+            with self.subTest(conclusion=conclusion), self.assertRaisesRegex(gate.Rejected, 'New job'):
+                self.authorize(FakeAPI(job_list=jobs() + [extra]))
+        with self.assertRaisesRegex(gate.WaitExpired, 'New job'):
+            self.authorize(FakeAPI(job_list=jobs() + [dict(name='New job', status='queued', conclusion=None)]))
 
     def test_each_mandatory_job_missing_failed_pending(self):
         for index, name in enumerate(gate.MANDATORY_JOBS):

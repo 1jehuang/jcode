@@ -408,30 +408,28 @@ fn estimate_json_bytes<T: Serialize>(value: &T) -> usize {
 }
 
 pub fn debug_memory_profile() -> VisualDebugMemoryProfile {
-    // Reading diagnostics must not allocate the capture ring when visual
-    // debugging has never collected a frame.
-    let Some(buffer) = FRAME_BUFFER.get().and_then(|buffer| buffer.lock().ok()) else {
-        return VisualDebugMemoryProfile {
-            enabled: is_enabled(),
-            overlay_enabled: overlay_enabled(),
-            max_frames: MAX_FRAMES,
-            ..VisualDebugMemoryProfile::default()
-        };
-    };
-
-    VisualDebugMemoryProfile {
+    let mut profile = VisualDebugMemoryProfile {
         enabled: is_enabled(),
         overlay_enabled: overlay_enabled(),
-        frames_in_buffer: buffer.frames.len(),
         max_frames: MAX_FRAMES,
-        total_frames_captured: buffer.next_frame_id,
-        anomalous_frames_in_buffer: buffer
+        ..VisualDebugMemoryProfile::default()
+    };
+    // Reading diagnostics must not allocate the capture ring when visual
+    // debugging has never collected a frame. A poisoned ring may contain a
+    // partial capture, so report configuration only in that case as well.
+    if let Some(buffer) = FRAME_BUFFER.get()
+        && let Ok(buffer) = buffer.lock()
+    {
+        profile.frames_in_buffer = buffer.frames.len();
+        profile.total_frames_captured = buffer.next_frame_id;
+        profile.anomalous_frames_in_buffer = buffer
             .frames
             .iter()
             .filter(|f| !f.anomalies.is_empty())
-            .count(),
-        frame_json_estimate_bytes: buffer.frames.iter().map(estimate_json_bytes).sum(),
+            .count();
+        profile.frame_json_estimate_bytes = buffer.frames.iter().map(estimate_json_bytes).sum();
     }
+    profile
 }
 
 /// Normalize a frame capture for stable comparisons.

@@ -4,6 +4,9 @@ use anyhow::anyhow;
 use tempfile::tempdir;
 use tokio::time::{Duration, sleep};
 
+mod progress_high_water;
+mod stall;
+
 #[tokio::test]
 async fn silent_background_task_still_publishes_started_activity() {
     let mut events = Bus::global().subscribe();
@@ -70,6 +73,65 @@ async fn assert_adopted_owner_cancelled(reload: bool) -> Result<()> {
 #[tokio::test]
 async fn adopted_task_cancellation_drops_actual_owner() -> Result<()> {
     assert_adopted_owner_cancelled(false).await
+}
+
+#[tokio::test]
+async fn cancellation_cannot_replace_a_persisted_lost_receipt_before_prune() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let mut events = Bus::global().subscribe();
+    let (finish, done) = tokio::sync::oneshot::channel();
+    let work = tokio::spawn(async move {
+        done.await?;
+        Err(jcode_tool_types::UnknownToolOutcome::new("lost reply").into())
+    });
+    let info = manager
+        .adopt_with_options("bash", None, "owner::race", true, true, work)
+        .await;
+    // Queue cancel ahead of the completion's live-map prune, but hold both
+    // until the adopted task's authoritative status is already on disk.
+    let guard = manager.tasks.read().await;
+    let mut cancel = std::pin::pin!(manager.cancel(&info.task_id));
+    assert!(
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(cancel.as_mut().poll(cx).is_pending())
+        })
+        .await
+    );
+    finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if manager
+                .status(&info.task_id)
+                .await
+                .unwrap()
+                .outcome_unknown()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    drop(guard);
+    let cancelled = cancel.await?;
+    let saved = manager.status(&info.task_id).await.unwrap();
+    assert!(saved.outcome_unknown() && !saved.wake, "{saved:?}");
+    assert!(!cancelled);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                && event.task_id == info.task_id
+            {
+                assert!(event.notify && !event.wake);
+                assert!(event.output_preview.contains("lost reply"));
+                break;
+            }
+        }
+    })
+    .await?;
+    assert!(!manager.is_live_task(&info.task_id));
+    Ok(())
 }
 
 #[tokio::test]
@@ -141,6 +203,123 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
         manager.output(&info.task_id).await.as_deref(),
         Some("complete output\n")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn adopted_bash_settles_from_receipt_not_stdout_or_worker_handoff() -> Result<()> {
+    use jcode_tool_types::ToolOutput;
+    use serde_json::json;
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let mut events = Bus::global().subscribe();
+    let stdout = "Exit code: 41";
+    for (metadata, status, code, uncertain) in [
+        (
+            json!({"exit_code":0}),
+            BackgroundTaskStatus::Completed,
+            Some(0),
+            false,
+        ),
+        (
+            json!({"exit_code":17}),
+            BackgroundTaskStatus::Failed,
+            Some(17),
+            false,
+        ),
+        (
+            json!({"exit_code":null}),
+            BackgroundTaskStatus::Failed,
+            None,
+            false,
+        ),
+        (
+            json!({"timed_out":true,"timeout_ms":100,"exit_code":null}),
+            BackgroundTaskStatus::Failed,
+            None,
+            false,
+        ),
+        (json!({}), BackgroundTaskStatus::Completed, None, false),
+        (
+            json!({"timeout_promoted":true,"task_id":"worker"}),
+            BackgroundTaskStatus::Failed,
+            None,
+            true,
+        ),
+        (
+            json!({"background":true,"exit_code":0}),
+            BackgroundTaskStatus::Failed,
+            None,
+            true,
+        ),
+        (
+            json!({"exit_code":"bad"}),
+            BackgroundTaskStatus::Failed,
+            None,
+            true,
+        ),
+        (
+            json!({"exit_code": i64::MAX}),
+            BackgroundTaskStatus::Failed,
+            None,
+            true,
+        ),
+    ] {
+        let work = tokio::spawn(async move { Ok(ToolOutput::new(stdout).with_metadata(metadata)) });
+        let info = manager
+            .adopt_with_options("bash", None, "bash-receipt", true, true, work)
+            .await;
+        let event = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                    && event.task_id == info.task_id
+                {
+                    break event;
+                }
+            }
+        })
+        .await?;
+        let saved = manager.status(&info.task_id).await.unwrap();
+        assert_eq!(saved.status, status);
+        assert_eq!(saved.exit_code, code);
+        assert_eq!(saved.outcome_unknown(), uncertain);
+        assert_eq!(event.status, status);
+        assert_eq!(event.exit_code, code);
+        assert!(event.notify && event.wake == !uncertain && saved.wake == event.wake);
+        assert_eq!(manager.output(&info.task_id).await.as_deref(), Some(stdout));
+
+        // The released worker attaches buffered progress after adoption.
+        // Reproduce a fast completion winning that race, for every result.
+        let progress = BackgroundTaskProgress {
+            kind: BackgroundTaskProgressKind::Determinate,
+            percent: Some(99.0),
+            message: Some("late".into()),
+            current: None,
+            total: None,
+            unit: None,
+            eta_seconds: None,
+            updated_at: saved.started_at.clone(),
+            source: BackgroundTaskProgressSource::ParsedOutput,
+        };
+        let evidence = tokio::fs::read(&info.status_file).await?;
+        for result in [
+            manager
+                .update_progress(&info.task_id, progress.clone())
+                .await?,
+            manager.update_checkpoint(&info.task_id, progress).await?,
+        ] {
+            let result = result.unwrap();
+            assert_eq!(result.status, status);
+            assert_eq!(result.event_history, saved.event_history);
+            assert_eq!(result.progress, saved.progress);
+        }
+        assert_eq!(tokio::fs::read(&info.status_file).await?, evidence);
+        while let Ok(event) = events.try_recv() {
+            if let BusEvent::BackgroundTaskProgress(progress) = event {
+                assert_ne!(progress.task_id, info.task_id);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -406,143 +585,6 @@ async fn update_progress_persists_status_and_emits_bus_event() -> Result<()> {
 }
 
 #[tokio::test]
-async fn update_progress_keeps_the_determinate_high_water_mark() -> Result<()> {
-    let tmp = tempdir()?;
-    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
-    let info = manager
-        .spawn_with_notify(
-            "bash",
-            None,
-            "session-monotonic-progress",
-            false,
-            false,
-            |_output_path| async move {
-                sleep(Duration::from_secs(2)).await;
-                Ok(TaskResult::completed(Some(0)))
-            },
-        )
-        .await;
-
-    let progress = |percent| BackgroundTaskProgress {
-        kind: BackgroundTaskProgressKind::Determinate,
-        percent: Some(percent),
-        message: None,
-        current: None,
-        total: None,
-        unit: None,
-        eta_seconds: None,
-        updated_at: Utc::now().to_rfc3339(),
-        source: BackgroundTaskProgressSource::Reported,
-    };
-
-    manager
-        .update_progress(&info.task_id, progress(60.0))
-        .await?;
-    let status = manager
-        .update_progress(&info.task_id, progress(25.0))
-        .await?
-        .ok_or_else(|| anyhow!("task should exist"))?;
-
-    assert_eq!(status.progress.and_then(|value| value.percent), Some(60.0));
-    Ok(())
-}
-
-#[tokio::test]
-async fn update_progress_preserves_high_water_mark_through_reported_checkpoint() -> Result<()> {
-    let tmp = tempdir()?;
-    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
-    let info = manager
-        .spawn_with_notify(
-            "bash",
-            None,
-            "session-checkpoint-progress",
-            false,
-            false,
-            |_output_path| async move {
-                sleep(Duration::from_secs(2)).await;
-                Ok(TaskResult::completed(Some(0)))
-            },
-        )
-        .await;
-
-    let mut progress = BackgroundTaskProgress {
-        kind: BackgroundTaskProgressKind::Determinate,
-        percent: Some(60.0),
-        message: Some("running".into()),
-        current: Some(6),
-        total: Some(10),
-        unit: Some("tests".into()),
-        eta_seconds: None,
-        updated_at: Utc::now().to_rfc3339(),
-        source: BackgroundTaskProgressSource::Reported,
-    };
-    manager
-        .update_progress(&info.task_id, progress.clone())
-        .await?;
-
-    progress.kind = BackgroundTaskProgressKind::Indeterminate;
-    progress.percent = None;
-    progress.current = None;
-    progress.total = None;
-    progress.unit = None;
-    progress.message = Some("linking".into());
-    let status = manager
-        .update_checkpoint(&info.task_id, progress)
-        .await?
-        .ok_or_else(|| anyhow!("task should exist"))?;
-    let stored = status.progress.ok_or_else(|| anyhow!("progress missing"))?;
-
-    assert_eq!(stored.percent, Some(60.0));
-    assert_eq!(stored.current, Some(6));
-    assert_eq!(stored.total, Some(10));
-    assert_eq!(stored.message.as_deref(), Some("linking"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn concurrent_progress_updates_cannot_overwrite_the_high_water_mark() -> Result<()> {
-    let tmp = tempdir()?;
-    let manager = Arc::new(BackgroundTaskManager::with_output_dir(
-        tmp.path().to_path_buf(),
-    ));
-    let info = manager
-        .spawn_with_notify(
-            "bash",
-            None,
-            "session-concurrent-progress",
-            false,
-            false,
-            |_output_path| async move {
-                sleep(Duration::from_secs(2)).await;
-                Ok(TaskResult::completed(Some(0)))
-            },
-        )
-        .await;
-
-    let update = |percent| BackgroundTaskProgress {
-        kind: BackgroundTaskProgressKind::Determinate,
-        percent: Some(percent),
-        message: None,
-        current: None,
-        total: None,
-        unit: None,
-        eta_seconds: None,
-        updated_at: Utc::now().to_rfc3339(),
-        source: BackgroundTaskProgressSource::Reported,
-    };
-    let first = manager.update_progress(&info.task_id, update(80.0));
-    let second = manager.update_progress(&info.task_id, update(20.0));
-    tokio::try_join!(first, second)?;
-
-    let status = manager
-        .status(&info.task_id)
-        .await
-        .ok_or_else(|| anyhow!("task should exist"))?;
-    assert_eq!(status.progress.and_then(|value| value.percent), Some(80.0));
-    Ok(())
-}
-
-#[tokio::test]
 async fn wait_returns_when_task_finishes() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
@@ -759,6 +801,50 @@ async fn reconcile_marks_orphan_from_reloaded_process_failed() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_orphaned_hosted_bash_notifies_without_waking() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let mut events = Bus::global().subscribe();
+    for (tool, session, unknown) in [
+        ("bash", "tenant::orphan", true),
+        ("bash", "local", false),
+        ("swarm", "tenant::orphan", false),
+    ] {
+        let mut orphan = running_status_fixture("orphan-bash", session);
+        orphan.tool_name = tool.into();
+        orphan.owner_pid = Some(std::process::id());
+        orphan.owner_instance = Some("previous-process-image".into());
+        orphan.notify = true;
+        orphan.wake = true;
+        write_status_fixture(&manager, &orphan).await;
+
+        assert_eq!(manager.reconcile_orphaned_tasks().await, 1);
+        let saved = manager.status(&orphan.task_id).await.unwrap();
+        assert_eq!(saved.outcome_unknown(), unknown);
+        assert!(saved.notify && saved.wake != unknown);
+        let error = saved.error.unwrap();
+        if unknown {
+            assert!(
+                error.contains("may still be running on the device")
+                    && error.contains("Do not rerun")
+            );
+        } else {
+            assert!(error.starts_with("Task orphaned:"));
+        }
+        loop {
+            if let BusEvent::BackgroundTaskCompleted(event) = events.try_recv()?
+                && event.task_id == orphan.task_id
+            {
+                assert!(event.notify && event.wake == saved.wake);
+                assert_eq!(event.output_preview, error);
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reconcile_marks_orphan_from_dead_process_failed() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
@@ -906,6 +992,51 @@ async fn abort_live_tasks_for_reload_finalizes_running_tasks() -> Result<()> {
 }
 
 #[tokio::test]
+async fn hosted_bash_reload_never_redelivers_a_wake_for_a_lost_receipt() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let session = "tenant::reload";
+    for grace in [Duration::ZERO, Duration::from_secs(5)] {
+        let (finish, done) = tokio::sync::oneshot::channel();
+        let work = tokio::spawn(async move {
+            done.await?;
+            Err(jcode_tool_types::UnknownToolOutcome::new("lost reply").into())
+        });
+        let info = manager
+            .adopt_with_options("bash", None, session, true, true, work)
+            .await;
+        // Snapshot the original wake flag before releasing the adopted task.
+        let (aborted, _) = tokio::join!(
+            biased;
+            manager.abort_live_tasks_for_reload_with_grace(grace),
+            async {
+                if !grace.is_zero() {
+                    finish.send(()).unwrap();
+                }
+            },
+        );
+        assert_eq!(aborted, if grace.is_zero() { 1 } else { 0 });
+        let saved = manager.status(&info.task_id).await.unwrap();
+        assert!(saved.outcome_unknown() && saved.notify && !saved.wake);
+        let error = saved.error.unwrap();
+        if grace.is_zero() {
+            assert!(
+                error.contains("may still be running on the device")
+                    && error.contains("Do not rerun")
+            );
+        } else {
+            assert!(error.contains("lost reply"));
+        }
+        let pending = manager.take_reload_pending_completions(session).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].task_id, info.task_id);
+        assert!(pending[0].notify && !pending[0].wake);
+        assert_eq!(pending[0].output_preview, error);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn abort_live_tasks_for_reload_keeps_naturally_finished_status() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
@@ -948,130 +1079,6 @@ async fn abort_live_tasks_for_reload_keeps_naturally_finished_status() -> Result
         BackgroundTaskStatus::Completed,
         "a task that finished before the sweep must keep its real status"
     );
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn stall_watchdog_fires_and_wait_returns_stalled() -> Result<()> {
-    let tmp = tempdir()?;
-    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
-
-    let info = manager
-        .spawn_with_notify(
-            "bash",
-            Some("quiet task".to_string()),
-            "session-stall-fire",
-            false,
-            false,
-            |_output_path| async move {
-                // Hang well past the stall window without producing output.
-                sleep(Duration::from_secs(3600)).await;
-                Ok(TaskResult::completed(Some(0)))
-            },
-        )
-        .await;
-
-    // Requested window below the minimum is clamped up.
-    let effective = manager
-        .arm_stall_watchdog(&info.task_id, 1)
-        .await
-        .ok_or_else(|| anyhow!("watchdog should arm on a running task"))?;
-    assert_eq!(effective, BackgroundTaskManager::MIN_STALL_WAKE_SECONDS);
-
-    let status = manager
-        .status(&info.task_id)
-        .await
-        .ok_or_else(|| anyhow!("status should exist"))?;
-    assert_eq!(status.stall_wake_seconds, Some(effective));
-
-    let wait_result = manager
-        .wait(&info.task_id, Duration::from_secs(600), false)
-        .await
-        .ok_or_else(|| anyhow!("task should exist"))?;
-    assert_eq!(wait_result.reason, BackgroundTaskWaitReason::Stalled);
-    assert_eq!(wait_result.task.status, BackgroundTaskStatus::Running);
-
-    manager.cancel(&info.task_id).await?;
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn stall_watchdog_does_not_fire_for_task_that_finishes() -> Result<()> {
-    let tmp = tempdir()?;
-    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
-    let mut bus_rx = Bus::global().subscribe();
-
-    let info = manager
-        .spawn_with_notify(
-            "bash",
-            None,
-            "session-stall-no-fire",
-            false,
-            false,
-            |output_path| async move {
-                sleep(Duration::from_secs(10)).await;
-                tokio::fs::write(&output_path, "done").await?;
-                Ok(TaskResult::completed(Some(0)))
-            },
-        )
-        .await;
-
-    manager
-        .arm_stall_watchdog(&info.task_id, 30)
-        .await
-        .ok_or_else(|| anyhow!("watchdog should arm on a running task"))?;
-
-    let wait_result = manager
-        .wait(&info.task_id, Duration::from_secs(600), false)
-        .await
-        .ok_or_else(|| anyhow!("task should exist"))?;
-    assert_eq!(wait_result.reason, BackgroundTaskWaitReason::Finished);
-
-    // Give the watchdog time to notice the terminal status and exit.
-    sleep(Duration::from_secs(30)).await;
-    while let Ok(event) = bus_rx.try_recv() {
-        if let BusEvent::BackgroundTaskStalled(event) = event {
-            assert_ne!(
-                event.task_id, info.task_id,
-                "watchdog must not fire for a task that finished within its window"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn disarm_stall_watchdog_clears_state() -> Result<()> {
-    let tmp = tempdir()?;
-    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
-
-    let info = manager
-        .spawn_with_notify(
-            "bash",
-            None,
-            "session-stall-disarm",
-            false,
-            false,
-            |_output_path| async move {
-                sleep(Duration::from_secs(3600)).await;
-                Ok(TaskResult::completed(Some(0)))
-            },
-        )
-        .await;
-
-    manager
-        .arm_stall_watchdog(&info.task_id, 45)
-        .await
-        .ok_or_else(|| anyhow!("watchdog should arm"))?;
-    assert!(manager.disarm_stall_watchdog(&info.task_id).await);
-
-    let status = manager
-        .status(&info.task_id)
-        .await
-        .ok_or_else(|| anyhow!("status should exist"))?;
-    assert_eq!(status.stall_wake_seconds, None);
-
-    manager.cancel(&info.task_id).await?;
     Ok(())
 }
 
@@ -1176,5 +1183,38 @@ async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
         1
     );
     assert!(started.elapsed() < Duration::from_secs(10));
+    Ok(())
+}
+
+/// Every server shares the task directory. If another one reported the exit,
+/// the waiting session would never hear of it and the child stays a zombie.
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_exit_is_left_to_the_server_that_started_it() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    let mut child = std::process::Command::new("true").spawn()?;
+    let info = manager.reserve_task_info();
+    let started = Utc::now().to_rfc3339();
+    manager
+        .register_detached_task(&info, "bash", None, "s", child.id(), &started, true, true)
+        .await;
+    child.wait()?;
+
+    let path = manager.status_path_for(&info.task_id);
+    let mut status = manager.read_status_file(&path).await.unwrap();
+    assert_eq!(status.owner_pid, Some(std::process::id()));
+    // PID 1 stands in for another live server.
+    status.owner_pid = Some(1);
+    BackgroundTaskManager::write_status_file(&path, &status).await;
+    manager.sweep().await;
+    let seen = manager.status(&info.task_id).await.unwrap();
+    assert_eq!(seen.status, BackgroundTaskStatus::Running);
+
+    // Once that server is gone, anyone may report it.
+    status.owner_pid = Some(u32::MAX >> 1);
+    BackgroundTaskManager::write_status_file(&path, &status).await;
+    let seen = manager.status(&info.task_id).await.unwrap();
+    assert_eq!(seen.status, BackgroundTaskStatus::Failed);
     Ok(())
 }

@@ -404,6 +404,7 @@ export type ApiEvent =
   | { ev: "message_accepted"; session_id: string }
   /** Another client started a turn with this prompt. Not echoed to the sender. */
   | { ev: "peer_user_message"; session_id: string; content: string }
+  | { ev: "mobile_session_close_requested"; session_id: string; expires_at_ms: number }
   | {
       ev: "permission_request";
       session_id: string;
@@ -535,6 +536,7 @@ export const KNOWN_EVENT_KINDS = [
   "background_progress",
   "message_accepted",
   "peer_user_message",
+  "mobile_session_close_requested",
   "permission_request",
   "session_status",
   "session_recovery",

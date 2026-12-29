@@ -14,6 +14,7 @@ pub(super) enum ProgressMode {
 pub(super) struct TurnSupport {
     pub progress: ProgressMode,
     pub sandbox: bool,
+    pub continuity: bool,
 }
 
 pub(super) fn apply_tool_scope(
@@ -48,8 +49,18 @@ pub(super) async fn require_context_support(
     context: Option<&TurnContext>,
     worker_inference: bool,
 ) -> Result<TurnSupport> {
+    let client = super::build_http_client(gateway_url)?;
+    check_gateway(&client, gateway_url, context, worker_inference).await
+}
+
+pub(super) async fn check_gateway(
+    client: &reqwest::Client,
+    gateway_url: &str,
+    context: Option<&TurnContext>,
+    worker_inference: bool,
+) -> Result<TurnSupport> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
-    let response = super::build_http_client(gateway_url)?
+    let response = client
         .get(&url)
         .timeout(std::time::Duration::from_secs(10))
         .send()
@@ -63,6 +74,7 @@ pub(super) async fn require_context_support(
     let health: serde_json::Value = response.json().await?;
     let mut support = check_context_support(&health, context, worker_inference)?;
     support.sandbox &= direct;
+    support.continuity &= direct;
     Ok(support)
 }
 
@@ -116,6 +128,8 @@ fn check_context_support(
     }
     let streaming = offers(jcode_serverless::gateway::CAP_TURN_STREAM_V1);
     Ok(TurnSupport {
+        continuity: !worker_inference
+            && offers(jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1),
         progress: if streaming {
             ProgressMode::Stream
         } else {
@@ -160,6 +174,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -610,6 +625,7 @@ mod tests {
             feedback_enabled: false,
             supports_inline_html: false,
             submitting_client_env: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,

@@ -716,6 +716,7 @@ pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, Str
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
     child.save_fork(&parent_session_id, app.session.display_name())?;
+    crate::server::initialize_split_session(&child.id)?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 

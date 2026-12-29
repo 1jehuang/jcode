@@ -170,10 +170,29 @@ fn is_terminal(status: &BackgroundTaskStatus) -> bool {
     !matches!(status, BackgroundTaskStatus::Running)
 }
 
-fn is_success(status: &BackgroundTaskStatus, exit_code: Option<i32>) -> Option<bool> {
-    match status {
+// Legacy Bash workers return the command output without a structured exit.
+// The task is finished, not missing, but its text cannot prove success.
+fn unreported_bash_exit(task: &background::TaskStatusFile) -> bool {
+    task.tool_name == "bash"
+        && task.status == BackgroundTaskStatus::Completed
+        && task.exit_code.is_none()
+}
+
+fn display_status(task: &background::TaskStatusFile) -> &'static str {
+    if unreported_bash_exit(task) {
+        "completed (exit code not reported)"
+    } else {
+        status_label(&task.status)
+    }
+}
+
+fn is_success(task: &background::TaskStatusFile) -> Option<bool> {
+    if task.outcome_unknown() || unreported_bash_exit(task) {
+        return None;
+    }
+    match task.status {
         BackgroundTaskStatus::Running => None,
-        BackgroundTaskStatus::Completed => Some(exit_code.unwrap_or(0) == 0),
+        BackgroundTaskStatus::Completed => Some(task.exit_code.is_none_or(|code| code == 0)),
         BackgroundTaskStatus::Superseded => Some(true),
         BackgroundTaskStatus::Failed => Some(false),
     }
@@ -237,7 +256,7 @@ fn task_metadata(
         "status": status_label(&task.status),
         "is_terminal": is_terminal(&task.status),
         "outcome_unknown": task.outcome_unknown(),
-        "is_success": if task.outcome_unknown() { None } else { is_success(&task.status, task.exit_code) },
+        "is_success": is_success(task),
         "exit_code": task.exit_code,
         "error": task.error,
         "session_id": task.session_id,
@@ -269,7 +288,7 @@ fn format_task_details(task: &background::TaskStatusFile) -> String {
             task.display_name.as_deref()
         ),
         task.tool_name,
-        status_label(&task.status),
+        display_status(task),
         task.session_id,
         task.started_at,
     );
@@ -352,10 +371,12 @@ fn missing_receipt_notice(ctx: &ToolContext, task: &background::TaskStatusFile) 
     (ctx.execution_mode == super::ToolExecutionMode::AgentTurn
         && task.session_id == ctx.session_id
         && task.outcome_unknown())
-        .then(|| format!(
-            "Task: {}\nStatus: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically.\n",
-            task.task_id
-        ))
+        .then(|| {
+            let reason = task.error.as_deref().filter(|_| task.tool_name == "bash")
+                .and_then(super::remote_exec::receipt_hint)
+                .unwrap_or("The command may have completed.");
+            format!("Task: {}\nStatus: unknown (no receipt). {reason} Check the workspace and logs on the original device. Do not rerun it automatically.\n", task.task_id)
+        })
 }
 
 /// Waiting for completion gates further execution on the original receipt.
@@ -519,6 +540,8 @@ impl BgTool {
                         task.tool_name,
                         if task.outcome_unknown() {
                             "unknown"
+                        } else if unreported_bash_exit(task) {
+                            "completed*"
                         } else {
                             status_label(&task.status)
                         },
@@ -528,6 +551,9 @@ impl BgTool {
                     ));
                 }
 
+                if tasks.iter().any(unreported_bash_exit) {
+                    output.push_str("\n* Bash exit code not reported. Check the output before assuming success.\n");
+                }
                 if tasks.iter().any(|task| task.outcome_unknown()) {
                     output.push_str("\nUnknown: no receipt. Check the workspace and logs before taking further action. Do not rerun these tasks.\n");
                 }
@@ -613,11 +639,8 @@ impl BgTool {
                 } else if let Some(ref info) = status
                     && info.status != crate::bus::BackgroundTaskStatus::Running
                 {
-                    let mut header = format!(
-                        "[task {} · status: {}",
-                        task_id,
-                        format!("{:?}", info.status).to_lowercase()
-                    );
+                    let mut header =
+                        format!("[task {} · status: {}", task_id, display_status(info));
                     if let Some(code) = info.exit_code {
                         header.push_str(&format!(" · exit: {}", code));
                     }
@@ -649,11 +672,16 @@ impl BgTool {
                     .await?
                     .remove(0);
                 let grace = Duration::from_millis(params.graceful_timeout_ms.unwrap_or(400));
-                match manager.cancel_with_grace(&task_id, grace).await? {
-                    true => Ok(ToolOutput::new(format!("Task {} cancelled.", task_id))
+                match manager.cancel_outcome_with_grace(&task_id, grace).await? {
+                    background::CancelOutcome::StoppedWaiting => Ok(ToolOutput::new(format!(
+                        "Stopped waiting for task {task_id}. Its outcome is unknown. The command may still be running on the device. Check the workspace and logs. Do not rerun it."
+                    ))
+                    .with_title(format!("bg cancel {task_id}: outcome unknown"))
+                    .with_metadata(json!({"task_id": task_id, "cancelled": false, "outcome_unknown": true}))),
+                    background::CancelOutcome::Cancelled => Ok(ToolOutput::new(format!("Task {} cancelled.", task_id))
                         .with_title(format!("bg cancel {}", task_id))
                         .with_metadata(json!({"task_id": task_id, "cancelled": true, "graceful_timeout_ms": grace.as_millis()}))),
-                    false => Err(anyhow::anyhow!(
+                    background::CancelOutcome::NotRunning => Err(anyhow::anyhow!(
                         "Task {} not found or already completed.",
                         task_id
                     )),
@@ -708,7 +736,7 @@ impl BgTool {
                         Ok(ToolOutput::new(format!(
                             "Updated background task delivery for {}.\nStatus: {}\nNotify: {}\nWake: {}{}",
                             task_id,
-                            status_label(&task.status),
+                            display_status(&task),
                             task.notify,
                             task.wake,
                             stall_line
@@ -730,7 +758,8 @@ impl BgTool {
             "wait" => {
                 let task_ids = resolve_task_ids(manager, &ctx, &params, "wait", true).await?;
                 let requested_wait = params.max_wait_seconds.unwrap_or(DEFAULT_WAIT_SECONDS);
-                let capped_wait = requested_wait.min(MAX_WAIT_SECONDS);
+                let capped_wait =
+                    super::codemode::cap_wait_seconds(requested_wait.min(MAX_WAIT_SECONDS));
                 let wait_duration = Duration::from_secs(capped_wait);
                 // watch/delivery only updates notification settings and does not
                 // block. Only the actual wait action owns foreground metadata.
@@ -745,7 +774,7 @@ impl BgTool {
                     let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
                     let wait = wait_many(
                         manager,
-                        &ctx.session_id,
+                        &ctx,
                         &task_ids,
                         wait_duration,
                         params
@@ -756,23 +785,22 @@ impl BgTool {
                     let (reason, tasks) = tokio::select! {
                         result = wait => result?,
                         _ = user_input, if capped_wait > 0 => {
-                            let mut tasks = Vec::new();
-                            for task_id in &task_ids {
-                                if let Some(task) = manager.status(task_id).await {
-                                    tasks.push(task);
-                                }
-                            }
+                            let tasks = wait::wait_snapshot(manager, &ctx, &task_ids).await?;
                             ("user_message".to_string(), tasks)
                         }
                     };
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if capped_wait < requested_wait.min(MAX_WAIT_SECONDS) {
+                        output.push_str(&format!(
+                            "Wait capped at {capped_wait}s by the script time limit.\n"
+                        ));
+                    }
                     if reason == "user_message" {
                         output.push_str(USER_INPUT_WAIT_NOTE);
                         output.push_str("\n\n");
                     }
                     for task in &tasks {
-                        require_wait_receipt(&ctx, task)?;
                         output.push_str(&format!(
                             "- {} · {} · {}\n",
                             task.task_id,
@@ -780,7 +808,7 @@ impl BgTool {
                                 &task.tool_name,
                                 task.display_name.as_deref()
                             ),
-                            status_label(&task.status)
+                            display_status(task)
                         ));
                     }
                     return Ok(ToolOutput::new(output).with_title("bg wait multiple").with_metadata(json!({
@@ -851,10 +879,10 @@ impl BgTool {
                             ),
                         };
                         output.push_str(&format_task_details(&task));
-                        if requested_wait > MAX_WAIT_SECONDS {
+                        if requested_wait > capped_wait {
                             output.push_str(&format!(
                                 "Requested wait was capped from {}s to {}s.\n",
-                                requested_wait, MAX_WAIT_SECONDS
+                                requested_wait, capped_wait
                             ));
                         }
 
@@ -919,6 +947,19 @@ impl BgTool {
 }
 
 #[cfg(test)]
+fn ctx(session: &str) -> ToolContext {
+    ToolContext {
+        session_id: session.into(),
+        message_id: "test".into(),
+        tool_call_id: "bg".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    }
+}
+
+#[cfg(test)]
 #[path = "bg_ownership_tests.rs"]
 mod ownership_tests;
 
@@ -932,13 +973,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
         let sid = "bg_multi_wait_metadata";
+        let ctx = ctx(sid);
         let task = manager
             .spawn("test", sid, |_| async {
                 std::future::pending::<Result<background::TaskResult>>().await
             })
             .await;
         let ids = vec![task.task_id.clone()];
-        let result = wait_many(&manager, sid, &ids, Duration::ZERO, false, "all")
+        let result = wait_many(&manager, &ctx, &ids, Duration::ZERO, false, "all")
             .await
             .unwrap();
         assert_eq!(result.0, "timeout");
@@ -946,7 +988,7 @@ mod tests {
 
         let mut future = Box::pin(wait_many(
             &manager,
-            sid,
+            &ctx,
             &ids,
             Duration::from_secs(30),
             false,

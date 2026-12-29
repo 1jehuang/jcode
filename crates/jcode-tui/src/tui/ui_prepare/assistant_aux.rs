@@ -75,6 +75,22 @@ pub(super) fn assistant_aux_data(
     if display_rows && !msg.content.contains("```plan") {
         return data;
     }
+    cache_assistant_aux(key, &data);
+    data
+}
+
+// The prepared body already owns these selection rows. Don't pin a second
+// large set per width: keeping the Arc unique lets render_message_into move
+// the original strings into raw_plain_lines instead of cloning every line.
+const MAX_CACHED_AUX_BYTES: usize = 64 * 1024;
+
+fn cache_assistant_aux(key: AssistantAuxKey, data: &Arc<AssistantAuxData>) {
+    let rows = &data.logical_plain_lines;
+    let bytes =
+        rows.capacity() * size_of::<String>() + rows.iter().map(String::capacity).sum::<usize>();
+    if bytes > MAX_CACHED_AUX_BYTES {
+        return;
+    }
     let mut cache = match assistant_aux_cache().lock() {
         Ok(c) => c,
         Err(poisoned) => poisoned.into_inner(),
@@ -87,7 +103,6 @@ pub(super) fn assistant_aux_data(
             }
         }
     }
-    data
 }
 
 #[cfg(test)]
@@ -146,6 +161,34 @@ mod tests {
         let cache = assistant_aux_cache().lock().unwrap();
         assert_eq!(cache.entries.capacity(), 0);
         assert_eq!(cache.order.capacity(), 0);
+    }
+
+    #[test]
+    fn oversized_selection_rows_stay_unique_and_keep_their_mapping() {
+        let _render_lock = ui::render_state_test_lock();
+        let msg = DisplayMessage::assistant("界abc".repeat(MAX_CACHED_AUX_BYTES / 6));
+        let mode = crate::config::DiffDisplayMode::default();
+        let align = default_message_alignment("assistant", false);
+        let cached = render_assistant_message(&msg, 80, mode);
+        let data = assistant_aux_data(&msg, &cached, 80, false, mode, align);
+        let key = AssistantAuxKey {
+            message_hash: msg.stable_cache_hash(),
+            content_len: msg.content.len(),
+            content_width: 80,
+            centered: false,
+            diff_mode: mode,
+            cached_len: cached.len(),
+        };
+        // The test renderer bypasses memoization, so exercise admission explicitly.
+        cache_assistant_aux(key, &data);
+        assert_eq!(Arc::strong_count(&data), 1, "selection rows should move");
+        assert_eq!(data.logical_plain_lines, [msg.content.as_str()]);
+        let maps =
+            map_display_lines_to_logical_lines(&cached, &data.logical_plain_lines, 17).unwrap();
+        assert_eq!(maps.len(), 1);
+        assert_eq!(maps[0].raw_line, 17);
+        assert_eq!(maps[0].start_col, 0);
+        assert_eq!(maps[0].end_col, 5 * (MAX_CACHED_AUX_BYTES / 6));
     }
 
     #[test]

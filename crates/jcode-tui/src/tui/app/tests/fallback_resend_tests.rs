@@ -81,6 +81,69 @@ fn pinned_quota_error(id: u64) -> crate::protocol::ServerEvent {
 }
 
 #[test]
+fn pinned_quota_auto_account_reaches_daemon_without_resending() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI");
+        let mut peer = BufReader::new(connection.take_dummy_peer().unwrap());
+        let id = app.current_message_id.unwrap();
+        app.handle_server_event(pinned_quota_error(id), &mut connection);
+        assert!(app.pending_fallback_offer.is_some());
+        let next = connection.next_request_id_for_test();
+        app.input = "/model  auto-accoun".into();
+        app.cursor_pos = app.input.len();
+        app.sync_model_picker_preview_from_input();
+        assert!(
+            app.inline_interactive_state
+                .as_ref()
+                .is_some_and(|p| p.preview)
+        );
+        rt.block_on(async {
+            app.handle_remote_key(KeyCode::Char('t'), KeyModifiers::NONE, &mut connection)
+                .await
+                .unwrap();
+            assert!(app.inline_interactive_state.is_none());
+            app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut connection)
+                .await
+                .unwrap();
+            remote::process_remote_followups(&mut app, &mut connection).await;
+            assert_eq!(connection.next_request_id_for_test(), next + 1);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(1),
+                        peer.read_line(&mut line)
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap()
+                        > 0
+                );
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if request["id"] == next {
+                    assert_eq!(request["type"], "set_model");
+                    assert_eq!(request["model"], "auto-account");
+                    break;
+                }
+            }
+        });
+        assert!(!app.apply_pending_fallback_offer());
+        assert!(app.pending_fallback_resend.is_none());
+        assert!(app.current_message_id.is_none());
+        assert_eq!(
+            App::model_picker_preview_filter("/model auto-account-v2").as_deref(),
+            Some("auto-account-v2")
+        );
+    });
+}
+
+#[test]
 fn pinned_quota_offers_only_an_approved_login_and_requires_explicit_acceptance() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

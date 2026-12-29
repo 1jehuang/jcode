@@ -3,6 +3,7 @@
 
 Real agent loops, tool execution and (with --interactive) terminals. Only model
 responses are scripted. No external network access, account or competitor benchmark.
+Use --interactive --resize for a long fourth reply and four viewport samples.
 Uses the same namespace requirements as bench_session_pss.py. JSON on stdout.
 For serverless, pass --fixture-gateway PATH to the loopback-only test build
 in docs/benchmarks/session-pss-2026-12-21.md, not the normal jcode binary.
@@ -24,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_session_pss as bench
 import bench_workload_gateway as gateway
+import bench_workload_resize as resize
 from bench_headless_memory import TURNS, debug_cmd
 
 
@@ -100,13 +102,18 @@ def validate_history(history):
     assert results[0]["content"].strip() in ("2", "2\n\n--- Command finished with exit code: 0 ---")
 
 
-def sample(binary, n, interactive, fixture_gateway=None):
+def sample(binary, n, interactive, fixture_gateway=None, *, resize_chat=False):
     # Open before prepare_client hides /tmp. Both binaries may live there.
     roles = {}
     extra = {}
     gateway_source = fixture_gateway.open("rb") if fixture_gateway else nullcontext()
     with gateway_source as source:
         client, digest = bench.prepare_client(binary)
+        if resize_chat:
+            # This process is now PID 1 in a disposable namespace. Set the
+            # fixture before starting its server or validating any history.
+            assert interactive
+            ANSWERS[3] = resize.long_answer()
         (bench.WORK / "README.md").write_text("# PSS fixture\n")
         (bench.WORK / "main.rs").write_text('fn main() { println!("Hello"); }\n')
         if source is not None:
@@ -144,7 +151,8 @@ def sample(binary, n, interactive, fixture_gateway=None):
     sessions = {}
     for _ in range(n):
         if interactive:
-            terminal = bench.Terminal([*argv, "--model", bench.pool.SONNET], env)
+            size = resize.SIZES[0] if resize_chat else None
+            terminal = bench.Terminal([*argv, "--model", bench.pool.SONNET], env, size=size)
             attached = terminal.probe()
             if daemon_pid is None:
                 assert attached["scope"] == "temporary" and attached["owner_pid"] is None
@@ -185,7 +193,10 @@ def sample(binary, n, interactive, fixture_gateway=None):
                 future.result()
             time.sleep(1)
     # Validate after measuring so diagnostic serialization cannot inflate PSS.
-    result = bench.measure(roles)
+    if resize_chat:
+        result = resize.measure(roles, sessions, command, ANSWERS[3])
+    else:
+        result = bench.measure(roles)
     members = json.loads(command("swarm:members"))
     assert len(members) == n and {m["session_id"] for m in members} == sessions.keys()
     assert all(m["is_headless"] != interactive and m["live_attachments"] == int(interactive) for m in members)
@@ -219,17 +230,23 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--fixture-gateway", type=Path, help="separate test gateway built for 127.0.0.1:8124")
     parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--resize", action="store_true", help="use a long reply and resize the live terminals")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--_count", type=int, choices=(1, 10), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.resize and not args.interactive:
+        parser.error("--resize requires --interactive")
     if args._count:
-        print(json.dumps(sample(args.binary, args._count, args.interactive, args.fixture_gateway)))
+        print(json.dumps(sample(args.binary, args._count, args.interactive, args.fixture_gateway,
+                                resize_chat=args.resize)))
         return
     argv = [sys.executable, "-I", __file__, str(args.binary)]
     if args.interactive:
         argv.append("--interactive")
+    if args.resize:
+        argv.append("--resize")
     if args.fixture_gateway:
         argv += ["--fixture-gateway", str(args.fixture_gateway)]
     runs = []
@@ -248,9 +265,12 @@ def main():
         run["marginal_mib"] = (p10 - p1) / 9
         print(f"{i+1}: P1={p1:.2f} P10={p10:.2f} (P10-P1)/9={run['marginal_mib']:.3f} MiB", file=sys.stderr)
         runs.append(run)
-    print(json.dumps(dict(mode="interactive" if args.interactive else "headless", turns=len(TURNS),
-                          model="scripted", memory_enabled=False, runs=runs,
-                          median_marginal_mib=statistics.median(r["marginal_mib"] for r in runs)), indent=2))
+    summary = dict(mode="interactive" if args.interactive else "headless", turns=len(TURNS),
+                   model="scripted", memory_enabled=False, runs=runs,
+                   median_marginal_mib=statistics.median(r["marginal_mib"] for r in runs))
+    if args.resize:
+        summary["median_by_size_mib"] = resize.medians(runs)
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

@@ -136,6 +136,102 @@ fn compacted_history_uses_display_pairs_not_private_summary_and_binds_legacy_pro
 }
 
 #[test]
+fn compacted_mid_turn_restores_the_prompt_before_its_tools_even_after_a_follow_up() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    let message = |role, text| json!({"role":role,"content":[{"type":"text","text":text}]});
+    let mut saved = json!({
+        "turns":[{"prompt":"first", "response":"earlier"},
+                 {"prompt":"run<system-reminder>private", "response":"finished"}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"open_a_i_compaction","encrypted_content":"private"}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"c","name":"todo","input":{"update":[]}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"receipt"}]},
+            message("assistant", "progress"), message("assistant", "finished")
+        ]},
+        "relay_history":[message("user", "private"),message("assistant", "finished")]
+    });
+    let read = |value: &Value| {
+        client.save(&id, value.clone());
+        let event = client.event(json!({"req":"get_history", "session_id":id}));
+        assert!(!event.to_string().contains("private"));
+        event["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut expected = vec!["first", "earlier", "run", "receipt", "progress", "finished"];
+    assert_eq!(read(&saved), expected);
+    saved["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"prompt":"next","response":"reply"}));
+    saved["context"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .extend([message("user", "next"), message("assistant", "reply")]);
+    expected.extend(["next", "reply"]);
+    assert_eq!(read(&saved), expected);
+    let peek = client.event(json!({"req":"peek_session", "session_id":id, "limit":3}));
+    assert_eq!(peek["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(peek["messages"][0]["content"], "finished");
+
+    // A matched follow-up alone isn't evidence about the earlier partial turn.
+    saved["turns"][1]["response"] = json!("unrelated");
+    assert_eq!(read(&saved), &expected[3..]);
+    saved["turns"][1]["response"] = json!("finished");
+    saved["turns"][2]["prompt"] = json!("unrelated");
+    assert_eq!(read(&saved), &expected[3..]);
+
+    // An active follow-up has an input but no stored reply yet.
+    saved["turns"][2] = json!({"prompt":"next", "response":""});
+    let history = saved["context"]["history"].as_array_mut().unwrap();
+    history.pop();
+    history.last_mut().unwrap()["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"image", "media_type":"image/png", "data":"AQID"}));
+    assert_eq!(read(&saved), &expected[..7]);
+    let event = client.event(json!({"req":"get_history", "session_id":id}));
+    assert_eq!(event["images"][0]["anchor"]["ordinal"], 2);
+
+    saved["turns"][1]["prompt"] = json!("<system-reminder>private");
+    assert_eq!(
+        read(&saved),
+        [
+            "first", "earlier", "receipt", "progress", "finished", "next"
+        ]
+    );
+    saved["context"]["history"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    assert_eq!(read(&saved), &expected[3..7]);
+}
+
+#[test]
+fn compacted_repeated_prompts_match_from_the_newest_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    client.save(&id, json!({
+        "turns":[{"prompt":"again","response":"done"},{"prompt":"again","response":"done"}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"text","text":"## Previous Conversation Summary\n\nprivate\n\n---\n\n"}]},
+            {"role":"user","content":[{"type":"text","text":"again"}]},
+            {"role":"assistant","content":[{"type":"text","text":"done"}]}
+        ]}
+    }));
+    let history = client.event(json!({"req":"get_history", "session_id":id}));
+    assert_eq!(history["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(history["messages"][0], history["messages"][2]);
+    assert_eq!(history["messages"][1], history["messages"][3]);
+}
+
+#[test]
 fn parallel_preferences_do_not_clobber_each_other() {
     let root = tempfile::tempdir().unwrap();
     let client = Client::new(root.path(), "a");
@@ -259,14 +355,26 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
         b.request(attach.clone()).unwrap()["active_turn_id"],
         "b-turn"
     );
+    assert!(
+        b.request(attach.clone())
+            .unwrap()
+            .get("active_turn_started_at_ms")
+            .is_none()
+    );
     let _a = a.active.register("a", OLD, "a-turn").unwrap();
+    _a.progress.started_at_ms.set(1700000000123).unwrap();
     let attached = a.request(attach).unwrap();
     assert_eq!(attached["active_turn_id"], "a-turn");
+    assert_eq!(attached["active_turn_started_at_ms"], 1700000000123_u64);
     assert_eq!(attached["event"]["session"]["status"], "running");
     let history = a
         .request(json!({"req":"get_history", "session_id":OLD}))
         .unwrap();
     assert_eq!(history["active_turn_id"], "a-turn");
+    assert_eq!(
+        history["active_turn_started_at_ms"],
+        attached["active_turn_started_at_ms"]
+    );
     assert_eq!(
         history["event"]["messages"],
         json!([{"role":"user","content":"A only"}, {"role":"assistant","content":"reply"}])
@@ -275,6 +383,7 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
         .request(json!({"req":"peek_session", "session_id":OLD, "limit":1}))
         .unwrap();
     assert!(peek.get("active_turn_id").is_none());
+    assert!(peek.get("active_turn_started_at_ms").is_none());
     assert_eq!(peek["event"]["messages"].as_array().unwrap().len(), 1);
     drop(_different);
     let list = a.request(json!({"req":"list_sessions"})).unwrap();
@@ -306,6 +415,62 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
 }
 
 #[test]
+fn passive_info_is_tenant_local_and_never_attributes_a_new_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Client::new(root.path(), "a");
+    let b = Client::new(root.path(), "b");
+    for client in [&a, &b] {
+        client.save(OLD, prior("chat"));
+        client.event(json!({"req":"attach_session", "session_id":OLD}));
+    }
+    let stored = json!({"turns":1,"total":{"nanos":"123","partial":false},"handoff":false,
+        "serving":{"provider":"anthropic", "selected_model":null, "served_model":"claude-sonnet-4-5", "oauth":true}});
+    a.ctx
+        .store()
+        .replace_scoped(
+            format!("session-display-v1/{OLD}"),
+            &serde_json::to_vec(&stored).unwrap(),
+        )
+        .unwrap();
+    let runtime = json!({"req":"get_runtime_info", "session_id":OLD});
+    let info = json!({"req":"runtime_command", "session_id":OLD, "command":"info", "args":[]});
+    let full = a.request(runtime.clone()).unwrap();
+    assert_eq!(full["session_api_cost"], stored["total"]);
+    assert_eq!(full["execution_environments"], json!([]));
+    assert_eq!(full["served_model"], "claude-sonnet-4-5");
+    assert_eq!(full["auth_method"], "oauth");
+    assert!(
+        b.request(runtime)
+            .unwrap()
+            .get("session_api_cost")
+            .is_none()
+    );
+    assert!(
+        b.request(info.clone())
+            .unwrap()
+            .get("served_model")
+            .is_none()
+    );
+    a.event(json!({"req":"set_model","session_id":OLD,"model":"anthropic:claude-sonnet-4-6"}));
+    // A passive read must not decode the (potentially huge) history.
+    a.ctx
+        .store()
+        .replace_scoped(format!("sessions/{OLD}.json"), b"unreadable")
+        .unwrap();
+    let changed = a.request(info).unwrap();
+    assert_eq!(changed["event"]["model"], "claude-sonnet-4-6");
+    assert_eq!(changed["event"]["routes"], json!([]));
+    assert!(changed.get("served_model").is_none() && changed.get("auth_method").is_none());
+    assert_eq!(changed["session_api_cost"], stored["total"]);
+    assert!(
+        a.request(
+            json!({"req":"runtime_command", "session_id":OLD, "command":"info", "args":["extra"]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_internal_context() {
     let root = tempfile::tempdir().unwrap();
     let client = Client::new(root.path(), "a");
@@ -321,7 +486,7 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
         {"role":"assistant","content":[{"type":"reasoning_trace", "text":"private"},
             {"type":"tool_use", "id":"x", "name":"read", "input":{"path":"a"}, "thought_signature":"private"}]},
         {"role":"user","content":[{"type":"tool_result", "tool_use_id":"x", "content":"shown"},image,text("[Attached image associated with the preceding tool result: private]")]},
-        {"role":"assistant","content":[{"type":"anthropic_thinking", "thinking":"private", "signature":"private"}, text("done")]}
+        {"role":"assistant","content":[text("do"), {"type":"anthropic_thinking", "thinking":"private", "signature":"private"}, text("ne")]}
     ]);
     client.save(&id, json!({"turns":[{"prompt":"before", "response":"first"}, {"prompt":"look", "response":"done"}],
         "context":{"system":"private", "history":history, "inference_binding":"private"}, "relay_history":[text("private")], "last_turn_id":"private"}));
@@ -329,6 +494,7 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
     assert!(!event.to_string().contains("private"));
     assert_eq!(event["messages"].as_array().unwrap().len(), 5);
     assert_eq!(event["messages"][2]["content"], "look");
+    assert_eq!(event["messages"][4]["content"], "done");
     assert_eq!(
         event["messages"][3],
         json!({"role":"tool", "tool":{"id":"x", "name":"read", "input":{"path":"a"}}, "content":"shown"})
@@ -357,6 +523,39 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
     assert!(cloned.get("last_turn_id").is_none());
     assert!(cloned["context"]["system"].is_null());
     assert!(cloned["context"]["inference_binding"].is_null());
+}
+
+#[test]
+fn blank_chat_reports_the_default_without_pinning_it() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    let default = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
+    for query in [
+        json!({"req":"get_runtime_info", "session_id":id}),
+        json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]}),
+    ] {
+        let info = client.request(query).unwrap();
+        assert_eq!(info["event"]["model"], default);
+        assert!(info.get("served_model").is_none());
+    }
+    let models = client.event(json!({"req":"list_models", "session_id":id}));
+    assert_eq!(models["current"], default);
+
+    // Saving another preference must not turn the automatic default into a pin.
+    client.event(json!({"req":"set_reasoning_effort", "session_id":id, "effort":"max"}));
+    let input = json!({"req":"send_message", "session_id":id, "content":"hello"});
+    let (_, turn, dir) = prepare_turn(
+        &client.ctx,
+        "anthropic",
+        serde_json::from_value(input).unwrap(),
+    )
+    .unwrap();
+    assert!(dir.is_none());
+    let context = turn.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
+    assert_eq!(context.reasoning_effort.as_deref(), Some("max"));
 }
 
 #[test]

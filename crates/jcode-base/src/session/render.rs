@@ -1,3 +1,4 @@
+pub(super) mod preview;
 mod response_stats;
 mod video;
 pub use video::RenderedVideoBudget;
@@ -380,6 +381,7 @@ pub fn render_messages_and_media(
         session,
         DEFAULT_VISIBLE_COMPACTED_HISTORY_MESSAGES,
         include_videos,
+        Default::default(),
     );
     (messages, images)
 }
@@ -392,13 +394,19 @@ pub fn render_messages_and_images_with_compacted_history(
     Vec<RenderedImage>,
     Option<RenderedCompactedHistoryInfo>,
 ) {
-    render_history(session, compacted_history_visible, false)
+    render_history(
+        session,
+        compacted_history_visible,
+        false,
+        Default::default(),
+    )
 }
 
 fn render_history(
     session: &Session,
     compacted_history_visible: usize,
     include_videos: bool,
+    skipped: preview::Prefix,
 ) -> (
     Vec<RenderedMessage>,
     Vec<RenderedImage>,
@@ -416,11 +424,15 @@ fn render_history(
         .as_ref()
         .map(|state| state.compacted_count.min(session.messages.len()))
         .unwrap_or(0);
-    let (render_start_idx, compacted_info) = compacted_history_render_window(
-        &session.messages,
-        compacted_count,
+    let (start, mut compacted_info) = compacted_history_render_window(
+        &session.messages[skipped.stored..],
+        compacted_count - skipped.stored,
         compacted_history_visible,
     );
+    let render_start_idx = skipped.stored + start;
+    compacted_info.total_messages += skipped.visible;
+    compacted_info.remaining_messages += skipped.visible;
+    compacted_info.hidden_user_prompts += skipped.prompts;
     let compacted_info = (compacted_count > 0).then_some(compacted_info);
     let videos = include_videos.then(|| video::recent_slots(session, render_start_idx));
 

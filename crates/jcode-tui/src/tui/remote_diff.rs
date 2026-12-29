@@ -18,9 +18,20 @@ pub(crate) struct RemoteDiffTracker {
 }
 
 impl RemoteDiffTracker {
-    pub(crate) fn handle_tool_start(&mut self, id: &str, _name: &str) {
+    fn start_tool_timer(&mut self, id: &str) {
+        self.tool_exec_starts
+            .entry(id.to_string())
+            .or_insert_with(std::time::Instant::now);
+    }
+
+    pub(crate) fn handle_tool_start(&mut self, id: &str, name: &str) {
         self.current_tool_id = Some(id.to_string());
         self.tool_inputs.insert(id.to_string(), String::new());
+        // Hosted search is already running. Its final query and ToolExec can
+        // arrive with ToolDone, unlike local tools that still need arguments.
+        if name == crate::message::provider_native::PROVIDER_NATIVE_WEB_SEARCH_TOOL {
+            self.start_tool_timer(id);
+        }
     }
 
     pub(crate) fn handle_tool_input(&mut self, id: Option<&str>, delta: &str) {
@@ -44,9 +55,7 @@ impl RemoteDiffTracker {
     }
 
     pub(crate) fn handle_tool_exec(&mut self, id: &str, name: &str) {
-        self.tool_exec_starts
-            .entry(id.to_string())
-            .or_insert_with(std::time::Instant::now);
+        self.start_tool_timer(id);
         let input = self.tool_input_json(id);
         if show_diffs_enabled()
             && matches!(
@@ -204,6 +213,8 @@ mod keyed_tool_tests {
     #[test]
     fn tool_duration_tracks_execution_not_input_and_clears_state() {
         let mut tracker = RemoteDiffTracker::default();
+        tracker.handle_tool_start("local", "websearch");
+        assert_eq!(tracker.take_tool_duration("local"), None);
         tracker.handle_tool_start("a", "read");
         assert_eq!(tracker.take_tool_duration("a"), None);
         tracker.handle_tool_exec("a", "read");

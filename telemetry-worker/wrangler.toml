@@ -10,11 +10,11 @@ routes = [
   { pattern = "telemetry.jcode.sh", custom_domain = true }
 ]
 
-# Hourly retention prune (see RETENTION_DAYS in src/worker.js). Workers Paid
-# hard-caps each D1 database at 10 GB; pruning keeps durable raw history inside
-# the worker's lower storage-budget guardrail.
-# Five-minute ticks only expire old usage receipts. Hourly retention covers events.
-# Keep the 04:17 nightly job separate for account expiry, rollup repair and pricing.
+# Raw events are never deleted: when a database nears D1's 10 GB cap, new rows
+# go to the next one (BULK_SHARDS in src/worker.js).
+# Five-minute ticks only expire old usage receipts (duplicate-detection keys).
+# Hourly ticks unlink website attribution older than 90 days. The 04:17 nightly
+# job adds private account expiry, rollup repair and pricing.
 [triggers]
 crons = ["17 4 * * *", "17 0-3,5-23 * * *", "*/5 * * * *"]
 
@@ -29,6 +29,28 @@ database_id = "abaa524c-3e90-4ba9-a569-027e78a083c6"
 binding = "DB_BULK"
 database_name = "jcode-telemetry-bulk"
 database_id = "e7bb5e59-4a72-4dd2-b2c2-bcde2ebe011a"
+
+# Room for new raw events (BULK_SHARDS in src/worker.js). jcode-telemetry-bulk
+# is full and kept as is. Rows go to the first shard under 8 GB.
+[[d1_databases]]
+binding = "DB_BULK_2"
+database_name = "jcode-telemetry-bulk-2"
+database_id = "2fbfdb4f-7c4a-485a-a3e6-aa16df6e9887"
+
+[[d1_databases]]
+binding = "DB_BULK_3"
+database_name = "jcode-telemetry-bulk-3"
+database_id = "f4f4cb72-3146-42e3-b328-979184c15379"
+
+[[d1_databases]]
+binding = "DB_BULK_4"
+database_name = "jcode-telemetry-bulk-4"
+database_id = "ccd0821d-0940-4885-905f-5b9515685b83"
+
+[[d1_databases]]
+binding = "DB_BULK_5"
+database_name = "jcode-telemetry-bulk-5"
+database_id = "5aa2465d-9f34-4cb3-86bc-254e61328a73"
 
 # Separately consented prompt/transcript content. Keep this bucket private and
 # configure an R2 lifecycle rule that deletes objects after 30 days.

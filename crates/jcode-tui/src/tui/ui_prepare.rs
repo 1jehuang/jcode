@@ -169,7 +169,7 @@ fn push_user_prompt_lines(
     for (line_idx, content_line) in normalized.split('\n').enumerate() {
         let raw_line = raw_plain_lines.len();
         raw_plain_lines.push(content_line.to_string());
-        let prompt_width = unicode_width::UnicodeWidthStr::width(content_line);
+        let prompt_width = ui::line_display_width(content_line);
         let rendered_line_idx = lines.len();
         let is_first_line = line_idx == 0;
         if is_first_line {
@@ -1407,7 +1407,7 @@ impl BodyAcc {
     /// a streaming tool result that updates many times).
     fn push_auto(&mut self, line: Line<'static>) {
         let raw_text = ui::line_plain_text(&line);
-        let raw_width = unicode_width::UnicodeWidthStr::width(raw_text.as_str());
+        let raw_width = ui::line_display_width(&raw_text);
         let raw_line = self.raw_plain_lines.len();
         self.raw_plain_lines.push(raw_text);
         self.lines.push(line);
@@ -1424,6 +1424,17 @@ impl BodyAcc {
     fn push_blank(&mut self) {
         self.push_auto(Line::from(""));
     }
+}
+
+// Full layouts are shrunk before caching. Don't double every parallel row
+// buffer on the first small append, or reallocate on each streaming update.
+fn extend_body_rows<T>(rows: &mut Vec<T>, tail: impl IntoIterator<Item = T>) {
+    let tail = tail.into_iter();
+    let additional = tail.size_hint().0;
+    if rows.len() >= 1024 && additional > rows.capacity() - rows.len() {
+        rows.reserve_exact(additional.max(rows.len() / 8));
+    }
+    rows.extend(tail);
 }
 
 pub(super) fn prepare_body_incremental(
@@ -1511,21 +1522,25 @@ pub(super) fn prepare_body_incremental(
     let prev_prompt_len = prepared.user_prompt_texts.len();
     let edit_index_base = prepared.edit_tool_ranges.len();
 
-    prepared.wrapped_lines.extend(new_wrapped.wrapped_lines);
-    Arc::make_mut(&mut prepared.wrapped_copy_offsets)
-        .extend(new_wrapped.wrapped_copy_offsets.iter().copied());
-    Arc::make_mut(&mut prepared.raw_plain_lines)
-        .extend(new_wrapped.raw_plain_lines.iter().cloned());
-
-    {
-        let wrapped_line_map = Arc::make_mut(&mut prepared.wrapped_line_map);
-        for map in new_wrapped.wrapped_line_map.iter().copied() {
-            wrapped_line_map.push(WrappedLineMap {
+    extend_body_rows(&mut prepared.wrapped_lines, new_wrapped.wrapped_lines);
+    extend_body_rows(
+        Arc::make_mut(&mut prepared.wrapped_copy_offsets),
+        new_wrapped.wrapped_copy_offsets.iter().copied(),
+    );
+    extend_body_rows(
+        Arc::make_mut(&mut prepared.raw_plain_lines),
+        Arc::unwrap_or_clone(new_wrapped.raw_plain_lines),
+    );
+    extend_body_rows(
+        Arc::make_mut(&mut prepared.wrapped_line_map),
+        new_wrapped
+            .wrapped_line_map
+            .iter()
+            .map(|map| WrappedLineMap {
                 raw_line: map.raw_line + prev_raw_len,
-                ..map
-            });
-        }
-    }
+                ..*map
+            }),
+    );
 
     prepared.wrapped_user_indices.extend(
         new_wrapped
@@ -1586,19 +1601,18 @@ pub(super) fn prepare_body_incremental(
                 ..target
             }),
     );
-    prepared
-        .message_boundaries
-        .extend(
-            new_wrapped
-                .message_boundaries
-                .into_iter()
-                .map(|b| MessageBoundary {
-                    msg_hash: b.msg_hash,
-                    wrapped_len: b.wrapped_len + prev_len,
-                    raw_len: b.raw_len + prev_raw_len,
-                    user_prompt_len: b.user_prompt_len + prev_prompt_len,
-                }),
-        );
+    extend_body_rows(
+        &mut prepared.message_boundaries,
+        new_wrapped
+            .message_boundaries
+            .into_iter()
+            .map(|b| MessageBoundary {
+                msg_hash: b.msg_hash,
+                wrapped_len: b.wrapped_len + prev_len,
+                raw_len: b.raw_len + prev_raw_len,
+                user_prompt_len: b.user_prompt_len + prev_prompt_len,
+            }),
+    );
 
     prev
 }
@@ -2274,7 +2288,7 @@ fn wrap_lines(
     let mut wrapped_lines: Vec<Line> = Vec::new();
     for (orig_idx, line) in lines.into_iter().enumerate() {
         let raw_text = ui::line_plain_text(&line);
-        let raw_width = unicode_width::UnicodeWidthStr::width(raw_text.as_str());
+        let raw_width = ui::line_display_width(&raw_text);
         raw_plain_lines.push(raw_text);
         let is_user_line = user_line_mask.get(orig_idx).copied().unwrap_or(false);
         let wrap_width = if is_user_line { user_width } else { full_width };
@@ -2287,7 +2301,7 @@ fn wrap_lines(
         let repeated_prefix_width = if count > 1 {
             new_lines
                 .iter()
-                .map(|line| line.width())
+                .map(logical_lines::rendered_row_width)
                 .sum::<usize>()
                 .saturating_sub(raw_width)
                 .saturating_sub(first_copy_offset)
@@ -2298,7 +2312,7 @@ fn wrap_lines(
         let mut start_col = 0usize;
 
         for (row_idx, wrapped_line) in new_lines.iter().enumerate() {
-            let width = wrapped_line.width();
+            let width = logical_lines::rendered_row_width(wrapped_line);
             let visual_prefix = if row_idx == 0 {
                 first_copy_offset
             } else {
@@ -2397,7 +2411,7 @@ fn wrap_lines_with_map(
                 (map.raw_line, map.start_col, map.end_col)
             } else {
                 let raw_text = ui::line_plain_text(&line);
-                let raw_width = unicode_width::UnicodeWidthStr::width(raw_text.as_str());
+                let raw_width = ui::line_display_width(&raw_text);
                 let raw_line = raw_plain_lines.len();
                 raw_plain_lines.push(raw_text);
                 (raw_line, 0usize, raw_width)
@@ -2413,7 +2427,7 @@ fn wrap_lines_with_map(
         let repeated_prefix_width = if count > 1 {
             new_lines
                 .iter()
-                .map(|line| line.width())
+                .map(logical_lines::rendered_row_width)
                 .sum::<usize>()
                 .saturating_sub(end_col.saturating_sub(start_col))
                 .saturating_sub(first_copy_offset)
@@ -2424,7 +2438,7 @@ fn wrap_lines_with_map(
         let mut segment_start = start_col;
 
         for (row_idx, wrapped_line) in new_lines.iter().enumerate() {
-            let width = wrapped_line.width();
+            let width = logical_lines::rendered_row_width(wrapped_line);
             let visual_prefix = if row_idx == 0 {
                 first_copy_offset
             } else {

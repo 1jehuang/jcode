@@ -73,9 +73,17 @@ async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
     );
     let (tx, mut rx) = progress_channel();
     let mut observed = false;
-    read_turn_events(Cursor::new(wire), Some(&tx), &mut observed, async {}, false)
-        .await
-        .unwrap();
+    read_turn_events(
+        Cursor::new(wire),
+        Some(&tx),
+        &mut observed,
+        &mut ProgressOffset::default(),
+        async {},
+        false,
+        jcode_form_wire::Format::Sse,
+    )
+    .await
+    .unwrap();
     assert!(!observed, "identity alone is not replayable content");
     assert!(relay.progress(rx.recv().await.unwrap(), "s").is_empty());
     assert!(relay.progress(rx.recv().await.unwrap(), "s").is_empty());
@@ -124,10 +132,17 @@ async fn long_sse_stream_queues_only_new_payload_and_backpressures_the_reader() 
     let (tx, mut rx) = progress_channel();
     let read = async move {
         let mut observed = false;
-        let (_, body) =
-            read_turn_events(Cursor::new(wire), Some(&tx), &mut observed, async {}, false)
-                .await
-                .unwrap();
+        let (_, body) = read_turn_events(
+            Cursor::new(wire),
+            Some(&tx),
+            &mut observed,
+            &mut ProgressOffset::default(),
+            async {},
+            false,
+            jcode_form_wire::Format::Sse,
+        )
+        .await
+        .unwrap();
         assert!(observed);
         assert_eq!(body, "done");
     };
@@ -215,6 +230,56 @@ fn poll_sse_and_receipt_overlap_emit_each_tool_fragment_once_until_handoff() {
 }
 
 #[tokio::test]
+async fn interrupted_frames_preserve_separate_wire_and_render_positions() {
+    let (tx, mut rx) = progress_channel();
+    let mut offset = ProgressOffset::default();
+    let mut observed = false;
+    let wire = format!(
+        "data: {}\n\ndata: {}\n",
+        json!({"type":"progress", "text":"π", "events":[
+        {"kind":"future_display_event"}, {"kind":"text","text":"π"}]}),
+        json!({"type":"progress", "text":"not delivered"})
+    );
+    read_turn_events(
+        Cursor::new(wire),
+        Some(&tx),
+        &mut observed,
+        &mut offset,
+        async {},
+        true,
+        jcode_form_wire::Format::Sse,
+    )
+    .await
+    .unwrap_err();
+    assert!(observed);
+    assert_eq!(offset.request_header().as_deref(), Some("2:2"));
+    let mut relay = LiveRelay::default();
+    let mut render = |p| relay.progress(p, "test");
+    assert!(matches!(&render(rx.try_recv().unwrap())[..], [S::TextDelta(text)] if text == "π"));
+    assert!(rx.try_recv().is_err());
+    let tool = L::ToolExec { id: "x".into() };
+    let suffix = LiveTurnProgress {
+        events: vec![tool.clone()],
+        ..Default::default()
+    };
+    assert!(matches!(&render(offset.delta(suffix,true))[..], [S::ToolUseEndFor {id}] if id=="x"));
+    assert_eq!(offset.request_header().as_deref(), Some("3:2"));
+    // If an old owner returns a complete prefix the positions are replaced,
+    // not added. Tool events that were already rendered do not appear twice.
+    let full = LiveTurnProgress {
+        text: "π!".into(),
+        events: vec![
+            L::Text { text: "π".into() },
+            tool,
+            L::Text { text: "!".into() },
+        ],
+        ..Default::default()
+    };
+    assert!(matches!(&render(offset.snapshot(full))[..], [S::TextDelta(text)] if text=="!"));
+    assert_eq!(offset.request_header().as_deref(), Some("3:3"));
+}
+
+#[tokio::test]
 async fn legacy_text_overlap_and_sparse_frame_state_survive_sse_and_receipt() {
     let mut relay = LiveRelay::default();
     let snapshot = |text: &str| {
@@ -231,9 +296,17 @@ async fn legacy_text_overlap_and_sparse_frame_state_survive_sse_and_receipt() {
     ).to_owned() + END;
     let (tx, mut rx) = progress_channel();
     let mut observed = false;
-    read_turn_events(Cursor::new(wire), Some(&tx), &mut observed, async {}, false)
-        .await
-        .unwrap();
+    read_turn_events(
+        Cursor::new(wire),
+        Some(&tx),
+        &mut observed,
+        &mut ProgressOffset::default(),
+        async {},
+        false,
+        jcode_form_wire::Format::Sse,
+    )
+    .await
+    .unwrap();
     for i in 0..3 {
         out.extend(relay.progress(rx.try_recv().unwrap(), "test"));
         assert_eq!(relay.worker_live.contains_key("w"), i < 2);
@@ -243,4 +316,54 @@ async fn legacy_text_overlap_and_sparse_frame_state_survive_sse_and_receipt() {
         S::TextDelta(a), S::TextDelta(b), S::TextDelta(c)
     ] if a == "aé" && b == "!" && c == "z"));
     assert_eq!(relay.final_rest("aé!z.".into()), ".");
+}
+
+#[tokio::test]
+async fn form_frames_count_only_delivered_events_and_preserve_both_offsets() {
+    use jcode_form_wire::{self as wire, Format, Tag};
+    let mut frames = vec![];
+    wire::append(&mut frames, Tag::Heartbeat, b"").unwrap();
+    wire::append(&mut frames, Tag::Text, "π".as_bytes()).unwrap();
+    wire::append(&mut frames, Tag::Reasoning, b"private").unwrap();
+    wire::append(&mut frames, Tag::TextEvent, b"!").unwrap();
+    wire::append(
+        &mut frames,
+        Tag::Progress,
+        br#"{"type":"progress","events":[{"kind":"future_action"}],"vault_sync_requested":true}"#,
+    )
+    .unwrap();
+    let delivered = frames.len();
+    wire::append(&mut frames, Tag::Text, b"incomplete").unwrap();
+    for n in delivered..frames.len() {
+        let (tx, mut rx) = progress_channel();
+        let mut observed = false;
+        let mut offset = ProgressOffset::default();
+        let mut sync = false;
+        let error = read_turn_events(
+            Cursor::new(&frames[..n]),
+            Some(&tx),
+            &mut observed,
+            &mut offset,
+            async {
+                sync = true;
+            },
+            true,
+            Format::Form,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.is::<std::io::Error>());
+        assert!(observed && sync);
+        assert_eq!(offset.request_header().as_deref(), Some("4:2"));
+        let mut relay = LiveRelay::default();
+        let mut rendered = String::new();
+        while let Ok(delta) = rx.try_recv() {
+            for event in relay.progress(delta, "session") {
+                if let S::TextDelta(text) = event {
+                    rendered.push_str(&text);
+                }
+            }
+        }
+        assert_eq!(rendered, "π!");
+    }
 }

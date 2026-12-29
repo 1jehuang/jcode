@@ -92,7 +92,7 @@ impl Tool for EnvTool {
     }
 
     fn description(&self) -> &str {
-        "List, switch, or wait for execution environments (laptop, jcode cloud) that run workspace tools. \
+        "List, check status, switch, or wait for execution environments (laptop, jcode cloud) that run workspace tools. \
          wait blocks without spending tokens until an environment reconnects."
     }
 
@@ -104,12 +104,12 @@ impl Tool for EnvTool {
                 "intent": super::intent_schema_property(),
                 "action": {
                     "type": "string",
-                    "enum": ["list", "switch", "wait"],
-                    "description": "switch changes where bash/read/edit run. Files and cwd differ per environment."
+                    "enum": ["list", "status", "switch", "wait"],
+                    "description": "status checks recent Jcode link latency, CPU, RAM and disk without switching or starting compute. switch changes where bash/read/edit run. Files and cwd differ per environment."
                 },
                 "name": {
                     "type": "string",
-                    "description": "Environment name. Required for switch. For wait, omit to wait for any."
+                    "description": "Exact name from list. For status, omit for all visible environments. Required for switch. For wait, omit to wait for any."
                 },
                 "timeout_seconds": {
                     "type": "integer",
@@ -120,6 +120,9 @@ impl Tool for EnvTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        if input["action"] == "status" {
+            return remote_exec::environment_status(&ctx, &input, None).await;
+        }
         let input: EnvInput = serde_json::from_value(input)?;
         let session = ctx.session_id.as_str();
         match input.action.as_str() {
@@ -144,7 +147,7 @@ impl Tool for EnvTool {
                 )))
             }
             "wait" => {
-                let secs = input
+                let requested = input
                     .timeout_seconds
                     .unwrap_or(DEFAULT_WAIT_SECONDS)
                     .clamp(1, MAX_WAIT_SECONDS);
@@ -156,6 +159,9 @@ impl Tool for EnvTool {
                 if remote_exec::list_envs(session).is_empty() && name.is_none() {
                     return Ok(ToolOutput::new(render(session)));
                 }
+                // Apply the script budget after the ordinary one-second minimum:
+                // an exhausted script can only check if the device is online.
+                let secs = super::codemode::cap_wait_seconds(requested);
                 match remote_exec::wait_for_env(session, name, Duration::from_secs(secs)).await {
                     remote_exec::EnvWaitOutcome::Online(env) => {
                         let mut msg = format!("`{}` is online.", env.name);
@@ -175,7 +181,7 @@ impl Tool for EnvTool {
                     ))),
                 }
             }
-            other => bail!("unknown action `{other}`. Use list, switch, or wait."),
+            other => bail!("unknown action `{other}`. Use list, status, switch, or wait."),
         }
     }
 }

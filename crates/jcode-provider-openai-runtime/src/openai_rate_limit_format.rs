@@ -4,7 +4,10 @@ use super::super::*;
 /// Only a structured plan denial can establish an account-wide deadline.
 /// The display formatter rounds durations, so never parse its output back.
 pub(super) fn quota_reset_unix_ms(body: &str, model: &str, now: u64) -> Option<u64> {
-    let payload: Value = serde_json::from_str(body).ok()?;
+    let Ok(payload) = serde_json::from_str::<Value>(body) else {
+        // A plain-text or malformed denial cannot justify suppressing a login.
+        return None;
+    };
     let error = payload.get("error")?;
     if !["type", "code"]
         .iter()
@@ -160,6 +163,7 @@ mod tests {
             Some(1_800_000_099_000)
         );
         for body in [
+            "usage_limit_reached: reset in 30 seconds",
             r#"{"error":{"type":"rate_limit_error","resets_in_seconds":30}}"#,
             r#"{"error":{"type":"usage_limit_reached","model":"limited","resets_in_seconds":30}}"#,
             r#"{"error":{"type":"usage_limit_reached","resets_at":99}}"#,

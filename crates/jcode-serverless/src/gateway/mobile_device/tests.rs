@@ -55,9 +55,18 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
                 Box::pin(async move {
                     assert_eq!(device.owner().as_key(), "alice");
                     assert_eq!(device.name(), "desk");
+                    assert_eq!(device.supports_status(), device.is_owner_device());
+                    assert_eq!(device.uses_form_v1(), device.is_owner_device());
                     assert_eq!(device.directory(), std::path::Path::new("/code"));
-                    assert_eq!(device.chat.as_deref(), Some("session_exec-demo"));
-                    device.accept(&mut stream).await
+                    assert!(
+                        matches!(device.scope, DeviceScope::Owner)
+                            || device.scope == DeviceScope::Chat("session_exec-demo".into())
+                    );
+                    device.accept(&mut stream).await?;
+                    if device.uses_form_v1() {
+                        assert!(stream.nodelay()?);
+                    }
+                    Ok(())
                 })
             })),
             ..Default::default()
@@ -84,6 +93,10 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         "Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n{GRANT_HEADER}: {}\r\nAuthorization: Bearer alice\r\n{ENV_NAME_HEADER}: desk\r\n{WORKDIR_HEADER}: /code\r\n{MOBILE_SHARE_HEADER}: session_exec-demo",
         grant.expose()
     );
+    let enrolled = format!(
+        "{}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}, {CAP_WORKER_WIRE_V1}",
+        good.replace("session_exec-demo", "@owner-v1")
+    );
     for bad in [
         good.replace("Bearer alice", "Bearer bob"),
         good.replace("Authorization: Bearer alice\r\n", ""),
@@ -99,6 +112,23 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         format!("{good}\r\n{ENV_NAME_HEADER}: another"),
         format!("{good}\r\n{WORKDIR_HEADER}: /"),
         format!("{good}\r\nTransfer-Encoding: chunked"),
+        enrolled.replace("Bearer alice", "Bearer bob"),
+        enrolled.replace(
+            grant.expose(),
+            signer
+                .issue(&TenantId::remote("alice2")?, "worker", 60)
+                .expose(),
+        ),
+        enrolled.replace(
+            grant.expose(),
+            signer.issue(&owner, "anthropic", 60).expose(),
+        ),
+        enrolled.replace("@owner-v1", "@owner-v2"),
+        enrolled.replace("@owner-v1", "@owner-v1, *"),
+        format!("{enrolled}\r\nAuthorization: Bearer alice"),
+        format!("{enrolled}\r\n{MOBILE_SHARE_HEADER}: *"),
+        format!("{enrolled}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}"),
+        format!("{good}\r\n{MOBILE_SHARE_HEADER}: @owner-v1"),
     ] {
         let reply = request(bad).await?;
         assert!(reply.starts_with("HTTP/1.1 4"), "{reply}");
@@ -108,6 +138,63 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
     let reply = request(good).await?;
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
     assert!(reply.contains(&format!("Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\n")));
+    assert!(!reply.contains("X-Jcode-Worker-Wire"));
     assert_eq!(count.load(Ordering::SeqCst), 1);
+    let reply = request(enrolled).await?;
+    assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
+    assert!(reply.contains("\r\nX-Jcode-Worker-Wire: form.v1\r\n"));
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[test]
+fn owner_admission_needs_live_independent_device_and_turn_proofs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let context = |id: &str| {
+        TenantContext::remote(
+            TenantId::remote(id)?,
+            root.path(),
+            "http://127.0.0.1:1",
+            SecretString::new("test"),
+        )
+    };
+    let device = |scope, ttl| MobileDevice {
+        owner: TenantId::remote("alice").unwrap(),
+        scope,
+        name: "laptop".into(),
+        directory: "/work".into(),
+        status: false,
+        form_v1: false,
+        expires: Instant::now() + Duration::from_secs(ttl),
+        draining: Default::default(),
+    };
+    let alice = context("alice")?;
+    let bob = context("alice2")?;
+    let first = Arc::new(SecretString::new("same-login"));
+    let second = Arc::new(SecretString::new("same-login"));
+    let expires = now_unix_s() + 120;
+    let turn = MobileWorkspace::native(&alice, "same_session", &first, expires);
+    let next = MobileWorkspace::native(&alice, "same_session", &second, expires);
+    let foreign = MobileWorkspace::native(&bob, "same_session", &second, expires);
+    let expired = MobileWorkspace::native(&alice, "same_session", &second, 0);
+    let owner = device(DeviceScope::Owner, 60);
+    assert!(turn.same_turn(&turn.clone()));
+    assert!(!turn.same_turn(&next));
+    assert!(!next.same_turn(&foreign));
+    assert_eq!(
+        owner.frame_session(&turn).as_deref(),
+        Some("alice::owner::same_session")
+    );
+    assert!(owner.frame_session(&foreign).is_none());
+    assert!(owner.frame_session(&expired).is_none());
+    assert!(device(DeviceScope::Owner, 0).frame_session(&turn).is_none());
+    assert!(
+        device(DeviceScope::AllMobile, 60)
+            .frame_session(&turn)
+            .is_none()
+    );
+    drop(first);
+    assert!(owner.frame_session(&turn).is_none());
+    assert!(owner.frame_session(&next).is_some());
     Ok(())
 }

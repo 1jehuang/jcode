@@ -212,6 +212,23 @@ fn test_body_cache_state_accepts_large_single_entry_within_total_budget() {
         .get_exact(&key)
         .expect("expected large body cache entry to be retained");
     assert!(Arc::ptr_eq(&hit, &prepared));
+
+    // A drag through three widths keeps the two most recently used, not all
+    // of the intermediate transcripts that fit under the hard byte ceiling.
+    let cold = BodyCacheKey {
+        width: 110,
+        ..key.clone()
+    };
+    let next = BodyCacheKey {
+        width: 119,
+        ..key.clone()
+    };
+    cache.insert(cold.clone(), prepared.clone(), 60, 0);
+    assert!(cache.get_exact(&key).is_some());
+    cache.insert(next.clone(), prepared, 60, 0);
+    assert!(cache.get_exact(&cold).is_none());
+    assert!(cache.get_exact(&key).is_some());
+    assert!(cache.get_exact(&next).is_some());
 }
 
 #[test]
@@ -784,6 +801,23 @@ fn test_full_prep_cache_state_accepts_large_single_entry_within_total_budget() {
         .get_exact(&key)
         .expect("expected large full prep cache entry to be retained");
     assert!(Arc::ptr_eq(&hit, &prepared));
+
+    // A drag through three widths keeps the two most recently used, not all
+    // of the intermediate transcripts that fit under the hard byte ceiling.
+    let cold = FullPrepCacheKey {
+        width: 110,
+        ..key.clone()
+    };
+    let next = FullPrepCacheKey {
+        width: 119,
+        ..key.clone()
+    };
+    cache.insert(cold.clone(), prepared.clone());
+    assert!(cache.get_exact(&key).is_some());
+    cache.insert(next.clone(), prepared);
+    assert!(cache.get_exact(&cold).is_none());
+    assert!(cache.get_exact(&key).is_some());
+    assert!(cache.get_exact(&next).is_some());
 }
 
 #[test]

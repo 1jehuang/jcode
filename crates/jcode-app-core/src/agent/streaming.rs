@@ -107,7 +107,9 @@ impl Agent {
         tool_name: String,
         input: serde_json::Value,
     ) -> anyhow::Result<()> {
+        use super::turn_streaming_mpsc::{execute_with_background, requires_receipt};
         use super::{NativeToolResult, ToolContext, ToolExecutionMode};
+        use crate::tool::remote_exec::UnknownToolOutcome;
         use anyhow::Context;
         anyhow::ensure!(
             !self.provider.owns_agent_loop(),
@@ -134,20 +136,40 @@ impl Agent {
                 graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
                 execution_mode: ToolExecutionMode::AgentTurn,
             };
-            crate::telemetry::record_tool_call();
+            let needs_receipt = requires_receipt(&ctx.session_id, &tool_name);
+            let work = execute_with_background(
+                self.registry.clone(),
+                tool_name.clone(),
+                input.clone(),
+                ctx,
+                self.soft_interrupt_queue(),
+            );
             let output = tokio::select! {
                 biased;
                 _ = self.graceful_shutdown.notified() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool cancelled"),
-                _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed"),
-                output = super::turn_streaming_mpsc::execute_with_background(
-                    self.registry.clone(), tool_name.clone(), input.clone(), ctx, self.soft_interrupt_queue(),
-                ) => output,
+                // Never start on a closed channel. Once started, a ready tool
+                // result (including a typed loss) takes precedence over close.
+                output = async {
+                    if sender.is_closed() {
+                        return None;
+                    }
+                    crate::telemetry::record_tool_call();
+                    Some(work.await)
+                } => output,
+                _ = sender.closed() => needs_receipt.then(|| {
+                    Err(UnknownToolOutcome::new(
+                        "The native callback closed before the tool returned a receipt."
+                    ).into())
+                }),
+            };
+            let Some(output) = output else {
+                anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed")
             };
             match output {
                 Ok(output) => NativeToolResult::success(request_id, output.output),
                 Err(mut error) => {
                     crate::telemetry::record_tool_failure();
-                    if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                    if error.is::<UnknownToolOutcome>() {
                         let (_, blocks) = super::tool_error_result(&request_id, &mut error);
                         self.add_message(
                             Role::Assistant,
@@ -202,10 +224,14 @@ impl Agent {
             {
                 let images =
                     super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
-                let _ = tx.send(ServerEvent::SidePaneImages {
+                let event = ServerEvent::SidePaneImages {
                     session_id: self.session.id.clone(),
                     images,
-                });
+                };
+                if tx.send(event).is_err() {
+                    // A lost viewer must not prevent checkpointing remote effects.
+                    crate::logging::debug("Client disconnected before tool image delivery");
+                }
             }
         });
         if let Some((assistant, user)) = round {
@@ -255,16 +281,22 @@ impl Agent {
         }
         item
     }
-}
 
-pub(super) fn stream_interruption(error: &anyhow::Error) -> Option<String> {
-    if error
-        .downcast_ref::<StreamError>()
-        .is_some_and(|e| e.retry_after_secs.is_some())
-    {
-        return None;
+    pub(super) fn stream_interruption(&self, error: &anyhow::Error) -> Option<String> {
+        // Only the in-process tenant transport can attest to a draft EOF.
+        // Any context, including prepare_stream_item's execution fence, wins.
+        if error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>() {
+            return (error.chain().len() == 1 && !self.provider.relays_remote_agent_activity())
+                .then(|| error.to_string());
+        }
+        if error
+            .downcast_ref::<StreamError>()
+            .is_some_and(|e| e.retry_after_secs.is_some())
+        {
+            return None;
+        }
+        crate::network_retry::classify_network_interruption(error.as_ref())
     }
-    crate::network_retry::classify_network_interruption(error.as_ref())
 }
 
 fn stream_keepalive_interval() -> Duration {

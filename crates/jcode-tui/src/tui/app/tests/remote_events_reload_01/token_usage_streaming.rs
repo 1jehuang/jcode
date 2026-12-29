@@ -126,6 +126,8 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
+    app.is_processing = true;
+    app.status = ProcessingStatus::Streaming;
     app.streaming.streaming_tps_collect_output = true;
 
     app.handle_server_event(
@@ -143,6 +145,18 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
         &mut remote,
     );
 
+    // Some providers send no connection phase until the first token. The
+    // previous response's save step must not span that wait.
+    app.handle_server_event(
+        crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
+        &mut remote,
+    );
+    app.handle_server_event(
+        crate::protocol::ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("saving response"),
+        },
+        &mut remote,
+    );
     app.handle_server_event(
         crate::protocol::ServerEvent::KvCacheRequest {
             system_static_hash: 1,
@@ -161,6 +175,12 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
         &mut remote,
     );
 
+    assert!(!app.stream_message_ended);
+    assert!(app.status_detail.is_none());
+    assert!(matches!(
+        app.status,
+        ProcessingStatus::Connecting(crate::message::ConnectionPhase::WaitingForResponse)
+    ));
     assert!(!app.streaming.streaming_tps_collect_output);
 
     app.handle_server_event(

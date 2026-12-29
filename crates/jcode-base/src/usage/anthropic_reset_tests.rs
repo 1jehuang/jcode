@@ -236,3 +236,19 @@ fn outcomes_distinguish_cleared_limits_and_unknown_results() {
         assert!(!parse(json!({ "result": result })).limits_cleared());
     }
 }
+
+#[test]
+fn claude_reset_cache_refresh_is_not_recovery_and_confirmation_preserves_auth() {
+    use crate::provider;
+
+    let _home = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let label = Some("claude-confirmed-reset-guard");
+    let detail = || provider::provider_unavailability_detail_for_account_label("claude", label);
+    provider::record_provider_unavailable_for_account_label("claude", label, "401 unauthorized");
+    provider::record_provider_unavailable_for_account_label("claude", label, "session limit");
+    invalidate_anthropic_reset_cache(label);
+    assert!(detail().unwrap().starts_with("session limit"));
+    invalidate_anthropic_usage_reset_state(label);
+    assert!(detail().unwrap().starts_with("401 unauthorized"));
+    provider::clear_claude_provider_unavailability_for_account_label(label);
+}

@@ -81,19 +81,13 @@ impl ExactRoute {
         })
     }
 
+    /// Resolve only the pin. The same combined admission as for a pooled
+    /// account runs immediately before the single credential lookup. A raw
+    /// manifest may still contain a quota denial retired by a newer turn.
     pub fn account<'a>(
         &self,
         provider: &str,
         manifest: &'a VaultRoutingManifest,
-    ) -> Result<&'a VaultAccountRoute> {
-        self.account_with_health(provider, manifest, true)
-    }
-
-    pub fn account_with_health<'a>(
-        &self,
-        provider: &str,
-        manifest: &'a VaultRoutingManifest,
-        check_health: bool,
     ) -> Result<&'a VaultAccountRoute> {
         anyhow::ensure!(
             manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION,
@@ -162,11 +156,6 @@ impl ExactRoute {
                     == 1,
             "ambiguous exact route account"
         );
-        if check_health {
-            let now = routing::now_unix_ms();
-            anyhow::ensure!(!route.quota_exhausted_at(now), VaultRouteError::Exhausted);
-            anyhow::ensure!(route.available_at(now), VaultRouteError::CoolingDown);
-        }
         Ok(route)
     }
 }
@@ -288,11 +277,16 @@ mod tests {
         let exact =
             ExactRoute::parse("anthropic", "claude-future", Some("claude-oauth@Personal")).unwrap();
         let mut manifest = manifest();
+        let ready = |m: &VaultRoutingManifest| {
+            let route = exact.account("anthropic", m)?;
+            routing::RoutingState::default().require_healthy(route, routing::now_unix_ms())
+        };
         manifest.routes[1].known_exhausted = true;
-        assert!(exact.account("anthropic", &manifest).is_err());
+        assert!(ready(&manifest).is_err());
         manifest.routes[1].quota_reset_unix_ms = Some(routing::now_unix_ms() + 60_000);
-        assert!(exact.account("anthropic", &manifest).is_err());
+        assert!(ready(&manifest).is_err());
         manifest.routes[1].quota_reset_unix_ms = Some(routing::now_unix_ms());
+        assert!(ready(&manifest).is_ok());
         assert_eq!(
             exact.account("anthropic", &manifest).unwrap(),
             &manifest.routes[1]

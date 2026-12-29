@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Release helper. Platform CI for the exact commit is advisory:
+# Release helper. Tagging requires green platform CI for the exact commit:
 # - --prepare-fast: refresh target/selfdev before the release metadata commit.
 # - --fast-local: package that prepared binary and stage Linux on a draft, then
 #   let CI replace it with portable/signoff assets and add every other platform.
@@ -15,7 +15,7 @@ set -euo pipefail
 #   scripts/quick-release.sh --fast-local v0.5.5  # package it on a draft
 #   scripts/quick-release.sh --prepare-fast-macos v0.5.5
 #   scripts/quick-release.sh --fast-macos-local v0.5.5
-#   scripts/quick-release.sh --remote v0.5.5      # report CI status, then tag
+#   scripts/quick-release.sh --remote v0.5.5      # verify CI, then tag
 #   scripts/quick-release.sh --remote --source-commit <full-sha> v0.5.5
 #   scripts/quick-release.sh v0.5.5               # local Linux + macOS draft
 #   scripts/quick-release.sh --dry-run v0.5.5     # standard local build only
@@ -90,8 +90,8 @@ RELEASE_COMMIT="$(git rev-parse HEAD)"
 if [[ -n "$PINNED_COMMIT" ]]; then
     RELEASE_COMMIT="$(git rev-parse --verify "$PINNED_COMMIT^{commit}")"
     [[ "$RELEASE_COMMIT" == "$PINNED_COMMIT" ]] || { echo "Error: --source-commit must identify a commit, not a tag object." >&2; exit 1; }
-    git merge-base --is-ancestor "$RELEASE_COMMIT" HEAD || {
-        echo "Error: pinned release source must be an ancestor of HEAD." >&2
+    [[ "$(git rev-parse HEAD)" == "$RELEASE_COMMIT" ]] || {
+        echo "Error: HEAD must match the pinned release source." >&2
         exit 1
     }
 fi
@@ -150,16 +150,9 @@ fi
 
 working_tree_changes="$(git status --porcelain)"
 if [[ -n "$working_tree_changes" ]]; then
-    case "$MODE" in
-        standard|fast-local|prepare-fast|fast-macos-local|prepare-fast-macos)
-            echo "Error: --$MODE requires a clean working tree so the binary matches committed source." >&2
-            printf '%s\n' "$working_tree_changes" >&2
-            exit 1
-            ;;
-        remote)
-            echo "Warning: working-tree changes are not included; only committed release source will be tagged."
-            ;;
-    esac
+    echo "Error: --$MODE requires a clean working tree." >&2
+    printf '%s\n' "$working_tree_changes" >&2
+    exit 1
 fi
 
 if [[ "$MODE" == "fast-local" || "$MODE" == "prepare-fast" ]]; then
@@ -191,19 +184,17 @@ elapsed() {
 tag_and_push() {
     local head_commit remote_tags remote_commit local_commit repository origin_url package_version
     local push_urls current_tags
-    head_commit="$RELEASE_COMMIT"
-    if [[ -z "$PINNED_COMMIT" ]]; then
-        head_commit="$(git rev-parse HEAD)"
-    fi
+    head_commit="$(git rev-parse HEAD)"
     [[ "$head_commit" == "$RELEASE_COMMIT" ]] || {
         echo "Error: HEAD changed during release preparation. Start again at the intended release commit." >&2
         exit 1
     }
-    if [[ "$MODE" != "remote" && -n "$(git status --porcelain)" ]]; then
+    working_tree_changes="$(git status --porcelain)"
+    if [[ -n "$working_tree_changes" ]]; then
         echo "Error: working tree changed during release preparation." >&2
         exit 1
     fi
-    # Read committed metadata, not a possibly dirty remote-mode working copy.
+    # Read committed metadata from the exact candidate.
     package_version="$(git show "$head_commit:Cargo.toml" | python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')"
     [[ "$package_version" == "$VERSION_NUM" ]] || {
         echo "Error: committed package version $package_version does not match requested tag $VERSION." >&2
@@ -227,22 +218,12 @@ tag_and_push() {
         fi
     fi
 
-    # The release driver requests the run. This helper only reads its status.
-    echo "▸ Checking advisory platform CI for $head_commit..."
+    # The release driver owns the wait. Recheck the latest attempt immediately
+    # before tagging so a new dispatch or rerun cannot reuse stale approval.
+    echo "▸ Verifying exact-commit CI for $head_commit..."
     origin_url="$(git remote get-url origin)"
     repository="$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)"
-    if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0 --ignore-quality --advisory; then
-        echo "Error: could not run the CI status check for $repository at $head_commit." >&2
-        exit 1
-    fi
-    [[ -n "$PINNED_COMMIT" || "$(git rev-parse HEAD)" == "$head_commit" ]] || {
-        echo "Error: HEAD changed during CI preflight. No tag was pushed." >&2
-        exit 1
-    }
-    if [[ "$MODE" != "remote" && -n "$(git status --porcelain)" ]]; then
-        echo "Error: working tree changed during CI preflight. No tag was pushed." >&2
-        exit 1
-    fi
+    python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0
 
     push_urls="$(git remote get-url --push --all origin)"
     if [[ "$push_urls" != "$origin_url" || "$(git remote get-url origin)" != "$origin_url" ]]; then
@@ -252,6 +233,15 @@ tag_and_push() {
     current_tags="$(git ls-remote --tags origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")"
     if [[ "$current_tags" != "$remote_tags" ]]; then
         echo "Error: remote tag changed during CI preflight. Inspect the original run, do not retag." >&2
+        exit 1
+    fi
+    [[ "$(git rev-parse HEAD)" == "$head_commit" ]] || {
+        echo "Error: HEAD changed during CI preflight. No tag was pushed." >&2
+        exit 1
+    }
+    working_tree_changes="$(git status --porcelain)"
+    if [[ -n "$working_tree_changes" ]]; then
+        echo "Error: working tree changed during CI preflight. No tag was pushed." >&2
         exit 1
     fi
     if [[ -n "$remote_tags" ]]; then

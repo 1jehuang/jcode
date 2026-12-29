@@ -302,7 +302,8 @@ pub(super) fn draw(frame: &mut Frame, state: &Dashboard, view: &View, refreshing
     header(frame, top, state, refreshing);
     // Don't advance timers on sample data or a stale snapshot.
     let now = if state.demo || state.error.is_some() {
-        state.updated.unwrap_or_default()
+        // Without a sample time, runtime() will suppress elapsed estimates.
+        state.updated.unwrap_or(0)
     } else {
         now_unix_s()
     };

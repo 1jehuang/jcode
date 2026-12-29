@@ -1,4 +1,5 @@
 use super::*;
+use jcode_serverless::gateway::DeviceScope;
 use reqwest::header::AUTHORIZATION;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -28,14 +29,15 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         json!({"account_token":"token-canary", "provider":"worker", "credentials":{}})
     );
     assert!(!format!("{request:?}").contains("token-canary"));
-    for scope in ["*", "session_exec-test"] {
+    for scope in ["*", "session_exec-test", "@owner-v1"] {
         let device = Device {
             name: "xps14".into(),
             workdir: "/work dir".into(),
-            scope: scope.into(),
+            scope: DeviceScope::parse(scope).unwrap(),
         };
-        let grant =
+        let (grant, expires) =
             checked_grant(response_body(4600).to_string().as_bytes(), "owner-a", 1000).unwrap();
+        assert_eq!(expires, UNIX_EPOCH + Duration::from_secs(4600));
         let request = upgrade(&client, &device, &token, grant).build().unwrap();
         assert_eq!(
             request.url().as_str(),
@@ -52,6 +54,10 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         assert_eq!(headers[ENV_NAME_HEADER], "xps14");
         assert_eq!(headers[WORKDIR_HEADER], "/work dir");
         assert_eq!(headers[MOBILE_SHARE_HEADER], scope);
+        assert_eq!(
+            headers[CAPABILITIES_HEADER],
+            format!("{CAP_ENV_STATUS_V1},{CAP_WORKER_WIRE_V1}")
+        );
         assert!(!format!("{request:?}").contains("token-canary"));
         assert!(!format!("{request:?}").contains("owner-a:worker:"));
     }
@@ -139,18 +145,19 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         body.len()
     );
     let (response, _) = loopback(exchange(&client, &token).build().unwrap(), reply).await;
-    let grant = grant(response, "owner-a").await.unwrap();
+    let (grant, _) = grant(response, "owner-a").await.unwrap();
     let device = Device {
         name: "dev".into(),
         workdir: "/work".into(),
-        scope: "*".into(),
+        scope: DeviceScope::AllMobile,
     };
     let request = upgrade(&client, &device, &token, grant).build().unwrap();
     let reply = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\nfirst\n"
     );
     let (response, mut peer) = loopback(request, reply).await;
-    let mut stream = upgraded(response).await.unwrap();
+    let (mut stream, wire) = upgraded(response).await.unwrap();
+    assert_eq!(wire, Wire::Json);
     let mut bytes = [0; 6];
     timeout(Duration::from_secs(5), stream.read_exact(&mut bytes))
         .await
@@ -163,6 +170,64 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         .unwrap()
         .unwrap();
     assert_eq!(&bytes, b"reply\n");
+}
+
+#[tokio::test]
+async fn shared_worker_wire_keeps_scope_checks_after_upgrade() -> anyhow::Result<()> {
+    use super::super::{Frame, Lease};
+    let root = tempfile::tempdir()?;
+    let device = Device::scoped(
+        Some("dev".into()),
+        Some(root.path().into()),
+        DeviceScope::AllMobile,
+    )?;
+    let request = upgrade(
+        &client()?,
+        &device,
+        &SecretString::new("fake"),
+        HeaderValue::from_static("fixture"),
+    )
+    .build()?;
+    let mut bytes = Vec::new();
+    Wire::FormV1.encode(&Frame::EnvPing { id: 1 }, &mut bytes)?;
+    let reply = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\nX-Jcode-Worker-Wire: form.v1\r\n\r\n{}",
+        String::from_utf8(bytes)?
+    );
+    let (response, peer) = loopback(request, reply).await;
+    let (stream, wire) = upgraded(response).await.unwrap();
+    assert_eq!(wire, Wire::FormV1);
+    let dir = device.workdir.clone();
+    let worker =
+        tokio::spawn(async move { device.serve(stream, wire, Lease::Fixture("owner-a")).await });
+    let mut peer = BufReader::new(peer);
+    assert!(matches!(
+        timeout(Duration::from_secs(5), wire.read(&mut peer)).await??,
+        Some(Frame::EnvPong { id: 1 })
+    ));
+    let mut bytes = Vec::new();
+    wire.encode(
+        &Frame::Call {
+            id: 2,
+            name: "read".into(),
+            input: json!({}),
+            working_dir: Some(dir.into()),
+            session_id: "other::mobile::session_exec-test".into(),
+            message_id: "m".into(),
+            tool_call_id: "t".into(),
+            bash_terminal_v1: None,
+        },
+        &mut bytes,
+    )?;
+    peer.write_all(&bytes).await?;
+    assert!(
+        timeout(Duration::from_secs(5), worker)
+            .await??
+            .unwrap_err()
+            .to_string()
+            .contains("out-of-scope")
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -180,7 +245,7 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
     let device = Device {
         name: "dev".into(),
         workdir: "/work".into(),
-        scope: "*".into(),
+        scope: DeviceScope::AllMobile,
     };
     for reply in [
         "HTTP/1.1 307 Moved\r\nLocation: https://other.invalid".to_owned(),
@@ -194,6 +259,12 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}"),
         format!(
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nUpgrade: wrong"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nX-Jcode-Worker-Wire: form.v10"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nX-Jcode-Worker-Wire: form.v1\r\nx-jcode-worker-wire: form.v1"
         ),
     ] {
         let request = upgrade(

@@ -49,6 +49,10 @@ pub struct TurnContext {
     pub submitting_client_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<TurnRoute>,
+    /// Dated local quota for existing vault identities, never permission to
+    /// select, enroll or reprioritize a credential. Absent on older relays.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_quota: std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
     /// A default source account may use its existing consented same-provider
     /// pool. Explicit/manual routes and old clients remain exact by default.
     #[serde(default)]

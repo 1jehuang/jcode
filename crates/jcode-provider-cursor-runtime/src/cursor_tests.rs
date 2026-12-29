@@ -1,11 +1,15 @@
 use super::*;
+use jcode_env::EnvVarGuard;
 use std::io::Read;
 
 #[test]
 fn failed_catalog_refresh_returns_error_and_preserves_models() {
     let _guard = jcode_base::storage::lock_test_env();
-    let previous = jcode_env::var_os("CURSOR_API_KEY");
-    jcode_base::env::set_var("CURSOR_API_KEY", "synthetic-test-key");
+    let temp = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _model = EnvVarGuard::remove("JCODE_CURSOR_MODEL");
+    let _key = EnvVarGuard::set("CURSOR_API_KEY", "synthetic-test-key");
+    CursorCliProvider::persist_catalog(&["cached-cursor-model".into(), "composer-20.10".into()]);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -17,8 +21,9 @@ fn failed_catalog_refresh_returns_error_and_preserves_models() {
             .timeout(std::time::Duration::from_millis(500))
             .build()
             .unwrap();
-        *provider.fetched_models.write().unwrap() = vec!["cached-cursor-model".into()];
+        assert_eq!(provider.model(), "composer-20.10");
         let result = provider.refresh_model_catalog().await;
+        assert_eq!(provider.model(), "composer-20.10");
         assert!(
             provider
                 .available_models_display()
@@ -26,11 +31,72 @@ fn failed_catalog_refresh_returns_error_and_preserves_models() {
         );
         result
     });
-    match previous {
-        Some(value) => jcode_base::env::set_var("CURSOR_API_KEY", value),
-        None => jcode_base::env::remove_var("CURSOR_API_KEY"),
-    }
     assert!(result.is_err());
+    assert_eq!(CursorCliProvider::new().model(), "composer-20.10");
+}
+
+#[test]
+fn cursor_catalog_promotes_only_bare_composer_until_first_turn() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _model = EnvVarGuard::remove("JCODE_CURSOR_MODEL");
+    let provider = CursorCliProvider::new();
+    provider.set_service_tier("off").unwrap();
+    let unused = provider.fork();
+    let onboarding = provider.fork();
+    onboarding.set_model(DEFAULT_MODEL).unwrap();
+    onboarding.mark_catalog_default_for(DEFAULT_MODEL);
+    let pinned = provider.fork();
+    pinned.set_model(DEFAULT_MODEL).unwrap();
+    pinned.set_service_tier("priority").unwrap();
+
+    let response: CursorModelsResponse = serde_json::from_value(json!({
+        "models": ["composer-2", "composer-99-fast", "composer-99-high", "composer-99..1",
+                   "cursor:composer-99", "gpt-99", "claude-opus-99"]
+    }))
+    .unwrap();
+    provider.apply_catalog(response.models);
+    assert_eq!(provider.model(), DEFAULT_MODEL);
+
+    // AgentService/GetUsableModels: repeated ModelDetails with model_id in field 1.
+    let payload = ["composer-20.9", "composer-20.10", "composer-21-fast"]
+        .into_iter()
+        .flat_map(|id| wire::field_ld(1, &wire::field_str(1, id)))
+        .collect::<Vec<_>>();
+    provider.apply_catalog(decode_agent_models(&payload).unwrap());
+    assert_eq!(provider.model(), "composer-20.10");
+    assert_eq!(provider.service_tier(), None);
+    assert_eq!(pinned.model(), DEFAULT_MODEL);
+    assert_eq!(pinned.service_tier().as_deref(), Some("priority"));
+
+    provider.apply_catalog(vec!["composer-20.9".into()]);
+    assert_eq!(provider.model(), "composer-20.10");
+    // Complete snapshots the model synchronously. Drop the stream and the
+    // single-thread runtime before the spawned transport can resolve auth.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    drop(
+        runtime
+            .block_on(provider.complete(&[], &[], "", None))
+            .unwrap(),
+    );
+    drop(runtime);
+    provider.apply_catalog(vec!["composer-21".into()]);
+    assert_eq!(provider.model(), "composer-20.10");
+    assert_eq!(provider.fork().model(), "composer-20.10");
+    assert_eq!(unused.model(), "composer-21");
+    assert_eq!(onboarding.model(), "composer-21");
+    assert_eq!(unused.service_tier(), None);
+    assert!(
+        provider
+            .available_models_display()
+            .contains(&"composer-21".into())
+    );
+    provider.set_model("grok-4.7").unwrap();
+    assert_eq!(provider.model(), "grok-4.7");
+    assert_eq!(unused.model(), "composer-21");
 }
 
 #[test]
@@ -96,10 +162,10 @@ fn available_models_display_includes_custom_current_model() {
 #[test]
 fn available_models_display_prefers_fetched_cursor_models() {
     let provider = CursorCliProvider::new();
-    *provider.fetched_models.write().unwrap() = vec![
+    provider.apply_catalog(vec![
         "claude-4-sonnet-thinking".to_string(),
         "gpt-5.2".to_string(),
-    ];
+    ]);
 
     let models = provider.available_models_display();
     assert_eq!(
@@ -135,31 +201,39 @@ fn merge_cursor_models_deduplicates_dynamic_entries() {
 fn available_models_display_seeds_from_persisted_catalog() {
     let _guard = jcode_base::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let prev_home = jcode_env::var_os("JCODE_HOME");
-    jcode_base::env::set_var("JCODE_HOME", temp.path());
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _model = EnvVarGuard::remove("JCODE_CURSOR_MODEL");
 
     let path = CursorCliProvider::persisted_catalog_path().expect("catalog path");
     jcode_base::storage::write_json(
         &path,
         &PersistedCatalog {
-            models: vec!["cursor-disk-model".to_string()],
+            models: vec!["cursor-disk-model".into(), "composer-20.10".into()],
             fetched_at_rfc3339: chrono::Utc::now().to_rfc3339(),
         },
     )
     .expect("write persisted catalog");
 
     let provider = CursorCliProvider::new();
+    assert_eq!(provider.model(), "composer-20.10");
     assert!(
         provider
             .available_models_display()
             .contains(&"cursor-disk-model".to_string())
     );
 
-    if let Some(prev_home) = prev_home {
-        jcode_base::env::set_var("JCODE_HOME", prev_home);
-    } else {
-        jcode_base::env::remove_var("JCODE_HOME");
-    }
+    provider
+        .set_model(&format!("cursor:{DEFAULT_MODEL}"))
+        .unwrap();
+    provider.apply_catalog(vec!["composer-21".into()]);
+    assert_eq!(provider.model(), DEFAULT_MODEL);
+
+    let _pin = EnvVarGuard::set("JCODE_CURSOR_MODEL", DEFAULT_MODEL);
+    let configured = CursorCliProvider::new();
+    assert_eq!(configured.model(), DEFAULT_MODEL);
+    configured.apply_catalog(vec!["composer-21".into()]);
+    assert_eq!(configured.model(), DEFAULT_MODEL);
+    assert_eq!(configured.fork().model(), DEFAULT_MODEL);
 }
 
 #[test]
@@ -175,16 +249,9 @@ fn set_model_accepts_composer_models() {
 
 #[test]
 fn runtime_cursor_api_key_reads_env() {
-    let previous = jcode_env::var_os("CURSOR_API_KEY");
-    jcode_base::env::set_var("CURSOR_API_KEY", "cursor-env-test");
-
+    let _guard = jcode_base::storage::lock_test_env();
+    let _key = EnvVarGuard::set("CURSOR_API_KEY", "cursor-env-test");
     assert_eq!(runtime_cursor_api_key().as_deref(), Some("cursor-env-test"));
-
-    if let Some(previous) = previous {
-        jcode_base::env::set_var("CURSOR_API_KEY", previous);
-    } else {
-        jcode_base::env::remove_var("CURSOR_API_KEY");
-    }
 }
 
 // ==========================================================================

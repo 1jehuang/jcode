@@ -101,6 +101,9 @@ fn copy_snapshot(
     }
     child.status = crate::session::SessionStatus::Closed;
     child.save_fork(&parent.id, parent.display_name())?;
+    if matches!(kind, CopyKind::Split) {
+        crate::server::initialize_split_session(&child.id)?;
+    }
     crate::session_env::inherit_session_env(&parent.id, &child.id);
     Ok(child)
 }

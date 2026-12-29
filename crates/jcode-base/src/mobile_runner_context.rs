@@ -1,7 +1,8 @@
 //! Display-only mobile presence. Keep this wire type independent of session,
 //! provider and account records: none of those are safe to serialize here.
 use jcode_provider_core::{
-    ExecutionEnvironment, ResolvedCredential, sanitize_execution_environments,
+    ActiveProvider, ExecutionEnvironment, ResolvedCredential, SessionApiCost, parse_provider_hint,
+    provider_key, sanitize_execution_environments,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -19,7 +20,7 @@ pub enum MobileRuntime {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct LiveSessionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
-    runtime: Option<MobileRuntime>,
+    pub(super) runtime: Option<MobileRuntime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,6 +31,10 @@ pub struct LiveSessionContext {
     git: Option<git::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_api_cost: Option<SessionApiCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_method: Option<ResolvedCredential>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,24 +55,7 @@ fn basename(value: &str) -> bool {
     display_name(value) && !value.contains(['/', ':']) && !matches!(value, "." | "..")
 }
 
-/// Only the account store's two masked forms, never a raw address, label,
-/// unknown-account placeholder or credential, even if a future host errs.
-pub(super) fn valid_mask(value: &str) -> bool {
-    let Some((local, domain)) = value.split_once('@') else {
-        return false;
-    };
-    let visible = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+');
-    value.chars().count() <= 254
-        && !domain.is_empty()
-        && domain
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'))
-        && match local.chars().collect::<Vec<_>>().as_slice() {
-            [first, '*'] => visible(*first),
-            [first, '*', '*', '*', last] => visible(*first) && visible(*last),
-            _ => false,
-        }
-}
+pub(super) use jcode_provider_core::account_routing::valid_masked_email as valid_mask;
 
 impl LiveSessionContext {
     pub fn new(
@@ -95,11 +83,24 @@ impl LiveSessionContext {
                     && !v.contains("../")
             }),
             auth_method,
+            provider: None,
+            session_api_cost: None,
             account_masked_email: account_masked_email
                 .filter(|v| auth_method == Some(ResolvedCredential::Oauth) && valid_mask(v)),
             account_usage: Default::default(),
         };
         (context != Self::default()).then_some(context)
+    }
+
+    /// Never copy a runtime name, custom profile or account-qualified route
+    /// into presence. The only wire values are known provider families.
+    pub fn include_provider(&mut self, name: &str, cost: Option<SessionApiCost>) {
+        self.provider = parse_provider_hint(name).map(|family| match family {
+            ActiveProvider::Claude => "anthropic",
+            other => provider_key(other),
+        });
+        self.session_api_cost =
+            cost.filter(|_| self.auth_method == Some(ResolvedCredential::ApiKey));
     }
 
     /// Only an authoritative hosted snapshot may suppress the legacy fallback

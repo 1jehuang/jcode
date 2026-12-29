@@ -563,10 +563,11 @@ fn test_openai_usage_data_from_provider_report_preserves_hard_limit_flag() {
 fn test_openai_snapshot_treats_hard_limit_flag_as_exhausted() {
     let usage = OpenAIUsageData {
         hard_limit_reached: true,
+        fetched_at: Some(Instant::now()),
         five_hour: Some(OpenAIUsageWindow {
             name: "5-hour window".to_string(),
             usage_ratio: 1.0,
-            resets_at: Some("2026-01-01T00:00:00Z".to_string()),
+            resets_at: Some("2099-01-01T00:00:00Z".to_string()),
         }),
         ..Default::default()
     };

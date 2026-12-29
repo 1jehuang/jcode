@@ -413,6 +413,7 @@ async fn worker_receipts_follow_only_the_current_root_and_survive_delayed_rollba
                 response: String::new(),
                 served_account: Some("openai-api".into()),
                 served_model: Some("gpt-stale".into()),
+                session_api_cost: None,
                 response_usage: Some(ResponseUsage {
                     input_tokens: Some(999),
                     ..Default::default()
@@ -509,6 +510,7 @@ async fn worker_new_model_less_root_cannot_inherit_or_revive_old_route() -> Resu
             served_account: None,
             served_model: None,
             response_usage: None,
+            session_api_cost: None,
         },
         "worker",
         &Default::default(),

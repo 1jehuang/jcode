@@ -940,7 +940,18 @@ const BODY_CACHE_MAX_ENTRIES: usize = 8;
 // Keep enough room for a single large transcript snapshot so long sessions do not
 // fall off a hard per-entry cache cliff and get rebuilt every frame.
 const BODY_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
-const BODY_OVERSIZED_CACHE_MAX_ENTRIES: usize = 2;
+// A scrollbar toggle needs two hot widths. Larger LRU histories help small
+// chats, but a window drag must not pin a copy of a long transcript at every
+// intermediate size. Apply the same policy to full frames, which own body Arcs.
+const HOT_PREP_ENTRIES: usize = 2;
+
+fn prep_cache_budget(entries: usize, max_bytes: usize) -> usize {
+    if entries > HOT_PREP_ENTRIES {
+        512 * 1024
+    } else {
+        max_bytes
+    }
+}
 
 #[derive(Default)]
 struct BodyCacheState {
@@ -1028,7 +1039,7 @@ impl BodyCacheState {
                 prompt_offset,
                 prompt_color_count,
             });
-            while self.oversized_entries.len() > BODY_OVERSIZED_CACHE_MAX_ENTRIES {
+            while self.oversized_entries.len() > HOT_PREP_ENTRIES {
                 self.oversized_entries.pop_back();
             }
             return;
@@ -1062,7 +1073,7 @@ impl BodyCacheState {
             prompt_color_count,
         });
         while self.entries.len() > BODY_CACHE_MAX_ENTRIES
-            || self.total_bytes() > BODY_CACHE_MAX_BYTES
+            || self.total_bytes() > prep_cache_budget(self.entries.len(), BODY_CACHE_MAX_BYTES)
         {
             self.entries.pop_back();
         }
@@ -1115,7 +1126,6 @@ const FULL_PREP_CACHE_MAX_ENTRIES: usize = 4;
 // Full prepared frames duplicate some body data, so give them enough headroom to
 // retain the active large transcript instead of forcing full recomposition.
 const FULL_PREP_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
-const FULL_PREP_OVERSIZED_CACHE_MAX_ENTRIES: usize = 2;
 
 #[derive(Default)]
 struct FullPrepCacheState {
@@ -1197,7 +1207,7 @@ impl FullPrepCacheState {
                 prepared,
                 prepared_bytes,
             });
-            while self.oversized_entries.len() > FULL_PREP_OVERSIZED_CACHE_MAX_ENTRIES {
+            while self.oversized_entries.len() > HOT_PREP_ENTRIES {
                 self.oversized_entries.pop_back();
             }
             return;
@@ -1224,7 +1234,7 @@ impl FullPrepCacheState {
             prepared_bytes,
         });
         while self.entries.len() > FULL_PREP_CACHE_MAX_ENTRIES
-            || self.total_bytes() > FULL_PREP_CACHE_MAX_BYTES
+            || self.total_bytes() > prep_cache_budget(self.entries.len(), FULL_PREP_CACHE_MAX_BYTES)
         {
             self.entries.pop_back();
         }
@@ -3548,21 +3558,21 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     let frame_elapsed = total_start.elapsed();
     if frame_elapsed >= Duration::from_millis(250) {
+        // A skipped widget pass costs no time in the phase breakdown.
+        let widget_render_ms = widget_render_ms.unwrap_or(0.0);
         crate::logging::warn(&format!(
             "TUI_RENDER_PHASES prepare={}ms messages={}ms chrome={}ms widget_data={}ms widget_render={}ms final={}ms total={}ms",
             prep_elapsed.as_millis(),
             messages_draw.as_millis(),
             chrome_elapsed.as_millis(),
             widget_data_elapsed.as_millis(),
-            widget_render_ms.unwrap_or_default(),
+            widget_render_ms,
             frame_elapsed
                 .saturating_sub(prep_elapsed)
                 .saturating_sub(messages_draw)
                 .saturating_sub(chrome_elapsed)
                 .saturating_sub(widget_data_elapsed)
-                .saturating_sub(Duration::from_secs_f32(
-                    widget_render_ms.unwrap_or_default() / 1000.0,
-                ))
+                .saturating_sub(Duration::from_secs_f32(widget_render_ms / 1000.0))
                 .as_millis(),
             frame_elapsed.as_millis(),
         ));

@@ -112,6 +112,7 @@ impl View {
             2 => snap.active_workers.len(),
             6 if !state.history.loaded => return,
             6 => state.history.sessions.len(),
+            errors::TAB => snap.errors.len(),
             _ => 0,
         };
         clamp(&mut self.cursor[0], rows);

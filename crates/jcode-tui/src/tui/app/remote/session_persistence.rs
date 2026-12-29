@@ -109,9 +109,9 @@ pub(super) fn flush_pending_improve_mode(app: &mut App) {
 }
 
 #[test]
-fn remote_metadata_changes_keep_history_on_disk_but_not_in_the_stub() {
+fn remote_metadata_changes_keep_history_on_disk_but_not_in_the_stub() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir()?;
     let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
     let id = "session_metadata_stub";
     let mut session = crate::session::Session::create_with_id(id.into(), None, None);
@@ -122,8 +122,8 @@ fn remote_metadata_changes_keep_history_on_disk_but_not_in_the_stub() {
             cache_control: None,
         }],
     );
-    session.save().unwrap();
-    let expected = serde_json::to_value(&session.messages).unwrap();
+    session.save()?;
+    let expected = serde_json::to_value(&session.messages)?;
     let mut app = App::new_for_remote(Some(id.to_owned()));
     let displayed = app.display_messages()[0].content.clone();
     for save in [true, false] {
@@ -134,15 +134,15 @@ fn remote_metadata_changes_keep_history_on_disk_but_not_in_the_stub() {
             } else {
                 full.unmark_saved();
             }
-        })
-        .unwrap();
+        })?;
         assert_eq!(app.session.saved, save);
         assert_eq!(app.display_messages()[0].content, displayed);
         assert_eq!(app.session.messages.capacity(), 0);
-        let on_disk = crate::session::Session::load(id).unwrap();
+        let on_disk = crate::session::Session::load(id)?;
         assert_eq!(on_disk.saved, save);
-        assert_eq!(serde_json::to_value(&on_disk.messages).unwrap(), expected);
+        assert_eq!(serde_json::to_value(&on_disk.messages)?, expected);
     }
+    Ok(())
 }
 
 pub(super) fn reload_marker_active() -> bool {

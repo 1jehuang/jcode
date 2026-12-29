@@ -12,16 +12,30 @@ pub struct EnvStatus {
 
 /// List the execution environments known for `session_id`.
 pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
+    snapshot(session_id)
+        .into_iter()
+        .map(|(env, _)| env)
+        .collect()
+}
+
+/// Capture the socket together with its public state. Never resolve a listed
+/// name again to decide which worker receives an observation.
+pub(super) fn snapshot(session_id: &str) -> Vec<(EnvStatus, Option<Arc<Client>>)> {
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
         let Ok(target) = swarm_target(session_id) else {
             return Vec::new();
         };
-        return list_envs(&target.parent)
+        return snapshot(&target.parent)
             .into_iter()
-            .filter(|env| env.name == sandbox::display_name(&target.name))
-            .map(|env| EnvStatus {
-                active: true,
-                ..env
+            .filter(|(env, _)| env.name == sandbox::display_name(&target.name))
+            .map(|(env, client)| {
+                (
+                    EnvStatus {
+                        active: true,
+                        ..env
+                    },
+                    client,
+                )
             })
             .collect();
     }
@@ -37,24 +51,32 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
                 || sandbox::managed(session_id)
                 || entry.sandbox_turn.upgrade().is_some()
         })
-        .map(|(name, slot)| EnvStatus {
-            name: sandbox::display_name(name).to_owned(),
-            online: slot.online(),
-            active: entry.active.as_deref() == Some(name),
-            working_dir: slot.config.working_dir.clone(),
-            connected_secs_ago: slot
-                .connected_at
-                .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
+        .map(|(name, slot)| {
+            (
+                EnvStatus {
+                    name: sandbox::display_name(name).to_owned(),
+                    online: slot.online(),
+                    active: entry.active_slot() == Some(name.as_str()),
+                    working_dir: slot.config.working_dir.clone(),
+                    connected_secs_ago: slot
+                        .connected_at
+                        .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
+                },
+                slot.client.clone(),
+            )
         })
         .collect::<Vec<_>>();
-    if entry.active.as_deref() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
-        statuses.push(EnvStatus {
-            name: sandbox::NAME.into(),
-            online: false,
-            active: true,
-            working_dir: None,
-            connected_secs_ago: None,
-        });
+    if entry.active_slot() == Some(sandbox::SLOT) && !statuses.iter().any(|(slot, _)| slot.active) {
+        statuses.push((
+            EnvStatus {
+                name: sandbox::NAME.into(),
+                online: false,
+                active: true,
+                working_dir: None,
+                connected_secs_ago: None,
+            },
+            None,
+        ));
     }
     statuses
 }
@@ -65,11 +87,14 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
         !session_id.starts_with(SWARM_CHILD_PREFIX) && !sandbox::managed(session_id),
         "this session is pinned to its attached worker"
     );
-    anyhow::ensure!(
-        name != sandbox::SLOT && name != sandbox::NAME,
-        "Use env action=sandbox to select a sandbox."
-    );
-    let (config, client) = {
+    if matches!(name, sandbox::SLOT | sandbox::NAME) {
+        anyhow::ensure!(
+            sandbox::native_recovery(session_id),
+            "Sandbox selection is unavailable on this turn."
+        );
+        anyhow::bail!("Use env action=sandbox to select a sandbox.");
+    }
+    let client = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.get_mut(session_id).with_context(|| {
             "no execution environments are registered for this session".to_string()
@@ -91,19 +116,21 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
                 "execution environment `{name}` is offline. Use `env wait` with name=`{name}` to wait for it."
             );
         }
-        let out = (slot.config.clone(), slot.client.clone());
-        entry.active = Some(name.to_string());
-        out
-    };
-    {
-        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(session_id.to_string(), config);
-    }
-    if let Some(client) = client {
-        CLIENTS
+        SESSION_WORKERS
             .lock()
-            .await
-            .insert(session_id.to_string(), client.clone());
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_owned(), slot.config.clone());
+        entry.active = Some(name.to_string());
+        entry.shared = None;
+        slot.client.clone()
+    };
+    if let Some(client) = client {
+        if !dispatch::native(session_id) {
+            CLIENTS
+                .lock()
+                .await
+                .insert(session_id.to_string(), client.clone());
+        }
         client.observe(session_id, false);
     }
     ENV_CHANGED.notify_waiters();

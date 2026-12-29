@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "1.11.8"
+version = "1.12.0"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -34,6 +34,7 @@ members = [
     "crates/jcode-command-risk",
     "crates/jcode-core",
     "crates/jcode-env",
+    "crates/jcode-form-wire",
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",
@@ -105,6 +106,7 @@ members = [
     "crates/jcode-telemetry-core",
     "crates/jcode-tui-workspace",
     "crates/jcode-render-core",
+    "vendor/form-mermaid",
     "vendor/ratatui-jcode/ratatui-core",
     "vendor/ratatui-jcode/ratatui-widgets",
 ]
@@ -281,7 +283,6 @@ sqlite-gvec = ["jcode-tui/sqlite-gvec"]
 # Internal release feature: build a supported OpenSSL inside the CentOS 7
 # compatibility image while preserving the glibc 2.17 runtime baseline.
 linux-compat-vendored-openssl = ["jcode-tui/linux-compat-vendored-openssl"]
-mmdr-size-api = ["jcode-tui/mmdr-size-api"]
 pdf = ["jcode-tui/pdf"]
 
 # The harness API bridge ships inside the released binary as `jcode api-bridge`.
@@ -335,12 +336,16 @@ objc2-user-notifications = "0.3"
 [profile.release]
 opt-level = 1
 debug = 0
-codegen-units = 256
+# Fewer units avoid duplicate relocatable data in every terminal process.
+# Keep distribution builds parallel without requiring cross-crate LTO.
+codegen-units = 16
 incremental = true
 
 [profile.selfdev]
 inherits = "release"
 opt-level = 0
+# Preserve fine-grained incremental compilation for local iteration.
+codegen-units = 256
 
 # The dashboard installer ships selfdev. Its per-second status decoder and
 # indexes are monomorphized here, not in serde_json or the terminal backend.

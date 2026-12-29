@@ -1,11 +1,20 @@
 //! Durable live-turn execution, crash recovery, and transcript persistence.
 
+use super::continuity::Outcome;
 use super::*;
 use anyhow::{Context, bail};
 
 mod guidance;
+mod history;
+mod recovery;
 mod worker_rejection;
 use guidance::{client_error_body, login_conflict};
+pub(super) use history::load_transcript;
+use history::{UPLOAD_CONFLICT, load_submission_history};
+#[cfg(target_os = "linux")]
+pub(super) use recovery::respond_pending;
+use recovery::{cancellation_token, seal_dispatch, store_checkpoint, store_result};
+pub(super) use recovery::{handle_result, resume_checkpoint};
 
 #[cfg(test)]
 #[path = "turns_tests.rs"]
@@ -16,7 +25,7 @@ pub(super) struct StoredTranscript {
     pub(super) turns: Vec<StoredTurn>,
     // Written atomically with the last reply. Never infer identity from prompt text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_turn_id: Option<String>,
+    pub(super) last_turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_served_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,6 +45,15 @@ pub(super) struct StoredTranscript {
         deserialize_with = "jcode_provider_core::deserialize_execution_environments"
     )]
     last_execution_environments: Option<Vec<jcode_provider_core::ExecutionEnvironment>>,
+    /// Snapshot at this exact reply, not the cost of any later failed attempt.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
+    )]
+    pub(super) last_session_api_cost: Option<jcode_provider_core::SessionApiCost>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) native_commits: Vec<continuity::Commit>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -50,288 +68,6 @@ fn receipt_model<'a>(provider: &str, model: &'a str) -> Option<&'a str> {
     (matches!(provider, "anthropic" | "openai") && valid_served_model(model)).then_some(model)
 }
 
-fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTranscript> {
-    let rel = format!("sessions/{session_id}.json");
-    match ctx.store().read_scoped(&rel) {
-        Ok(bytes) => {
-            let mut transcript: StoredTranscript =
-                serde_json::from_slice(&bytes).context("decode stored transcript")?;
-            // The legacy session API also accepts arbitrary arrays. Only a
-            // named, gateway-reserved field can ever carry a response receipt.
-            if !bytes.trim_ascii_start().starts_with(b"{") {
-                transcript.last_response_usage = None;
-                transcript.last_execution_environments = None;
-            }
-            Ok(transcript)
-        }
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            Ok(StoredTranscript::default())
-        }
-        Err(error) => Err(error).context("read stored transcript"),
-    }
-}
-
-/// Read-only reattachment after a broken stream. Never return a continuation
-/// token, start an executor, or substitute another turn's last response.
-pub(super) async fn handle_result(
-    stream: &mut TcpStream,
-    ctx: &TenantContext,
-    method: &str,
-    session_id: &str,
-    turn_id: &str,
-    receipts: response_usage::ReceiptHeaders,
-    metrics: &Arc<StdMutex<GatewayMetrics>>,
-) -> Result<()> {
-    if method != "GET" {
-        return respond(
-            stream,
-            "405 Method Not Allowed",
-            "text/plain",
-            b"method not allowed",
-        )
-        .await;
-    }
-    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
-        return respond(stream, "400 Bad Request", "text/plain", b"invalid id").await;
-    }
-    let registry = metrics
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .cancellations
-        .clone();
-    let (status, body) = if let Some(mut progress) =
-        registry.result_progress(ctx.tenant_id().as_key(), session_id, turn_id)
-    {
-        if !receipts.serving_model {
-            progress.served_model = None;
-        }
-        ("202 Accepted", serde_json::to_vec(&progress)?)
-    } else {
-        let transcript = load_transcript(ctx, session_id)?;
-        let Some(last) = transcript
-            .turns
-            .last()
-            .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
-        else {
-            return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
-        };
-        let mut result = serde_json::json!({
-            "session_id": session_id, "turn_id": turn_id,
-            "response": last.response, "served_account": transcript.last_served_account,
-        });
-        if let Some(model) = transcript
-            .last_served_model
-            .filter(|m| valid_served_model(m))
-        {
-            if receipts.serving_model {
-                result["served_model"] = model.into();
-            }
-            if receipts.include_usage()
-                && let Some(usage) = transcript.last_response_usage.filter(|u| !u.is_empty())
-            {
-                result["response_usage"] = serde_json::to_value(usage)?;
-            }
-        }
-        if receipts.include_environments()
-            && valid_mobile_id(session_id)
-            && let Some(rows) = transcript.last_execution_environments
-        {
-            result["execution_environments"] = serde_json::json!(rows);
-        }
-        ("200 OK", serde_json::to_vec(&result)?)
-    };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(&body).await?;
-    Ok(())
-}
-
-fn validate_checkpoint(ctx: &TenantContext, cp: &TurnCheckpoint) -> Result<()> {
-    anyhow::ensure!(
-        ctx.tenant_id().as_key() == cp.tenant_id && valid_session_id(&cp.session_id),
-        "invalid checkpoint scope"
-    );
-    Ok(())
-}
-
-fn store_checkpoint(ctx: &TenantContext, checkpoint: &TurnCheckpoint) -> Result<()> {
-    validate_checkpoint(ctx, checkpoint)?;
-    let rel = format!("sessions/{}.checkpoint.json", checkpoint.session_id);
-    ctx.store()
-        .replace_scoped(rel, &serde_json::to_vec(checkpoint)?)
-        .context("persist turn checkpoint")?;
-    Ok(())
-}
-
-/// A tool can have external effects before the first live event. Consume the
-/// queue identity under the session lease, not in the asynchronous event sink.
-fn seal_dispatch(ctx: &TenantContext, checkpoint: &TurnCheckpoint, in_flight: bool) -> Result<()> {
-    store_checkpoint(
-        ctx,
-        &TurnCheckpoint {
-            pending_dispatch: None,
-            pending_turn_id: None,
-            in_flight,
-            updated_at_unix_s: now_unix_s(),
-            ..checkpoint.clone()
-        },
-    )
-}
-
-fn store_result(
-    ctx: &TenantContext,
-    checkpoint: &TurnCheckpoint,
-    mut transcript: StoredTranscript,
-    result: TurnResult,
-) -> Result<(super::session_usage::CompletedTurn, Option<ResponseUsage>)> {
-    validate_checkpoint(ctx, checkpoint)?;
-    transcript.relay_history = checkpoint.context.as_ref().map(|context| {
-        let mut history = context.history.clone();
-        history.push(context.current_message.clone().unwrap_or_else(|| {
-            serde_json::json!({
-                "role": "user",
-                "content": [{"type": "text", "text": checkpoint.prompt}],
-            })
-        }));
-        history.push(serde_json::json!({
-            "role": "assistant",
-            "content": [{"type": "text", "text": result.response}],
-        }));
-        history
-    });
-    transcript.last_turn_id = checkpoint.pending_turn_id.clone();
-    if ctx.mobile_workspace(&checkpoint.session_id).is_none() {
-        transcript.last_execution_environments = None;
-    }
-    transcript.last_served_account = result.served_account;
-    transcript.last_served_model = result
-        .usage
-        .as_ref()
-        .and_then(|usage| receipt_model(&checkpoint.provider, &usage.model))
-        .map(str::to_owned);
-    // Replace or clear the counters in the same write as the identity and
-    // reply. A later exact lookup can opt in independently of the POST.
-    transcript.last_response_usage = result
-        .usage
-        .as_ref()
-        .and_then(|usage| usage.response_usage)
-        .filter(|usage| {
-            transcript
-                .last_turn_id
-                .as_deref()
-                .is_some_and(valid_session_id)
-                && transcript.last_served_model.is_some()
-                && !usage.is_empty()
-        });
-    transcript.context = result.context;
-    transcript.turns.push(StoredTurn {
-        prompt: checkpoint.prompt.clone(),
-        response: result.response,
-    });
-    let rel = format!("sessions/{}.json", checkpoint.session_id);
-    ctx.store()
-        .replace_scoped(rel, &serde_json::to_vec(&transcript)?)
-        .context("persist turn transcript")?;
-    seal_dispatch(ctx, checkpoint, false)?;
-    let turn = super::session_usage::CompletedTurn {
-        tenant: ctx.tenant_id().as_key().to_owned(),
-        session: checkpoint.session_id.clone(),
-        provider: checkpoint.provider.clone(),
-        count: transcript.turns.len(),
-        usage: result.usage,
-    };
-    Ok((turn, transcript.last_response_usage))
-}
-
-/// Turns submitted without an ID must use the same registry key after recovery.
-fn cancellation_token(turn_id: Option<&str>) -> &str {
-    turn_id.unwrap_or("")
-}
-
-pub(super) async fn resume_checkpoint(
-    ctx: TenantContext,
-    checkpoint: TurnCheckpoint,
-    executor: &TurnExecutor,
-    admission: Option<&TurnAdmission>,
-    metrics: &StdMutex<GatewayMetrics>,
-) -> Result<super::session_usage::CompletedTurn> {
-    validate_checkpoint(&ctx, &checkpoint)?;
-    anyhow::ensure!(checkpoint.can_dispatch(), "checkpoint not safe to dispatch");
-    let lease =
-        handoff::Lease::acquire(&ctx, &checkpoint.session_id)?.context("session already owned")?;
-    // Inventory is a snapshot. A new submission may have replaced it before
-    // this task got the lease, including an identical prompt in the same second.
-    let saved: TurnCheckpoint = serde_json::from_slice(&ctx.store().read_scoped(format!(
-        "sessions/{}.checkpoint.json",
-        checkpoint.session_id
-    ))?)?;
-    validate_checkpoint(&ctx, &saved)?;
-    anyhow::ensure!(
-        saved.can_dispatch()
-            && saved.pending_dispatch == checkpoint.pending_dispatch
-            && saved.session_id == checkpoint.session_id
-            && saved.provider == checkpoint.provider,
-        "stale checkpoint"
-    );
-    let checkpoint = saved;
-    let token = cancellation_token(checkpoint.pending_turn_id.as_deref());
-    let mut request = TurnRequest {
-        plan_title: None,
-        context: checkpoint.context.clone(),
-        prompt: checkpoint.prompt.clone(),
-        provider: checkpoint.provider.clone(),
-    };
-    if let Err(warning) = request.guard_chat_keys() {
-        seal_dispatch(&ctx, &checkpoint, false)?;
-        bail!(warning);
-    }
-    lease.admit(token, None).await?;
-    let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
-    // Register the original cancellation identity before waiting for admission.
-    let mut active = {
-        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-        let active =
-            m.cancellations
-                .register(&checkpoint.tenant_id, &checkpoint.session_id, token)?;
-        m.active_turns += 1;
-        m.total_turns += 1;
-        active
-    };
-    let result = tokio::select! {
-        biased;
-        _ = active.signal.wait_for(|cancelled| *cancelled) => Err(anyhow::anyhow!("turn explicitly cancelled")),
-        result = async {
-            let _guard = match admission {
-                Some(acquire) => Some(acquire(ctx.clone(), checkpoint.session_id.clone()).await?),
-                None => None,
-            };
-            seal_dispatch(&ctx, &checkpoint, true)?;
-            super::usage::meter(&ctx, super::cancellation::with_live_progress(active.progress.clone(), async {
-                metrics.lock().unwrap_or_else(|e| e.into_inner()).resumed_on_boot += 1;
-                executor(ctx.clone(), checkpoint.session_id.clone(), request).await
-            })).await
-        } => result,
-    };
-    {
-        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-        m.active_turns = m.active_turns.saturating_sub(1);
-        m.turn_finished(&checkpoint.tenant_id, &checkpoint.session_id, now_unix_s());
-        m.failed_turns += u64::from(result.is_err());
-    }
-    if result.is_err() {
-        seal_dispatch(&ctx, &checkpoint, false)?;
-    }
-    let result = result.context("resume checkpoint execution")?;
-    store_result(&ctx, &checkpoint, transcript, result).map(|(turn, _)| turn)
-}
-
 async fn execute_turn(
     ctx: &TenantContext,
     session_id: &str,
@@ -339,6 +75,11 @@ async fn execute_turn(
     executor: Option<TurnExecutor>,
 ) -> Result<TurnResult> {
     if let Some(executor) = executor {
+        if let Some(progress) = cancellation::current_progress() {
+            progress
+                .bash_scope
+                .get_or_init(|| ctx.execution_scope(session_id));
+        }
         return executor(ctx.clone(), session_id.to_string(), req.clone()).await;
     }
     anyhow::ensure!(
@@ -356,7 +97,7 @@ async fn execute_turn(
     let http_req = format!(
         "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         GRANT_HEADER,
-        grant.expose(),
+        grant.current()?.expose(),
         crate::auth_proxy::PROVIDER_HEADER,
         req.provider,
         upstream_body.len(),
@@ -380,11 +121,37 @@ async fn execute_turn(
 
 /// Save only the client-facing summary, and only after the response was written.
 pub(super) struct TurnErrorSink<'a> {
-    pub(super) tenant: &'a str,
-    pub(super) session: &'a str,
-    pub(super) metrics: &'a StdMutex<GatewayMetrics>,
+    ctx: &'a TenantContext,
+    session: &'a str,
+    metrics: &'a StdMutex<GatewayMetrics>,
+    lease: Option<&'a handoff::Lease>,
 }
-impl TurnErrorSink<'_> {
+impl<'a> TurnErrorSink<'a> {
+    pub(super) fn new(
+        ctx: &'a TenantContext,
+        session: &'a str,
+        metrics: &'a StdMutex<GatewayMetrics>,
+    ) -> Self {
+        Self {
+            ctx,
+            session,
+            metrics,
+            lease: None,
+        }
+    }
+
+    fn under_lease(self, lease: &'a handoff::Lease) -> Self {
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_usage
+            .refresh(self.ctx.tenant_id().as_key(), self.session);
+        Self {
+            lease: Some(lease),
+            ..self
+        }
+    }
+
     pub(super) async fn plain(
         &self,
         stream: &mut TcpStream,
@@ -407,11 +174,25 @@ impl TurnErrorSink<'_> {
         Ok(())
     }
     pub(super) fn record(&self, status: &str, summary: &str) {
-        self.metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .session_usage
-            .served_error(self.tenant, self.session, status, summary);
+        let tenant = self.ctx.tenant_id().as_key();
+        let mut m = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        // A validation or rate-limit rejection can arrive at a different
+        // gateway during a live turn. Never overwrite its owner's record or
+        // allocate a lock file for an arbitrary rejected session ID.
+        let _temporary = if self.lease.is_none() {
+            if !m.session_usage.tracked(tenant, self.session) {
+                return;
+            }
+            let Ok(Some(lease)) = handoff::Lease::acquire(self.ctx, self.session) else {
+                return;
+            };
+            m.session_usage.refresh(tenant, self.session);
+            Some(lease)
+        } else {
+            None
+        };
+        m.session_usage
+            .served_error(tenant, self.session, status, summary);
     }
 }
 
@@ -420,6 +201,7 @@ pub(super) struct SandboxAuth<'a> {
     pub(super) account: &'a Arc<SecretString>,
     pub(super) verify: AccountVerifier,
     pub(super) grant_provider: &'a str,
+    pub(super) mobile_command: Option<uuid::Uuid>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -434,18 +216,14 @@ pub(super) async fn handle_live_turn(
     admission: Option<TurnAdmission>,
     executor: Option<TurnExecutor>,
     supersede_stale: Option<&str>,
-    stream_events: bool,
+    stream_events: Option<jcode_form_wire::Format>,
     recovery_events: bool,
     include_response_usage: bool,
     migration: handoff::Headers,
     sandbox: Option<SandboxAuth<'_>>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
-    let errors = TurnErrorSink {
-        tenant: ctx.tenant_id().as_key(),
-        session: session_id,
-        metrics: &metrics,
-    };
+    let errors = TurnErrorSink::new(ctx, session_id, &metrics);
     let Ok(mut req) = serde_json::from_slice::<TurnRequest>(body) else {
         return errors
             .plain(stream, "400 Bad Request", "invalid turn json")
@@ -470,6 +248,8 @@ pub(super) async fn handle_live_turn(
     // Authenticate after local validation but before superseding any active
     // turn, acquiring a lease, committing SSE, or writing a checkpoint.
     let mut authorized;
+    // As on direct Mobile turns, this HTTP request alone owns Git access.
+    let _git;
     let ctx = if let Some(auth) = sandbox {
         if !turn_id.is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()) {
             return errors
@@ -486,18 +266,27 @@ pub(super) async fn handle_live_turn(
                 .plain(stream, "403 Forbidden", "hosted provider required")
                 .await;
         }
-        if (auth.verify)(auth.account.expose().to_owned())
-            .await
-            .ok()
-            .as_ref()
-            != Some(ctx.tenant_id())
-        {
+        let verified = (auth.verify)(auth.account.expose().to_owned()).await.ok();
+        if !workspace_access::authenticated(
+            ctx.tenant_id().as_key(),
+            verified.as_ref().map(TenantId::as_key),
+        ) {
             return errors
                 .plain(stream, "403 Forbidden", "cloud account mismatch")
                 .await;
         }
         authorized = ctx.clone();
-        authorized.sandbox = Some(MobileWorkspace::native(ctx, session_id, auth.account));
+        let mut workspace =
+            MobileWorkspace::native(ctx, session_id, auth.account, migration.grant_expires);
+        _git = auth.mobile_command.and_then(|command| {
+            let deliveries = metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .github_deliveries
+                .clone();
+            deliveries.native(&mut workspace, command)
+        });
+        authorized.sandbox = Some(workspace);
         &authorized
     } else {
         ctx
@@ -514,9 +303,32 @@ pub(super) async fn handle_live_turn(
             .cancellations,
     );
     let (tenant_key, token) = (ctx.tenant_id().as_key(), cancellation_token(turn_id));
-    let registered = if let Some(previous) = supersede_stale.filter(|id| {
-        !token.is_empty() && *id != token && id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
-    }) {
+    let supersede_stale = supersede_stale.filter(|id| {
+        migration.expected_revision.is_none()
+            && !token.is_empty()
+            && *id != token
+            && continuity::uuid(id)
+    });
+    // A handoff continues the original clock, never the new executor's leg.
+    let submitted_at_ms = if let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH)
+        && let Ok(ms) = u64::try_from(elapsed.as_millis())
+        && ms > 0
+    {
+        Some(ms)
+    } else {
+        oplog::log("gateway: invalid clock, omitting turn start");
+        None
+    };
+    let registered = if let Some(previous) = supersede_stale {
+        if !continuity::can_supersede(ctx, session_id, token) {
+            return errors
+                .plain(
+                    stream,
+                    "409 Conflict",
+                    "session revision changed; reopen to sync the original chat",
+                )
+                .await;
+        }
         cancellations
             .register_superseding(tenant_key, session_id, token, previous)
             .await
@@ -551,23 +363,120 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
-    let resume = migration
-        .resume
-        .as_deref()
-        .map(|receipt| (receipt, body, req.tool_scope()));
+    // The other generation may have recorded the initial submission after
+    // we started. Refresh before even a rejected receipt can write an error.
+    let errors = errors.under_lease(&lease);
+    let resume = migration.resume.as_deref().map(|token| handoff::Resume {
+        token,
+        body,
+        scope: req.tool_scope(),
+        grant_provider: ctx.grant_provider.as_deref(),
+    });
+    // Check even if the last turn failed and has no transcript row. Read
+    // before consuming a handoff so a storage error cannot burn its proof.
+    let Ok((previous, recent_attempt_ids)) =
+        continuity::prepare_attempt(ctx, session_id, token, resume.is_some())
+    else {
+        return errors
+            .plain(
+                stream,
+                "409 Conflict",
+                "session revision changed; reopen to sync the original chat",
+            )
+            .await;
+    };
     let Ok(resumed) = lease.admit(token, resume).await else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
     };
-    let (mut req, resumed, prior_usage) = match resumed {
-        Some(saved) => (saved.request, Some(saved.state), saved.usage),
-        None => (req, None, None),
+    // An older receipt proves no original scope. Keep the fixed transport,
+    // but never enable renewal from the resume header, even on a later yield.
+    let mut legacy;
+    let ctx = if resumed.as_ref().is_some_and(|p| p.grant_provider.is_none()) {
+        legacy = ctx.clone();
+        legacy.grant_provider = None;
+        &legacy
+    } else {
+        ctx
     };
+    let (mut req, resumed, prior_usage, original_history) = match resumed {
+        // admit verified the resume body against the original submission,
+        // even if the draining executor expanded its private conversation.
+        Some(saved) => (
+            saved.request,
+            Some(saved.state),
+            saved.usage,
+            req.context.map(|c| c.history),
+        ),
+        None => (req, None, None, None),
+    };
+    let started_at_ms = if resumed.is_some() {
+        previous.as_ref().and_then(|cp| cp.started_at_ms(token))
+    } else {
+        submitted_at_ms.filter(|_| !token.is_empty())
+    };
+    if let Some(ms) = started_at_ms {
+        active.progress.started_at_ms.get_or_init(|| ms);
+    }
+    let native_phone = ctx
+        .mobile_workspace(session_id)
+        .is_some_and(|w| w.continuation().is_some());
+    // Read and compare under the existing cross-generation lease *before*
+    // SSE acceptance, accounting, or replacing the last durable checkpoint.
+    let (prepared, submitted) = if resumed.is_none()
+        && (continuity::native_id(session_id) || migration.expected_revision.is_some())
+    {
+        if supersede_stale.is_some()
+            && previous
+                .as_ref()
+                .is_some_and(continuity::unresolved_attempt)
+        {
+            let marker = jcode_provider_core::recovery::HOSTED_UNKNOWN;
+            return errors.plain(stream, "409 Conflict", &format!(
+                "{marker} The previous turn could not be verified. Reopen the original chat and check the workspace before continuing."
+            )).await;
+        }
+        let mut saved = match load_submission_history(ctx, session_id) {
+            Ok(saved) => saved,
+            Err((status, _)) => {
+                let message = if status == "409 Conflict" {
+                    UPLOAD_CONFLICT
+                } else {
+                    "session history unavailable"
+                };
+                return errors.plain(stream, status, message).await;
+            }
+        };
+        let Ok(submitted) = continuity::admit(
+            ctx,
+            session_id,
+            token,
+            migration.expected_revision.as_deref(),
+            previous,
+            &mut saved,
+            &mut req,
+        ) else {
+            return errors
+                .plain(
+                    stream,
+                    "409 Conflict",
+                    "session revision changed; reopen to sync the original chat",
+                )
+                .await;
+        };
+        (Some(saved), submitted)
+    } else {
+        drop(previous);
+        (None, original_history)
+    };
+    if worker::routable(ctx, session_id, token) {
+        worker::pin(ctx, session_id, &req, &active.progress, &metrics);
+    }
     let outgoing = Arc::new(StdMutex::new(None));
     // Only a native relay with the live SSE control channel can repair this
     // login. Never ask a standalone, worker-inference or polling client.
-    if stream_events
+    if stream_events.is_some()
         && recovery_events
         && migration.enabled
         && matches!(req.provider.as_str(), "anthropic" | "openai")
@@ -577,7 +486,7 @@ pub(super) async fn handle_live_turn(
         && jcode_provider_core::oauth_account_label(method).is_some()
         && let Some(key) = jcode_provider_core::route_pool_key(method)
     {
-        let _ = active.progress.renewal_account.set(key);
+        active.progress.renewal_account.get_or_init(|| key);
     }
     if resumed.is_some() {
         active.progress.snapshot().committed = true;
@@ -600,22 +509,103 @@ pub(super) async fn handle_live_turn(
         outgoing: outgoing.clone(),
     };
     let mut receipt = None;
-    // Streaming turns commit to 200 + SSE now; the real status travels in the
-    // terminal event. Everything before this point still uses plain errors.
-    let mut events = if stream_events {
-        stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
-            )
-            .await?;
+    // Commit to the negotiated stream only after admission. Earlier errors are
+    // ordinary HTTP replies. Do not use a second request to negotiate or retry.
+    let mut events = if let Some(format) = stream_events {
+        if format == jcode_form_wire::Format::Form {
+            // Small interactive deltas must not wait for the preceding ACK.
+            let _ = stream.set_nodelay(true);
+        }
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nX-Jcode-Turn-Result: v1\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
+            format.mime(),
+        );
+        stream.write_all(headers.as_bytes()).await?;
         stream.flush().await?;
-        Some(super::turn_stream::Emitter::new(Arc::clone(
-            &active.progress,
-        )))
+        Some(super::turn_stream::Emitter::with_format(
+            Arc::clone(&active.progress),
+            format,
+        ))
     } else {
         None
     };
+    let mut checkpoint = TurnCheckpoint {
+        tenant_id: ctx.tenant_id().as_key().to_string(),
+        session_id: session_id.to_string(),
+        context: req.context.clone(),
+        prompt: req.prompt.clone(),
+        provider: req.provider.clone(),
+        // A resumed native turn is still unfinished for observers while its
+        // exclusive lease is held. It can never boot-dispatch: the original
+        // prompt gets neither a queue identity nor a grant on a resume.
+        in_flight: migration.resume.is_none()
+            || (continuity::native_id(session_id) && continuity::uuid(token)),
+        turn_clock: started_at_ms.map(|ms| (token.to_owned(), ms)),
+        pending_turn_id: turn_id.map(str::to_owned),
+        continuity: None,
+        grant_provider: ctx.grant_provider.clone(),
+        pending_dispatch: (migration.resume.is_none()
+            && req.provider != "worker"
+            // Older gateways recover using only request.provider. Never queue
+            // a mismatched scope, even if this generation could preserve it.
+            && ctx.grant_provider.as_deref() == Some(req.provider.as_str())
+            // A rollback may boot a gateway that ignores tool_scope. It must
+            // not pick up a restricted turn that was waiting for admission.
+            && req.tool_scope().is_none()
+            // Boot cannot restore a live, account-bound workspace, and must
+            // not replay a sandbox-capable turn against a device instead.
+            && ctx.sandbox_workspace(session_id).is_none()
+            // A restored computer turn has two different history prefixes.
+            // Boot does not have the verified original request to recover it.
+            && submitted.is_none()
+            && admission.is_some())
+        .then(|| uuid::Uuid::new_v4().to_string()),
+        updated_at_unix_s: now_unix_s(),
+        recent_attempt_ids,
+    };
+    if !checkpoint.can_dispatch() {
+        checkpoint.grant_provider = None;
+    }
+    if native_phone {
+        // Never acknowledge a phone prompt before its identity is on disk.
+        // No handoff or boot redispatch is permitted. Like a native SSE loss,
+        // losing the acceptance reply must NOT cancel or repeat the work.
+        if store_checkpoint(ctx, &checkpoint).is_err() {
+            return errors
+                .plain(
+                    stream,
+                    "500 Internal Server Error",
+                    "unable to record phone turn",
+                )
+                .await;
+        }
+        let ack = serde_json::to_vec(&serde_json::json!({
+            "session_id":session_id, "tenant_id":tenant_key, "turn_id":token,
+        }))?;
+        let delivery = tokio::time::timeout(Duration::from_secs(3), async {
+            respond(stream, "202 Accepted", "application/json", &ack).await?;
+            stream.shutdown().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        if !matches!(delivery, Ok(Ok(()))) {
+            oplog::log("gateway phone acknowledgement not confirmed, continuing accepted turn");
+        }
+    }
     let started = Instant::now();
+    // The 1.11.7 desktop recognizes the original cooldown reason as a
+    // terminal account choice. With newer guidance it can resend automatic
+    // continuations. Use only the actual header, never a version in a prompt.
+    // This selects wording, not admission, routing, or the outcome.
+    let legacy_native = client_version.is_some_and(|v| v.split('+').next() == Some("1.11.7"))
+        && migration.enabled
+        && migration.resume.is_none()
+        && recovery_events
+        && matches!(req.provider.as_str(), "anthropic" | "openai")
+        && req
+            .context
+            .as_ref()
+            .is_some_and(|c| c.inference_binding.is_none());
     // Clients older than the identity headers (<= 1.5.0) still announce their
     // version and OS in the "# Session Context" reminder they send.
     let reported = if client_version.is_none() || client_os.is_none() {
@@ -646,37 +636,27 @@ pub(super) async fn handle_live_turn(
     {
         super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
     }
-    let mut checkpoint = TurnCheckpoint {
-        tenant_id: ctx.tenant_id().as_key().to_string(),
-        session_id: session_id.to_string(),
-        context: req.context.clone(),
-        prompt: req.prompt.clone(),
-        provider: req.provider.clone(),
-        // Never recover a consumed continuation by replaying the original prompt.
-        in_flight: migration.resume.is_none(),
-        pending_turn_id: turn_id.map(str::to_owned),
-        pending_dispatch: (migration.resume.is_none()
-            && req.provider != "worker"
-            // A rollback may boot a gateway that ignores tool_scope. It must
-            // not pick up a restricted turn that was waiting for admission.
-            && req.tool_scope().is_none()
-            // Boot cannot restore a live, account-bound workspace, and must
-            // not replay a sandbox-capable turn against a device instead.
-            && ctx.sandbox_workspace(session_id).is_none()
-            && admission.is_some())
-        .then(|| uuid::Uuid::new_v4().to_string()),
-        updated_at_unix_s: now_unix_s(),
-    };
     // Return precisely the receipt written to disk even if a background tool
     // changes state between storing the turn and flushing the terminal frame.
     let mut final_environments = None;
+    let mut final_cost = None;
     let outcome_future = async {
-        let mut transcript = load_transcript(ctx, session_id)
-            .map_err(|error| ("500 Internal Server Error", error))?;
+        let mut transcript = match prepared {
+            Some(saved) => saved,
+            None if migration.resume.is_none() => load_submission_history(ctx, session_id)?,
+            None => load_transcript(ctx, session_id)
+                .map_err(|error| ("500 Internal Server Error", error))?,
+        };
+        active.progress.begin_session_cost(
+            ctx,
+            &checkpoint,
+            &transcript,
+            migration.resume.is_some(),
+        );
         // A phone never sends prior messages or a system prompt. Read the latest
         // committed history *under the turn lease* rather than at attach time.
         // Never inherit an older relay's worker binding, route or system policy.
-        if ctx.mobile_workspace(session_id).is_some() {
+        if !native_phone && ctx.mobile_workspace(session_id).is_some() {
             let context = req
                 .context
                 .as_mut()
@@ -691,13 +671,17 @@ pub(super) async fn handle_live_turn(
             };
             checkpoint.context.clone_from(&req.context);
         }
-        store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
+        if !native_phone {
+            store_checkpoint(ctx, &checkpoint)
+                .map_err(|error| ("500 Internal Server Error", error))?;
+        }
         let mut result = tokio::select! {
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
                 // Do not recover an explicitly stopped turn after a restart.
-                seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
-                return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
+                let error = active.progress.preserve_failure(anyhow::anyhow!("turn explicitly cancelled"));
+                seal_dispatch(ctx, &checkpoint, Outcome::failure(&error)).map_err(|error| ("500 Internal Server Error", error))?;
+                return Err(("409 Conflict", error));
             }
             result = async {
                 // Waiting for a draining generation is cancellable and not billable.
@@ -706,7 +690,7 @@ pub(super) async fn handle_live_turn(
                     None => None,
                 };
                 if checkpoint.pending_dispatch.is_some() {
-                    seal_dispatch(ctx, &checkpoint, true)?;
+                    seal_dispatch(ctx, &checkpoint, Outcome::Executing)?;
                 }
                 super::usage::meter(ctx, super::cancellation::with_live_progress(
                     Arc::clone(&active.progress),
@@ -716,8 +700,9 @@ pub(super) async fn handle_live_turn(
                 // A returned failure is terminal, not an interrupted process.
                 // Boot recovery must not re-run the original prompt, even when
                 // this client used a non-streaming submission.
-                if result.is_err() {
-                    seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
+                let result = result.map_err(|error| active.progress.preserve_failure(error));
+                if let Err(error) = &result {
+                    seal_dispatch(ctx, &checkpoint, Outcome::failure(error)).map_err(|error| ("500 Internal Server Error", error))?;
                 }
                 result.map_err(|error| {
                     let committed = active.progress.snapshot().observed_work();
@@ -731,10 +716,18 @@ pub(super) async fn handle_live_turn(
         handoff::merge_usage(prior_usage, &mut result);
         let outgoing_state = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(state) = outgoing_state {
-            seal_dispatch(ctx, &checkpoint, false).map_err(|e| ("500 Internal Server Error", e))?;
+            seal_dispatch(ctx, &checkpoint, Outcome::Failed)
+                .map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
-                    .publish(token, &req, body, state, result.usage)
+                    .publish(
+                        token,
+                        &req,
+                        body,
+                        ctx.grant_provider.as_deref(),
+                        state,
+                        result.usage,
+                    )
                     .await
                     .map_err(|e| ("500 Internal Server Error", e))?,
             );
@@ -758,7 +751,9 @@ pub(super) async fn handle_live_turn(
                 .last_execution_environments
                 .clone_from(&final_environments);
         }
-        let (turn, response_usage) = store_result(ctx, &checkpoint, transcript, result)
+        final_cost = active.progress.snapshot().session_api_cost;
+        transcript.last_session_api_cost = final_cost;
+        let (turn, response_usage) = store_result(ctx, &checkpoint, transcript, result, submitted)
             .map_err(|error| ("500 Internal Server Error", error))?;
         let count = turn.count;
         metrics
@@ -774,10 +769,25 @@ pub(super) async fn handle_live_turn(
             response_usage,
         ))
     };
+    #[cfg(target_os = "linux")]
+    let outcome_future = worker::owner::drive(
+        ctx,
+        session_id,
+        token,
+        &active.progress,
+        &metrics,
+        outcome_future,
+    );
     let outcome: std::result::Result<_, (&str, anyhow::Error)> = match events.as_mut() {
         Some(emitter) => emitter.drive(stream, outcome_future).await,
         None => outcome_future.await,
     };
+    active.progress.save_session_cost(
+        ctx,
+        session_id,
+        outcome.is_ok() && receipt.is_none(),
+        receipt.is_some(),
+    );
     if let Some(token) = receipt {
         {
             let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -877,6 +887,13 @@ pub(super) async fn handle_live_turn(
             turn,
         );
     }
+    if native_phone {
+        if let Err((status, error)) = outcome {
+            errors.record(status, &client_error_body(&format!("{error:#}")));
+        }
+        // The viewer polls only the exact durable identity, never a second POST.
+        return Ok(());
+    }
     match outcome {
         Ok((response, turn_count, served_account, usage, response_usage)) => {
             let mut out = serde_json::json!({
@@ -897,6 +914,9 @@ pub(super) async fn handle_live_turn(
             }
             if let Some(rows) = final_environments {
                 out["execution_environments"] = serde_json::json!(rows);
+            }
+            if let Some(cost) = final_cost {
+                out["session_api_cost"] = serde_json::json!(cost);
             }
             let out = out.to_string();
             if let Some(emitter) = events.as_mut() {
@@ -929,7 +949,8 @@ pub(super) async fn handle_live_turn(
                     )
                     .await;
             }
-            let body = client_error_body(&format!("{error:#}"));
+            let detail = format!("{error:#}");
+            let body = client_error_body(&detail);
             let prompt = jcode_provider_core::parse_failover_prompt_message(&body);
             let summary = prompt
                 .as_ref()
@@ -938,12 +959,23 @@ pub(super) async fn handle_live_turn(
                     body.strip_prefix("turn execution or persistence failed: ")
                         .unwrap_or(&body)
                 });
+            // Match the whole unwrapped precondition. In particular, never
+            // replace a committed or uncertain receipt, even on a 409. Keep
+            // the canonical guidance in the journal and operator dashboard.
+            let wire = if legacy_native
+                && status == "409 Conflict"
+                && detail == VaultRouteError::CoolingDown.message()
+            {
+                "turn execution or persistence failed: selected serverless account is cooling down"
+            } else {
+                &body
+            };
             if let Some(emitter) = events.as_mut() {
                 errors.record(status, summary);
-                return emitter.finish(stream, status, &body).await;
+                return emitter.finish(stream, status, wire).await;
             }
             errors
-                .send(stream, status, "text/plain", body.as_bytes(), summary)
+                .send(stream, status, "text/plain", wire.as_bytes(), summary)
                 .await
         }
     }
@@ -955,6 +987,7 @@ pub(super) async fn handle_live_turn(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VaultRouteError {
     Missing,
+    ExactManifestMissing,
     RenewalUnavailable,
     Exhausted,
     CoolingDown,
@@ -966,6 +999,9 @@ impl VaultRouteError {
     fn message(self) -> &'static str {
         match self {
             Self::Missing => "selected serverless account is not in the uploaded vault",
+            Self::ExactManifestMissing => {
+                "Jcode can't select a login for this model yet. Check /login on your device and sync your serverless accounts."
+            }
             Self::RenewalUnavailable => {
                 "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model."
             }
@@ -976,11 +1012,11 @@ impl VaultRouteError {
         }
     }
 
-    fn from_error(error: &anyhow::Error) -> Option<Self> {
-        // Never promote an embedded reason in a provider, consent or stop envelope.
-        let detail = error.to_string();
+    fn from_detail(detail: &str) -> Option<Self> {
+        // Match the entire chain, never a provider's quote or an outer context.
         [
             Self::Missing,
+            Self::ExactManifestMissing,
             Self::RenewalUnavailable,
             Self::Exhausted,
             Self::CoolingDown,
@@ -1027,6 +1063,14 @@ fn missing_worker_login(error: &anyhow::Error) -> bool {
     )
 }
 
+/// A released worker can JSON-escape the stop marker. Only decode the same
+/// envelopes and diagnostic fields that will actually be classified on the wire.
+pub(super) fn escaped_worker_loss(detail: &str) -> bool {
+    detail.contains('\\')
+        && worker_rejection::classify(detail)
+            .is_some_and(|(_, reason)| reason == jcode_provider_core::recovery::HOSTED_UNKNOWN)
+}
+
 fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, anyhow::Error) {
     // A dispatched tool may already have changed the workspace. Losing its
     // receipt (now or in an earlier background task) is a session conflict,
@@ -1037,7 +1081,8 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
             error.context(HOSTED_NO_REPLAY.trim_end_matches(':')),
         );
     }
-    if let Some((status, reason)) = worker_rejection::classify(&format!("{error:#}")) {
+    let detail = format!("{error:#}");
+    if let Some((status, reason)) = worker_rejection::classify(&detail) {
         // This is a diagnostic, never permission to repeat the whole turn.
         let error = anyhow::Error::msg(reason);
         return if committed {
@@ -1055,8 +1100,9 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
         // A provider can also report a definitive plan reset between two
         // rounds, before the vault has recorded the depleted account. A
         // generic 429, transport error or uncertain outcome is not proof.
-        let status = if VaultRouteError::from_error(&error).is_some()
-            || jcode_provider_core::is_definitive_usage_exhaustion(&format!("{error:#}"))
+        let status = if VaultRouteError::from_detail(&detail).is_some()
+            || guidance::worker_binding_conflict(&detail)
+            || jcode_provider_core::is_definitive_usage_exhaustion(&detail)
         {
             "409 Conflict"
         } else {
@@ -1093,7 +1139,7 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     if jcode_provider_core::parse_failover_prompt_message(&error.to_string()).is_some() {
         return "409 Conflict";
     }
-    if let Some(route) = VaultRouteError::from_error(error) {
+    if let Some(route) = VaultRouteError::from_detail(&raw) {
         return match route {
             VaultRouteError::Exhausted => "429 Too Many Requests",
             _ => "409 Conflict",

@@ -19,7 +19,8 @@ use super::client_lightweight_control::{
     LightweightControlContext, handle_lightweight_control_request, parse_swarm_spawn_mode,
 };
 use super::client_session::{
-    handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
+    PendingCheck, ResumeTarget, handle_clear_session, handle_reload, handle_resume_session,
+    handle_subscribe,
 };
 use super::client_state::{
     HistoryPayloadMode, handle_get_compacted_history, handle_get_history, handle_get_model_catalog,
@@ -105,6 +106,7 @@ struct ProcessingMessage {
     images: Vec<(String, String)>,
     system_reminder: Option<String>,
     active_skill: Option<String>,
+    pending_check: Option<Box<PendingCheck>>,
     /// Retry on the next pool account after a usage limit (API clients).
     server_failover: bool,
 }
@@ -133,6 +135,12 @@ use request_watchdog::{
 #[path = "client_event_control.rs"]
 mod client_event_control;
 use client_event_control::*;
+#[path = "client_bus_updates.rs"]
+mod client_bus_updates;
+use client_bus_updates::ClientBusUpdates;
+
+mod hosted_focus;
+use hosted_focus::idle_hosted_provider;
 
 #[expect(
     clippy::too_many_arguments,
@@ -307,6 +315,7 @@ pub(super) async fn handle_client(
     let mut supports_user_response = false;
     let mut supports_server_failover = false;
     let mut account_retry = account_retry::AccountRetry::default();
+    let mut stopped_submission = None;
     // Client selfdev status is determined by Subscribe request, not server's env
     let mut client_selfdev = false;
 
@@ -316,10 +325,13 @@ pub(super) async fn handle_client(
     // session's own model onto this placeholder. Choosing a fresh pool route
     // for it is wasted work, and in a reload storm the forks serialize on that
     // choice (seconds when an account's quota state changes mid-storm).
-    let live_only = matches!(
+    let existing_only = matches!(
         &initial_request,
         Request::Subscribe {
             require_live: true,
+            ..
+        } | Request::Subscribe {
+            relay_handoff: Some(_),
             ..
         }
     );
@@ -327,7 +339,7 @@ pub(super) async fn handle_client(
         Request::Subscribe {
             target_session_id: Some(target),
             ..
-        } => live_only || crate::session::session_exists(target),
+        } => existing_only || has_saved_target(target),
         _ => false,
     };
     let provider = if resumes_existing_session {
@@ -341,8 +353,7 @@ pub(super) async fn handle_client(
     let registry_ms = t0.elapsed().as_millis();
 
     let mut swarm_enabled = crate::config::config().features.swarm;
-    let mut last_available_models_snapshot: Option<Arc<str>> = None;
-    let mut model_catalog_retry = ModelCatalogRetry::default();
+    let mut bus_updates = ClientBusUpdates::default();
 
     // Create a new session for this client
     let t0 = std::time::Instant::now();
@@ -454,6 +465,7 @@ pub(super) async fn handle_client(
 
     // Per-client event channel (not shared with other clients)
     let _sdk_connection_guard = crate::tool::sdk::ConnectionGuard(client_connection_id.clone());
+    let mut mobile_view = None;
     let _focus_guard = crate::stream_batching::ConnectionFocusGuard(client_connection_id.clone());
     let (client_event_tx, mut client_event_rx) =
         tokio::sync::mpsc::unbounded_channel::<ServerEvent>();
@@ -550,8 +562,6 @@ pub(super) async fn handle_client(
     // subscribe. Under heavy swarm file-activity load, ignored bus frames can
     // otherwise monopolize the select loop before the initial subscribe/read.
     let mut client_subscribed = false;
-    // Session and payload of the last todo snapshot sent on this connection.
-    let mut last_pushed_todos: Option<(String, String)> = None;
     let mut provisional_session = true;
     let mut pending_request = Some(initial_request);
 
@@ -618,107 +628,20 @@ pub(super) async fn handle_client(
                 }
                 continue;
             }
-            _ = async {
-                match model_catalog_retry.deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending::<()>().await,
-                }
-            }, if client_subscribed => {
-                let Some(catalog) = try_available_models_catalog_offloaded(&agent).await else {
-                    model_catalog_retry.busy();
-                    continue;
-                };
-                model_catalog_retry.complete();
-                if !last_available_models_snapshot.as_ref().is_some_and(|previous| {
-                    Arc::ptr_eq(previous, &catalog.dedup_key)
-                        || previous.as_ref() == catalog.dedup_key.as_ref()
-                }) {
-                    if let Some(event) = catalog.live_event() {
-                        let _ = client_event_tx.send(event.clone());
-                    } else {
-                        crate::logging::warn(&format!(
-                            "Skipping oversized catalog for connection {} ({} bytes)",
-                            client_connection_id, catalog.encoded_len
-                        ));
-                    }
-                    last_available_models_snapshot = Some(Arc::clone(&catalog.dedup_key));
-                }
+            _ = bus_updates.wait_for_catalog(), if client_subscribed => {
+                bus_updates.refresh_catalog(&agent, &client_connection_id, &client_event_tx).await;
                 continue;
             }
             // Forward bus events to this client
             bus_event = bus_rx.recv(), if client_subscribed => {
-                match bus_event {
-                    Ok(BusEvent::ModelUsageUpdated(route)) => {
-                        if model_usage_updates_enabled
-                            && client_event_tx.send(ServerEvent::ModelUsageUpdated { route }).is_err()
-                        {
-                            crate::logging::debug("Client disconnected before model usage update");
-                        }
-                    }
-                    Ok(BusEvent::ModelsUpdated) => {
-                        // One pending refresh per connection. Repeated events must
-                        // not reset the busy backoff or allocate waiting tasks.
-                        model_catalog_retry.queue();
-                    }
-                    // Push the todo card to windows showing this session, so
-                    // they do not each poll for it. One todo-tool call writes
-                    // todos, goals and plan in turn; identical snapshots are
-                    // not resent.
-                    Ok(BusEvent::TodoStateStored(session_id)) => {
-                        if session_id == client_session_id {
-                            let event = super::client_writer::todos_snapshot_event(&client_session_id);
-                            let key = todos_event_key(&event);
-                            if key != last_pushed_todos {
-                                last_pushed_todos = key;
-                                let _ = client_event_tx.send(event);
-                            }
-                        }
-                    }
-                    // Missed bus events may include a todo write. The client no
-                    // longer polls, so resend the snapshot rather than guess.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // A catalog update may also have been lost.
-                        model_catalog_retry.queue();
-                        let event = super::client_writer::todos_snapshot_event(&client_session_id);
-                        let key = todos_event_key(&event);
-                        if key != last_pushed_todos {
-                            last_pushed_todos = key;
-                            let _ = client_event_tx.send(event);
-                        }
-                    }
-                    Ok(BusEvent::BatchProgress(progress)) => {
-                        if progress.session_id == client_session_id {
-                            let _ = client_event_tx.send(ServerEvent::BatchProgress { progress });
-                        }
-                    }
-                    Ok(BusEvent::SidePanelUpdated(update)) => {
-                        if update.session_id == client_session_id {
-                            let _ = client_event_tx.send(ServerEvent::SidePanelState {
-                                snapshot: super::client_writer::side_panel_for_client(
-                                    update.snapshot, supports_pdf_panels,
-                                ),
-                            });
-                        }
-                    }
-                    Ok(BusEvent::AppletsUpdated(update)) => {
-                        if update.session_id == client_session_id {
-                            let _ = client_event_tx.send(ServerEvent::AppletState {
-                                session_id: update.session_id,
-                                snapshot: update.snapshot,
-                            });
-                        }
-                    }
-                    Ok(BusEvent::CompactionFinished) => {
-                        let agent = Arc::clone(&agent);
-                        let tx = client_event_tx.clone();
-                        tokio::spawn(async move {
-                            if let Some(event) = poll_agent_compaction_completion(agent).await {
-                                let _ = tx.send(event);
-                            }
-                        });
-                    }
-                    _ => {}
-                }
+                bus_updates.forward(
+                    bus_event,
+                    &client_session_id,
+                    &agent,
+                    &client_event_tx,
+                    model_usage_updates_enabled,
+                    supports_pdf_panels,
+                );
                 continue;
             }
             // Handle client debug commands from debug socket
@@ -757,8 +680,7 @@ pub(super) async fn handle_client(
                 }
             }
         };
-        // A focus report only updates this connection's flag. It takes no
-        // admission reservation and gets no Ack: it exists to remove wakeups.
+        // Focus reports take no admission reservation and get no Ack.
         if let Request::ClientFocus {
             focused, hidden, ..
         } = &request
@@ -769,6 +691,16 @@ pub(super) async fn handle_client(
                 *focused,
                 *hidden,
             );
+            if *focused && !*hidden && client_subscribed && !client_is_processing
+                && disconnect_rx.is_empty()
+                && let Some(provider) = idle_hosted_provider(
+                    &client_session_id, &session_control, &sessions, &agent,
+                )
+            {
+                // Serverless only schedules deduplicated dials. Do not bind a
+                // session, build a prompt, or wait for a transport here.
+                provider.prewarm(&[], "").await;
+            }
             continue;
         }
         let request_decoded_at = Instant::now();
@@ -804,6 +736,9 @@ pub(super) async fn handle_client(
                         | Request::ResumeAllSessions { .. }
                         | Request::Clear { .. }
                 );
+            if identity_change {
+                stopped_submission = None;
+            }
             let gate = crate::runtime_activity::global();
             let activity = if identity_change || client_session_id.trim().is_empty() {
                 gate.try_enter()
@@ -895,6 +830,8 @@ pub(super) async fn handle_client(
                 request_decoded_at.elapsed().as_millis()
             ));
             let cancel_dispatch_start = Instant::now();
+            let stopping_own_turn = processing_task.is_some()
+                && processing_session_id.as_deref() == Some(client_session_id.as_str());
             cancel_processing_message(
                 &mut ProcessingState {
                     client_is_processing: &mut client_is_processing,
@@ -918,6 +855,11 @@ pub(super) async fn handle_client(
                 request_decoded_at.elapsed().as_millis()
             ));
             if !client_is_processing {
+                if stopping_own_turn {
+                    stopped_submission = super::run_blocking_io(|| {
+                        crate::serverless_client::continuity::StoppedSubmission::capture(&client_session_id)
+                    });
+                }
                 let mut connections = client_connections.write().await;
                 if let Some(info) = connections.get_mut(&client_connection_id) {
                     info.is_processing = false;
@@ -1136,11 +1078,35 @@ pub(super) async fn handle_client(
             });
             continue;
         }
+        // Withdraw the old view before any asynchronous switch. Even a
+        // same-session reattach needs a new close generation.
+        let view_change = match &request {
+            Request::Subscribe { client_name, .. } | Request::ResumeSession { client_name, .. } => {
+                Some(client_name.clone())
+            }
+            Request::Clear { .. } => Some(connection_client_name.clone()),
+            _ => None,
+        };
+        if view_change.is_some() {
+            mobile_view.take();
+        }
         if let Request::Subscribe { client_name: Some(name), .. }
         | Request::ResumeSession { client_name: Some(name), .. } = &request
         {
             connection_client_name = Some(name.clone());
         }
+        let pending_check = match PendingCheck::prepare(
+            &request, client_is_processing, &mut stopped_submission, &client_session_id,
+            &agent, &sessions, &swarm_members,
+        ).await {
+            Ok(check) => check,
+            Err(message) => {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id: request.id(), message: message.into(), retry_after_secs: None,
+                });
+                continue;
+            }
+        };
         match request {
             Request::ScreenContext { .. } => unreachable!("Passive screen control dispatched before acknowledgment"),
             Request::ConfigureTools { .. }
@@ -1158,6 +1124,7 @@ pub(super) async fn handle_client(
                 system_reminder,
                 active_skill,
                 no_reply,
+                reconcile_turn: _,
             } => {
                 if no_reply {
                     account_retry = Default::default();
@@ -1198,6 +1165,7 @@ pub(super) async fn handle_client(
                         images,
                         system_reminder,
                         active_skill,
+                        pending_check,
                         server_failover: supports_server_failover,
                     },
                     &client_session_id,
@@ -1214,6 +1182,13 @@ pub(super) async fn handle_client(
                     &swarm_status,
                 )
                 .await;
+                // Admission can refuse a fenced input without spawning a
+                // task. There will be no completion to clear this busy flag.
+                if !client_is_processing
+                    && let Some(info) = client_connections.write().await.get_mut(&client_connection_id)
+                {
+                    info.is_processing = false;
+                }
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.
@@ -1306,6 +1281,7 @@ pub(super) async fn handle_client(
                             images,
                             system_reminder: None,
                             active_skill: None,
+                            pending_check,
                             server_failover: supports_server_failover,
                         },
                         &client_session_id,
@@ -1564,6 +1540,7 @@ pub(super) async fn handle_client(
             }
 
             Request::PrepareDisconnect { id } => {
+                mobile_view.take();
                 drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
                 let json = encode_event(&ServerEvent::Done { id });
                 let mut w = writer.lock().await;
@@ -1576,7 +1553,7 @@ pub(super) async fn handle_client(
 
             Request::GetTodos { .. } => {
                 let event = super::client_writer::todos_snapshot_event(&client_session_id);
-                last_pushed_todos = todos_event_key(&event);
+                bus_updates.last_pushed_todos = todos_event_key(&event);
                 let _ = client_event_tx.send(event);
             }
 
@@ -1608,6 +1585,7 @@ pub(super) async fn handle_client(
                 selfdev,
                 target_session_id,
                 require_live,
+                relay_handoff,
                 client_instance_id,
                 client_has_local_history,
                 history_base,
@@ -1618,6 +1596,14 @@ pub(super) async fn handle_client(
                 session_env: _,
                 client_name: _,
             } => {
+                if relay_handoff.is_some() && !is_initial_request {
+                    let _ = client_event_tx.send(ServerEvent::Error {
+                        id,
+                        message: crate::serverless_client::UNVERIFIED.to_string(),
+                        retry_after_secs: None,
+                    });
+                    break;
+                }
                 if let Err(message) =
                     validated_subscribe_working_dir(
                         subscribe_working_dir.as_deref(), requested_continuation,
@@ -1662,7 +1648,8 @@ pub(super) async fn handle_client(
                     // different session and every subsequent command reports a
                     // wrong-session attachment.
                     if require_live
-                        || crate::session::session_exists(&target_session_id)
+                        || relay_handoff.is_some()
+                        || has_saved_target(&target_session_id)
                         || sessions.read().await.contains_key(&target_session_id)
                     {
                         let pre_resume_session_id = client_session_id.clone();
@@ -1671,7 +1658,13 @@ pub(super) async fn handle_client(
                             handle_resume_session(
                                 id,
                                 target_session_id.clone(),
-                                require_live,
+                                if let Some(digest) = relay_handoff {
+                                    ResumeTarget::RelayHandoff { digest, selfdev: selfdev.unwrap_or(false) }
+                                } else if require_live {
+                                    ResumeTarget::LiveOnly
+                                } else {
+                                    ResumeTarget::Normal
+                                },
                                 subscribe_working_dir.as_deref(),
                                 client_instance_id.as_deref(),
                                 client_has_local_history,
@@ -1745,7 +1738,7 @@ pub(super) async fn handle_client(
                             )
                             .await;
                             if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                                last_available_models_snapshot = Some(snapshot);
+                                bus_updates.last_available_models_snapshot = Some(snapshot);
                             }
                         } else {
                             crate::logging::warn(&format!(
@@ -1832,7 +1825,7 @@ pub(super) async fn handle_client(
                     // records the baseline right after). Building the snapshot
                     // here cost ~200ms on a cold server and sat directly in
                     // front of the client's GetHistory, delaying first paint.
-                    last_available_models_snapshot = None;
+                    bus_updates.last_available_models_snapshot = None;
                 }
                 super::client_session::apply_or_defer_desktop_response_capability(
                     &agent,
@@ -1847,6 +1840,9 @@ pub(super) async fn handle_client(
                 }
                 client_subscribed = true;
                 provisional_session = false;
+                // Terminals reattach with Subscribe and may already hold the
+                // transcript, so they never ask for History.
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::GetHistory { id } => {
@@ -1886,7 +1882,7 @@ pub(super) async fn handle_client(
                 // mutation broadcast.
                 send_swarm_plan_to_session(&client_session_id, &swarm_members, &swarm_plans).await;
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                    last_available_models_snapshot = Some(snapshot);
+                    bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
             }
 
@@ -1899,7 +1895,7 @@ pub(super) async fn handle_client(
                     break;
                 }
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                    last_available_models_snapshot = Some(snapshot);
+                    bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
             }
 
@@ -1972,7 +1968,7 @@ pub(super) async fn handle_client(
                     handle_resume_session(
                         id,
                         session_id,
-                        false,
+                        ResumeTarget::Normal,
                         resume_working_dir.as_deref(),
                         client_instance_id.as_deref(),
                         client_has_local_history,
@@ -2026,18 +2022,9 @@ pub(super) async fn handle_client(
                 )
                 .await;
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                    last_available_models_snapshot = Some(snapshot);
+                    bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
-                let resumed_id = client_session_id.clone();
-                tokio::spawn(async move {
-                    let pending = crate::background::global()
-                        .take_reload_pending_completions(&resumed_id)
-                        .await;
-                    for completed in pending {
-                        crate::bus::Bus::global()
-                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
-                    }
-                });
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::ResumeAllSessions { id } => {
@@ -2399,6 +2386,11 @@ pub(super) async fn handle_client(
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    if command == "acknowledge_turn" {
+                        anyhow::ensure!(supports_turn_identity && current_client_instance_id.is_some() && !client_is_processing,
+                            "Use the original idle desktop window to acknowledge the tool outcome.");
+                        return super::client_session::acknowledge_hosted_turn(&agent, &sessions, &client_session_id, &args).await;
+                    }
                     let loop_busy = super::runtime_ssh_loops::handles(&command)
                         && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
                     if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {
@@ -2427,6 +2419,9 @@ pub(super) async fn handle_client(
                         return super::runtime_ssh_host::execute(&mut guard, &command, &args).await;
                     }
                     let parsed: jcode_harness_api::RuntimeCommand = serde_json::from_value(serde_json::json!(command))?;
+                    if parsed == jcode_harness_api::RuntimeCommand::Info && args == ["mobile_session"] {
+                        return super::mobile_local::mobile_session_info(&sessions, &client_session_id).await;
+                    }
                     if parsed == jcode_harness_api::RuntimeCommand::ServerReload {
                         if !args.is_empty() { anyhow::bail!("Server reload accepts no arguments. Forced reload is intentionally not exposed."); }
                         let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command: command.clone(),
@@ -2528,7 +2523,7 @@ pub(super) async fn handle_client(
                                     inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                                     jarvis_voice: false,
                                     id, content, images: Vec::new(), system_reminder: None,
-                                    active_skill: None, server_failover: true,
+                                    active_skill: None, pending_check: None, server_failover: true,
                                 },
                                 &client_session_id,
                                 &mut ProcessingState {
@@ -3338,6 +3333,9 @@ pub(super) async fn handle_client(
                 handle_client_debug_response(id, output, &client_debug_response_tx);
             }
         }
+        if let Some(Some(name)) = view_change && client_subscribed && !continue_on_disconnect {
+            mobile_view = sessions.mobile_views.attach(&client_connection_id, &client_session_id, &name);
+        }
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
@@ -3365,11 +3363,12 @@ pub(super) async fn handle_client(
     Ok(())
     }.await;
 
+    drop(mobile_view);
     drop(_sdk_connection_guard);
 
-    // A failed live-only attach never offered its placeholder to the client.
+    // A failed existing-only attach never offered its placeholder to the client.
     // Do not retain it for remote continuation or the empty-session grace period.
-    let idle_reconnect_grace = if live_only && provisional_session {
+    let idle_reconnect_grace = if existing_only && provisional_session {
         continue_on_disconnect = false;
         Duration::ZERO
     } else {

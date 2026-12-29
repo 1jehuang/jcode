@@ -57,6 +57,14 @@ new-session provider defaults. A fork restores the saved model and account
 route. With a serverless daemon, each gets its own reverse tool connection to
 the selected directory on this computer when you send the first prompt.
 
+For a new home or repository session, the daemon can include `fresh_session`
+in the successful action receipt so a compatible relay can show the empty chat
+as live before the first sync. It includes the exact working directory used for
+sync, the machine, live capabilities and the child's display context, not a
+transcript. Forks never use this shortcut. If the daemon cannot confirm the
+child is still idle and reportable under the same account and opt-in, it sends
+the usual result ID alone. Normal transcript sync and heartbeats continue either way.
+
 `jcode mobile messages off` refuses new phone messages and session actions while
 leaving transcript sync enabled. `jcode mobile messages on` allows them again,
 and `jcode mobile status` shows the setting. Disabling sync also stops the

@@ -163,12 +163,35 @@ async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
             None,
         ),
     ] {
-        check_idle_handshake(headers, expected).await;
+        check_idle_handshake(headers, expected, "", false, false).await;
     }
+    check_idle_handshake(
+        String::new(),
+        None,
+        ", probe_env.v1 , env.status.v1 ",
+        true,
+        false,
+    )
+    .await;
+    check_idle_handshake(
+        String::new(),
+        None,
+        ",probe_env.v10,bash.terminal.v10,env.status.v10",
+        false,
+        false,
+    )
+    .await;
+    check_idle_handshake(String::new(), None, ", bash.terminal.v1 ", false, true).await;
 }
 
 #[cfg(test)]
-async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
+async fn check_idle_handshake(
+    headers: String,
+    expected: Option<&'static str>,
+    extra_caps: &str,
+    expect_probe: bool,
+    expect_terminal: bool,
+) {
     let root = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("idle-test"));
     let tenant = TenantId::remote("tenant").unwrap();
@@ -188,8 +211,11 @@ async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let handlers = GatewayHandlers {
-            worker_attach: Some(Arc::new(move |_, _, mut stream, _, _, client_env| {
+            worker_attach: Some(Arc::new(move |_, _, mut stream, _, _, client_env, caps| {
                 assert_eq!(client_env.as_deref(), expected);
+                assert_eq!(caps.probe, expect_probe);
+                assert_eq!(caps.status, expect_probe);
+                assert_eq!(caps.bash_terminal, expect_terminal);
                 Box::pin(async move {
                     assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
                 })
@@ -208,7 +234,7 @@ async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
         .unwrap();
     });
     let mut peer = TcpStream::connect(addr).await.unwrap();
-    peer.write_all(format!("POST /v1/sessions/test/worker HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n{headers}{CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_IDLE_CLOSE_V1}\r\n\r\n", grant.expose()).as_bytes()).await.unwrap();
+    peer.write_all(format!("POST /v1/sessions/test/worker HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n{headers}{CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_IDLE_CLOSE_V1}{extra_caps}\r\n\r\n", grant.expose()).as_bytes()).await.unwrap();
     let mut reply = String::new();
     tokio::time::timeout(Duration::from_secs(2), peer.read_to_string(&mut reply))
         .await

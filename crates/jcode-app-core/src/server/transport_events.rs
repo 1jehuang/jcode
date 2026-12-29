@@ -59,7 +59,7 @@ pub(super) fn event_for_transport(
 }
 
 #[test]
-fn video_delivery_preserves_wrapped_photos_for_image_only_peers() {
+fn video_delivery_preserves_wrapped_photos_for_image_only_peers() -> Result<()> {
     let item = |kind: &str| crate::session::RenderedImage {
         media_type: kind.into(),
         data: "data".into(),
@@ -80,9 +80,10 @@ fn video_delivery_preserves_wrapped_photos_for_image_only_peers() {
     };
     let Some(ServerEvent::TurnEvent { event, .. }) = event_for_transport(wrapped, true, false)
     else {
-        panic!("missing turn wrapper");
+        anyhow::bail!("missing turn wrapper");
     };
     assert!(
         matches!(*event, ServerEvent::SidePaneImages { images, .. } if images == [item("image/png")])
     );
+    Ok(())
 }

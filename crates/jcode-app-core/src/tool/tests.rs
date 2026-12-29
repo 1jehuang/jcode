@@ -1101,55 +1101,7 @@ async fn test_request_permission_is_ambient_only() {
     );
 }
 
-#[test]
-fn closest_tool_names_suggests_near_misses() {
-    let available = ["todo", "end_ambient_cycle", "bash", "read", "write", "edit"];
-    // Exact-ish prefix/typo cases the ambient agent hit (#104).
-    let s = Registry::closest_tool_names("todos", &available);
-    assert_eq!(s.first().map(String::as_str), Some("todo"));
-
-    let s = Registry::closest_tool_names("end_ambient_cyle", &available);
-    assert!(s.iter().any(|n| n == "end_ambient_cycle"), "got {s:?}");
-
-    // Case-insensitive containment.
-    let s = Registry::closest_tool_names("Bash", &available);
-    assert_eq!(s.first().map(String::as_str), Some("bash"));
-
-    // A wildly unrelated name should yield no confident suggestion.
-    let s = Registry::closest_tool_names("xyzzy_quux", &available);
-    assert!(s.is_empty(), "got {s:?}");
-}
-
-#[tokio::test]
-async fn unknown_tool_error_lists_available_tools_and_suggestions() {
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let registry = Registry::new(provider).await;
-    registry.register_ambient_tools().await;
-
-    let ctx = ToolContext {
-        session_id: "test-unknown-tool".to_string(),
-        message_id: "test".to_string(),
-        tool_call_id: "test".to_string(),
-        working_dir: None,
-        stdin_request_tx: None,
-        graceful_shutdown_signal: None,
-        execution_mode: ToolExecutionMode::Direct,
-    };
-    let err = registry
-        .execute("ToolSearch", serde_json::json!({}), ctx)
-        .await
-        .expect_err("ToolSearch is not a real tool");
-    let msg = err.to_string();
-    assert!(msg.contains("Unknown tool: ToolSearch"), "got: {msg}");
-    assert!(
-        msg.contains("Available tools:"),
-        "error must list available tools so the model can recover (#104): {msg}"
-    );
-    assert!(
-        msg.contains("end_ambient_cycle"),
-        "available list should include registered ambient tools: {msg}"
-    );
-}
+mod unknown_tool;
 
 #[tokio::test]
 async fn gemini_build_tools_from_registry_definitions_omits_const_keywords() {
@@ -1537,9 +1489,11 @@ async fn test_batch_guards_both_its_subcalls_and_its_own_aggregate() {
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
+    // Intent is not part of repeat-call identity. Distinct queries prevent
+    // either sibling from consuming the other's refusal as a repeat opt-in.
     let calls = serde_json::json!([
-        { "tool": "big_output", "intent": "one" },
-        { "tool": "big_output", "intent": "two" },
+        { "tool": "big_output", "intent": "one", "query": "a" },
+        { "tool": "big_output", "intent": "two", "query": "b" },
     ]);
 
     // Without an opt-in anywhere, nothing large escapes: no payload reaches the
@@ -1591,10 +1545,29 @@ async fn test_batch_guards_both_its_subcalls_and_its_own_aggregate() {
         "aggregate should contain per-subcall sections, got: {}",
         &accepted[..accepted.len().min(300)]
     );
-    assert!(
-        accepted.matches("OUTPUT WITHHELD").count() >= 1,
+    assert_eq!(
+        accepted.matches("OUTPUT WITHHELD").count(),
+        2,
         "each sub-call is guarded on its own; neither opted in"
     );
+
+    // Conversely, accepting both subcalls must not opt in to their combined
+    // cost. This exercises the aggregate limit even when both finish in order.
+    let mut subcalls = calls;
+    for call in subcalls.as_array_mut().unwrap() {
+        call["accept_large_output"] = true.into();
+    }
+    let aggregate = registry
+        .execute(
+            "batch",
+            serde_json::json!({ "intent": "test", "tool_calls": subcalls }),
+            ctx("aggregate"),
+        )
+        .await
+        .expect("batch should succeed")
+        .output;
+    assert!(aggregate.starts_with(OUTPUT_WITHHELD_MARKER));
+    assert!(!aggregate.contains(&"x".repeat(100)));
 }
 
 #[tokio::test]

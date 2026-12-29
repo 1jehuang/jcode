@@ -37,6 +37,28 @@ fn agent(https: bool) -> Agent {
     config.build().new_agent()
 }
 
+struct ReadTimeouts {
+    total: Duration,
+    stall: Option<Duration>,
+}
+
+impl ReadTimeouts {
+    // A multi-MiB fleet snapshot can take tens of seconds on a slow link.
+    // Limit silence, not the whole transfer, to eight seconds. Still bound a
+    // trickling response so a single poll cannot block all future refreshes.
+    const STATUS: Self = Self {
+        total: Duration::from_secs(60),
+        stall: Some(Duration::from_secs(8)),
+    };
+
+    fn global(seconds: u64) -> Self {
+        Self {
+            total: Duration::from_secs(seconds),
+            stall: None,
+        }
+    }
+}
+
 pub(super) fn admin_get(
     gateway_url: &str,
     admin_token: Option<&str>,
@@ -44,7 +66,13 @@ pub(super) fn admin_get(
     timeout_s: u64,
 ) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    read_into(gateway_url, admin_token, path, timeout_s, &mut body)?;
+    read_into(
+        gateway_url,
+        admin_token,
+        path,
+        ReadTimeouts::global(timeout_s),
+        &mut body,
+    )?;
     Ok(body)
 }
 
@@ -53,7 +81,13 @@ pub(super) fn fetch_status(
     admin_token: Option<&str>,
     body: &mut Vec<u8>,
 ) -> Result<super::GatewayStatusSnapshot> {
-    read_into(gateway_url, admin_token, "/v1/admin/status", 2, body)?;
+    read_into(
+        gateway_url,
+        admin_token,
+        "/v1/admin/status",
+        ReadTimeouts::STATUS,
+        body,
+    )?;
     decode_status(body)
 }
 
@@ -63,11 +97,49 @@ pub(super) fn decode_status(body: &[u8]) -> Result<super::GatewayStatusSnapshot>
     Ok(serde_json::from_str(text)?)
 }
 
+/// Mutations are explicit and one-shot. Do not forward credentials through a
+/// redirect or include an arbitrary server error body in the operator's shell.
+pub(super) fn update_resolution(base: &str, token: &str, update: &serde_json::Value) -> Result<()> {
+    let base = base.trim_end_matches('/');
+    let url = format!("{base}/v1/admin/error-resolution");
+    let mut header = HeaderValue::from_str(token).context("invalid admin header")?;
+    header.set_sensitive(true);
+    let mut response = agent(base.starts_with("https://"))
+        .post(url)
+        .header(jcode_serverless::gateway::ADMIN_TOKEN_HEADER, header)
+        .header("content-type", "application/json")
+        .config()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .send(serde_json::to_vec(update)?)
+        .context("save unconfirmed, check --errors before retrying")?;
+    match response.status() {
+        StatusCode::OK => {
+            let reply = response
+                .body_mut()
+                .with_config()
+                .limit(1024)
+                .read_to_vec()
+                .context("save unconfirmed, check --errors before retrying")?;
+            anyhow::ensure!(
+                serde_json::from_slice::<serde_json::Value>(&reply).is_ok_and(|v| v["ok"] == true),
+                "update not confirmed, check --errors"
+            );
+            Ok(())
+        }
+        StatusCode::CONFLICT => anyhow::bail!("error or resolution changed, refresh --errors"),
+        StatusCode::BAD_REQUEST => {
+            anyhow::bail!("invalid resolution: use a short, single-line fix without credentials")
+        }
+        code => anyhow::bail!("resolution not confirmed ({code}), check --errors"),
+    }
+}
+
 fn read_into(
     gateway_url: &str,
     admin_token: Option<&str>,
     path: &str,
-    timeout_s: u64,
+    timeouts: ReadTimeouts,
     body: &mut Vec<u8>,
 ) -> Result<()> {
     static HTTPS: LazyLock<Agent> = LazyLock::new(|| agent(true));
@@ -87,7 +159,11 @@ fn read_into(
     }
     let mut response = request
         .config()
-        .timeout_global(Some(Duration::from_secs(timeout_s)))
+        .timeout_global(Some(timeouts.total))
+        .timeout_resolve(timeouts.stall)
+        .timeout_connect(timeouts.stall)
+        .timeout_send_request(timeouts.stall)
+        .timeout_per_read(timeouts.stall)
         .build()
         .call()?;
     let status = response.status();
@@ -130,6 +206,74 @@ mod tests {
         assert!(decode_status(&body).is_err());
     }
 
+    // Scale the real deadlines down so the slow-link regression doesn't add
+    // a minute to the test suite. The server feeds one snapshot in six parts.
+    fn paced_status(timeouts: ReadTimeouts, pause: Duration) -> Result<Vec<u8>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let host = listener.local_addr()?;
+        let payload = serde_json::to_vec(&crate::demo_snapshot())?;
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(socket.read_line(&mut headers).unwrap(), 0);
+            }
+            let stream = socket.get_mut();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                payload.len()
+            )
+            .unwrap();
+            for (i, part) in payload.chunks(payload.len().div_ceil(6)).enumerate() {
+                if i != 0 {
+                    std::thread::sleep(pause);
+                }
+                if stream.write_all(part).is_err() {
+                    break; // The client closed after a timeout.
+                }
+            }
+        });
+        let mut body = Vec::new();
+        let read = read_into(
+            &host.to_string(),
+            None,
+            "/v1/admin/status",
+            timeouts,
+            &mut body,
+        );
+        server.join().unwrap();
+        read?;
+        Ok(body)
+    }
+
+    #[test]
+    fn status_can_keep_making_progress_past_the_stall_deadline() {
+        let timeouts = ReadTimeouts {
+            total: ReadTimeouts::STATUS.total / 16,
+            stall: ReadTimeouts::STATUS.stall.map(|t| t / 16),
+        };
+        // 750ms in total, but no individual gap exceeds 500ms.
+        let body = paced_status(timeouts, Duration::from_millis(150)).unwrap();
+        decode_status(&body).unwrap();
+    }
+
+    #[test]
+    fn stalled_and_trickling_status_reads_are_both_bounded() {
+        for (total, stall, reason) in [(2000, 150, "per read"), (350, 1000, "global")] {
+            let timeouts = ReadTimeouts {
+                total: Duration::from_millis(total),
+                stall: Some(Duration::from_millis(stall)),
+            };
+            let err = paced_status(timeouts, Duration::from_millis(250)).unwrap_err();
+            assert!(err.to_string().contains(reason), "{err:#}");
+        }
+    }
+
     #[test]
     fn one_connection_serves_distinct_requests_and_replaces_the_read_buffer() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -165,12 +309,19 @@ mod tests {
             &format!("http://{host}/"),
             Some("test-marker"),
             "/first",
-            3,
+            ReadTimeouts::global(3),
             &mut body,
         )
         .unwrap();
         assert_eq!(body, b"first");
-        read_into(&host.to_string(), None, "/next", 3, &mut body).unwrap();
+        read_into(
+            &host.to_string(),
+            None,
+            "/next",
+            ReadTimeouts::global(3),
+            &mut body,
+        )
+        .unwrap();
         assert_eq!(body, b"[]");
         assert_eq!(body.as_ptr(), allocation);
         server.join().unwrap();
