@@ -463,13 +463,13 @@ pub(crate) fn themed_native_color(semantic: &[ThemedOverride], color: Color) -> 
         Color::Rgb(r, g, b) => (r, g, b),
         Color::Indexed(index) => crate::color::indexed_to_rgb(index),
         named => {
-            // A color the theme layer already chose is final: a theme may
-            // legitimately pick `success = "red"` while red is also error's
-            // conventional color, and re-attributing it here would swap in
-            // the error override instead of preserving the chosen success.
-            if semantic.iter().any(|(_, chosen)| *chosen == named) {
-                return None;
-            }
+            // Named colors are attributed by their conventional role, matching
+            // the palette layer's `remap_named_with`. A theme that picks a
+            // named color for a *different* role (say `success = "red"`)
+            // cannot reclaim conventionally-named cells: a widget's native
+            // `Color::Red` is an error stand-in and must keep following the
+            // error override, not be skipped because another role chose red
+            // (which would leave error text un-themed entirely).
             let role = match named {
                 Color::Red | Color::LightRed => Role::Error,
                 Color::Green | Color::LightGreen => Role::Success,

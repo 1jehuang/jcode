@@ -715,10 +715,19 @@ fn render_status_spinner_into_buffer_mut(buffer: &mut Buffer, area: Rect, symbol
 }
 
 fn status_spinner_patch_style() -> Style {
-    Style::default().fg(jcode_tui_style::adapt_foreground_for_display(
-        jcode_tui_style::theme::ai_color(),
-        ratatui::style::Color::Reset,
-    ))
+    // The spinner cell is patched outside the full-frame draw, so mirror the
+    // `finish_frame` policy explicitly. Terminal-adapting themes adapt the
+    // foreground; custom TOML themes opt out of that pass, so applying it
+    // here would luminance-flip the spinner differently from the full frame
+    // (white from the theme on one tick, flipped black on the patch tick).
+    if jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+        Style::default().fg(jcode_tui_style::adapt_foreground_for_display(
+            jcode_tui_style::theme::ai_color(),
+            ratatui::style::Color::Reset,
+        ))
+    } else {
+        Style::default().fg(jcode_tui_style::theme::ai_color())
+    }
 }
 
 impl App {
