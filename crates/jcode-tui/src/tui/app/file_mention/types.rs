@@ -216,39 +216,31 @@ impl Frecency {
     /// Record a file selection and append to the JSONL log.
     pub fn record(&mut self, path: &str) {
         let now = Self::now_secs();
-        // Merge the shared log BEFORE incrementing: two terminals starting
-        // from zero would otherwise each append a count of one, and
-        // last-write-wins loading keeps only one of them (greptile
-        // "terminals lose saved selections"). Merging first makes each
-        // append build on the largest count any terminal has written.
+        // Two terminals starting from zero must build on each other's
+        // counts: merge the shared log before incrementing, inside the lock,
+        // or last-write-wins loading keeps only one terminal's count of one
+        // (greptile "terminals lose saved selections").
         let mut frequency = 0u32;
         let mut last_open = 0u64;
         if let Some(current) = self.data.get(path) {
             frequency = current.0;
             last_open = current.1;
         }
-        if let Some(file) = &self.file
-            && let Ok(lines) = std::fs::read_to_string(file)
-        {
-            for line in lines.lines() {
-                let Ok(rec) = serde_json::from_str::<FrecencyEntry>(line) else {
-                    continue;
-                };
-                if rec.path == path {
-                    frequency = frequency.max(rec.frequency);
-                    last_open = last_open.max(rec.last_open);
+        if let Some(file) = self.file.clone() {
+            let outcome = Self::with_log_lock(&file, |log_path| {
+                if let Ok(lines) = std::fs::read_to_string(log_path) {
+                    for line in lines.lines() {
+                        let Ok(rec) = serde_json::from_str::<FrecencyEntry>(line) else {
+                            continue;
+                        };
+                        if rec.path == path {
+                            frequency = frequency.max(rec.frequency);
+                            last_open = last_open.max(rec.last_open);
+                        }
+                    }
                 }
-            }
-        }
-        frequency = frequency.saturating_add(1);
-        last_open = last_open.max(now);
-        self.data.insert(path.to_string(), (frequency, last_open));
-
-        // Append under the cross-process lock so a concurrent compact in
-        // another terminal cannot rewrite the log between this read-merge
-        // and the append (see `with_log_lock`).
-        if let Some(file) = &self.file {
-            let _ = Self::with_log_lock(file, |log_path| {
+                frequency = frequency.saturating_add(1);
+                last_open = last_open.max(now);
                 if let Some(parent) = log_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -266,7 +258,17 @@ impl Frecency {
                 }
                 Ok(())
             });
+            if outcome.is_err() {
+                // Lock unavailable: keep the in-memory count current even
+                // though this append is skipped, same as before the lock.
+                frequency = frequency.saturating_add(1);
+                last_open = last_open.max(now);
+            }
+        } else {
+            frequency = frequency.saturating_add(1);
+            last_open = last_open.max(now);
         }
+        self.data.insert(path.to_string(), (frequency, last_open));
 
         // Compact when the map doubles the cap, or when the log file itself
         // passes a byte ceiling: many records for few distinct paths grow
@@ -351,72 +353,72 @@ impl Frecency {
         }
     }
 
+    /// Keep only the most recent `MAX_FRECENCY_ENTRIES` paths.
+    fn trim_to_cap(data: &mut HashMap<String, (u32, u64)>) {
+        if data.len() <= MAX_FRECENCY_ENTRIES {
+            return;
+        }
+        let mut entries: Vec<(String, (u32, u64))> = data.drain().collect();
+        entries.sort_by(|a, b| b.1.1.cmp(&a.1.1)); // by last_open desc
+        entries.truncate(MAX_FRECENCY_ENTRIES);
+        *data = entries.iter().cloned().collect();
+    }
+
     /// Compact the in-memory map and rewrite the log file with only the most
     /// recent `MAX_FRECENCY_ENTRIES` records.
     ///
-    /// The log file is shared across terminals, so the rewrite cannot just
-    /// dump this instance's in-memory copy: another terminal may hold counts
-    /// this instance never loaded. Merge-on-write: reload the current file and
-    /// keep the larger per-path count (the log stores running totals, and
-    /// `load` is last-write-wins, so summing would double-count the entries
-    /// this instance already has in memory — PR 1889 review), then write the
-    /// merged result.
+    /// The log file is shared across terminals, so the merge and the rewrite
+    /// both run under the same cross-process lock as `record`: reading before
+    /// locking lets another terminal's append land between the read and the
+    /// rewrite, and the rewrite drops it. Merge-on-write keeps the larger
+    /// per-path count (the log stores running totals, so summing would
+    /// double-count, PR 1889 review).
     pub(super) fn compact(&mut self) {
-        // Pull in any entries other terminals appended since our load.
-        if let Some(file) = &self.file
-            && let Ok(lines) = std::fs::read_to_string(file)
-        {
-            for line in lines.lines() {
-                let Ok(entry) = serde_json::from_str::<FrecencyEntry>(line) else {
-                    continue;
-                };
-                match self.data.get_mut(&entry.path) {
-                    // Running totals: keep whichever count is larger and
-                    // the newer `last_open`. Summing here double-counts,
-                    // because this instance's in-memory counts already
-                    // include the records it wrote to the file itself.
-                    Some((freq, last_open)) => {
-                        if entry.frequency > *freq {
-                            *freq = entry.frequency;
+        let Some(file) = self.file.clone() else {
+            Self::trim_to_cap(&mut self.data);
+            return;
+        };
+        let data = &mut self.data;
+        let _ = Self::with_log_lock(&file, |log| {
+            if let Ok(lines) = std::fs::read_to_string(log) {
+                for line in lines.lines() {
+                    let Ok(entry) = serde_json::from_str::<FrecencyEntry>(line) else {
+                        continue;
+                    };
+                    match data.get_mut(&entry.path) {
+                        Some((freq, last_open)) => {
+                            if entry.frequency > *freq {
+                                *freq = entry.frequency;
+                            }
+                            if entry.last_open > *last_open {
+                                *last_open = entry.last_open;
+                            }
                         }
-                        if entry.last_open > *last_open {
-                            *last_open = entry.last_open;
+                        None => {
+                            data.insert(entry.path, (entry.frequency, entry.last_open));
                         }
-                    }
-                    None => {
-                        self.data
-                            .insert(entry.path, (entry.frequency, entry.last_open));
                     }
                 }
             }
-        }
 
-        let mut entries: Vec<(String, (u32, u64))> = self.data.drain().collect();
-        entries.sort_by(|a, b| b.1.1.cmp(&a.1.1)); // by last_open desc
-        entries.truncate(MAX_FRECENCY_ENTRIES);
-        self.data = entries.iter().cloned().collect();
-
-        if let Some(file) = &self.file {
-            let _ = Self::with_log_lock(file, |log| {
-                if let Some(parent) = log.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let lines: Vec<String> = self
-                    .data
-                    .iter()
-                    .map(|(path, (freq, last))| {
-                        serde_json::to_string(&FrecencyEntry {
-                            path: path.clone(),
-                            frequency: *freq,
-                            last_open: *last,
-                        })
-                        .unwrap_or_default()
+            Self::trim_to_cap(data);
+            if let Some(parent) = log.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let lines: Vec<String> = data
+                .iter()
+                .map(|(path, (freq, last))| {
+                    serde_json::to_string(&FrecencyEntry {
+                        path: path.clone(),
+                        frequency: *freq,
+                        last_open: *last,
                     })
-                    .collect();
-                std::fs::write(log, lines.join("\n") + "\n")?;
-                Ok(())
-            });
-        }
+                    .unwrap_or_default()
+                })
+                .collect();
+            std::fs::write(log, lines.join("\n") + "\n")?;
+            Ok(())
+        });
     }
 
     /// Return paths sorted by frecency score descending, for empty-query display.
