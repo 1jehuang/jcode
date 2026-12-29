@@ -145,78 +145,85 @@ pub(crate) fn resolve_traces_url(
 }
 
 fn otel_config() -> &'static Option<OtelConfig> {
-    OTEL_CONFIG.get_or_init(|| {
-        // Traces endpoint: specific var takes priority over base URL + suffix.
-        let traces_ep = std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").ok();
-        let base_ep = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-        let traces_url = resolve_traces_url(
-            traces_ep.as_deref(),
-            base_ep.as_deref(),
-        )?;
+    OTEL_CONFIG.get_or_init(load_otel_config)
+}
 
-        let headers = std::env::var("OTEL_EXPORTER_OTLP_HEADERS")
-            .map(|s| parse_kv_pairs(&s))
-            .unwrap_or_default();
+#[cfg(not(test))]
+fn load_otel_config() -> Option<OtelConfig> {
+    // Traces endpoint: specific var takes priority over base URL + suffix.
+    let traces_ep = jcode_env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").ok();
+    let base_ep = jcode_env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
+    let traces_url = resolve_traces_url(traces_ep.as_deref(), base_ep.as_deref())?;
 
-        let protocol = {
-            let proto_str = std::env::var("OTEL_EXPORTER_OTLP_PROTOCOL")
-                .unwrap_or_else(|_| "http/json".to_string());
-            let (proto, grpc_warned) = parse_otlp_protocol(&proto_str);
-            if grpc_warned {
-                logging::warn(
-                    "otel: OTEL_EXPORTER_OTLP_PROTOCOL=grpc is not supported; \
-                     falling back to http/json. Set http/protobuf for binary encoding.",
-                );
-            }
-            proto
-        };
+    let headers = jcode_env::var("OTEL_EXPORTER_OTLP_HEADERS")
+        .map(|s| parse_kv_pairs(&s))
+        .unwrap_or_default();
 
-        let timeout_ms: u64 = std::env::var("OTEL_EXPORTER_OTLP_TIMEOUT")
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(10_000);
-
-        let service_name = std::env::var("OTEL_SERVICE_NAME")
-            .unwrap_or_else(|_| "jcode".to_string());
-
-        let service_version = std::env::var("OTEL_SERVICE_VERSION")
-            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
-
-        let resource_attrs = std::env::var("OTEL_RESOURCE_ATTRIBUTES")
-            .map(|s| parse_kv_pairs(&s))
-            .unwrap_or_default();
-
-        // OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
-        // jcode never captures message content in spans regardless of this setting.
-        // Read it so users see it is acknowledged.
-        let capture_content = std::env::var("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT")
-            .map(|s| s.trim().to_lowercase() == "true")
-            .unwrap_or(false);
-        if capture_content {
-            logging::debug(
-                "otel: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true detected; \
-                 jcode never captures prompt or completion content in OTEL spans.",
+    let protocol = {
+        let proto_str = jcode_env::var("OTEL_EXPORTER_OTLP_PROTOCOL")
+            .unwrap_or_else(|_| "http/json".to_string());
+        let (proto, grpc_warned) = parse_otlp_protocol(&proto_str);
+        if grpc_warned {
+            logging::warn(
+                "otel: OTEL_EXPORTER_OTLP_PROTOCOL=grpc is not supported; \
+                 falling back to http/json. Set http/protobuf for binary encoding.",
             );
         }
+        proto
+    };
 
-        let proto_label = match protocol {
-            OtlpProtocol::HttpJson => "http/json",
-            OtlpProtocol::HttpProtobuf => "http/protobuf",
-        };
-        logging::debug(&format!(
-            "otel: exporter enabled endpoint={traces_url} protocol={proto_label} service={service_name}"
-        ));
+    let timeout_ms: u64 = jcode_env::var("OTEL_EXPORTER_OTLP_TIMEOUT")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(10_000);
 
-        Some(OtelConfig {
-            traces_url,
-            headers,
-            timeout: Duration::from_millis(timeout_ms),
-            service_name,
-            service_version,
-            resource_attrs,
-            protocol,
-        })
+    let service_name =
+        jcode_env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "jcode".to_string());
+
+    let service_version = jcode_env::var("OTEL_SERVICE_VERSION")
+        .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+
+    let resource_attrs = jcode_env::var("OTEL_RESOURCE_ATTRIBUTES")
+        .map(|s| parse_kv_pairs(&s))
+        .unwrap_or_default();
+
+    // OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
+    // jcode never captures message content in spans regardless of this setting.
+    // Read it so users see it is acknowledged.
+    let capture_content = jcode_env::var("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT")
+        .map(|s| s.trim().to_lowercase() == "true")
+        .unwrap_or(false);
+    if capture_content {
+        logging::debug(
+            "otel: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true detected; \
+             jcode never captures prompt or completion content in OTEL spans.",
+        );
+    }
+
+    let proto_label = match protocol {
+        OtlpProtocol::HttpJson => "http/json",
+        OtlpProtocol::HttpProtobuf => "http/protobuf",
+    };
+    logging::debug(&format!(
+        "otel: exporter enabled endpoint={traces_url} protocol={proto_label} service={service_name}"
+    ));
+
+    Some(OtelConfig {
+        traces_url,
+        headers,
+        timeout: Duration::from_millis(timeout_ms),
+        service_name,
+        service_version,
+        resource_attrs,
+        protocol,
     })
+}
+
+/// Unit tests inject OTEL configs through `set_test_config`; never pick up a
+/// developer machine's ambient OTLP env vars during `cargo test`.
+#[cfg(test)]
+fn load_otel_config() -> Option<OtelConfig> {
+    None
 }
 
 /// Returns true if the OTEL exporter is configured (endpoint env var set).
@@ -1106,8 +1113,8 @@ mod tests {
     #[test]
     fn otel_not_enabled_without_env() {
         // Only works if no OTEL env vars are set in the test environment.
-        if std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok()
-            || std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_ok()
+        if jcode_env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok()
+            || jcode_env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_ok()
         {
             return;
         }
