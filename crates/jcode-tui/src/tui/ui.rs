@@ -1247,6 +1247,31 @@ fn full_prep_cache() -> &'static Mutex<FullPrepCacheState> {
     FULL_PREP_CACHE.get_or_init(|| Mutex::new(FullPrepCacheState::default()))
 }
 
+/// Drop every render cache that bakes theme-specific colors into its contents,
+/// so the next frame rebuilds them against the new theme. The body/full-prep
+/// caches hold prepared chat lines, the streaming renderer holds the in-flight
+/// assistant reply, and the markdown highlight cache holds syntax colors;
+/// all of them must not survive a `/theme` switch or old colors linger on
+/// screen until the transcript changes.
+/// `messages::clear_todo_payload_cache` and
+/// `jcode_tui_messages::clear_message_cache` are the caller's job: they do
+/// not bake colors the same way and the theme command already clears them.
+pub(crate) fn clear_theme_sensitive_render_caches() {
+    if let Ok(mut cache) = body_cache().lock() {
+        *cache = BodyCacheState::default();
+    }
+    if let Ok(mut cache) = full_prep_cache().lock() {
+        *cache = FullPrepCacheState::default();
+    }
+    jcode_tui_markdown::clear_highlight_cache();
+    #[cfg(test)]
+    TEST_LAST_CHAT_FRAME.with(|slot| *slot.borrow_mut() = None);
+    #[cfg(not(test))]
+    if let Ok(mut frame) = last_chat_frame_state().lock() {
+        *frame = None;
+    }
+}
+
 /// Drop every frame-level reference to `base` except the caller's, so the
 /// incremental body build can mutate it in place. Otherwise `Arc::make_mut`
 /// deep-clones the whole wrapped transcript (tens of ms on long sessions) on

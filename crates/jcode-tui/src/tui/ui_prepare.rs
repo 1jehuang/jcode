@@ -505,7 +505,7 @@ fn prepare_active_batch_progress(
     wrap_lines_with_map(lines, Vec::new(), &[], &[], &[], &[], width, &[], &[], &[])
 }
 
-pub(super) fn prepare_messages(
+pub(crate) fn prepare_messages(
     app: &dyn TuiState,
     width: u16,
     height: u16,

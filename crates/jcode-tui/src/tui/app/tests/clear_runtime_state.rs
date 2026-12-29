@@ -98,3 +98,53 @@ fn assert_clear_swarm_plan_reset(app: &App) {
     assert_eq!(app.swarm_plan_version, None);
     assert_eq!(app.swarm_plan_swarm_id, None);
 }
+
+#[test]
+fn theme_switch_drops_color_baking_render_caches() {
+    // Prepared chat bodies bake theme-specific colors, and the streaming
+    // renderer keeps the in-flight reply. Switching themes used to leave
+    // both on screen in the old theme until the transcript changed
+    // (Greptile round 4). Fill both caches, run `/theme dark`, and require a
+    // full rebuild.
+    let mut app = create_test_app();
+    app.display_messages
+        .push(crate::tui::DisplayMessage::user("hello".to_string()));
+    app.bump_display_messages_version_no_stats();
+    // Seed the streaming renderer so the test proves the reset drops a real
+    // held prefix (an untouched renderer trivially reads zero).
+    app.streaming.streaming_text = "# streaming reply\n\nbody text".to_string();
+    app.streaming_md_renderer
+        .borrow_mut()
+        .update(&app.streaming.streaming_text);
+    let before_streaming = app.streaming_md_renderer.borrow().stable_prefix();
+    assert!(
+        before_streaming.1 > 0,
+        "renderer must hold a prefix before the switch"
+    );
+    let _render_lock = crate::tui::ui::render_state_test_lock();
+    // Tests bypass the prep caches by default for determinism; opt in so the
+    // body/full-prep caches actually populate and the clear has something to
+    // clear.
+    crate::tui::ui::prepare::set_prep_cache_enabled_for_tests(true);
+    let _ = crate::tui::ui::prepare::prepare_messages(&app, 100, 30);
+    crate::tui::ui::prepare::set_prep_cache_enabled_for_tests(false);
+    assert!(
+        !crate::tui::ui::idle_render_caches_empty(),
+        "caches must be populated before the switch for the clear to mean anything"
+    );
+
+    assert!(super::commands_dispatch::dispatch_local_command(
+        &mut app,
+        "/theme dark"
+    ));
+
+    assert!(
+        crate::tui::ui::idle_render_caches_empty(),
+        "body/full-prep caches and the last chat frame must not survive a theme switch"
+    );
+    let after_streaming = app.streaming_md_renderer.borrow().stable_prefix();
+    assert_eq!(
+        after_streaming.1, 0,
+        "streaming renderer prefix must be dropped so the reply re-renders in the new theme"
+    );
+}

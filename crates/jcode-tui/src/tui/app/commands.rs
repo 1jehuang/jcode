@@ -3236,6 +3236,12 @@ fn handle_theme_command(app: &mut App, trimmed: &str) -> bool {
             // Cached lines carry the previous theme's colors; drop them.
             jcode_tui_messages::clear_message_cache();
             crate::tui::clear_side_panel_render_caches();
+            // Prepared chat bodies, the streaming renderer and the markdown
+            // highlight cache also bake theme colors; without this the old
+            // theme stays on screen until the transcript changes.
+            crate::tui::ui::clear_theme_sensitive_render_caches();
+            app.streaming_md_renderer.borrow_mut().reset();
+            app.clear_inline_image_state();
 
             app.push_display_message(DisplayMessage::system(
                 crate::tui::theme_detect::theme_set_note(&theme_value),
