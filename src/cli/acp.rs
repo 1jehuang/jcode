@@ -1824,18 +1824,18 @@ impl AcpRuntime {
         }
     }
 
-    /// While a turn streams, queued poke controls must not wait for the whole
-    /// continuation loop to finish: `/poke off`, `/pause`, and `/status` are
-    /// cheap, do not start turns, and the user needs them to take effect
-    /// between model turns. Forward each queued control to the daemon under
-    /// its own request id and remember the ACP rpc id; the streaming reader
-    /// then routes the daemon's reply to the client as soon as it arrives.
-    /// The daemon refuses to dispatch a second turn while busy, so nothing
-    /// here competes with the running one.
+    /// While a turn streams, queued controls must not wait for the whole
+    /// continuation loop: `/poke off`, `/pause`, and `/status` are cheap and
+    /// needed between model turns. Turn-starting controls (bare `/poke`,
+    /// `/poke continue`) stay queued for the end-of-turn drain, the only
+    /// route that can stream a daemon-started turn for them.
     async fn forward_queued_poke_controls_mid_stream(&self, session: &DaemonSession) {
         loop {
             let entry = {
                 let mut queue = session.queued_poke_commands.lock().await;
+                if poke::front_starts_turn(&queue) {
+                    return;
+                }
                 queue.pop_front()
             };
             let Some((rpc_id, arg)) = entry else {
