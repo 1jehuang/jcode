@@ -1436,8 +1436,14 @@ impl AcpRuntime {
                     // elicitation form is still open; retire exactly the
                     // forms this tool opened so the client sees them close
                     // instead of a stale question outliving its tool call.
+                    // The completion still belongs to the client's tool
+                    // timeline, so route it through the mapper like any
+                    // other tool event.
                     self.cancel_pending_requests_for_tool(&session.session_id, id)
                         .await;
+                    let updates = mapper.map_event_routed(event);
+                    self.write_routed_updates(&session.session_id, updates)
+                        .await?;
                 }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted

@@ -1124,4 +1124,46 @@ mod reconnect {
         );
         harness.expect_reattach_update().await;
     }
+
+    /// A `tool_done` event must retire only the elicitations its tool call
+    /// opened, and still reach the client as a `tool_call_update` with the
+    /// tool's completed status and output. Swallowing it left tools showing
+    /// as running forever.
+    #[tokio::test]
+    async fn tool_done_retires_its_elicitation_and_keeps_its_result() {
+        let mut harness = Harness::new();
+        let (session, mut conn) = harness.session().await;
+
+        let daemon = async {
+            let Request::Message { id, .. } = conn.read().await else {
+                panic!("expected the prompt message");
+            };
+            conn.write(json!({"type": "ack", "id": id})).await;
+            conn.write(json!({
+                "type": "tool_done", "id": "tool-1",
+                "name": "read_file", "output": "file contents",
+            }))
+            .await;
+            conn.write(json!({"type": "done", "id": id})).await;
+            conn
+        };
+        let (result, _conn) = timed(async { tokio::join!(harness.prompt(&session), daemon) }).await;
+        result.expect("the prompt must complete");
+
+        let update = timed(harness.next_output()).await;
+        assert_eq!(update["method"], "session/update");
+        assert_eq!(
+            update["params"]["update"]["sessionUpdate"],
+            "tool_call_update"
+        );
+        assert_eq!(update["params"]["update"]["toolCallId"], "tool-1");
+        assert_eq!(update["params"]["update"]["status"], "completed");
+        assert_eq!(
+            update["params"]["update"]["content"][0]["content"]["text"],
+            "file contents"
+        );
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+    }
 }
