@@ -102,14 +102,9 @@ fn picker_entry_display_name(entry: &crate::tui::PickerEntry) -> String {
     format!("{}{}", base, suffix)
 }
 
-/// Human-friendly rendering of a model picker row's model name.
-///
-/// `/model` rows historically showed the raw provider model id
-/// (`claude-opus-4-8`, `gpt-5.5 (high)`), which reads worse than the pretty
-/// names every other surface uses (header, status line, info widgets). We
-/// prettify only the well-known families so unfamiliar or namespaced ids
-/// (OpenRouter `vendor/model`, local profiles) keep their exact spelling and
-/// stay copy-pasteable. Effort suffixes such as ` (high)` are preserved.
+/// Human-friendly rendering of a model picker row's model name. Prettify
+/// only well-known families so namespaced ids stay exact; effort suffixes
+/// are preserved. Raw ids read worse than the pretty names elsewhere.
 fn picker_entry_pretty_name(entry: &crate::tui::PickerEntry) -> String {
     if !matches!(
         entry.action,
@@ -125,8 +120,7 @@ fn picker_entry_pretty_name(entry: &crate::tui::PickerEntry) -> String {
         None => (entry.name.as_str(), String::new()),
     };
     // A configured short label (`[providers.<profile>.models]` `name`) wins
-    // over the raw id: `entry.name` stays the wire id so selection keeps
-    // sending it, only the visible text swaps.
+    // over the raw id: `entry.name` stays the wire id, only the text swaps.
     if let Some(label) =
         crate::tui::app::helpers::model_names::named_profile_model_display_label(base)
     {
@@ -148,6 +142,30 @@ fn picker_row_marker(is_row_selected: bool, unavailable: bool, limited: bool) ->
     } else {
         " "
     }
+}
+
+/// Clip spans to `max_width` cells, replacing the cut with an ellipsis, so
+/// a row can never wrap when a narrow terminal falls below the column floors.
+fn bound_spans_to_width(mut spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+    let mut remaining = max_width;
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans.drain(..) {
+        if remaining == 0 {
+            break;
+        }
+        let text = span.content.to_string();
+        let width = display_width(text.as_str());
+        if width > remaining {
+            let clipped = truncate_display(&text, remaining);
+            if !clipped.is_empty() {
+                out.push(Span::styled(clipped, span.style));
+            }
+            break;
+        }
+        remaining -= width;
+        out.push(span);
+    }
+    out
 }
 
 fn route_detail_display_text(detail: &str, unavailable: bool) -> Option<String> {
@@ -238,9 +256,8 @@ fn model_picker_top_hint(
         .to_string());
     }
 
-    // The favorite/default hotkeys now work in both the focused picker and the
-    // as-you-type preview, so the hint is shown whenever this is a runtime model
-    // picker (i.e. it has selectable model rows).
+    // The favorite/default hotkeys work in both the focused picker and the
+    // as-you-type preview, so the hint shows for any runtime model picker.
     let is_runtime_model_picker = picker.kind == crate::tui::PickerKind::Model
         && picker
             .entries
@@ -256,10 +273,8 @@ fn model_picker_top_hint(
     }
 }
 
-/// Scope of an open `/agents` view: `Some(true)` edits the global default,
-/// `Some(false)` this session, `None` when it is not an `/agents` view. Both
-/// views tag every row with its scope (`Swarm [session]` role rows,
-/// `[global] ...` model route details), so the scope is read from there.
+/// Scope of an open `/agents` view: `Some(true)` global, `Some(false)`
+/// session, `None` otherwise. Rows carry their scope, so read it there.
 fn agent_models_scope(picker: &crate::tui::InlineInteractiveState) -> Option<bool> {
     if picker.kind != crate::tui::PickerKind::Model {
         return None;
@@ -322,8 +337,7 @@ fn account_picker_entry_title(
     (format!("{}{}", provider_prefix, display_name), prefix_chars)
 }
 
-/// Normalize over the visible effective tiers, not their absolute values. A
-/// picker containing only a single tier always gets full brightness.
+/// Normalize over the visible effective tiers: a single-tier picker gets full brightness.
 fn account_priority_color(
     base: Color,
     priority: u32,
@@ -471,8 +485,7 @@ fn fuzzy_match_positions(pattern: &str, text: &str) -> Vec<usize> {
     jcode_fuzzy::fuzzy_match_token_positions(pattern, text)
 }
 
-/// Compact, borderless model choices for the command-suggestion surface.
-/// Uses the existing picker state so filtering, routes and hotkeys are unchanged.
+/// Compact borderless model choices using the existing picker state.
 pub(super) fn model_suggestion_lines(
     picker: &crate::tui::InlineInteractiveState,
     available_rows: usize,
@@ -500,9 +513,8 @@ pub(super) fn model_suggestion_lines(
     let selected_entry = &picker.entries[picker.filtered[selected]];
     let notice = selected_route_notice_text(picker, selected_entry.active_option());
     let hint = model_picker_top_hint(picker, target);
-    // UI chrome must never wrap, and the hint row is the only in-picker place
-    // the Ctrl+T target is named on this surface: always reserve it, shrink
-    // the visible rows instead.
+    // UI chrome must never wrap, and the hint row is the only in-picker
+    // place the Ctrl+T target is named: always reserve it, shrink rows.
     let hint_rows = usize::from(hint.is_some());
     let notice_rows = usize::from(notice.is_some() && available_rows > hint_rows + 1);
     const MODEL_SUGGESTION_VISIBLE_LIMIT: usize = 16;
@@ -531,12 +543,10 @@ pub(super) fn model_suggestion_lines(
     }
     let start = selected.saturating_sub(visible - 1);
     // Budget columns the way picker_render_width does: reserve marker,
-    // provider, method and scroll-indicator cells first, then bound the
-    // model column so every row is exactly one visual row and long ids
-    // truncate with an ellipsis instead of hard-clipping.
-    // Names are built only for the visible window: filtered lists can be far
-    // longer than any scan cap, so indexing a capped vector by the absolute
-    // row number would panic. Window-relative indexing keeps scrolling safe.
+    // provider, method and scroll-indicator cells first, then bound the model
+    // column so rows stay single-line. Names come only from the visible
+    // window: indexing a capped vector by absolute row would panic once the
+    // filtered list outgrows the cap.
     let mut display_names = Vec::with_capacity(visible);
     let mut max_method_len = 0usize;
     for row in start..start + visible {
@@ -557,10 +567,8 @@ pub(super) fn model_suggestion_lines(
             picker.filtered.len() - start - visible
         )));
     }
-    // Fixed spans every rendered row carries before any model text: the
-    // two-cell marker prefix ("▸ ") and, on route rows, the three-cell
-    // " · " separator between provider and method. They must come off the
-    // budget first or long names push the row past max_width.
+    // Fixed spans before model text: the marker prefix and " · " separator
+    // must come off the budget first or long names push rows past max_width.
     let marker_width = display_width("▸ ");
     let method_span_width = display_width(" · ");
     let mut model_width = 0;
@@ -613,25 +621,21 @@ pub(super) fn model_suggestion_lines(
         } else {
             Style::default().fg(rgb(128, 203, 196))
         };
-        let mut spans = vec![Span::styled(
-            format!(
-                "{} {}",
-                picker_row_marker(row == selected, unavailable, limited),
-                truncate_display(display_name, model_width)
-            ),
-            style,
-        )];
+        // " current" shares the model column so the row fits max_width.
+        let current_width = if entry.is_current {
+            display_width(" current")
+        } else {
+            0
+        };
+        let marker = picker_row_marker(row == selected, unavailable, limited);
+        let name = truncate_display(display_name, model_width.saturating_sub(current_width));
+        let mut spans = vec![Span::styled(format!("{marker} {name}"), style)];
         if entry.is_current {
             spans.push(Span::styled(" current", dim));
         }
         if let Some(route) = route {
             let route_style = if row == selected { style } else { dim };
-            let name_width = display_width(display_name)
-                + if entry.is_current {
-                    " current".len()
-                } else {
-                    0
-                };
+            let name_width = display_width(display_name) + current_width;
             spans.push(Span::raw(
                 " ".repeat(model_width.saturating_sub(name_width)),
             ));
@@ -668,7 +672,7 @@ pub(super) fn model_suggestion_lines(
                 dim,
             ));
         }
-        lines.push(Line::from(spans));
+        lines.push(Line::from(bound_spans_to_width(spans, max_width)));
     }
     if notice_rows > 0 {
         lines.push(Line::from(Span::styled(
@@ -677,8 +681,7 @@ pub(super) fn model_suggestion_lines(
         )));
     }
     if hint_rows > 0 {
-        // The Ctrl+T target label leads the hint line so it stays fully
-        // visible after the width truncation; navigation text trails it.
+        // The Ctrl+T target leads the hint so it survives truncation.
         let filter = if !picker.preview && !picker.filter.is_empty() {
             format!(" · Filter: {} · ", picker.filter)
         } else {
@@ -762,8 +765,7 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         0
     };
 
-    // Hotkey hint sits ABOVE the picker box (outside its border) so the
-    // shortcuts are always visible without competing with the column headers.
+    // Hotkey hint sits ABOVE the picker box so shortcuts stay visible.
     let keybind_hint = model_picker_top_hint(picker, app.model_picker_target());
     let hint_rows: u16 = if keybind_hint.is_some() && area.height > 3 {
         1
@@ -771,9 +773,7 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         0
     };
     if let Some(hint) = keybind_hint.filter(|_| hint_rows == 1) {
-        // The hint lives outside the box, so it may use the full available
-        // width rather than the (often narrow) intrinsic box width. This keeps
-        // the favorites/default shortcuts visible even for short model lists.
+        // The hint lives outside the box, so it may use the full width.
         let hint_area = Rect {
             x: area.x,
             y: area.y,

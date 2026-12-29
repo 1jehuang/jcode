@@ -163,6 +163,25 @@ fn model_suggestions_align_provider_and_method_columns() {
 }
 
 #[test]
+fn current_marker_shares_the_model_column_budget() {
+    let mut picker = sample_picker();
+    picker.entries[0].name = "m".repeat(60);
+    for max_width in [40, 25, 12, 8, 4, 2] {
+        let lines = model_suggestion_lines(&picker, 3, max_width, Default::default());
+        let row: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            display_width(row.as_str()) <= max_width,
+            "current row must fit {max_width}: {row:?}"
+        );
+        // Once the row can hold marker + suffix, the suffix must survive
+        // the column math instead of being clipped by the final bound.
+        if max_width >= 25 {
+            assert!(row.contains("current"), "suffix must stay visible: {row:?}");
+        }
+    }
+}
+
+#[test]
 fn model_suggestions_measure_only_visible_filtered_rows() {
     let mut picker = sample_picker();
     let mut hidden = picker.entries[0].clone();
