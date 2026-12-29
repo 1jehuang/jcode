@@ -460,10 +460,13 @@ fn test_remote_short_auto_poke_retry_is_capped_by_configured_max_attempts() {
 /// A dispatched queued follow-up is `is_system` with human text, and queued
 /// sends never populate `last_submitted_input`. Disabling auto-retry while such
 /// a follow-up is held (or while its rate-limit hold is armed) must not delete
-/// its text and images: the payload goes back on the queue, which owns its
-/// redelivery (greptile PRRT_kwDOQz8JRs7J84jd).
+/// its text and images, and must not hand them back to the automatic send
+/// queue: `process_remote_followups` drains `queued_messages` whenever the
+/// client is idle and resends with `retry_attempts = 0`, no delay and no
+/// attempt limit (greptile PRRT_kwDOQz8JRs7J84jd and PRRT_kwDOQz8JRs7KIdGY).
+/// The payload must land in the composer as held input requiring user action.
 #[test]
-fn disabled_auto_retry_requeues_dispatched_queued_followup() {
+fn disabled_auto_retry_holds_dispatched_queued_followup_in_composer() {
     with_temp_jcode_home(|| {
         write_test_config("[provider]\nauto_retry_enabled = false\n");
         crate::config::invalidate_config_cache();
@@ -493,11 +496,53 @@ fn disabled_auto_retry_requeues_dispatched_queued_followup() {
 
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
-        assert_eq!(
-            app.queued_messages,
-            ["Queued follow-up with [image 1]".to_string()]
-        );
-        assert_eq!(app.queued_images, vec![image]);
+        // Held for the user in the composer, not on the automatic send queue.
+        assert!(app.queued_messages.is_empty(), "the failed prompt must not be requeued for automatic resend");
+        assert!(app.queued_images.is_empty());
+        assert!(app.input.contains("Queued follow-up with"));
+        assert!(app.input.contains("[image 1]"));
+        assert_eq!(app.pending_images, vec![image]);
+    });
+}
+
+/// `process_remote_followups` dispatches queued human messages together with a
+/// hidden continuation reminder in one pending turn (`is_system`, human text,
+/// images, and a `system_reminder`). That combined shape must not be treated
+/// as a disposable hidden reminder when auto-retry is disabled: the human text
+/// and images survive in the composer (greptile PRRT_kwDOQz8JRs7J84jd).
+#[test]
+fn disabled_auto_retry_preserves_queued_followup_riding_with_reminder() {
+    with_temp_jcode_home(|| {
+        write_test_config("[provider]\nauto_retry_enabled = false\n");
+        crate::config::invalidate_config_cache();
+
+        let mut app = create_test_app();
+        let image = ("image/png".to_string(), "human-screenshot".to_string());
+        app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            jarvis_voice: false,
+            content: "Human queued text with [image 1]".to_string(),
+            images: vec![image.clone()],
+            is_system: true,
+            system_reminder: Some("hidden reload continuation".to_string()),
+            auto_retry: false,
+            retry_attempts: 0,
+            retry_at: None,
+        });
+        app.rate_limit_reset = Some(Instant::now());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        assert!(rt.block_on(async {
+            crate::tui::app::remote::dispatch_due_remote_retry(&mut app, &mut remote).await
+        }));
+
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.queued_messages.is_empty());
+        assert!(app.hidden_queued_system_messages.is_empty());
+        assert!(app.input.contains("Human queued text with"));
+        assert!(app.input.contains("[image 1]"));
+        assert_eq!(app.pending_images, vec![image]);
     });
 }
 

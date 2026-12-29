@@ -133,24 +133,26 @@ impl App {
 }
 
 /// Auto-retry was disabled after a turn was already held for resend.
-/// The queued turn will never resend; put the prompt back in the input box
-/// instead of dropping it. `restore_failed_input_to_box` keeps any draft the
-/// user started meanwhile.
+/// The queued turn will never resend automatically; keep its payload as
+/// held input the user must act on instead of dropping it.
+/// `restore_failed_input_to_box` keeps any draft the user started meanwhile.
 pub(super) fn drop_pending_remote_retry(app: &mut App) -> bool {
     let mut pending = app.rate_limit_pending_message.take();
+    // The armed hold is being torn down with the pending turn; a stale reset
+    // deadline without a pending message is disarmed anyway on the next tick.
+    app.rate_limit_reset = None;
     let pending_is_hidden_reminder = pending.as_ref().is_some_and(|pending| {
         // `is_system` alone cannot decide disposability: a dispatched queued
-        // follow-up is also `is_system`, but its content is human input the
-        // queue owns (hosted_input `held_hosted_inputs`, queue_recovery
-        // `recover_queued_continuation`). Only the hidden reminder shape
-        // (empty content carried as `system_reminder`, and reminder-only
-        // continuation sends) is disposable here. A queued follow-up with
-        // poke images must be re-queued, not dropped.
-        pending.is_system
-            && pending.images.is_empty()
-            && (pending.content.trim().is_empty()
-                || commands::is_poke_message(&pending.content)
-                || pending.system_reminder.is_some())
+        // follow-up is also `is_system`, and `process_remote_followups` can
+        // hand it a `system_reminder` alongside its human text. Only shapes
+        // with no human payload are disposable here: empty content (the
+        // hidden reminder carrier), poke-only content (machine-owned
+        // continuation the poke loop re-arms), and no images. Anything else
+        // is human input the queue owns and must survive (greptile
+        // PRRT_kwDOQz8JRs7J84jd).
+        let human_text =
+            !pending.content.trim().is_empty() && !commands::is_poke_message(&pending.content);
+        pending.is_system && pending.images.is_empty() && !human_text
     });
     match (pending.take(), pending_is_hidden_reminder) {
         (None, _) => {}
@@ -158,16 +160,30 @@ pub(super) fn drop_pending_remote_retry(app: &mut App) -> bool {
             app.rate_limit_pending_message = None;
         }
         (Some(pending), false) if pending.is_system => {
-            // A dispatched queued human follow-up (`is_system` with user text):
-            // `last_submitted_input` was never populated for queued sends, so
-            // the restore path cannot recover it. Put it back on the queue,
-            // which owns its redelivery once the connection recovers.
-            app.rate_limit_reset = None;
-            if let Some(reminder) = pending.system_reminder {
-                app.hidden_queued_system_messages.insert(0, reminder);
-            }
+            // A dispatched queued human follow-up (`is_system` with user
+            // text and/or images): `last_submitted_input` was never
+            // populated for queued sends, so the restore path cannot
+            // recover it. Put it back in the composer as held input, NOT on
+            // `queued_messages`: that queue is the automatic send path
+            // (`process_remote_followups` drains it whenever the client is
+            // idle and resends with `retry_attempts = 0`, no delay, no
+            // attempt limit), which is exactly the resend loop auto-retry
+            // being disabled promised to prevent (greptile
+            // PRRT_kwDOQz8JRs7KIdGY). The user resends when ready.
+            // The reminder riding along with the failed turn is dropped:
+            // requeueing it in `hidden_queued_system_messages` would let the
+            // followup drain auto-send a continuation turn anyway, and the
+            // failed turn's error already invalidated that continuation.
             if !pending.content.trim().is_empty() || !pending.images.is_empty() {
-                input::prepend_queued_payload(app, pending.content, pending.images);
+                app.restore_failover_payload(FallbackResendPayload {
+                    content: pending.content,
+                    images: pending.images,
+                    is_system: pending.is_system,
+                    system_reminder: None,
+                    auto_retry: pending.auto_retry,
+                    retry_attempts: pending.retry_attempts,
+                    raw_input: None,
+                });
             }
         }
         (Some(pending), false) => {
