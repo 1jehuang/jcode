@@ -6,8 +6,9 @@
 //! valid. The original output is kept in a content-addressed ledger under
 //! jcode's data dir and the model recovers it with the `fold_expand` tool.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex as StdMutex};
 
 /// Below this char count folding never runs.
 const MIN_OUTPUT_CHARS: usize = 2000;
@@ -91,9 +92,10 @@ pub fn expand_ref(ref_id: &str) -> Option<String> {
     expand_ref_for_session(&default_session_id(), ref_id)
 }
 
-/// Recover the original behind a ref id on behalf of `session`. Only the
-/// owning session may expand: the ledger is shared per runtime data dir, so
-/// any weaker check would let one tenant read another's tool output.
+/// Recover the original behind a ref id on behalf of `session`. Only a
+/// session recorded in the ownership index may expand: the ledger is shared
+/// per runtime data dir, so any weaker check would let one tenant read
+/// another's tool output.
 pub fn expand_ref_for_session(session: &str, ref_id: &str) -> Option<String> {
     let base = ledger_dir()?;
     if !owned_by(&base, ref_id, session) {
@@ -127,7 +129,12 @@ fn fold_with_ledger(
     let Some(ref_id) = store_original(dir, output) else {
         return give_up();
     };
-    record_owner(dir, &ref_id, session);
+    // A ref the session cannot expand is worse than no fold: the model would
+    // receive a citation that fails on fold_expand. Fail the whole fold when
+    // the ownership grant cannot be recorded.
+    if !record_owner(dir, &ref_id, session) {
+        return give_up();
+    }
     let text = format!(
         "{reduced}\n[folded {ref_id} (original {original_len} bytes). Use the fold_expand tool \
          with ref {ref_id} to recover the full output.]"
@@ -241,10 +248,12 @@ fn valid_ref_id(ref_id: &str) -> bool {
         && ext == "txt"
 }
 
-/// Ownership index: ref id -> owning session id. Entries are added on store
-/// and never removed, so a pruned ledger file cannot resurrect an access
-/// grant. Sessions are recorded before the fold text that cites the ref is
-/// ever handed to the model.
+/// Ownership index: ref id -> session ids allowed to expand that ref. The
+/// ledger is shared per runtime data dir, so expansion is restricted to the
+/// sessions recorded here: every session that independently produced the
+/// content is granted, nobody else. An entry leaves the index only with
+/// its pruned original, and since ref ids are content addresses, a
+/// re-stored file can only resurrect a grant for byte-identical content.
 fn owners_path(base: &Path) -> PathBuf {
     base.join(owners_file_name())
 }
@@ -253,38 +262,124 @@ fn owners_file_name() -> &'static str {
     "owners.json"
 }
 
-fn load_owners(base: &Path) -> HashMap<String, String> {
-    std::fs::read(base.join("owners.json"))
+type Owners = HashMap<String, HashSet<String>>;
+
+fn load_owners(base: &Path) -> Owners {
+    std::fs::read(base.join(owners_file_name()))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-/// Record `ref_id` as owned by `session`. Best-effort write-once: a store
-/// failure is a fold give-up, not a fold with an unowned ref.
-fn record_owner(base: &Path, ref_id: &str, session: &str) {
-    let mut owners = load_owners(base);
-    // The same ref can be folded again for the same session (idempotent), or
-    // claimed by a different session later. Either way the first owner wins:
-    // a shared machine account must not silently gain another tenant's data.
-    owners
-        .entry(ref_id.to_string())
-        .or_insert_with(|| session.to_string());
-    let tmp = base.join(format!(".tmp-owners-{}", std::process::id()));
-    let bytes = match serde_json::to_vec(&owners) {
-        Ok(bytes) => bytes,
-        Err(_) => return,
-    };
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, owners_path(base));
-    }
+/// Distinct temp name per write. Two writers sharing one `.tmp-owners-<pid>`
+/// name could clobber each other's partial file before the rename.
+fn unique_tmp_suffix() -> String {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
-/// True when `session` owns (or was later granted) `ref_id`.
+/// Serialize the index. Ref ids are content addresses and owners are only
+/// ever inserted, so a writer never removes a grant another session added.
+fn save_owners(base: &Path, owners: &Owners, tmp_suffix: &str) -> std::io::Result<()> {
+    let tmp = base.join(format!(".tmp-owners-{tmp_suffix}"));
+    let bytes = serde_json::to_vec(owners).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, owners_path(base))
+}
+
+/// Serialize ownership writers within this process. flock is held per open
+/// file description, so two threads locking through separate descriptors of
+/// the same file would deadlock on each other without this mutex.
+fn owners_write_mutex() -> &'static StdMutex<()> {
+    static MUTEX: LazyLock<StdMutex<()>> = LazyLock::new(Default::default);
+    &MUTEX
+}
+
+/// Never-renamed lock file for ownership writers. Locking `owners.json`
+/// itself would not survive its own rename: writers opening before and
+/// after a rename would hold locks on two different inodes and not exclude
+/// each other.
+fn owners_lock_path(base: &Path) -> PathBuf {
+    base.join(".owners.lock")
+}
+
+#[cfg(unix)]
+fn lock_owners_file(base: &Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(owners_lock_path(base))
+        .ok()?;
+    if jcode_sys::flock(&file, libc::LOCK_EX).is_err() {
+        return None;
+    }
+    Some(file)
+}
+
+#[cfg(not(unix))]
+fn lock_owners_file(base: &Path) -> Option<std::fs::File> {
+    // No portable advisory file lock in-tree. The per-process writers' mutex
+    // serializes the daemon process that folds output on this platform, and
+    // unique temp names keep concurrent writers from corrupting the index.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(owners_lock_path(base))
+        .ok()
+}
+
+/// Record `session` as an owner of `ref_id`. The load-modify-save cycle runs
+/// under the writers' mutex plus an exclusive lock on the index, so
+/// concurrent sessions cannot lose each other's grants, and it only reports
+/// success when the write and rename both landed. Sessions that
+/// independently produce identical output each get the same content-addressed
+/// ref and each must be recorded, or the later one could not expand its own
+/// fold.
+fn record_owner(base: &Path, ref_id: &str, session: &str) -> bool {
+    let _in_process = owners_write_mutex()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(_file_lock) = lock_owners_file(base) else {
+        return false;
+    };
+    let mut owners = load_owners(base);
+    owners
+        .entry(ref_id.to_string())
+        .or_default()
+        .insert(session.to_string());
+    save_owners(base, &owners, &unique_tmp_suffix()).is_ok()
+}
+
+/// True when `session` was recorded as an owner of `ref_id`.
 fn owned_by(base: &Path, ref_id: &str, session: &str) -> bool {
     load_owners(base)
         .get(ref_id)
-        .is_some_and(|owner| owner == session)
+        .is_some_and(|owners| owners.contains(session))
+}
+
+/// Drop ownership entries whose originals were just pruned, so the index
+/// cannot outgrow the ledger it guards. Best-effort and under the same
+/// writers' lock: a pruned original cannot expand anyway.
+fn prune_owners(base: &Path, pruned: &[String]) {
+    if pruned.is_empty() {
+        return;
+    }
+    let _in_process = owners_write_mutex()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(_file_lock) = lock_owners_file(base) else {
+        return;
+    };
+    let pruned: HashSet<&str> = pruned.iter().map(String::as_str).collect();
+    let mut owners = load_owners(base);
+    owners.retain(|ref_id, _| !pruned.contains(ref_id.as_str()));
+    let _ = save_owners(base, &owners, &unique_tmp_suffix());
 }
 
 fn ledger_dir() -> Option<PathBuf> {
@@ -334,7 +429,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// `keep` exempts the entry this store just created: pruning away the ref
 /// that the fold message is about to hand out would strand the model with a
 /// dead reference in the same turn.
-fn prune_ledger(base: &Path, keep: Option<&str>) {
+fn prune_ledger(base: &Path, keep: Option<&str>) -> Vec<String> {
     prune_ledger_with_budget(
         base,
         LEDGER_PRUNE_TRIGGER_BYTES,
@@ -344,16 +439,16 @@ fn prune_ledger(base: &Path, keep: Option<&str>) {
 }
 
 /// Prune variant with explicit budgets so tests can exercise the eviction
-/// path without writing hundreds of MiB.
+/// path without writing hundreds of MiB. Returns the ref ids pruned.
 fn prune_ledger_with_budget(
     base: &Path,
     trigger_bytes: u64,
     target_bytes: u64,
     keep: Option<&str>,
-) {
+) -> Vec<String> {
     let entries = {
         let Ok(rd) = std::fs::read_dir(base) else {
-            return;
+            return Vec::new();
         };
         let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
         let mut total: u64 = 0;
@@ -364,10 +459,15 @@ fn prune_ledger_with_budget(
             if !meta.is_file() {
                 continue;
             }
-            // The ownership index is not a ledger entry: pruning it would
-            // strip every session of its refs. It also never counts toward
-            // the byte budget.
-            if entry.file_name() == std::ffi::OsStr::new(owners_file_name()) {
+            // The ownership index and its lock file are not ledger entries:
+            // pruning either would strip every session of its refs or break
+            // the writers' lock. Neither counts toward the byte budget.
+            if entry.file_name() == std::ffi::OsStr::new(owners_file_name())
+                || entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name == ".owners.lock")
+            {
                 continue;
             }
             total = total.saturating_add(meta.len());
@@ -377,11 +477,12 @@ fn prune_ledger_with_budget(
             entries.push((entry.path(), meta.len(), mtime));
         }
         if total <= trigger_bytes {
-            return;
+            return Vec::new();
         }
         entries.sort_by_key(|(_, _, mtime)| *mtime);
         entries
     };
+    let mut pruned = Vec::new();
     let mut total: u64 = entries.iter().map(|(_, len, _)| *len).sum();
     for (path, len, _) in entries {
         if total <= target_bytes {
@@ -392,8 +493,17 @@ fn prune_ledger_with_budget(
         }
         if std::fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(len);
+            if let Some(name) = path.file_name() {
+                if let Some(name) = name.to_str() {
+                    pruned.push(name.to_string());
+                }
+            }
         }
     }
+    // Ownership entries whose originals are gone are dead weight: drop them
+    // so the index cannot grow unbounded while the ledger stays capped.
+    prune_owners(base, &pruned);
+    pruned
 }
 
 /// Remove ANSI escape sequences and `\r`-carriage progress lines.
@@ -401,25 +511,15 @@ fn prune_ledger_with_budget(
 /// Progress lines overwrite themselves via carriage returns, so only the
 /// segment after the final `\r` of each line is meaningful. A CRLF line
 /// ending (`\r\n`) is not a progress overwrite: the `\r` there is just the
-/// line terminator half, so it must be preserved, not stripped, or every
-/// CRLF-terminated diagnostic would be dropped entirely.
+/// line terminator half. It is stripped before the shared cleanup runs, so
+/// CRLF input gets the same ANSI stripping, progress handling and
+/// identical-run folding as LF input; keeping the `\r` inline would break
+/// run detection ("line\r" != "line") and emit a stray carriage return
+/// before each folded "(x N)" count.
 fn strip_ansi_and_progress(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split('\n') {
-        // A trailing \r is a CRLF ending when the line carries content or is
-        // the final segment of the input (a trailing newline). An empty
-        // segment between \r and \n is only produced by a progress rewrite.
-        let line = match line.strip_suffix('\r') {
-            // "...\r\n" split on \n gives "...\r": CRLF, keep the content
-            // with its terminator restored.
-            Some(head) if !head.is_empty() => {
-                out.push_str(head);
-                out.push_str("\r\n");
-                continue;
-            }
-            // Bare final "\r" with no preceding content: progress junk.
-            _ => line,
-        };
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let line = match line.rfind('\r') {
             Some(pos) => &line[pos + 1..],
             None => line,
@@ -720,6 +820,141 @@ mod tests {
     fn ansi_and_progress_lines_stripped() {
         let text = "\u{1b}[32mok\u{1b}[0m\nstep1\rstep2\rdone";
         assert_eq!(strip_ansi_and_progress(text), "ok\ndone\n");
+    }
+
+    #[test]
+    fn crlf_lines_share_the_cleanup_and_repetition_pipeline() {
+        // CRLF lines must run the same ANSI stripping as LF lines, not return
+        // early with their escapes intact.
+        let ansi_crlf = "\u{1b}[32mok\u{1b}[0m\r\n";
+        assert_eq!(strip_ansi_and_progress(ansi_crlf), "ok\n\n");
+        // The \r terminator must not survive inside folded lines: a run of
+        // identical CRLF lines folds with a space before the count, not a
+        // carriage return.
+        let run: String = "WARN lost connection\r\n".repeat(100);
+        assert!(run.chars().count() >= MIN_OUTPUT_CHARS);
+        let cleaned = strip_ansi_and_progress(&run);
+        let folded = fold_identical_runs(&cleaned);
+        assert_eq!(folded, "WARN lost connection (x 100)\n\n");
+        assert!(!folded.contains('\r'));
+    }
+
+    #[test]
+    fn identical_output_folds_for_each_session_that_produced_it() {
+        // Content addressing gives both sessions the same ref; each must be
+        // recorded as an owner, or the second session's fold_expand fails.
+        let dir = tmp_ledger("multi-owner");
+        let text = rep_line(120);
+        let first = fold_with_ledger(&dir, "session-a", "bash", &text, false);
+        assert!(first.folded);
+        let second = fold_with_ledger(&dir, "session-b", "bash", &text, false);
+        assert!(second.folded);
+        assert_eq!(first.ref_id, second.ref_id);
+        let ref_id = second.ref_id.unwrap();
+        assert!(owned_by(&dir, &ref_id, "session-a"));
+        assert!(owned_by(&dir, &ref_id, "session-b"));
+        assert_eq!(expand_ref_in(&dir, &ref_id).as_deref(), Some(text.as_str()));
+        // A session that never produced the content stays locked out.
+        assert!(!owned_by(&dir, &ref_id, "session-c"));
+    }
+
+    #[test]
+    fn ownership_write_failure_fails_the_fold() {
+        // A ref the session cannot expand is worse than no fold: record_owner
+        // failing must abort the fold instead of shipping a dead citation.
+        // Root ignores directory write bits, so the setup below cannot block.
+        // SAFETY: geteuid only reads the calling process's uid; no state is
+        // mutated, so there is nothing to uphold beyond the call itself.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tmp_ledger("owner-write-fail");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        // Pre-create the index and lock file while the dir is writable, then
+        // make the directory read-only: any new temp file write fails.
+        let text = rep_line(120);
+        assert!(fold_with_ledger(&dir, "session-a", "bash", &text, false).folded);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let folded = fold_with_ledger(&dir, "session-b", "bash", &text, false);
+        assert!(!folded.folded, "failed ownership write must fail the fold");
+        assert_eq!(folded.text, text);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_owner_records_do_not_lose_each_other() {
+        // Interleaved load-modify-save cycles must not drop grants: the
+        // writers' lock turns each record into a read of the latest state.
+        let dir = tmp_ledger("owner-races");
+        let handles: Vec<_> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|session| {
+                let dir = dir.clone();
+                let session = session.to_string();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        let _ = record_owner(&dir, "ref-a", &session);
+                        let _ = record_owner(&dir, "ref-b", &session);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let owners = load_owners(&dir);
+        for key in ["ref-a", "ref-b"] {
+            let recorded = owners.get(key).unwrap();
+            for session in ["a", "b", "c", "d"] {
+                assert!(recorded.contains(session), "{key} lost session {session}");
+            }
+        }
+    }
+
+    #[test]
+    fn prune_drops_ownership_entries_with_their_originals() {
+        let dir = tmp_ledger("owner-prune");
+        let big = "x\n".repeat(2000);
+        let small = "y\n".repeat(500);
+        let old = store_original(&dir, &big).unwrap();
+        let kept = store_original(&dir, &small).unwrap();
+        assert!(record_owner(&dir, &old, "session-a"));
+        assert!(record_owner(&dir, &kept, "session-b"));
+        let total = (big.len() + small.len()) as u64;
+        let pruned = prune_ledger_with_budget(&dir, total - 1, small.len() as u64, None);
+        assert_eq!(pruned, vec![old.clone()]);
+        assert!(
+            !owned_by(&dir, &old, "session-a"),
+            "pruned ref loses its grant"
+        );
+        assert!(
+            owned_by(&dir, &kept, "session-b"),
+            "kept ref keeps its grant"
+        );
+        assert!(
+            dir.join(owners_file_name()).exists(),
+            "index itself survives"
+        );
+    }
+
+    #[test]
+    fn owners_write_leaves_no_temp_files() {
+        let dir = tmp_ledger("owners-temp");
+        let text = rep_line(120);
+        assert!(fold_with_ledger(&dir, "session-a", "bash", &text, false).folded);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-owners-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no owners temp files may linger");
     }
 
     #[test]

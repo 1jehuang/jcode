@@ -52,8 +52,12 @@ pub(super) fn handle_fold_command(app: &mut App, command: FoldCommand) {
             let enable = matches!(command, FoldCommand::On);
             match crate::config::Config::set_output_folding(enable) {
                 Ok(()) => {
-                    app.set_status_notice(if enable { "fold: ON" } else { "fold: OFF" });
-                    app.push_display_message(DisplayMessage::system(if enable {
+                    // The saved preference is not necessarily the effective
+                    // one: JCODE_OUTPUT_FOLDING overrides the config file.
+                    // Report what the next tool result will actually get.
+                    let effective = crate::config::config().features.output_folding;
+                    app.set_status_notice(if effective { "fold: ON" } else { "fold: OFF" });
+                    let mut message = if effective {
                         "Output folding enabled. New large tool results are folded before \
                          they enter history. Persisted to config; already-sent messages \
                          are never rewritten."
@@ -62,7 +66,15 @@ pub(super) fn handle_fold_command(app: &mut App, command: FoldCommand) {
                         "Output folding disabled. New tool results are stored as-is. \
                          Persisted to config."
                             .to_string()
-                    }));
+                    };
+                    if effective != enable {
+                        message.push_str(&format!(
+                            " JCODE_OUTPUT_FOLDING is set in the environment and \
+                             overrides the saved preference, so folding stays {}.",
+                            if effective { "ON" } else { "OFF" }
+                        ));
+                    }
+                    app.push_display_message(DisplayMessage::system(message));
                 }
                 Err(err) => app.push_display_message(DisplayMessage::error(format!(
                     "Failed to persist output_folding to config: {}",
@@ -115,6 +127,49 @@ mod tests {
         assert!(super::handle_fold_input(&mut app, "/fold bogus"));
         assert!(!super::handle_fold_input(&mut app, "/not-fold"));
         assert!(!super::handle_fold_input(&mut app, "plain text"));
+        match prev_home {
+            Some(v) => jcode_env::set_var("JCODE_HOME", v),
+            None => jcode_env::remove_var("JCODE_HOME"),
+        }
+        match prev_folding {
+            Some(v) => jcode_env::set_var("JCODE_OUTPUT_FOLDING", v),
+            None => jcode_env::remove_var("JCODE_OUTPUT_FOLDING"),
+        }
+        crate::config::invalidate_config_cache();
+    }
+
+    #[test]
+    fn env_override_beats_toggle_and_report_says_so() {
+        // JCODE_OUTPUT_FOLDING=1 overrides the saved preference, so `/fold
+        // off` persists OFF but must report that folding stays ON.
+        let _env = crate::storage::lock_test_env();
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_folding = jcode_env::var_os("JCODE_OUTPUT_FOLDING");
+        let home = tempfile::tempdir().unwrap();
+        jcode_env::set_var("JCODE_HOME", home.path());
+        jcode_env::set_var("JCODE_OUTPUT_FOLDING", "1");
+        crate::config::invalidate_config_cache();
+        let mut app = crate::tui::app::tests::create_test_app();
+        assert!(super::handle_fold_input(&mut app, "/fold off"));
+        let messages = app.display_messages();
+        let last = messages.last().expect("toggle pushed a message");
+        assert_eq!(last.role, "system");
+        assert!(
+            last.content.contains("folding stays ON"),
+            "report must carry the env-override explanation: {}",
+            last.content
+        );
+        // The saved preference really is OFF; only the env overrides it.
+        // Read the raw TOML from the file because every Config loader except
+        // the private load_for_update applies env overrides on top.
+        let config_text = std::fs::read_to_string(
+            crate::config::Config::path().expect("config path exists after save"),
+        )
+        .expect("config file readable");
+        assert!(
+            config_text.contains("output_folding = false"),
+            "saved file must carry output_folding = false: {config_text}"
+        );
         match prev_home {
             Some(v) => jcode_env::set_var("JCODE_HOME", v),
             None => jcode_env::remove_var("JCODE_HOME"),
