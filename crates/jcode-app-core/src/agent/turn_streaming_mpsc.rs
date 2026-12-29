@@ -1515,6 +1515,30 @@ impl Agent {
                                 message: notice,
                             });
                         }
+                        // Only an explicit hosted todo dependency may keep a
+                        // clean reply open. Never restart a refused, truncated,
+                        // interrupted or otherwise incomplete request.
+                        if saw_message_end
+                            && !text_content.trim().is_empty()
+                            && !lease.was_interrupted(&self.graceful_shutdown)
+                            && crate::serverless_runtime::todo_events::can_wait_after(
+                                stop_reason.as_deref(),
+                            )
+                        {
+                            crate::serverless_runtime::todo_events::wait(
+                                self.session_id(),
+                                self.soft_interrupt_queue(),
+                            )
+                            .await?;
+                            let injected = self.inject_soft_interrupts();
+                            if !injected.is_empty() {
+                                for event in Self::build_soft_interrupt_events(injected, "B", None)
+                                {
+                                    let _ = event_tx.send(event);
+                                }
+                                continue;
+                            }
+                        }
                         break;
                     }
                     NoToolCallOutcome::ContinueWithoutEvent => continue,

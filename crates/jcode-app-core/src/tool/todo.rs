@@ -1030,7 +1030,7 @@ impl Tool for TodoTool {
                             },
                             "waiting_on": {
                                 "type": ["object", "null"],
-                                "description": "Pause while this session's background/await_members tasks run; wakes on completion. null clears.",
+                                "description": "Pause on this session's background/await_members task IDs; wakes on completion. For observable user/device actions attach a bounded background verifier instead of requires_user_auth. Verify its result. null clears.",
                                 "required": ["ids", "reason"],
                                 "additionalProperties": false,
                                 "properties": {
@@ -1387,6 +1387,14 @@ impl TodoTool {
                 write.save(&todos)?;
                 save_goals(&ctx.session_id, &goals)?;
                 save_plan(&ctx.session_id, &plan)?;
+                if crate::serverless_runtime::todo_events::committed(
+                    &previous,
+                    &stored_goals,
+                    &todos,
+                    &goals,
+                ) {
+                    nudges.push("Todo listener armed. Finish independent work and tell the user what to do. This request can wait up to one hour after your reply and resume on the verifier's receipt. No polling or scheduled reminder needed. Verify before marking complete.".into());
+                }
                 if let Err(err) = update_todo_review_cycle(&ctx.session_id, &previous, &todos) {
                     crate::logging::warn(&format!(
                         "[tool:todo] failed to update review cycle session_id={} error={}",

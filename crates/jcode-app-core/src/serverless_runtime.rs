@@ -51,6 +51,7 @@ mod sandbox;
 #[cfg(test)]
 mod session_search_tests;
 pub(crate) mod swarm;
+pub(crate) mod todo_events;
 mod tool_scope;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
@@ -62,7 +63,7 @@ tokio::task_local! { static TURN_HUB: (Arc<swarm::Hub>,Option<String>); }
 /// No host credentials, transports or active tool futures are serialized.
 pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
     use jcode_serverless::gateway::handoff;
-    if !handoff::requested() {
+    if !handoff::requested() || todo_events::armed() {
         return false;
     }
     let session = agent.session_for_history();

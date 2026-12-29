@@ -347,6 +347,7 @@ pub(super) async fn execute(
     let report_execution = jcode_serverless::gateway::live_execution_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
+    let coordinator = endpoint.clone();
     let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         let (Some(report), Some(report_workers)) = (report, report_workers) else {
             while rx.recv().await.is_some() {}
@@ -441,7 +442,11 @@ pub(super) async fn execute(
             }
         });
     }
-    let result = agent.continue_turn_after_failover(&lease, None, tx).await;
+    let work = agent.continue_turn_after_failover(&lease, None, tx);
+    let result = match &coordinator {
+        Some(root) => root.with_todo_events(work).await,
+        None => work.await,
+    };
     // The gateway may stop polling us at either cleanup await below.
     if let Err(error) = &result
         && let Some(report) = jcode_serverless::gateway::LiveTurnProgress::failure_reporter()

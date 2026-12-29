@@ -106,6 +106,61 @@ async fn local_meter_never_creates_accounting_storage() {
     assert!(!dir.path().join("serverless-usage").exists());
 }
 
+#[tokio::test]
+async fn parked_todo_refunds_idle_time_and_checks_quota_before_resuming() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::remote(
+        crate::TenantId::remote("listener")?,
+        dir.path(),
+        "test",
+        crate::SecretString::new("test"),
+    )?;
+    let ledger = Store(ctx.store().clone());
+    let result = meter(&ctx, async {
+        park_for_todo_event(async move {
+            // The first slice is no longer held. Simulate another request
+            // consuming the remaining allowance while this one is asleep.
+            ledger.transaction(now_ms()?, |s, limit, _| {
+                assert!(s.used_ms < SLICE_MS);
+                s.used_ms = limit;
+                Ok(())
+            })
+        })
+        .await?;
+        // Returning Ok would mean the executor ran without an allowance.
+        Ok(())
+    })
+    .await;
+    assert!(result.unwrap_err().downcast_ref::<Exhausted>().is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_parked_todo_drops_the_listener_with_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::remote(
+        crate::TenantId::remote("listener")?,
+        dir.path(),
+        "test",
+        crate::SecretString::new("test"),
+    )?;
+    let (start, started) = tokio::sync::oneshot::channel();
+    let (finish, signal) = tokio::sync::oneshot::channel();
+    let turn = meter(
+        &ctx,
+        park_for_todo_event(async move {
+            start.send(()).unwrap();
+            Ok(signal.await?)
+        }),
+    );
+    tokio::select! {
+        _ = started => (),
+        _ = turn => panic!("turn ended before signal"),
+    }
+    assert!(finish.send(()).is_err());
+    Ok(())
+}
+
 #[test]
 #[ignore = "subprocess helper, invoked by cross_process_lock_prevents_overspend"]
 fn process_reservation_child() {

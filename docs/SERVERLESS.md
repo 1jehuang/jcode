@@ -733,6 +733,15 @@ are unknown. Disk bytes are not converted to RAM or included in the USD/hour.
 
 Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.
 
+### Hosted todo listeners
+
+Link a session-owned background verifier to a coordinator todo using [waiting_on](HARNESS.md#resume-when-a-user-or-device-takes-an-observable-step). The hosted request streams its reply and can then wait for completion without another user message. The model is idle during the wait. The gateway releases the coordinator's session-hour reservation while parked and rechecks the allowance before resuming. Tool execution, explicit `bg wait`, active workers and continuation remain subject to normal metering.
+
+* Only dependencies newly activated in this request count. An old card, an auth-only pause, an ordinary `wake` flag or a hosted swarm wait ID cannot open a turn. Completed, cancelled and impossible work does not subscribe.
+* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. Unknown remote outcomes stop execution rather than prompting a retry.
+* User input can interrupt the wait. Stop drops the listener with the original request, not necessarily the device process. A single one-hour window from the first parked reply bounds the request's listeners. Expiry reports an unverified result, not success. The verifier or device may have a shorter runtime limit.
+* This is not a durable scheduler. It preserves the current session lease during rolling drain, never persists credentials for a future call, and does not restart a finished, stopped or lost turn.
+
 ### Hosted swarm coordination
 
 The agent gateway binds the native `swarm` tool to the authenticated tenant and
