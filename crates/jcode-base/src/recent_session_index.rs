@@ -28,6 +28,9 @@ pub struct RecentSessionMetadata {
     /// yet re-verified against their snapshot: the stored `is_debug` value is
     /// the column default, not real data, so readers must not trust it.
     pub is_debug_verified: bool,
+    /// Origin marker stamped when the creating client identified itself,
+    /// e.g. "acp" for sessions created through the ACP adapter.
+    pub client_instance_id: Option<String>,
 }
 
 impl RecentSessionMetadata {
@@ -128,6 +131,7 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
         // reread the session snapshot, so `is_debug` stays untrusted until
         // then.
         ("is_debug_backfilled", "INTEGER"),
+        ("client_instance_id", "TEXT"),
     ] {
         if !columns.contains(column) {
             transaction.execute(
@@ -165,7 +169,7 @@ fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessio
     let mut statement = connection.prepare(
         "SELECT session_id, working_dir, generated_title, custom_title,
                 todo_title, saved, updated_at_ms, last_active_at_ms, save_label,
-                is_debug, is_debug_backfilled
+                is_debug, is_debug_backfilled, client_instance_id
          FROM recent_sessions
          ORDER BY COALESCE(last_active_at_ms, updated_at_ms) DESC
          LIMIT ?1",
@@ -184,6 +188,7 @@ fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessio
                 save_label: row.get(8)?,
                 is_debug: row.get(9)?,
                 is_debug_verified: row.get::<_, Option<i64>>(10)?.is_some_and(|v| v != 0),
+                client_instance_id: row.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -223,6 +228,7 @@ fn index_session(
         is_debug: session.is_debug,
         // The runtime value comes from the live session, not a default.
         is_debug_verified: true,
+        client_instance_id: session.client_instance_id.clone(),
     };
     let encoded_fingerprint = fingerprint.map(serde_json::to_string).transpose()?;
     with_connection(|connection| {
@@ -277,8 +283,8 @@ fn upsert_with_resume(
              session_id, working_dir, generated_title, custom_title, todo_title,
              saved, updated_at_ms, last_active_at_ms, save_label,
              resume_short_name, resume_fingerprint, resume_updated_at, is_debug,
-             is_debug_backfilled
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1)
+             is_debug_backfilled, client_instance_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14)
          ON CONFLICT(session_id) DO UPDATE SET
              working_dir = excluded.working_dir,
              generated_title = excluded.generated_title,
@@ -292,7 +298,8 @@ fn upsert_with_resume(
              resume_fingerprint = excluded.resume_fingerprint,
              resume_updated_at = excluded.resume_updated_at,
              is_debug = excluded.is_debug,
-             is_debug_backfilled = excluded.is_debug_backfilled",
+             is_debug_backfilled = excluded.is_debug_backfilled,
+             client_instance_id = excluded.client_instance_id",
         params![
             entry.session_id,
             entry.working_dir,
@@ -307,6 +314,7 @@ fn upsert_with_resume(
             fingerprint,
             updated_at,
             entry.is_debug,
+            entry.client_instance_id,
         ],
     )?;
     Ok(())
@@ -552,6 +560,7 @@ mod tests {
             last_active_at_ms: None,
             is_debug: false,
             is_debug_verified: true,
+            client_instance_id: None,
         };
         assert_eq!(entry.display_title(), Some("Todo goal"));
         entry.custom_title = Some("Renamed".into());
@@ -572,6 +581,7 @@ mod tests {
             last_active_at_ms: None,
             is_debug: false,
             is_debug_verified: true,
+            client_instance_id: None,
         };
         assert_eq!(entry.display_title(), Some("yc mcp"));
         entry.custom_title = Some("Renamed".into());
