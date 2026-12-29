@@ -62,6 +62,13 @@ bundled `lisp/` directory automatically.
    `model_info`. `C-c j D` shows the current model and all routes from
    `runtime_info` in `*jcode-models*` (`g` refreshes, `q` closes); errors
    are reported in the transcript and minibuffer without losing input.
+7. Floating read-only info windows: `C-c j O` opens `*jcode-overview*`
+   (session/runtime/model/context/todo/side-panel summary), `C-c j M`
+   opens `*jcode-memory*` (sends `runtime_command` `"memory"` and shows
+   its `message`/`data`), and `C-c j G` opens `*jcode-commits*` (local
+   `git log` for the session working directory). In any info window `q`
+   closes the window and `g` refreshes it; commit hashes can be copied
+   with `M-w` or by pressing `RET` on the hash button.
 
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.

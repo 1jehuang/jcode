@@ -129,6 +129,7 @@ Killing the buffer stops its bridge process.")
 (require 'jcode-emacs-tools)
 (require 'jcode-emacs-panels)
 (require 'jcode-emacs-side-window)
+(require 'jcode-emacs-info-windows)
 (require 'jcode-emacs-sessions)
 (require 'jcode-emacs-commands)
 

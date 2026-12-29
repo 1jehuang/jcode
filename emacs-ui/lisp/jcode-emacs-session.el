@@ -77,6 +77,7 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   (created-by-client nil)
   side-window-source
   (side-window-hidden nil)
+  memory-result
   last-error)
 
 (declare-function jcode-emacs-chat-mode--open-buffer "jcode-emacs-chat-mode" (session))
@@ -224,8 +225,10 @@ Falls back to the sole registered session when the buffer is not bound."
   (let ((chat (and (boundp 'jcode-emacs--session)
                    (symbol-value 'jcode-emacs--session)))
         (input (and (boundp 'jcode-emacs-input--session)
-                    (symbol-value 'jcode-emacs-input--session))))
-    (or chat input
+                    (symbol-value 'jcode-emacs-input--session)))
+        (info (and (boundp 'jcode-emacs-info--session)
+                   (symbol-value 'jcode-emacs-info--session))))
+    (or chat input info
         (let ((all (jcode-emacs-session-list)))
           (and (= (length all) 1) (car all))))))
 
@@ -492,7 +495,12 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
       (jcode-emacs-panels-handle-models session frame)))
    ((equal ev "runtime_info")
     (when (fboundp 'jcode-emacs-panels-handle-runtime-info)
-      (jcode-emacs-panels-handle-runtime-info session frame)))
+      (jcode-emacs-panels-handle-runtime-info session frame))
+    (when (fboundp 'jcode-emacs-info-handle-runtime-info)
+      (jcode-emacs-info-handle-runtime-info session frame)))
+   ((equal ev "runtime_command_result")
+    (when (fboundp 'jcode-emacs-info-handle-runtime-command-result)
+      (jcode-emacs-info-handle-runtime-command-result session frame)))
    ((equal ev "compacted")
     (when (fboundp 'jcode-emacs-commands-handle-compacted)
       (jcode-emacs-commands-handle-compacted session frame)))
