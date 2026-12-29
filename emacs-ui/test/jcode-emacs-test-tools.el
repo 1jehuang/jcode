@@ -106,14 +106,14 @@
             (should (string-match-p "\\[tool read [^]]*\\]" card1))
             (should (string-match-p "✓ done" card1))
             (should (string-match-p (regexp-quote "input: {\"path\":\"x\"}") card1))
-            (should (string-match-p (regexp-quote "output:\nAAACCCDDD") card1))
+            (should (string-match-p (regexp-quote "output:\n│ AAACCCDDD") card1))
             (should-not (string-match-p (regexp-quote "{\"cmd\":\"ls\"}") card1))
             (should-not (string-match-p "BBB" card1))
             ;; Card 2 own args/output, no crosstalk.
             (should (string-match-p "\\[tool bash [^]]*\\]" card2))
             (should (string-match-p "✓ done" card2))
             (should (string-match-p (regexp-quote "input: {\"cmd\":\"ls\"}") card2))
-            (should (string-match-p (regexp-quote "output:\nBBBEEE") card2))
+            (should (string-match-p (regexp-quote "output:\n│ BBBEEE") card2))
             (should-not (string-match-p (regexp-quote "{\"path\":\"x\"}") card2))
             (should-not (string-match-p "AAA" card2)))
           ;; Cards isolated in the session registry too.
@@ -216,7 +216,8 @@
                              (buffer-substring-no-properties
                               (overlay-start ov) (overlay-end ov)))))
               (should (eq (overlay-get ov 'invisible) t))
-              (should (equal hidden (substring payload 20)))
+              (should (equal (replace-regexp-in-string "^│ " "" hidden)
+                             (substring payload 20)))
               ;; Toggle at the indicator line expands, toggling again folds.
               (with-current-buffer (jcode-emacs--session-buffer session)
                 (goto-char (point-min))

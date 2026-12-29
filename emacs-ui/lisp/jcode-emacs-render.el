@@ -17,12 +17,8 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'jcode-emacs-faces)
 (require 'jcode-emacs-session)
-
-(defgroup jcode-emacs-faces nil
-  "Faces used by the jcode-emacs transcript."
-  :group 'jcode-emacs
-  :prefix "jcode-emacs-")
 
 (defface jcode-emacs-user-face
   '((t :weight bold))
@@ -37,8 +33,9 @@
   "Face for system status lines.")
 
 (defface jcode-emacs-error-face
-  '((t :weight bold :foreground "red"))
-  "Face for error status lines.")
+  '((t :inherit error))
+  "Face for error status lines.
+Maps to TUI `error_color()'.")
 
 (defface jcode-emacs-reasoning-face
   '((t :slant italic))

@@ -64,13 +64,32 @@
                ", "))
    (t (format "%s" value))))
 
-(defun jcode-emacs-panels--status-checkbox (status)
-  "Return a checkbox character string for todo STATUS."
+(defun jcode-emacs-panels--status-glyph (status)
+  "Return the TUI glyph for todo/session STATUS."
   (pcase status
-    ((or "completed" "done") "x")
-    ("cancelled" "-")
-    ((or "in_progress" "running") "~")
-    (_ " ")))
+    ((or "completed" "done" "success") "✓")
+    ((or "failed" "error") "✗")
+    ((or "in_progress" "running" "generating" "streaming") "●")
+    ((or "timeout" "waiting") "◷")
+    ((or "background" "background_running") "▶")
+    ((or "idle" "connecting" "queued") "·")
+    (_ "○")))
+
+(defun jcode-emacs-panels--status-face (status)
+  "Return the semantic face for todo/session STATUS."
+  (pcase status
+    ((or "completed" "done" "success") 'jcode-emacs-success-face)
+    ((or "failed" "error") 'jcode-emacs-error-icon-face)
+    ((or "in_progress" "running" "generating" "streaming"
+         "background" "background_running") 'jcode-emacs-running-face)
+    ((or "timeout" "waiting") 'jcode-emacs-timeout-face)
+    ((or "idle" "connecting" "queued") 'jcode-emacs-idle-face)
+    (_ 'jcode-emacs-pending-face)))
+
+(defun jcode-emacs-panels--status-checkbox (status)
+  "Return a propertized status glyph for todo STATUS."
+  (propertize (jcode-emacs-panels--status-glyph status)
+              'face (jcode-emacs-panels--status-face status)))
 
 ;;; Header line
 
@@ -129,10 +148,18 @@ and background progress when available."
                         "in - / out -"))
            (parts nil))
       (when (and (stringp title) (not (string-empty-p title)))
-        (push (format "[%s]" title) parts))
-      (push model-part parts)
-      (push status-part parts)
-      (push ctx-part parts)
+        (push (propertize (format "[%s]" title)
+                          'face 'jcode-emacs-header-session-face)
+              parts))
+      (push (concat (propertize "◆ " 'face 'jcode-emacs-header-icon-face)
+                    (propertize model-part 'face 'jcode-emacs-header-name-face))
+            parts)
+      (push (concat (propertize
+                     (jcode-emacs-panels--status-glyph status)
+                     'face (jcode-emacs-panels--status-face status))
+                    " " status-part)
+            parts)
+      (push (propertize ctx-part 'face 'jcode-emacs-info-face) parts)
       (push turn-part parts)
       (when (fboundp 'jcode-emacs-tools-background-summary)
         (let ((bg (jcode-emacs-tools-background-summary session)))

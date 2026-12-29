@@ -158,7 +158,12 @@ neighbouring session input/transcript window."
            (format "Session: %s" (or (jcode-emacs--session-id session) ""))
            (format "Title: %s" title)
            (format "Working dir: %s" (or (jcode-emacs--session-working-dir session) "-"))
-           (format "Status: %s" (or (jcode-emacs--session-status session) "idle"))
+           (let ((status (or (jcode-emacs--session-status session) "idle")))
+             (format "Status: %s %s"
+                     (propertize
+                      (jcode-emacs-panels--status-glyph status)
+                      'face (jcode-emacs-panels--status-face status))
+                     status))
            (format "Connection phase: %s"
                    (or (jcode-emacs--session-connection-phase session) "-"))
            (format "Model: %s"
@@ -422,6 +427,7 @@ or an error string."
                    (author (nth 2 entry))
                    (refs (nth 3 entry))
                    (subject (nth 4 entry)))
+               (insert (propertize "● " 'face 'jcode-emacs-commit-face))
                (if (fboundp 'insert-text-button)
                    (insert-text-button
                     hash

@@ -50,14 +50,86 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
 
 ;;; Formatting helpers
 
-(defun jcode-emacs-tools--header-text (name status spinner-index)
-  "Return the header line for tool NAME with STATUS and SPINNER-INDEX."
-  (let ((spinner (nth (mod spinner-index (length jcode-emacs-tools-spinner-frames))
-                      jcode-emacs-tools-spinner-frames)))
-    (pcase status
-      ('done (format "[tool %s ✓ done]" name))
-      ('error (format "[tool %s ✗ error]" name))
-      (_ (format "[tool %s %s running]" name spinner)))))
+(defun jcode-emacs-tools--status-glyph (status)
+  "Return the TUI status glyph for tool STATUS."
+  (pcase status
+    ('done "✓")
+    ('error "✗")
+    ('pending "○")
+    ('running "●")
+    (_ "·")))
+
+(defun jcode-emacs-tools--status-icon-face (status)
+  "Return the semantic face for tool STATUS."
+  (pcase status
+    ('done 'jcode-emacs-success-face)
+    ('error 'jcode-emacs-error-icon-face)
+    ('pending 'jcode-emacs-pending-face)
+    ('running 'jcode-emacs-running-face)
+    (_ 'jcode-emacs-idle-face)))
+
+(defun jcode-emacs-tools--status-label-face (status)
+  "Return the face for the status label of tool STATUS."
+  (pcase status
+    ('done 'jcode-emacs-success-face)
+    ('error 'jcode-emacs-error-icon-face)
+    ('pending 'jcode-emacs-pending-face)
+    ('running 'jcode-emacs-asap-face)
+    (_ 'jcode-emacs-idle-face)))
+
+(defun jcode-emacs-tools--summary (input)
+  "Return a one-line dim summary from tool INPUT, or nil."
+  (when (and (stringp input) (not (string-empty-p input)))
+    (let ((text (replace-regexp-in-string "[\n\r]+" " " input)))
+      (setq text (string-trim text))
+      (unless (string-empty-p text)
+        (truncate-string-to-width text 60 nil nil "…")))))
+
+(defun jcode-emacs-tools--diff-counts (text)
+  "Return (ADDED . REMOVED) line counts for unified-diff TEXT, or nil."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let ((add 0) (del 0))
+      (dolist (line (split-string text "\n"))
+        (cond
+         ((or (string-prefix-p "+++" line)
+              (string-prefix-p "---" line))
+          nil)
+         ((string-prefix-p "+" line) (setq add (1+ add)))
+         ((string-prefix-p "-" line) (setq del (1+ del)))))
+      (when (or (> add 0) (> del 0))
+        (cons add del)))))
+
+(defun jcode-emacs-tools--header-text (name status spinner-index
+                                            &optional summary diff)
+  "Return the header line for tool NAME with STATUS, SPINNER-INDEX.
+SUMMARY and DIFF (ADDED . REMOVED) are optional dim/diff segments."
+  (let* ((spinner (nth (mod spinner-index
+                            (length jcode-emacs-tools-spinner-frames))
+                       jcode-emacs-tools-spinner-frames))
+         (icon (jcode-emacs-tools--status-glyph status))
+         (icon-face (jcode-emacs-tools--status-icon-face status))
+         (label-face (jcode-emacs-tools--status-label-face status)))
+    (concat
+     "[tool "
+     (propertize name 'face 'jcode-emacs-tool-name-face)
+     " "
+     (propertize icon 'face icon-face)
+     (if (eq status 'running)
+         (concat " " (propertize spinner 'face 'jcode-emacs-asap-face))
+       "")
+     " "
+     (propertize (symbol-name status) 'face label-face)
+     (when summary
+       (concat " " (propertize "·" 'face 'jcode-emacs-border-face)
+               " " (propertize summary 'face 'jcode-emacs-dim-face)))
+     (when diff
+       (concat " "
+               (propertize (format "+%d" (car diff))
+                           'face 'jcode-emacs-diff-add-face)
+               " "
+               (propertize (format "−%d" (cdr diff))
+                           'face 'jcode-emacs-diff-del-face)))
+     "]")))
 
 (defun jcode-emacs-tools--prefix-bytes (string max-bytes)
   "Return the character count of the longest prefix of STRING within MAX-BYTES."
@@ -84,20 +156,23 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   (save-excursion
     (goto-char start)
     (while (< (point) end)
-      (let ((line-start (point))
-            (line-end (line-end-position))
-            (line (buffer-substring-no-properties (point) (line-end-position))))
+      (let* ((line-start (point))
+             (line-end (line-end-position))
+             (raw (buffer-substring-no-properties (point) (line-end-position)))
+             (prefixed (string-prefix-p "│ " raw))
+             (line (if prefixed (substring raw 2) raw))
+             (body-start (+ line-start (if prefixed 2 0))))
         (cond
          ((or (string-match-p "^diff --git " line)
               (string-match-p "^\\+\\+\\+ " line)
               (string-match-p "^--- " line))
-          (add-text-properties line-start line-end '(face diff-file-header)))
+          (add-text-properties body-start line-end '(face diff-file-header)))
          ((string-match-p "^@@ " line)
-          (add-text-properties line-start line-end '(face diff-hunk-header)))
+          (add-text-properties body-start line-end '(face diff-hunk-header)))
          ((string-match-p "^\\+" line)
-          (add-text-properties line-start line-end '(face diff-added)))
+          (add-text-properties body-start line-end '(face diff-added)))
          ((string-match-p "^-" line)
-          (add-text-properties line-start line-end '(face diff-removed))))
+          (add-text-properties body-start line-end '(face diff-removed))))
         (forward-line 1)))))
 
 ;;; Card creation and header updates
@@ -176,13 +251,17 @@ Also stop when SESSION's transcript buffer is dead or detached."
 
 (defun jcode-emacs-tools--update-header (session card)
   "Rewrite CARD's header line in SESSION's live buffer, if any."
-  (let ((buf (jcode-emacs--session-buffer session))
-        (start (jcode-emacs--tool-card-start card))
-        (header-end (jcode-emacs--tool-card-header-end card))
-        (text (jcode-emacs-tools--header-text
+  (let* ((buf (jcode-emacs--session-buffer session))
+         (start (jcode-emacs--tool-card-start card))
+         (header-end (jcode-emacs--tool-card-header-end card))
+         (input (or (jcode-emacs--tool-card-input-text card) ""))
+         (output (or (jcode-emacs--tool-card-output-full card) ""))
+         (text (jcode-emacs-tools--header-text
                (jcode-emacs--tool-card-name card)
                (jcode-emacs--tool-card-status card)
-               (jcode-emacs--tool-card-spinner-index card))))
+               (jcode-emacs--tool-card-spinner-index card)
+               (jcode-emacs-tools--summary input)
+               (jcode-emacs-tools--diff-counts output))))
     (when (and buf (buffer-live-p buf))
       (with-current-buffer buf
         (jcode-emacs--with-ui
@@ -230,6 +309,18 @@ Also stop when SESSION's transcript buffer is dead or detached."
         (setf (jcode-emacs--tool-card-input-text card)
               (concat (or (jcode-emacs--tool-card-input-text card) "") delta))))))
 
+(defun jcode-emacs-tools--insert-output (text)
+  "Insert TEXT with a dim `│ ' prefix on every line.
+Returns the buffer end position."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let ((prefix (propertize "│ " 'face 'jcode-emacs-border-face)))
+      (insert prefix)
+      (let ((start (point)))
+        (insert (replace-regexp-in-string
+                 "\n" (concat "\n" prefix) text))
+        (add-text-properties start (point) '(face jcode-emacs-tool-face)))))
+  (point))
+
 (defun jcode-emacs-tools--render-output (session card)
   "Re-render CARD's output region on SESSION, applying truncation and diff faces."
   (let* ((buf (jcode-emacs--session-buffer session))
@@ -254,11 +345,7 @@ Also stop when SESSION's transcript buffer is dead or detached."
         (jcode-emacs--with-ui
           (goto-char s)
           (delete-region s e)
-          (let ((vis-start (point)))
-            (insert visible)
-            (when (> (length visible) 0)
-              (add-text-properties vis-start (point)
-                                   '(face jcode-emacs-tool-face))))
+          (jcode-emacs-tools--insert-output visible)
           (when over
             (let ((ind-start (point)))
               (insert (format "\n… output truncated: %d bytes hidden (TAB to expand)\n"
@@ -266,15 +353,19 @@ Also stop when SESSION's transcript buffer is dead or detached."
               (add-text-properties ind-start (point)
                                    '(face jcode-emacs-system-face)))
             (let ((hstart (point)))
-              (insert hidden)
-              (add-text-properties hstart (point) '(face jcode-emacs-tool-face))
+              (jcode-emacs-tools--insert-output hidden)
               (let ((ov (make-overlay hstart (point))))
                 (overlay-put ov 'invisible t)
                 (overlay-put ov 'jcode-emacs-fold t)
                 (setf (jcode-emacs--tool-card-output-overlay card) ov))))
           (when (and error-text (not (string-empty-p error-text)))
             (let ((es (point)))
-              (insert (format "\nerror: %s" error-text))
+              (insert "\n")
+              (add-text-properties es (point) '(face jcode-emacs-error-face))
+              (let ((icon-start (point)))
+                (insert (propertize "✗ " 'face 'jcode-emacs-error-icon-face))
+                (setq es icon-start))
+              (insert (format "error: %s" error-text))
               (add-text-properties es (point) '(face jcode-emacs-error-face))))
           (when (jcode-emacs-tools--diff-p full)
             (jcode-emacs-tools--apply-diff-faces s (point)))
