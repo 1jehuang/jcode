@@ -71,6 +71,7 @@ struct AcpTestHome {
     _directory: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_runtime_dir: Option<OsString>,
+    previous_socket: Option<OsString>,
 }
 
 impl AcpTestHome {
@@ -78,12 +79,20 @@ impl AcpTestHome {
         let directory = tempfile::tempdir().expect("ACP test home");
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        let previous_socket = jcode_env::var_os("JCODE_SOCKET");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
+        // `JCODE_SOCKET` outranks the runtime dir in `socket_path()`, so tests that
+        // bind or delete the socket path must not inherit a live daemon's socket.
+        crate::env::set_var(
+            "JCODE_SOCKET",
+            directory.path().join("runtime").join("jcode.sock"),
+        );
         Self {
             _directory: directory,
             previous_home,
             previous_runtime_dir,
+            previous_socket,
         }
     }
 }
@@ -99,6 +108,11 @@ impl Drop for AcpTestHome {
             crate::env::set_var("JCODE_RUNTIME_DIR", previous);
         } else {
             crate::env::remove_var("JCODE_RUNTIME_DIR");
+        }
+        if let Some(previous) = &self.previous_socket {
+            crate::env::set_var("JCODE_SOCKET", previous);
+        } else {
+            crate::env::remove_var("JCODE_SOCKET");
         }
     }
 }
