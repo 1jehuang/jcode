@@ -174,3 +174,33 @@ fn direct_cursor_display_label_does_not_match_cursor_acp() {
         assert!(!model_route_provider_labels_match(label, "Cursor ACP"));
     }
 }
+
+/// A daemon template whose initial model pinned Cursor ACP must replay the
+/// external route when forking for a new session: `set_initial_model` records
+/// the built-in slot, so the old fork rebuilt a built-in switch request and
+/// sent the ACP model to the wrong provider (greptile "initial Cursor route
+/// gets lost").
+#[test]
+fn new_session_fork_preserves_initial_cursor_acp_route() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        // The fork reconstructs through `new_fast`, which lazy-initializes
+        // the external runtime through the registered factory.
+        external::register_external_provider(CURSOR_ACP_RUNTIME, test_cursor_acp_runtime);
+        let mut provider = test_multi_provider_with_cursor_acp();
+        provider.set_initial_model("cursor-acp:gpt-5.3-codex[]").unwrap();
+        assert_eq!(
+            provider.active_external_provider().as_deref(),
+            Some("cursor-acp")
+        );
+
+        let fresh = provider.fork_for_new_session();
+        assert_eq!(
+            fresh.display_name(),
+            "Cursor ACP",
+            "the fork must keep the external route, not fall back to a built-in provider"
+        );
+        assert_eq!(fresh.model(), "gpt-5.3-codex[]");
+    });
+}

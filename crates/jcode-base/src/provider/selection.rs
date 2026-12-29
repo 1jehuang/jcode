@@ -500,6 +500,85 @@ impl MultiProvider {
         }
     }
 
+    /// Spec a daemon template replays on `fork_for_new_session` to keep the
+    /// initial `--model` route. Unlike the session-restore helpers above, this
+    /// rebuilds from live template state, so an external runtime (cursor-acp)
+    /// must win over `active`, the built-in slot it replaced (greptile J9Emm).
+    pub(super) fn fork_model_switch_request(
+        &self,
+        active: ActiveProvider,
+        current_model: &str,
+    ) -> String {
+        if let Some(external) = self.active_external_provider() {
+            return format!("{external}:{current_model}");
+        }
+        if let Some(label) = self.selected_account_for_provider(active) {
+            let method = if active == ActiveProvider::Claude {
+                "claude-oauth"
+            } else {
+                "openai-oauth"
+            };
+            return format!("{method}@{label}:{current_model}");
+        }
+        let prefix = match active {
+            ActiveProvider::Claude => {
+                if let Some(anthropic) = self.anthropic_provider() {
+                    // OAuth/ApiKey emit their canonical model prefix; Auto keeps
+                    // the bare provider key (route without pinning a credential).
+                    anthropic
+                        .credential_mode()
+                        .auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
+                        .map(|route| route.model_prefix())
+                        .unwrap_or("claude")
+                } else {
+                    "claude"
+                }
+            }
+            ActiveProvider::OpenAI => {
+                if let Some(openai) = self.openai_provider() {
+                    openai
+                        .credential_mode()
+                        .auth_route(jcode_provider_core::DualAuthProvider::OpenAI)
+                        .map(|route| route.model_prefix())
+                        .unwrap_or("openai")
+                } else {
+                    "openai"
+                }
+            }
+            ActiveProvider::Copilot => "copilot",
+            ActiveProvider::Antigravity => "antigravity",
+            ActiveProvider::Gemini => "gemini",
+            ActiveProvider::Cursor => "cursor",
+            ActiveProvider::Bedrock => "bedrock",
+            ActiveProvider::OpenRouter => {
+                if registry::ProviderRegistry::new(self)
+                    .active_compatible_profile_id()
+                    .as_deref()
+                    == Some(crate::provider::GROK_BUILD_PROFILE_ID)
+                {
+                    return crate::provider::grok_build_model_spec(current_model);
+                }
+                if let Some(openrouter) = self.active_openrouter_execution_provider()
+                    && let Some((_provider, api_method, _detail)) =
+                        openrouter.direct_openai_compatible_route_parts()
+                    && let Some(profile_id) = api_method
+                        .strip_prefix("openai-compatible:")
+                        .map(str::trim)
+                        .filter(|profile_id| !profile_id.is_empty())
+                {
+                    return format!("{profile_id}:{current_model}");
+                }
+                if let Some(openrouter) = self.openrouter_provider()
+                    && let Some(provider_pin) = openrouter.explicit_provider_pin_for_current_model()
+                {
+                    return format!("openrouter:{current_model}@{provider_pin}");
+                }
+                "openrouter"
+            }
+        };
+        format!("{prefix}:{current_model}")
+    }
+
     pub fn model_switch_request_for_session_route(
         model: &str,
         provider_key: Option<&str>,
