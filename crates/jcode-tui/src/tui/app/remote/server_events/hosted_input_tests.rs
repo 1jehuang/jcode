@@ -1035,3 +1035,46 @@ fn disconnect_and_idle_history_do_not_replay_any_dispatched_shape() {
 
 #[path = "hosted_queue_tests.rs"]
 mod hosted_queue_tests;
+
+#[test]
+fn upload_timeout_with_auto_retry_disabled_keeps_newer_draft_separate_from_the_failed_turn() {
+    const UPLOAD: &str =
+        "Not sent. The upload timed out before work started. Retry when connected.";
+    isolated(async {
+        let mut app = fixture();
+        let mut remote = RemoteConnection::dummy();
+        handle_server_event(&mut app, history(), &mut remote);
+        // A failed user turn in flight and a newer draft the user typed meanwhile.
+        app.current_message_id = Some(7);
+        app.is_processing = true;
+        app.rate_limit_pending_message = Some(pending(false, true));
+        app.pending_images = image("newer");
+        app.last_submitted_input = Some("earlier [image 1]".into());
+        // Auto-retry disabled: the disabled-retry cleanup must not run before
+        // `stop_hosted_resend`, or it would restore the failed turn's image into
+        // the newer draft and leave the Ctrl+S stash empty (greptile
+        // PRRT_kwDOQz8JRs7J84jn).
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config dir")).expect("config dir");
+        std::fs::write(&config_path, "[provider]\nauto_retry_enabled = false\n")
+            .expect("write config");
+        crate::config::invalidate_config_cache();
+        assert!(!app.effective_auto_retry_enabled());
+
+        handle_server_event(&mut app, unknown_error(7, UPLOAD), &mut remote);
+
+        // The newer draft keeps its own attachment, untouched.
+        assert_eq!(app.input, "unsubmitted draft");
+        assert_eq!(app.pending_images, image("newer"));
+        // The failed turn is stashed separately for Ctrl+S review, not merged
+        // into the composer.
+        assert!(app.has_hosted_draft());
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        app.input.clear();
+        app.pending_images.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "earlier [image 1]");
+        assert_eq!(app.pending_images, image("earlier"));
+    });
+}

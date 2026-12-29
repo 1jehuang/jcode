@@ -1008,7 +1008,15 @@ fn handle_server_event_inner(
             // Auto-retry disabled: do not arm a timed hold the client would
             // only cancel when the deadline expires. Skip straight to the
             // terminal error path so the failed prompt returns immediately.
-            if !app.effective_auto_retry_enabled() {
+            // Hosted stop cases keep their existing cleanup path below
+            // (`stop_hosted_resend`): the disabled-retry drop here would clear
+            // the pending turn and restore its images into whatever newer
+            // draft is in the composer, while `stop_hosted_resend` stashes the
+            // failed upload for Ctrl+S review via `hold_hosted_sends`. Both
+            // paths cannot run: the stash would be empty and the newer draft
+            // polluted with the failed turn's attachments (greptile
+            // PRRT_kwDOQz8JRs7J84jn).
+            if !app.effective_auto_retry_enabled() && hosted_stop.is_none() && !missing_login {
                 crate::tui::app::auto_retry_config::drop_pending_remote_retry(app);
             }
             let rate_limit_retry_exhausted = reset_duration.is_some()
