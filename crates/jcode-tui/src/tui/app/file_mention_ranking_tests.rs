@@ -49,6 +49,44 @@ fn recent_selection_frequency_breaks_equal_match_ties() {
 
 // -- Frecency::compact / recent_paths ----------------------------------
 
+/// compact() must still enforce the memory cap when the log lock cannot be
+/// acquired (read-only state dir): the merge and rewrite are skipped, but the
+/// local map is trimmed so later selections cannot grow it without a limit
+/// (greptile "ranking history loses its limit").
+#[test]
+fn frecency_compact_trims_local_map_when_lock_unavailable() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("file_frecency.jsonl");
+
+    let mut frecency = Frecency {
+        data: HashMap::new(),
+        file: Some(file.clone()),
+        cwd: PathBuf::from("."),
+    };
+    // Overfill past the cap the way record() would (it compacts at 2x cap,
+    // so a map above 1x cap is a realistic compact trigger).
+    let over_cap = MAX_FRECENCY_ENTRIES + 5;
+    for i in 0..over_cap {
+        let key = format!("src/file_{i}.rs");
+        frecency.data.insert(key, (1, Frecency::now_secs()));
+    }
+
+    // Make acquiring the lock fail: the lock file path is a directory,
+    // so OpenOptions::open on it returns an error and with_log_lock bails.
+    std::fs::create_dir_all(file.with_extension("lock")).unwrap();
+    // The log itself stays readable, matching the finding: load succeeds,
+    // only the lock fails.
+    std::fs::write(&file, "").unwrap();
+
+    frecency.compact();
+
+    assert_eq!(
+        frecency.data.len(),
+        MAX_FRECENCY_ENTRIES,
+        "compact must trim the local map even when the log lock is unavailable"
+    );
+}
+
 #[test]
 fn frecency_compact_trims_to_cap() {
     let mut frecency = empty_frecency();

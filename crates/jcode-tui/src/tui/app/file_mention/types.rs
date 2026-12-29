@@ -379,7 +379,11 @@ impl Frecency {
             return;
         };
         let data = &mut self.data;
-        let _ = Self::with_log_lock(&file, |log| {
+        // Lock unavailable (e.g. the state dir turned read-only): the merge
+        // and rewrite cannot run, but the memory cap must still hold — trim
+        // the local map or later selections grow it without a limit
+        // (greptile "ranking history loses its limit").
+        if Self::with_log_lock(&file, |log| {
             if let Ok(lines) = std::fs::read_to_string(log) {
                 for line in lines.lines() {
                     let Ok(entry) = serde_json::from_str::<FrecencyEntry>(line) else {
@@ -418,7 +422,11 @@ impl Frecency {
                 .collect();
             std::fs::write(log, lines.join("\n") + "\n")?;
             Ok(())
-        });
+        })
+        .is_err()
+        {
+            Self::trim_to_cap(data);
+        }
     }
 
     /// Return paths sorted by frecency score descending, for empty-query display.
