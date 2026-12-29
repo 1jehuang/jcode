@@ -20,6 +20,7 @@
 (require 'jcode-emacs-sessions)
 (require 'jcode-emacs-panels)
 (require 'jcode-emacs-side-window)
+(require 'jcode-emacs-info-windows)
 
 (defun jcode-emacs-commands--error-p (frame)
   "Return non-nil when reply FRAME is an error event."
@@ -654,6 +655,9 @@ and places point at the end so the user can type and press RET."
     (define-key map (kbd "C") #'jcode-emacs-side-window-cycle-source)
     (define-key map (kbd "+") #'jcode-emacs-side-window-resize)
     (define-key map (kbd "T") #'jcode-emacs-side-window-treemacs)
+    (define-key map (kbd "O") #'jcode-emacs-overview)
+    (define-key map (kbd "M") #'jcode-emacs-memory)
+    (define-key map (kbd "G") #'jcode-emacs-commits)
     map)
   "Keymap bound to the `C-c j' prefix.")
 
