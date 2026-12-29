@@ -385,3 +385,10 @@ async fn pinned_execution_guest_end_to_end() -> Result<()> {
     exercise(true).await?;
     native::exercise_mixed(true).await
 }
+
+#[tokio::test]
+#[ignore = "requires the isolated execution guest with a Form-capable worker"]
+async fn pinned_execution_guest_wire_pair() -> Result<()> {
+    crate::tool::remote_exec::benchmark::measure_guest(ssh::fixture().await?, ssh::fixture().await?)
+        .await
+}
