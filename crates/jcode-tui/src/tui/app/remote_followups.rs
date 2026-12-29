@@ -153,16 +153,12 @@ pub(in super::super) async fn process_remote_followups(
             // The terminal no-retry path restored the failed turn's images
             // into the composer for a manual resend. Now that the fallback
             // resend consumed them, clear the restored slots so they do not
-            // attach to whatever newer draft is in the box. Clear in place
-            // instead of removing: slot indexes back the draft's
-            // `[image N]` markers, and `take_pending_image_payloads` skips
-            // empty slots. (4837685623, 4840445117)
-            for image in payload.images {
-                if let Some(slot) = app.pending_images.iter_mut().find(|p| *p == &image) {
-                    slot.0.clear();
-                    slot.1.clear();
-                }
-            }
+            // attach to whatever newer draft is in the box. Only clear the
+            // slots the restore actually produced: a newer draft can own an
+            // identical payload in a different slot, and clearing by value
+            // would empty the draft's attachment too (greptile
+            // PRRT_kwDOQz8JRs7J84jt). (4837685623, 4840445117)
+            app.clear_consumed_failover_slots(&payload.images);
             // No draft markers reference the cleared slots, so drop the
             // emptied vector: composer emptiness checks (cloud/local
             // handoff, startup submit) must not count consumed slots as

@@ -1256,6 +1256,11 @@ pub struct App {
     pending_clipboard_pastes: Vec<String>,
     // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
+    // Composer slots filled by `restore_failover_payload` for the currently
+    // held failover payload. The fallback resend consumes exactly these slots;
+    // slots a newer draft owns independently must survive even when their
+    // payload bytes match a restored image.
+    restored_failover_slots: Vec<usize>,
     // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by
     // slot index, so restoring the marker (Ctrl+Z after Esc) reattaches them.
     detached_images: std::collections::HashMap<usize, (String, String)>,

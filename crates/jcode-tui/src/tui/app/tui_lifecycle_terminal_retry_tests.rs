@@ -96,3 +96,71 @@ fn terminal_remote_retry_preserves_draft_and_deduplicates_images() {
             && message.content.contains("draft text is preserved")
     }));
 }
+
+/// The classic consumption case: the restore filled the composer from an
+/// empty draft, so the resend clears the restored slot and the emptied
+/// composer no longer counts as holding an attachment.
+#[test]
+fn fallback_resend_clears_slots_it_restored_into_an_empty_draft() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = super::super::tests::create_test_app();
+    let image = ("image/png".to_string(), "restored-image".to_string());
+    let payload = super::super::FallbackResendPayload {
+        content: "Failed prompt [image 1]".to_string(),
+        images: vec![image.clone()],
+        is_system: false,
+        system_reminder: None,
+        auto_retry: false,
+        retry_attempts: 1,
+        raw_input: Some("Failed prompt".to_string()),
+    };
+    app.restore_failover_payload(payload);
+    assert_eq!(app.restored_failover_slots, vec![0]);
+    assert_eq!(app.pending_images, vec![image]);
+
+    app.clear_consumed_failover_slots(&[("image/png".to_string(), "restored-image".to_string())]);
+    assert_eq!(app.pending_images, [(String::new(), String::new())]);
+    assert!(app.take_pending_image_payloads().is_empty());
+}
+
+/// A newer draft can own the same image bytes the failover restore reuses.
+/// After the fallback resend consumes the restored payload, only a slot the
+/// restore produced and the draft does not own may be cleared; the newer
+/// draft's identical attachment must survive so its next send keeps the
+/// image (greptile PRRT_kwDOQz8JRs7J84jt).
+#[test]
+fn fallback_resend_does_not_clear_a_newer_drafts_identical_image() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = super::super::tests::create_test_app();
+    let shared = ("image/png".to_string(), "same-bytes".to_string());
+    // A newer draft already attached the same image in slot 0.
+    app.pending_images = vec![shared.clone()];
+    app.input = "Newer draft [image 1]".to_string();
+    // The failed turn's payload restores, reusing the existing slot 0.
+    let payload = super::super::FallbackResendPayload {
+        content: "Failed prompt [image 1]".to_string(),
+        images: vec![shared.clone()],
+        is_system: false,
+        system_reminder: None,
+        auto_retry: false,
+        retry_attempts: 1,
+        raw_input: Some("Failed prompt".to_string()),
+    };
+    app.restore_failover_payload(payload.clone());
+    // The newer draft's marker owns the shared slot, so the restore records
+    // no clearable slot of its own.
+    assert!(app.restored_failover_slots.is_empty());
+    // The restore kept the newer draft and only its markers, so the shared
+    // slot still backs the draft's `[image 1]` marker.
+    assert_eq!(app.input, "Newer draft [image 1]");
+    assert_eq!(app.pending_images, vec![shared.clone()]);
+
+    // The fallback resend consumes the payload: only a slot the restore
+    // produced and the draft does not own may be cleared. Here that is none.
+    app.clear_consumed_failover_slots(&payload.images);
+    assert_eq!(app.pending_images, vec![shared.clone()]);
+    // The next send still carries the image.
+    assert_eq!(app.take_pending_image_payloads(), vec![shared]);
+}

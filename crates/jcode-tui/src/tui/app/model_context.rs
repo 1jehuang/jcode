@@ -242,6 +242,21 @@ impl App {
             "held_payload",
         );
         let restored = payload.raw_input.unwrap_or(payload.content);
+        // Slots whose marker the current draft already references: the draft
+        // owns them, not this restore. A newer draft can reference the
+        // identical payload, and clearing it would delete its attachment
+        // (greptile PRRT_kwDOQz8JRs7J84jt).
+        let draft_input = self.input.clone();
+        let draft_owned_slots: Vec<usize> = self
+            .pending_images
+            .iter()
+            .enumerate()
+            .filter(|(index, (mime, data))| {
+                !data.is_empty()
+                    && draft_input.contains(&crate::tui::attachment::marker(mime, index + 1))
+            })
+            .map(|(index, _)| index)
+            .collect();
         let image_indices: Vec<Option<usize>> = payload
             .images
             .into_iter()
@@ -259,6 +274,15 @@ impl App {
                     });
                 Some(index + 1)
             })
+            .collect();
+        // Record the 0-based slots this restore filled, but only when the
+        // current draft does not already own them.
+        self.restored_failover_slots = image_indices
+            .iter()
+            .copied()
+            .flatten()
+            .map(|slot| slot - 1)
+            .filter(|slot| !draft_owned_slots.contains(slot))
             .collect();
         if self.input.is_empty() {
             // The composer may already have attachment slots. Remap markers
@@ -288,6 +312,30 @@ impl App {
                 }
                 self.input.push_str(&marker);
                 self.cursor_pos = self.input.len();
+            }
+        }
+    }
+
+    /// A successful fallback resend consumed the payload that an earlier
+    /// `restore_failover_payload` staged in the composer. Clear in place the
+    /// slots that restore filled and no live draft marker references, so they
+    /// do not attach to whatever newer draft is in the box. Slot indexes back
+    /// the draft's `[image N]` markers and `take_pending_image_payloads` skips
+    /// empty slots, so clearing beats removing. A newer draft can own an
+    /// identical payload in its own slot; that slot must survive (greptile
+    /// PRRT_kwDOQz8JRs7J84jt).
+    pub(super) fn clear_consumed_failover_slots(&mut self, images: &[(String, String)]) {
+        let restored_slots = std::mem::take(&mut self.restored_failover_slots);
+        for image in images {
+            if let Some(slot) = self
+                .pending_images
+                .iter()
+                .position(|p| p == image)
+                .filter(|slot| restored_slots.contains(slot))
+                && let Some(slot) = self.pending_images.get_mut(slot)
+            {
+                slot.0.clear();
+                slot.1.clear();
             }
         }
     }
