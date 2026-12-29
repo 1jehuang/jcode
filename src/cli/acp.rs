@@ -1404,13 +1404,28 @@ impl AcpRuntime {
             outcome.observe(&event, prompt_id);
             match event {
                 ServerEvent::Ack { .. } => {}
-                ServerEvent::ToolDone { id, .. } => {
+                ServerEvent::ToolDone {
+                    id,
+                    name,
+                    output,
+                    error,
+                } => {
                     // The ask_user tool finished (a decision timeout can end
                     // it while the client form is still open). Close only the
                     // forms opened for this tool so an expired question
-                    // cannot collect a stale answer.
+                    // cannot collect a stale answer, then still forward the
+                    // full result: ACP clients lose tool output, errors and
+                    // completed states if the event stops here.
                     self.cancel_pending_requests_for_tool(&session.session_id, &id)
                         .await;
+                    let updates = mapper.map_event_routed(ServerEvent::ToolDone {
+                        id,
+                        name,
+                        output,
+                        error,
+                    });
+                    self.write_routed_updates(&session.session_id, updates)
+                        .await?;
                 }
                 ServerEvent::DecisionRequest {
                     request_id,
