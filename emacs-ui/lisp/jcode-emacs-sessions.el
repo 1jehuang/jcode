@@ -590,6 +590,12 @@ connection is created for SESSION-ID (ADR-0004)."
            ;; Only a successful `create_session' reply marks this session
            ;; as created by this client; attach/fork must not set this.
            (setf (jcode-emacs--session-created-by-client session) t)
+           ;; Keep the connection's recorded directory in sync with the
+           ;; session it now serves, including /new and picker paths.
+           (let ((dir (jcode-emacs--session-working-dir session)))
+             (when (and (stringp dir) (not (string-empty-p dir)))
+               (setf (jcode-emacs--connection-working-dir conn)
+                     (file-name-as-directory (expand-file-name dir)))))
            (jcode-emacs-sessions-request-history session)
            (jcode-emacs-sessions-show session))))))
    15))
@@ -611,7 +617,9 @@ before `create_session'."
     (when (and (stringp working-dir) (not (string-empty-p working-dir)))
       ;; `default-directory' and `read-directory-name' may abbreviate paths
       ;; under $HOME as "~/..."; the daemon requires an absolute path.
-      (setq params (list (cons "working_dir" (expand-file-name working-dir)))))
+      (setq params (list (cons "working_dir"
+                               (file-name-as-directory
+                                (expand-file-name working-dir))))))
     (cond
      (reuse
       (jcode-emacs-sessions--when-ready
@@ -740,15 +748,19 @@ the daemon restores the generated title."
 ;;; Interactive session commands
 
 (defun jcode-emacs-new-session (&optional source working-dir)
-  "Create and attach a new session, defaulting to `default-directory'.
-When SOURCE has no live connection, `sessions-create' starts a fresh one."
+  "Create and attach a new session.
+WORKING-DIR defaults to `jcode-emacs-working-directory' when non-nil,
+then to `default-directory'.  When SOURCE has no live connection,
+`sessions-create' starts a fresh one."
   (interactive)
   (let* ((source (or source (jcode-emacs-session-current)))
+         (default-dir (or (bound-and-true-p jcode-emacs-working-directory)
+                          default-directory))
          (dir (or working-dir
                   (if (and (called-interactively-p 'any) current-prefix-arg)
                       (read-directory-name "Working directory: "
-                                           default-directory)
-                    default-directory))))
+                                           default-dir)
+                    default-dir))))
     (jcode-emacs-sessions-create source dir)))
 
 (defun jcode-emacs-fork-session (&optional source session-id)

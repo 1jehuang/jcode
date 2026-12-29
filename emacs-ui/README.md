@@ -77,6 +77,41 @@ bundled `lisp/` directory automatically.
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.
 
+## Working directory
+
+`M-x jcode-emacs` resolves the working directory **before** it starts the
+bridge and passes that value to the session-creation callback. Switching
+buffers while the `hello` handshake is still in flight therefore cannot
+change the directory of the new session.
+
+- By default the directory is the `default-directory` of the buffer from
+  which you invoked `M-x jcode-emacs`.
+- Set `jcode-emacs-working-directory` to a directory to use it instead,
+  regardless of the current buffer.
+- `C-u M-x jcode-emacs`, or a non-nil
+  `jcode-emacs-prompt-working-directory`, asks with
+  `read-directory-name` first.  The prompt defaults to
+  `jcode-emacs-working-directory` or `default-directory`.
+- Non-interactive calls (batch, direct Lisp calls) never prompt.
+- Paths are normalized with `expand-file-name` and
+  `file-name-as-directory`, so `create_session` always receives an
+  absolute directory with a trailing slash.
+- A missing path, or a path that names a file instead of a directory,
+  signals a readable `user-error` before any connection is started.
+
+The resolved directory is recorded on the connection and becomes the
+session's `working_dir`; the overview, header line, and commits window
+(`git log`'s `default-directory`) use it.  Invoking `M-x jcode-emacs`
+again while a live ready connection exists compares the requested
+directory with the connection's recorded directory: the same directory
+just reports the connection status, while a different directory starts a
+new session in that directory instead of silently reusing the old one
+(the previous session stays open).  The connection record is updated when
+the session is created, so repeated `M-x jcode-emacs` calls in that
+directory do not create duplicate sessions.  `M-x
+jcode-emacs-new-session` uses the same default directory rules and still
+accepts a `C-u` prompt.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -87,6 +122,8 @@ the handshake; it does not create or display session buffers.
 | `jcode-emacs-stream-flush-interval` | `0.05` | Coalescing interval for streaming events |
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
 | `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
+| `jcode-emacs-working-directory` | `nil` | Working directory for new sessions (nil = invocation buffer's `default-directory`) |
+| `jcode-emacs-prompt-working-directory` | `nil` | Prompt for the working directory on interactive startup (also `C-u M-x jcode-emacs`) |
 | `jcode-emacs-reconnect-max-attempts` | `5` | Max reconnect attempts after disconnect |
 | `jcode-emacs-reconnect-initial-delay` | `0.1` | Initial backoff delay in seconds |
 | `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |

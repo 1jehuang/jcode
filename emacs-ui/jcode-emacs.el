@@ -60,6 +60,23 @@ Windows scrolled into history are left alone until
   :type 'boolean
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-working-directory nil
+  "Default working directory for new jcode sessions.
+When nil, use the `default-directory' at the time `jcode-emacs' is
+invoked.  When set to a directory, that directory is used even if the
+current buffer is visiting another project."
+  :type '(choice (const :tag "Use invocation buffer directory" nil)
+                 directory)
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-prompt-working-directory nil
+  "When non-nil, `jcode-emacs' prompts for the working directory first.
+The prompt is shown only for interactive invocations; batch and other
+non-interactive calls never open a minibuffer prompt.  `C-u M-x
+jcode-emacs' prompts once regardless of this option."
+  :type 'boolean
+  :group 'jcode-emacs)
+
 (defcustom jcode-emacs-prefix "C-c j"
   "Key prefix for jcode-emacs commands in transcript/input buffers.
 Set to nil or an empty string to skip installing buffer-local bindings.
@@ -224,11 +241,53 @@ Normal disconnects still report through `jcode-emacs--display-status'."
 
 (add-hook 'kill-emacs-hook #'jcode-emacs--kill-emacs-cleanup)
 
-(defun jcode-emacs--connect (owner-buffer)
-  "Create and start a connection owned by OWNER-BUFFER."
+(defun jcode-emacs--normalize-working-directory (directory)
+  "Return DIRECTORY as an absolute path with a trailing slash.
+Nil or an empty string falls back to `default-directory'."
+  (file-name-as-directory
+   (expand-file-name
+    (if (and (stringp directory) (not (string-empty-p directory)))
+        directory
+      default-directory))))
+
+(defun jcode-emacs--resolve-working-directory ()
+  "Resolve the working directory for a new client session.
+`C-u' or `jcode-emacs-prompt-working-directory' asks with
+`read-directory-name', but only when called interactively and not in
+batch.  The default value is `jcode-emacs-working-directory', or
+`default-directory' when nil.  Signals a readable `user-error' when the
+resolved path is missing or is not a directory."
+  (let* ((interactive-entry (and (not noninteractive)
+                                 (called-interactively-p 'interactive)))
+         (ask (and interactive-entry
+                   (or current-prefix-arg
+                       jcode-emacs-prompt-working-directory)))
+         (default (or jcode-emacs-working-directory default-directory))
+         (chosen (if ask
+                     (read-directory-name "Working directory: "
+                                          default nil t)
+                   default))
+         (dir (jcode-emacs--normalize-working-directory chosen)))
+    (unless (file-directory-p dir)
+      (user-error "Working directory does not exist or is not a directory: %s"
+                  dir))
+    dir))
+
+(defun jcode-emacs--connection-effective-working-dir (conn)
+  "Return CONN's current session directory, falling back to its launch dir."
+  (let ((session (jcode-emacs--connection-session conn)))
+    (or (and session (jcode-emacs--session-working-dir session))
+        (jcode-emacs--connection-working-dir conn))))
+
+(defun jcode-emacs--connect (owner-buffer &optional working-dir)
+  "Create and start a connection owned by OWNER-BUFFER.
+WORKING-DIR is recorded on the connection before the `hello' handshake
+so late ready callbacks cannot pick up an unrelated buffer directory."
   (let ((conn (jcode-emacs--connection-create
                :transport jcode-emacs-transport
                :owner-buffer owner-buffer
+               :working-dir (jcode-emacs--normalize-working-directory
+                             working-dir)
                :event-handler (lambda (_conn ev frame)
                                 (jcode-emacs-session-route-event ev frame))
                :status-callback #'jcode-emacs--display-status)))
@@ -239,11 +298,13 @@ Normal disconnects still report through `jcode-emacs--display-status'."
       (jcode-emacs-protocol-hello conn))
     conn))
 
-(defun jcode-emacs--enter-dialogue (conn)
+(defun jcode-emacs--enter-dialogue (conn working-dir)
   "Guide an interactive user from CONN to a usable session UI.
 Lists sessions: with existing visible sessions shows the session picker;
-otherwise creates a new session in `default-directory'."
-  (let ((dir default-directory))
+otherwise creates a new session in WORKING-DIR.  WORKING-DIR was
+captured before the connection started, so switching buffers while the
+handshake is in flight cannot change it."
+  (let ((dir (jcode-emacs--normalize-working-directory working-dir)))
     (jcode-emacs-sessions-list
      conn nil
      (lambda (infos)
@@ -256,11 +317,15 @@ otherwise creates a new session in `default-directory'."
   "Connect to jcode through the harness API v1.
 Starts `jcode api-bridge --stdio', performs the `hello' handshake, and
 reports the server version and capabilities in the message area.  The
-full transcript UI is implemented in later milestones."
+working directory is captured before connecting.  With `C-u' or when
+`jcode-emacs-prompt-working-directory' is non-nil, prompts for it first;
+non-interactive calls never prompt."
   (interactive)
   (jcode-emacs--check-platform)
   (let* ((interactive-entry (and (not noninteractive)
                                  (called-interactively-p 'interactive)))
+         (working-dir
+          (jcode-emacs--resolve-working-directory))
          (existing jcode-emacs--connection)
          (conn
           (if (and existing
@@ -269,6 +334,20 @@ full transcript UI is implemented in later milestones."
                        (process-live-p (jcode-emacs--connection-process existing))))
               (progn
                 (jcode-emacs--display-status existing)
+                (when (and interactive-entry
+                           (eq (jcode-emacs--connection-status existing) 'ready)
+                           (not (equal working-dir
+                                       (jcode-emacs--connection-effective-working-dir
+                                        existing))))
+                  ;; Do not silently reuse a session rooted in another
+                  ;; project: create a session in the requested directory.
+                  ;; Record the new directory first so repeated M-x calls
+                  ;; while the session is being created stay idempotent.
+                  (message "jcode-emacs: starting a new session in %s"
+                           working-dir)
+                  (setf (jcode-emacs--connection-working-dir existing)
+                        working-dir)
+                  (jcode-emacs-new-session existing working-dir))
                 existing)
             (when (and (eq jcode-emacs-transport 'stdio)
                        (not (jcode-emacs--resolve-executable)))
@@ -276,7 +355,7 @@ full transcript UI is implemented in later milestones."
                "jcode executable not found: %s (customize `jcode-emacs-jcode-command')"
                jcode-emacs-jcode-command))
             (condition-case err
-                (jcode-emacs--connect (current-buffer))
+                (jcode-emacs--connect (current-buffer) working-dir)
               (user-error
                (signal (car err) (cdr err)))
               (error
@@ -286,9 +365,12 @@ full transcript UI is implemented in later milestones."
     (when (and interactive-entry conn)
       ;; Avoid queuing duplicate entry callbacks on repeated M-x while
       ;; the connection is still handshaking.
-      (unless (memq #'jcode-emacs--enter-dialogue
-                    (jcode-emacs--connection-ready-callbacks conn))
-        (jcode-emacs-protocol-when-ready conn #'jcode-emacs--enter-dialogue)))
+      (unless (jcode-emacs--connection-dialogue-entry conn)
+        (setf (jcode-emacs--connection-dialogue-entry conn) t)
+        (jcode-emacs-protocol-when-ready
+         conn
+         (lambda (ready-conn)
+           (jcode-emacs--enter-dialogue ready-conn working-dir)))))
     conn))
 
 (provide 'jcode-emacs)

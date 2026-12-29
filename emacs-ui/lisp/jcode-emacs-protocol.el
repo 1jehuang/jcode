@@ -49,6 +49,8 @@
   event-handler
   status-callback
   owner-buffer
+  working-dir
+  dialogue-entry
   (ready-callbacks nil)
   session
   (reconnect-attempts 0)

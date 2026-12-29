@@ -622,7 +622,7 @@
           (jcode-emacs-new-session conn "/tmp/workdir")
           (let ((req (jcode-emacs-test-m3--last-sent ctx "create_session")))
             (should req)
-            (should (equal (gethash "working_dir" req) "/tmp/workdir"))
+            (should (equal (gethash "working_dir" req) "/tmp/workdir/"))
             (let ((before (length (jcode-emacs-test-m3--sent ctx "get_history"))))
               (jcode-emacs-test-m3--feed-reply
                ctx (gethash "id" req) "attached"
