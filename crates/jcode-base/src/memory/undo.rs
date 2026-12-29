@@ -467,18 +467,10 @@ fn restore_keyed<T: serde::Serialize + serde::de::DeserializeOwned>(
     Ok(true)
 }
 
-fn restore_vec_delta<T: serde::Serialize + serde::de::DeserializeOwned>(
-    map: &mut HashMap<String, Vec<T>>,
-    key: &str,
-    delta: &VecDelta,
-    baseline_had_key: bool,
-) -> Result<()> {
-    restore_vec_delta_guarded(map, key, delta, baseline_had_key, &|_| true)
-}
-
-/// Same as [`restore_vec_delta`], but `target_exists` gates each restored
-/// link item. The serialized item is passed for inspection; the closure decides
-/// whether the link's far end still exists in the current graph.
+/// Restore a vec-valued key from its recorded delta, with `target_exists`
+/// gating each restored item. The serialized item is passed for inspection; the
+/// closure decides whether the link's far end still exists in the current
+/// graph (Greptile round 6).
 fn restore_vec_delta_guarded<T: serde::Serialize + serde::de::DeserializeOwned>(
     map: &mut HashMap<String, Vec<T>>,
     key: &str,
