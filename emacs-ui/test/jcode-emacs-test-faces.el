@@ -94,8 +94,19 @@
                       'jcode-emacs-diff-add-face))
           (should (eq (jcode-emacs-test-faces--face-at session "−1")
                       'jcode-emacs-diff-del-face))
-          (should (eq (jcode-emacs-test-faces--face-at session "│ ")
-                      'jcode-emacs-border-face))
+          ;; The dim summary uses a real defined face.
+          (should (eq (jcode-emacs-test-faces--face-at
+                       session "{\"path\":\"x\"}")
+                      'jcode-emacs-idle-face))
+          ;; Every output line's prefix is border/dim, not tool face.
+          (with-current-buffer (jcode-emacs--session-buffer session)
+            (goto-char (point-min))
+            (let ((faces nil))
+              (while (search-forward "│ " nil t)
+                (push (get-text-property (match-beginning 0) 'face) faces))
+              (should (>= (length faces) 3))
+              (dolist (face faces)
+                (should (eq face 'jcode-emacs-border-face)))))
           ;; Failed status gets the error glyph.
           (jcode-emacs-test-faces--feed
            ctx "tool_start" '((call_id . "c2") (name . "bash")))
@@ -116,7 +127,7 @@
           (jcode-emacs-render-user-message session "hello")
           (should (string-match-p "› hello" (jcode-emacs-test--buffer-string session)))
           (should (eq (jcode-emacs-test-faces--face-at session "›")
-                      'jcode-emacs-user-face))
+                      'jcode-emacs-user-prefix-face))
           ;; Todo status glyphs.
           (let* ((ht (lambda (&rest kvs)
                        (let ((h (make-hash-table :test 'equal)))
@@ -156,6 +167,25 @@
       (let ((buf (get-buffer jcode-emacs-panels-todos-buffer-name)))
         (when (buffer-live-p buf) (kill-buffer buf)))
       (jcode-emacs-test--cleanup ctx))))
+
+
+(ert-deftest jcode-emacs-test-faces-output-prefixes-per-line ()
+  "Each output line keeps the dim border prefix after insert-output."
+  (with-temp-buffer
+    (jcode-emacs-tools--insert-output "one\ntwo\n")
+    (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                   "│ one\n│ two\n"))
+    (goto-char (point-min))
+    (let ((prefixes 0))
+      (while (search-forward "│ " nil t)
+        (setq prefixes (1+ prefixes))
+        (should (eq (get-text-property (match-beginning 0) 'face)
+                    'jcode-emacs-border-face)))
+      (should (= prefixes 2)))
+    (goto-char (point-min))
+    (should (search-forward "one" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'jcode-emacs-tool-face))))
 
 (provide 'jcode-emacs-test-faces)
 ;;; jcode-emacs-test-faces.el ends here

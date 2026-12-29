@@ -120,8 +120,11 @@ terminal frames adapt automatically.
 | diff add / del | `+N` / `−N` | `jcode-emacs-diff-add-face` / `jcode-emacs-diff-del-face` | `diff_add_color()` / `diff_del_color()` |
 | header icon / name / session | `◆` | `jcode-emacs-header-icon-face` / `-name-face` / `-session-face` | `header_icon_color()` / `header_name_color()` / `header_session_color()` |
 
-Tool output lines are prefixed with a dim `│ `; tool-card headers show
-the status glyph, tool name, input summary and `+N −M` diff counts.
+Tool output lines are prefixed with a dim `│ ` (each prefix keeps
+`jcode-emacs-border-face`, only the line body uses `jcode-emacs-tool-face`);
+tool-card headers show the status glyph, tool name, input summary and
+`+N −M` diff counts.  Todo checkboxes render `[○]`, `[●]` and `[✓]` with
+the same faces, and working-directory paths use `jcode-emacs-link-face`.
 
 ## Lifecycle
 

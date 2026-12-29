@@ -157,7 +157,10 @@ neighbouring session input/transcript window."
            "# Overview"
            (format "Session: %s" (or (jcode-emacs--session-id session) ""))
            (format "Title: %s" title)
-           (format "Working dir: %s" (or (jcode-emacs--session-working-dir session) "-"))
+           (format "Working dir: %s"
+                   (propertize
+                    (or (jcode-emacs--session-working-dir session) "-")
+                    'face 'jcode-emacs-link-face))
            (let ((status (or (jcode-emacs--session-status session) "idle")))
              (format "Status: %s %s"
                      (propertize
@@ -418,7 +421,8 @@ or an error string."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert "# Commits\n")
-        (insert (format "Directory: %s\n\n" (or dir "-")))
+        (insert (format "Directory: %s\n\n"
+                        (propertize (or dir "-") 'face 'jcode-emacs-link-face)))
         (pcase status
           ('ok
            (dolist (entry data)

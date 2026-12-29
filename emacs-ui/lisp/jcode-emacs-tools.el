@@ -99,14 +99,12 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
       (when (or (> add 0) (> del 0))
         (cons add del)))))
 
-(defun jcode-emacs-tools--header-text (name status spinner-index
+(defun jcode-emacs-tools--header-text (name status _spinner-index
                                             &optional summary diff)
-  "Return the header line for tool NAME with STATUS, SPINNER-INDEX.
+  "Return the header line for tool NAME with STATUS.
+SPINNER-INDEX is kept for animation bookkeeping but is not rendered;
 SUMMARY and DIFF (ADDED . REMOVED) are optional dim/diff segments."
-  (let* ((spinner (nth (mod spinner-index
-                            (length jcode-emacs-tools-spinner-frames))
-                       jcode-emacs-tools-spinner-frames))
-         (icon (jcode-emacs-tools--status-glyph status))
+  (let* ((icon (jcode-emacs-tools--status-glyph status))
          (icon-face (jcode-emacs-tools--status-icon-face status))
          (label-face (jcode-emacs-tools--status-label-face status)))
     (concat
@@ -114,14 +112,11 @@ SUMMARY and DIFF (ADDED . REMOVED) are optional dim/diff segments."
      (propertize name 'face 'jcode-emacs-tool-name-face)
      " "
      (propertize icon 'face icon-face)
-     (if (eq status 'running)
-         (concat " " (propertize spinner 'face 'jcode-emacs-asap-face))
-       "")
      " "
      (propertize (symbol-name status) 'face label-face)
      (when summary
        (concat " " (propertize "·" 'face 'jcode-emacs-border-face)
-               " " (propertize summary 'face 'jcode-emacs-dim-face)))
+               " " (propertize summary 'face 'jcode-emacs-idle-face)))
      (when diff
        (concat " "
                (propertize (format "+%d" (car diff))
@@ -311,14 +306,29 @@ Also stop when SESSION's transcript buffer is dead or detached."
 
 (defun jcode-emacs-tools--insert-output (text)
   "Insert TEXT with a dim `│ ' prefix on every line.
-Returns the buffer end position."
+Only the line body gets `jcode-emacs-tool-face'; each prefix keeps
+`jcode-emacs-border-face'.  Returns the buffer end position."
   (when (and (stringp text) (not (string-empty-p text)))
-    (let ((prefix (propertize "│ " 'face 'jcode-emacs-border-face)))
-      (insert prefix)
-      (let ((start (point)))
-        (insert (replace-regexp-in-string
-                 "\n" (concat "\n" prefix) text))
-        (add-text-properties start (point) '(face jcode-emacs-tool-face)))))
+    (let* ((prefix (propertize "│ " 'face 'jcode-emacs-border-face))
+           (lines (split-string text "\n" nil))
+           (count (length lines))
+           (index 0))
+      (while (< index count)
+        (let ((line (nth index lines)))
+          ;; A final empty split element represents a trailing newline;
+          ;; do not append a dangling prefix for it.
+          (unless (and (= index (1- count))
+                       (string-empty-p line)
+                       (string-suffix-p "\n" text))
+            (insert prefix)
+            (let ((start (point)))
+              (insert line)
+              (when (> (length line) 0)
+                (add-text-properties start (point)
+                                     '(face jcode-emacs-tool-face)))))
+          (when (< index (1- count))
+            (insert "\n")))
+        (setq index (1+ index)))))
   (point))
 
 (defun jcode-emacs-tools--render-output (session card)

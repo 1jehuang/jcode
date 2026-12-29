@@ -152,13 +152,13 @@
           (jcode-emacs-test-tools--flush ctx)
           (let ((text (jcode-emacs-test-tools--text ctx)))
             (should (string-match-p "running" text))
-            (should (string-match-p "[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]" text)))
+            (should (string-match-p "●" text)))
           ;; The spinner timer runs while a card is active.
           (let ((session (jcode-emacs-test--ctx-session ctx)))
             (should (jcode-emacs--session-tool-spinner-timer session))
-            ;; The tick advances the spinner frame and rewrites the header.
+            ;; The tick keeps running-card state fresh without a second glyph.
             (jcode-emacs-tools--spinner-tick session)
-            (should (string-match-p "[⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋]"
+            (should (string-match-p "●"
                                     (jcode-emacs-test-tools--text ctx))))
           (jcode-emacs-test-tools--feed
            ctx "tool_output_delta" '((call_id . "c1") (delta . "ok")))

@@ -112,7 +112,7 @@
             (should (string-match-p "其他客户端输入" text))
             (should (string-match-p "from another client" text)))
           (should (eq (jcode-emacs-test--face-at session "› ")
-                      'jcode-emacs-user-face)))
+                      'jcode-emacs-user-prefix-face)))
       (jcode-emacs-test--cleanup ctx))))
 
 (ert-deftest jcode-emacs-test-input-newline-and-keymap ()
