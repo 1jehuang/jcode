@@ -44,20 +44,53 @@ DISPLAY-FUNCTION receives the session and returns a buffer or window.")
     resolved))
 
 (defun jcode-emacs-side-window--window ()
-  "Return the side window on the selected frame, if any."
+  "Return the jcode side window on the selected frame, if any.
+Only windows marked with the `jcode-emacs-side-window' parameter are
+claimed; side windows opened by other packages are left alone."
   (cl-find-if (lambda (win)
-                (window-parameter win 'window-side))
+                (window-parameter win 'jcode-emacs-side-window))
               (window-list (selected-frame) 'nomini)))
 
+(defun jcode-emacs-side-window--free-slot ()
+  "Return an unused side-window slot on the configured side."
+  (let ((used (mapcar (lambda (win)
+                        (or (window-parameter win 'window-slot) 0))
+                      (cl-remove-if-not
+                       (lambda (win)
+                         (eq (window-parameter win 'window-side)
+                             jcode-emacs-side-window-side))
+                       (window-list (selected-frame) 'nomini))))
+        (slot 0))
+    (while (member slot used)
+      (setq slot (1+ slot)))
+    slot))
+
 (defun jcode-emacs-side-window--display-buffer (buf)
-  "Display BUF in the configured side window and return its window."
+  "Display BUF in the configured side window and return its window.
+Reuse the jcode-marked side window when present; otherwise create a new
+side window in a free slot so foreign side windows are not replaced."
   (unless noninteractive
-    (display-buffer
-     buf
-     `((display-buffer-in-side-window)
-       (side . ,jcode-emacs-side-window-side)
-       (slot . 0)
-       (window-width . ,jcode-emacs-side-window-width)))))
+    (let ((win (jcode-emacs-side-window--window)))
+      (unless (window-live-p win)
+        (let ((slot (jcode-emacs-side-window--free-slot)))
+          (setq win
+                (display-buffer
+                 buf
+                 `((display-buffer-in-side-window)
+                   (side . ,jcode-emacs-side-window-side)
+                   (slot . ,slot)
+                   (window-width . ,jcode-emacs-side-window-width))))))
+      (when (window-live-p win)
+        (unless (eq (window-buffer win) buf)
+          (set-window-buffer win buf))
+        (set-window-parameter win 'jcode-emacs-side-window t)
+        (unless (= (window-total-width win) jcode-emacs-side-window-width)
+          (ignore-errors
+            (window-resize
+             win (- jcode-emacs-side-window-width
+                   (window-total-width win))
+             t))))
+      win)))
 
 (defun jcode-emacs-side-window--show-source (session source)
   "Show SOURCE in the side window for SESSION."
@@ -85,6 +118,9 @@ DISPLAY-FUNCTION receives the session and returns a buffer or window.")
   "Open treemacs in the side window, or signal a readable user-error."
   (unless (fboundp 'treemacs)
     (user-error "jcode-emacs: treemacs is not installed; install treemacs to use this side-window source"))
+  ;; Load the autoloaded package so treemacs-position/width are bound
+  ;; before we temporarily configure side and width.
+  (ignore-errors (require 'treemacs nil t))
   (let ((old-side (and (boundp 'treemacs-position)
                        (symbol-value 'treemacs-position)))
         (old-width (and (boundp 'treemacs-width)
@@ -105,6 +141,7 @@ DISPLAY-FUNCTION receives the session and returns a buffer or window.")
                  (get-buffer-window "*Treemacs*" (selected-frame))
                  (get-buffer-window "*Treemacs*" t))))
     (when (window-live-p win)
+      (set-window-parameter win 'jcode-emacs-side-window t)
       (ignore-errors
         (window-resize win (- jcode-emacs-side-window-width
                               (window-total-width win)) t))
@@ -128,20 +165,35 @@ Only applies while the active source is `side-panel' or unset."
   (let* ((session (jcode-emacs-side-window--resolve-session session))
          (win (jcode-emacs-side-window--window)))
     (if (window-live-p win)
-        (progn
-          (ignore-errors (delete-window win))
-          (setf (jcode-emacs--session-side-window-hidden session) t)
-          nil)
+        (condition-case err
+            (progn
+              (delete-window win)
+              (setf (jcode-emacs--session-side-window-hidden session) t)
+              nil)
+          (error
+           (message "jcode-emacs: cannot hide side window: %s"
+                    (error-message-string err))
+           nil))
       (setf (jcode-emacs--session-side-window-hidden session) nil)
       (jcode-emacs-side-window--show-source
        session
        (or (jcode-emacs--session-side-window-source session) 'side-panel)))))
 
+(defun jcode-emacs-side-window--source-available-p (source)
+  "Return non-nil when SOURCE can be displayed in this Emacs session."
+  (pcase source
+    ('treemacs (fboundp 'treemacs))
+    (_ t)))
+
 (defun jcode-emacs-side-window-cycle-source (&optional session)
-  "Cycle SESSION's side-window content source and display it."
+  "Cycle SESSION's side-window content source and display it.
+Unavailable sources (for example treemacs when not installed) are
+skipped so cycling always wraps back to the first available source."
   (interactive)
   (let* ((session (jcode-emacs-side-window--resolve-session session))
-         (sources (mapcar #'car jcode-emacs-side-window-sources))
+         (sources (cl-remove-if-not
+                   #'jcode-emacs-side-window--source-available-p
+                   (mapcar #'car jcode-emacs-side-window-sources)))
          (current (or (jcode-emacs--session-side-window-source session)
                       (car sources)))
          (tail (member current sources))
