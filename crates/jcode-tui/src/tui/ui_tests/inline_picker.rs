@@ -68,7 +68,9 @@ fn model_picker_state() -> TestState {
 #[test]
 fn model_picker_hotkey_hint_renders_above_the_box() {
     let state = model_picker_state();
-    let lines = render_inline_picker(&state, 80, 12);
+    // 120 cols fits the full hint; at narrower widths the hint truncates
+    // with an ellipsis by design, which would hide the "Ctrl+N favorite" part.
+    let lines = render_inline_picker(&state, 120, 12);
 
     // The first non-empty row should be the hotkey hint, and it must sit ABOVE
     // the rounded top border of the picker box (which starts with '╭').
@@ -186,12 +188,19 @@ fn model_suggestions_show_up_to_sixteen_options_and_keep_selection_visible() {
         .collect();
     picker.filtered = (0..20).collect();
     picker.selected = 17;
-    for (height, options) in [(1, 1), (2, 1), (3, 2), (10, 9), (17, 16), (30, 16)] {
+    // The Ctrl+T target hint always reserves one row of the suggestion
+    // window (the only place the target is named on this surface), so the
+    // visible model rows are the window minus the hint. When nothing else
+    // fits, the hint still renders on its own.
+    for (height, options) in [(1, 0), (2, 1), (3, 2), (10, 9), (17, 16), (30, 16)] {
         let lines = render_model_suggestions(&state, 120, 32, height);
         let text = lines.join("\n");
         assert_eq!(text.matches("custom-model-").count(), options, "{text}");
-        assert!(text.contains("▸ custom-model-17"), "{text}");
-        assert!(text.contains("+2 more"), "{text}");
+        assert!(text.contains("Ctrl+T target: CURRENT"), "{text}");
+        if options > 0 {
+            assert!(text.contains("▸ custom-model-17"), "{text}");
+            assert!(text.contains("+2 more"), "{text}");
+        }
         assert!(
             lines[height as usize..]
                 .iter()
@@ -297,7 +306,9 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
     let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(
         picker,
         10,
-        120,
+        // Wide enough that the hint, filter and navigation survive on the one
+        // hint row without truncation; the picker bounds rows to this width.
+        200,
         Default::default(),
     );
     let text = lines
