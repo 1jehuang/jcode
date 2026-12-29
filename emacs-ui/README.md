@@ -47,6 +47,9 @@ bundled `lisp/` directory automatically.
    walks the send history. Transcript buffer: `TAB` folds/unfolds cards
    and reasoning blocks. Completed tool output and reasoning fold by
    default; `C-c j E` expands all folds and `C-c j X` collapses all folds.
+   Transcript windows at the bottom follow new
+   output; scrolling into history pauses follow and shows a header hint.
+   `C-c j b` returns to the bottom and resumes following.
 5. Right side window: `C-c j S` toggles a side window showing the current
    source (`side-panel` by default), `C-c j C` cycles sources
    (`side-panel` → `todo` → `treemacs`), `C-c j +` widens it by 4 columns
@@ -83,6 +86,7 @@ the handshake; it does not create or display session buffers.
 | `jcode-emacs-prefix` | `"C-c j"` | Buffer-local command prefix (nil skips binding) |
 | `jcode-emacs-stream-flush-interval` | `0.05` | Coalescing interval for streaming events |
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
+| `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
 | `jcode-emacs-reconnect-max-attempts` | `5` | Max reconnect attempts after disconnect |
 | `jcode-emacs-reconnect-initial-delay` | `0.1` | Initial backoff delay in seconds |
 | `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |

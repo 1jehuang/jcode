@@ -41,6 +41,8 @@
   (setq-local header-line-format
               '(:eval (jcode-emacs-session-header-line jcode-emacs--session)))
   (setq-local imenu-create-index-function #'jcode-emacs-chat-mode--imenu)
+  (add-hook 'post-command-hook
+            #'jcode-emacs-render-follow-post-command nil t)
   (when (fboundp 'visual-line-mode)
     (visual-line-mode 1)))
 

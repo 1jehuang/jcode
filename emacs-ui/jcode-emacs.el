@@ -53,6 +53,13 @@ The remainder is hidden behind a TAB-expandable overlay."
   :type 'integer
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-follow-output t
+  "When non-nil, keep transcript windows that are at the bottom following output.
+Windows scrolled into history are left alone until
+`jcode-emacs-scroll-to-bottom' or a manual return to the bottom."
+  :type 'boolean
+  :group 'jcode-emacs)
+
 (defcustom jcode-emacs-prefix "C-c j"
   "Key prefix for jcode-emacs commands in transcript/input buffers.
 Set to nil or an empty string to skip installing buffer-local bindings.
