@@ -1223,6 +1223,9 @@ async fn departing_sole_owner_keeps_its_workers_owned() {
 #[path = "swarm_owner_tests.rs"]
 mod owner_notifications;
 
+#[path = "swarm_guarded_salvage_tests.rs"]
+mod guarded_salvage;
+
 #[test]
 fn swarm_detail_preview_redacts_a_credential_at_the_start_of_a_request() {
     // Reported from the field: `swarm status` echoed the coordinator's task

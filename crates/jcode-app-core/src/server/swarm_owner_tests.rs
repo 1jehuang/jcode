@@ -889,7 +889,7 @@ fn member_status_is_dead_matches_terminal_non_success_states() {
     }
 }
 
-fn running_plan_assigned_to(
+pub(super) fn running_plan_assigned_to(
     assignee: &str,
     reclaims: Option<u32>,
 ) -> Arc<RwLock<HashMap<String, VersionedPlan>>> {
@@ -947,6 +947,7 @@ async fn salvage_requeues_dead_members_tasks_and_notifies_coordinator() {
         &swarms_by_id,
         &swarm_plans,
         &swarm_coordinators,
+        None,
     )
     .await;
 
@@ -996,6 +997,7 @@ async fn salvage_fails_task_once_reclaim_cap_is_reached() {
         &swarms_by_id,
         &swarm_plans,
         &swarm_coordinators,
+        None,
     )
     .await;
 

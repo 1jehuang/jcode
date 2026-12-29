@@ -413,7 +413,8 @@ async fn sweep_stuck_swarm_members(
                 .and_then(|member| member.swarm_id.clone())
         };
         // A dead member cannot finish its assignments; release them through
-        // the same salvage path a disconnect-while-processing death uses.
+        // the same salvage path a disconnect-while-processing death uses. The
+        // `still_in_state` re-check skips a member that recovered in between.
         if let Some(ref swarm_id) = swarm_id {
             salvage_assignments_of_dead_member(
                 &session_id,
@@ -422,6 +423,7 @@ async fn sweep_stuck_swarm_members(
                 swarms_by_id,
                 swarm_plans,
                 swarm_coordinators,
+                Some((status, detail)),
             )
             .await;
         }
@@ -584,6 +586,11 @@ fn salvage_plan_assignments_of(plan: &mut VersionedPlan, session_id: &str) -> De
 /// broadcast the plan change, and notify the swarm coordinator so the death is
 /// visible instead of silent. No-ops (and skips all I/O) when the member held
 /// no non-terminal assignments.
+///
+/// `still_in_state` re-reads the member under the plans write lock and skips
+/// the salvage when it no longer carries that (status, detail); the sweep
+/// needs this so a member that recovered between its status update and the
+/// salvage keeps its running assignments.
 pub(super) async fn salvage_assignments_of_dead_member(
     session_id: &str,
     swarm_id: &str,
@@ -591,9 +598,21 @@ pub(super) async fn salvage_assignments_of_dead_member(
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
     swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+    still_in_state: Option<(&str, &str)>,
 ) -> DeadMemberSalvage {
     let outcome = {
         let mut plans = swarm_plans.write().await;
+        if let Some((want_status, want_detail)) = still_in_state {
+            let still = {
+                let members = swarm_members.read().await;
+                members.get(session_id).is_some_and(|member| {
+                    member.status == want_status && member.detail.as_deref() == Some(want_detail)
+                })
+            };
+            if !still {
+                return DeadMemberSalvage::default();
+            }
+        }
         match plans.get_mut(swarm_id) {
             Some(plan) => salvage_plan_assignments_of(plan, session_id),
             None => DeadMemberSalvage::default(),
@@ -869,6 +888,7 @@ pub(super) async fn refresh_swarm_task_staleness(
             swarms_by_id,
             swarm_plans,
             swarm_coordinators,
+            None,
         )
         .await;
     }
@@ -1369,6 +1389,7 @@ pub(super) async fn remove_session_from_swarm(
         swarms_by_id,
         swarm_plans,
         swarm_coordinators,
+        None,
     )
     .await;
     remove_plan_participant(swarm_id, session_id, swarm_plans).await;
