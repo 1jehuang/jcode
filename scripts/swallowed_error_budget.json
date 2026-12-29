@@ -2113,7 +2113,7 @@
     },
     "crates/jcode-serverless/src/gateway/mobile_device.rs": {
       "dot_ok": 1,
-      "let_underscore": 0,
+      "let_underscore": 1,
       "unwrap_or_default": 0
     },
     "crates/jcode-serverless/src/gateway/mobile_http.rs": {
