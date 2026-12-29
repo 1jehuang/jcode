@@ -89,6 +89,247 @@
             (should-not (gethash "working_dir" req))))
       (jcode-emacs-test--cleanup ctx))))
 
+(cl-defstruct (jcode-emacs-test-working-dir--entry
+               (:constructor jcode-emacs-test-working-dir--make-entry))
+  conn
+  sent)
+
+(defun jcode-emacs-test-working-dir--new-entry ()
+  "Create a connecting fake connection plus captured send payloads."
+  (let* ((entry (jcode-emacs-test-working-dir--make-entry :sent nil))
+         (conn (jcode-emacs--connection-create
+                :status 'connecting
+                :send-function
+                (lambda (payload)
+                  (push payload
+                        (jcode-emacs-test-working-dir--entry-sent entry))))))
+    (setf (jcode-emacs-test-working-dir--entry-conn entry) conn)
+    entry))
+
+(defun jcode-emacs-test-working-dir--frames (entry)
+  "Return parsed frames sent through ENTRY, oldest first."
+  (mapcar (lambda (payload)
+            (jcode-emacs-protocol-parse-line (string-trim payload)))
+          (reverse (jcode-emacs-test-working-dir--entry-sent entry))))
+
+(defun jcode-emacs-test-working-dir--entry-last-create (entry)
+  "Return the most recent `create_session' request frame in ENTRY."
+  (car (last (cl-remove-if-not
+              (lambda (frame)
+                (equal (gethash "req" frame) "create_session"))
+              (jcode-emacs-test-working-dir--frames entry)))))
+
+(defun jcode-emacs-test-working-dir--call-entry (entry &optional prefix)
+  "Invoke `jcode-emacs' interactively against ENTRY, returning the dir passed.
+ENTRY's fake connection is installed by a stubbed
+`jcode-emacs--connect'; PREFIX becomes `current-prefix-arg'."
+  (let (connect-dir)
+    (cl-letf (((symbol-function 'jcode-emacs--connect)
+               (lambda (_buffer &optional working-dir)
+                 (setq connect-dir
+                       (jcode-emacs--normalize-working-directory working-dir))
+                 (setf (jcode-emacs--connection-working-dir
+                        (jcode-emacs-test-working-dir--entry-conn entry))
+                       connect-dir
+                       jcode-emacs--connection
+                       (jcode-emacs-test-working-dir--entry-conn entry))
+                 (jcode-emacs-test-working-dir--entry-conn entry)))
+              ((symbol-function 'called-interactively-p)
+               (lambda (&optional _kind) t)))
+      (let ((noninteractive nil)
+            (current-prefix-arg prefix))
+        (jcode-emacs)))
+    connect-dir))
+
+(defun jcode-emacs-test-working-dir--fire-ready (conn)
+  "Mark CONN ready and run its queued ready callbacks."
+  (setf (jcode-emacs--connection-status conn) 'ready)
+  (let ((callbacks (nreverse (jcode-emacs--connection-ready-callbacks conn))))
+    (setf (jcode-emacs--connection-ready-callbacks conn) nil)
+    (dolist (callback callbacks)
+      (funcall callback conn))))
+
+(defun jcode-emacs-test-working-dir--feed-empty-sessions (entry)
+  "Answer ENTRY's pending `list_sessions' request with an empty list."
+  (let* ((request (car (last (cl-remove-if-not
+                              (lambda (frame)
+                                (equal (gethash "req" frame) "list_sessions"))
+                              (jcode-emacs-test-working-dir--frames entry)))))
+         (frame (make-hash-table :test 'equal)))
+    (should request)
+    (puthash "v" 1 frame)
+    (puthash "reply_to" (gethash "id" request) frame)
+    (puthash "ev" "sessions" frame)
+    (puthash "sessions" [] frame)
+    (jcode-emacs-transport-feed
+     (jcode-emacs-test-working-dir--entry-conn entry)
+     (concat (json-encode frame) "\n"))))
+
+(ert-deftest jcode-emacs-test-working-dir-captured-before-handshake ()
+  "Startup directory is captured before ready, not read in the callback."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (conn (jcode-emacs-test-working-dir--entry-conn entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory nil)
+         (default-directory "/tmp/jcode-proj-a/")
+         (expected (expand-file-name "/tmp/jcode-proj-a/")))
+    (unwind-protect
+        (progn
+          (should (equal (jcode-emacs-test-working-dir--call-entry entry)
+                         expected))
+          (should (equal (jcode-emacs--connection-working-dir conn) expected))
+          ;; The handshake is still in flight; switch to another project.
+          (let ((default-directory "/tmp/jcode-proj-b/"))
+            (jcode-emacs-test-working-dir--fire-ready conn)
+            (jcode-emacs-test-working-dir--feed-empty-sessions entry))
+          (let* ((request (jcode-emacs-test-working-dir--entry-last-create entry))
+                 (working-dir (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal working-dir expected))
+            (should (string-suffix-p "jcode-proj-a/" working-dir))))
+      (setq jcode-emacs--connection nil))))
+
+(ert-deftest jcode-emacs-test-working-dir-prefix-prompts ()
+  "`C-u M-x jcode-emacs' prompts and creates the session in the chosen dir."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory nil)
+         (default-directory "/tmp/jcode-proj-b/")
+         (read-called nil))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest _)
+                       (setq read-called t)
+                       "~/jcode-proj-c/")))
+            (should (equal (jcode-emacs-test-working-dir--call-entry entry '(4))
+                           (expand-file-name "~/jcode-proj-c/"))))
+          (should read-called)
+          (jcode-emacs-test-working-dir--fire-ready
+           (jcode-emacs-test-working-dir--entry-conn entry))
+          (jcode-emacs-test-working-dir--feed-empty-sessions entry)
+          (let* ((request (jcode-emacs-test-working-dir--entry-last-create entry))
+                 (working-dir (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal working-dir (expand-file-name "~/jcode-proj-c/")))
+            (should (file-name-absolute-p working-dir))))
+      (setq jcode-emacs--connection nil))))
+
+(ert-deftest jcode-emacs-test-working-dir-prompt-option-prompts ()
+  "A non-nil `jcode-emacs-prompt-working-directory' prompts without C-u."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory t)
+         (default-directory "/tmp/jcode-proj-b/")
+         (read-called nil))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest _)
+                       (setq read-called t)
+                       "/tmp/jcode-proj-prompt/")))
+            (should (equal (jcode-emacs-test-working-dir--call-entry entry)
+                           (expand-file-name "/tmp/jcode-proj-prompt/"))))
+          (should read-called))
+      (setq jcode-emacs--connection nil))))
+
+(ert-deftest jcode-emacs-test-working-dir-noninteractive-never-prompts ()
+  "Batch/non-interactive entry never calls `read-directory-name'."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory t)
+         (noninteractive t)
+         (default-directory "/tmp/jcode-proj-n/")
+         (read-called nil)
+         connect-dir)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest _)
+                       (setq read-called t)
+                       "/tmp/should-not-be-used/"))
+                    ((symbol-function 'jcode-emacs--connect)
+                     (lambda (_buffer &optional working-dir)
+                       (setq connect-dir
+                             (jcode-emacs--normalize-working-directory
+                              working-dir))
+                       (setf jcode-emacs--connection
+                             (jcode-emacs-test-working-dir--entry-conn entry))
+                       jcode-emacs--connection)))
+            (jcode-emacs))
+          (should-not read-called)
+          (should (equal connect-dir
+                         (expand-file-name "/tmp/jcode-proj-n/"))))
+      (setq jcode-emacs--connection nil))))
+
+(ert-deftest jcode-emacs-test-working-dir-custom-overrides-buffer ()
+  "`jcode-emacs-working-directory' wins over the current buffer directory."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory "/tmp/jcode-proj-custom/")
+         (jcode-emacs-prompt-working-directory nil)
+         (default-directory "/tmp/jcode-proj-elsewhere/")
+         (expected (expand-file-name "/tmp/jcode-proj-custom/")))
+    (unwind-protect
+        (progn
+          (should (equal (jcode-emacs-test-working-dir--call-entry entry)
+                         expected))
+          (jcode-emacs-test-working-dir--fire-ready
+           (jcode-emacs-test-working-dir--entry-conn entry))
+          (jcode-emacs-test-working-dir--feed-empty-sessions entry)
+          (let* ((request (jcode-emacs-test-working-dir--entry-last-create entry))
+                 (working-dir (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal working-dir expected))))
+      (setq jcode-emacs--connection nil))))
+
+(ert-deftest jcode-emacs-test-working-dir-ready-connection-other-dir ()
+  "A ready connection in another directory starts a new session instead of reuse."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (conn (jcode-emacs-test-working-dir--entry-conn entry))
+         (jcode-emacs--connection conn)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory nil)
+         (default-directory "/tmp/jcode-proj-new/")
+         (new-session-args nil))
+    (unwind-protect
+        (progn
+          (setf (jcode-emacs--connection-status conn) 'ready
+                (jcode-emacs--connection-working-dir conn)
+                (expand-file-name "/tmp/jcode-proj-old/"))
+          (cl-letf (((symbol-function 'jcode-emacs-new-session)
+                     (lambda (source working-dir)
+                       (setq new-session-args (list source working-dir)))))
+            (jcode-emacs-test-working-dir--call-entry entry))
+          (should (equal (cadr new-session-args)
+                         (expand-file-name "/tmp/jcode-proj-new/"))))
+      (setq jcode-emacs--connection nil))))
+
+(ert-deftest jcode-emacs-test-working-dir-commits-buffer-uses-session-dir ()
+  "Session working dir reaches the commits info buffer's `default-directory'."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-commits"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (dir (file-name-as-directory (make-temp-file "jcode-wd-" t)))
+         (info (make-hash-table :test 'equal))
+         (buf nil))
+    (unwind-protect
+        (progn
+          (puthash "session_id" "s-wd-commits" info)
+          (puthash "working_dir" dir info)
+          (jcode-emacs-sessions-apply-info session info)
+          (should (equal (jcode-emacs--session-working-dir session) dir))
+          (setq buf (jcode-emacs-commits session))
+          (with-current-buffer buf
+            (should (equal default-directory dir))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory dir t)))))
+
 (provide 'jcode-emacs-test-working-dir)
 
 ;;; jcode-emacs-test-working-dir.el ends here

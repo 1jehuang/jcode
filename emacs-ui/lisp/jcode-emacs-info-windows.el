@@ -91,7 +91,12 @@
       (unless (derived-mode-p 'jcode-emacs-info-mode)
         (jcode-emacs-info-mode))
       (setq-local jcode-emacs-info--kind kind)
-      (setq-local jcode-emacs-info--session session))
+      (setq-local jcode-emacs-info--session session)
+      (let ((dir (and session (jcode-emacs--session-working-dir session))))
+        (when (and (stringp dir)
+                   (not (string-empty-p dir))
+                   (file-directory-p dir))
+          (setq-local default-directory (file-name-as-directory dir)))))
     buf))
 
 (defun jcode-emacs-info--write (buf text)
