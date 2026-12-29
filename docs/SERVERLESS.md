@@ -422,7 +422,8 @@ connection is eligible. The `x-jcode-owner-receipts` upgrade header offers
 enables this path. The gateway checks both device grants, the turn, owner,
 directory, name and socket identities. Logout, sleep, a changed enrollment,
 or an absent or incomplete result cannot authorize recovery. If the outcome
-remains unknown, [check the workspace before continuing](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome).
+remains unknown, the live agent gets a tool error and can check the original
+workspace. If the whole turn stopped, [review the original chat](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome).
 
 To revoke, run `jcode server laptop disable` on the laptop. With an older
 launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes

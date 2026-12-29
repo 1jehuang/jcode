@@ -1,5 +1,4 @@
 use super::*;
-use jcode_provider_core::recovery::{TurnStop, turn_stop};
 use jcode_serverless::gateway::{
     CAP_ENV_STATUS_V1, ENV_NAME_HEADER, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL,
     MOBILE_SHARE_HEADER, WORKDIR_HEADER,
@@ -68,7 +67,7 @@ enum Recovery {
 }
 
 #[tokio::test]
-async fn lost_owner_bash_reply_requires_the_original_receipt_and_never_replays() -> Result<()> {
+async fn lost_owner_bash_reply_recovers_or_reports_uncertainty_without_replay() -> Result<()> {
     let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     for case in [
         Recovery::Hit,
@@ -161,20 +160,19 @@ async fn exercise(case: Recovery) -> Result<()> {
     let ((_, body), ()) = tokio::try_join!(Box::pin(turn), Box::pin(owner))?;
     assert_eq!(marker, "x", "{case:?}");
     assert_eq!(h.guest.opens.load(Ordering::SeqCst), 0);
+    assert!(
+        body.contains("200 OK") && body.contains("done"),
+        "{case:?}: {body}"
+    );
+    assert_eq!(h.driver.serial.load(Ordering::SeqCst), start + 4);
+    let seen = h.receipts(start)?;
     if case == Recovery::Hit {
-        assert!(body.contains("200 OK") && body.contains("done"), "{body}");
-        let seen = h.receipts(start)?;
         assert!(seen[2].contains(OUTPUT), "{seen:?}");
         assert!(seen[3].contains("owner:laptop: online"), "{seen:?}");
         assert!(seen[4].contains("unavailable"), "{seen:?}");
     } else {
-        assert!(body.contains("409 Conflict"), "{case:?}: {body}");
-        assert_eq!(
-            turn_stop(&body),
-            Some(TurnStop::Unknown),
-            "{case:?}: {body}"
-        );
-        assert_eq!(h.driver.serial.load(Ordering::SeqCst), start + 2);
+        assert!(seen[2].contains("outcome unknown"), "{case:?}: {seen:?}");
+        assert!(!seen[2].contains(OUTPUT), "{case:?}: {seen:?}");
     }
     Ok(())
 }
