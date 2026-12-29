@@ -1042,3 +1042,54 @@ fn route_key_resolves_efforts_when_both_same_label_profiles_list_the_model() {
     .expect("unknown route key falls back to the label lookup");
     assert_eq!(unknown_key, by_label);
 }
+
+#[test]
+fn native_route_key_is_never_treated_as_a_profile_id() {
+    // Greptile KLEiH: `unwrap_or(key)` accepted any route key as a profile
+    // id, so a custom profile whose section key collides with a native route
+    // key (`[providers.openai-api]`) hijacked the effort lookup for native
+    // sessions. Only `openai-compatible:<profile>` names a profile; a native
+    // key like `openai-api` must fall through to the label lookup.
+    let model_disabled = crate::config::NamedProviderModelConfig {
+        id: "gpt-5.4".to_string(),
+        reasoning: Some(false),
+        ..Default::default()
+    };
+    let native_named = crate::config::NamedProviderConfig {
+        base_url: "http://127.0.0.1:3/v1".to_string(),
+        display_name: Some("OpenAI API".to_string()),
+        models: vec![model_disabled],
+        ..Default::default()
+    };
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert("openai-api".to_string(), native_named);
+
+    // Native route key: the profile section that happens to share its name
+    // must not resolve, so the lookup falls back to the provider label. The
+    // label matches the same colliding profile here, which is fine: the
+    // assertion is that the native key alone did not force the profile.
+    let by_native_key = configured_reasoning_efforts_for_route_in(
+        Some("openai-api"),
+        Some("OpenAI"),
+        Some("gpt-5.4"),
+        &providers,
+    );
+    assert_eq!(
+        by_native_key, None,
+        "a native route key must not resolve through a colliding profile section"
+    );
+
+    // Same profile reached through its real route key still resolves.
+    let by_profile_key = configured_reasoning_efforts_for_route_in(
+        Some("openai-compatible:openai-api"),
+        Some("OpenAI"),
+        Some("gpt-5.4"),
+        &providers,
+    )
+    .expect("the prefixed route key still names the profile");
+    assert_eq!(
+        by_profile_key,
+        Vec::<String>::new(),
+        "the colliding profile's disabled ladder applies through its own key"
+    );
+}

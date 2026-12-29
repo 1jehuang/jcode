@@ -518,8 +518,14 @@ pub(super) fn configured_reasoning_efforts_for_route_in(
         return None;
     }
     if let Some(key) = route_key.map(str::trim).filter(|key| !key.is_empty()) {
-        let profile_id = key.strip_prefix("openai-compatible:").unwrap_or(key);
-        if let Some(profile_config) = providers.get(profile_id) {
+        // Only the prefixed form names a compatible profile: native route
+        // keys (`openai-api`, `claude-oauth@label`, ...) share a value space
+        // with arbitrary profile section keys, so honoring them as profile
+        // ids let a colliding `[providers.<native-key>]` section hijack the
+        // effort lookup for native sessions (greptile KLEiH). An unprefixed
+        // key falls through to the label lookup.
+        let profile_id = key.strip_prefix("openai-compatible:");
+        if let Some(profile_config) = profile_id.and_then(|id| providers.get(id)) {
             return profile_reasoning_efforts_for_model(
                 profile_config,
                 &model.to_ascii_lowercase(),
