@@ -252,6 +252,34 @@ fn live_catalog_limits_drive_context_window_and_output_cap_and_survive_restart()
             persisted.limits.output_limit("limits-prompt-2099"),
             Some(16_000)
         );
+
+        // A later refresh replaces earlier limits: a changed limit updates and a
+        // limit Copilot stops reporting falls back to the static table.
+        let refreshed = r#"{"data":[
+            {"id":"limits-prompt-2099","model_picker_enabled":true,
+             "capabilities":{"limits":{"max_prompt_tokens":200000}}},
+            {"id":"limits-window-2099","model_picker_enabled":true}
+        ]}"#;
+        let (result, _) = tokio::join!(
+            provider.refresh_model_catalog(),
+            reply(&listener, "GET /models", "200 OK", refreshed)
+        );
+        result.unwrap();
+        provider.set_model("limits-prompt-2099").unwrap();
+        assert_eq!(provider.context_window(), 200_000);
+        assert_eq!(provider.max_output_tokens("limits-prompt-2099"), 32_768);
+        provider.set_model("limits-window-2099").unwrap();
+        assert_eq!(provider.context_window(), 128_000);
+
+        // An empty report clears every Copilot entry.
+        let unreported = r#"{"data":[{"id":"limits-prompt-2099","model_picker_enabled":true}]}"#;
+        let (result, _) = tokio::join!(
+            provider.refresh_model_catalog(),
+            reply(&listener, "GET /models", "200 OK", unreported)
+        );
+        result.unwrap();
+        provider.set_model("limits-prompt-2099").unwrap();
+        assert_eq!(provider.context_window(), 128_000);
     });
 }
 

@@ -86,12 +86,12 @@ impl ModelLimits {
 
     /// Publish reported input limits to the shared context-limit cache so every
     /// consumer (compaction budget, info widget, model switching) sees the cap
-    /// Copilot enforces rather than the static guess.
+    /// Copilot enforces rather than the static guess. Replaces every earlier
+    /// Copilot entry, so a limit Copilot stops reporting falls back to the
+    /// static table instead of lingering.
     pub(super) fn publish(&self) {
-        if self.context.is_empty() {
-            return;
-        }
-        jcode_base::provider::populate_context_limits(
+        jcode_base::provider::replace_context_limits_with_prefix(
+            &jcode_provider_core::copilot_context_limit_cache_key(""),
             self.context
                 .iter()
                 .map(|(model, limit)| {

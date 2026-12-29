@@ -477,6 +477,25 @@ pub fn populate_context_limits(models: HashMap<String, usize>) {
     }
 }
 
+/// Replace every cached context limit whose key starts with `prefix` with
+/// `models`, so a catalog refresh also drops limits the provider no longer
+/// reports instead of leaving stale values behind. An empty map clears the
+/// prefix. Keys in `models` are expected to carry `prefix` themselves.
+pub fn replace_context_limits_with_prefix(prefix: &str, models: HashMap<String, usize>) {
+    let mut cache = CONTEXT_LIMIT_CACHE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.retain(|key, _| !key.starts_with(prefix));
+    for (model, limit) in models {
+        crate::logging::info(&format!(
+            "Context limit cache: {} = {}k",
+            model,
+            limit / 1000
+        ));
+        cache.insert(model, limit);
+    }
+}
+
 /// Populate the context limit cache from named provider model configs in the
 /// user's config file.
 ///
