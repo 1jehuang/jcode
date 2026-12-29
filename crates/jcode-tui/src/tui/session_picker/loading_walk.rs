@@ -110,10 +110,18 @@ pub(super) fn collect_recent_files_with_truncation(
             let path = entry.path();
             // file_type() reads the dirent's d_type where the platform
             // provides it; fall back to a stat only when it does not.
-            let is_dir = entry
-                .file_type()
-                .map(|file_type| file_type.is_dir())
-                .unwrap_or_else(|_| path.is_dir());
+            // A d_type can also report a symlink without following it, and
+            // linked project directories are legitimate history locations
+            // (the previous walk followed them), so links get one stat to
+            // resolve their target instead of silently vanishing from the
+            // walk. Plain files and real directories never pay that stat.
+            let file_type = entry.file_type();
+            let is_dir = match file_type {
+                Ok(ft) if ft.is_dir() => true,
+                Ok(ft) if ft.is_symlink() => path.is_dir(),
+                Ok(_) => false,
+                Err(_) => path.is_dir(),
+            };
             entries.push((mtime_key(&path), path, is_dir));
         }
         // Newest first, path bytes as the tiebreaker: the budget is spent on

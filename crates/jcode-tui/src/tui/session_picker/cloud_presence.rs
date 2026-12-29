@@ -115,7 +115,10 @@ impl SessionPicker {
     }
 
     /// Collect a finished poll and start the next one when due. Returns true
-    /// when the set of running cloud sessions changed.
+    /// when the set of running cloud sessions changed. The caller owns the
+    /// list rebuild: `maybe_refresh_live_presence` folds this result into its
+    /// rebuild decision, so a cloud-only change refreshes every non-Latest
+    /// view, not just Active.
     pub(super) fn maybe_refresh_cloud_presence(&mut self) -> bool {
         let mut changed = false;
         if let Some(receiver) = self.cloud_presence.pending.as_ref() {
@@ -163,9 +166,6 @@ impl SessionPicker {
         }
         if changed {
             self.merge_cloud_presence();
-            if self.filter_mode == SessionFilterMode::Active {
-                self.rebuild_items();
-            }
         }
         changed
     }
@@ -257,9 +257,13 @@ mod tests {
         picker.cloud_presence.started_at = Some(std::time::Instant::now());
         picker.activate_active_filter();
         assert!(picker.selected_session().is_none());
+        // Fresh local snapshot: the live refresh stays throttled and the
+        // cloud poll completes on its own, which is the path a running
+        // picker takes between the 2s local refresh ticks.
+        picker.refresh_live_presence();
         tx.send(HashMap::from([(session.id.clone(), None)]))
             .unwrap();
-        assert!(picker.maybe_refresh_cloud_presence());
+        assert!(picker.maybe_refresh_live_presence());
         assert!(picker.session_is_streaming(&session));
         assert_eq!(picker.selected_session().unwrap().id, session.id);
         picker.refresh_live_presence();
@@ -268,8 +272,47 @@ mod tests {
         // A completed remote poll must remove the running badge and Active row.
         let (tx, rx) = std::sync::mpsc::channel();
         picker.cloud_presence.pending = Some(rx);
+        picker.cloud_presence.started_at = Some(std::time::Instant::now());
         tx.send(HashMap::new()).unwrap();
-        assert!(picker.maybe_refresh_cloud_presence());
+        assert!(picker.maybe_refresh_live_presence());
+        assert!(!picker.session_is_streaming(&session));
+        assert!(picker.selected_session().is_none());
+    }
+
+    #[test]
+    fn cloud_only_change_rebuilds_non_latest_views_while_local_refresh_throttled() {
+        // The throttled path of `maybe_refresh_live_presence` used to drop
+        // cloud-only changes on the floor for every view except Active: the
+        // poll result had already merged into `live_presence` when the
+        // `before` snapshot was taken, so a cloud session that started or
+        // finished working kept its stale row (4837465779).
+        let session = make_cloud_session();
+        let mut picker =
+            SessionPicker::new_grouped(vec![cloud_group(vec![session.clone()])], vec![]);
+        // Working view: membership is streaming-only, so a cloud session
+        // going live must appear without waiting for the local refresh.
+        picker.filter_mode = SessionFilterMode::Working;
+        picker.rebuild_items();
+        assert!(picker.selected_session().is_none());
+        // Fresh local snapshot: the local refresh stays throttled, only the
+        // cloud poll completes.
+        picker.refresh_live_presence();
+        let (tx, rx) = std::sync::mpsc::channel();
+        picker.cloud_presence.pending = Some(rx);
+        picker.cloud_presence.started_at = Some(std::time::Instant::now());
+        tx.send(HashMap::from([(session.id.clone(), None)]))
+            .unwrap();
+        assert!(picker.maybe_refresh_live_presence());
+        assert!(picker.session_is_streaming(&session));
+        assert_eq!(picker.selected_session().unwrap().id, session.id);
+
+        // The reverse direction: the session's remote turn ends, the row
+        // must leave the Working view on the next throttled poll.
+        let (tx, rx) = std::sync::mpsc::channel();
+        picker.cloud_presence.pending = Some(rx);
+        picker.cloud_presence.started_at = Some(std::time::Instant::now());
+        tx.send(HashMap::new()).unwrap();
+        assert!(picker.maybe_refresh_live_presence());
         assert!(!picker.session_is_streaming(&session));
         assert!(picker.selected_session().is_none());
     }

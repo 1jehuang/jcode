@@ -638,6 +638,57 @@ fn collect_recent_files_walk_descends_newest_subdirectories_first() {
 }
 
 #[test]
+fn collect_recent_files_walk_follows_directory_symlinks() {
+    // Linked project folders are legitimate history locations: the walk
+    // used to follow directory links (`path.is_dir()`), and the dirent
+    // d_type fast path silently skipped them, hiding every session beneath
+    // a linked project directory. Links get one stat to resolve their
+    // target; plain files and real directories never pay it. (4837486311)
+    let temp = tempfile::tempdir().unwrap();
+    let linked_root = tempfile::tempdir().unwrap();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write = |dir: &Path, name: &str, offset: u64| {
+        let path = dir.join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset))
+            .unwrap();
+        path
+    };
+    // A real project directory beside the linked one: the link must not
+    // change the order or leak the other directory's files.
+    let real_dir = temp.path().join("real-project");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    write(&real_dir, "real.jsonl", 1);
+    let linked_dir = linked_root.path().join("linked-project");
+    std::fs::create_dir_all(&linked_dir).unwrap();
+    write(&linked_dir, "linked.jsonl", 10);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&linked_dir, temp.path().join("link-to-project")).unwrap();
+    #[cfg(not(unix))]
+    {
+        // Junctions need no elevation on Windows; fall back to a copy so the
+        // non-unix path still asserts the collected result shape.
+        std::fs::copy(
+            &linked_dir.join("linked.jsonl"),
+            real_dir.join("linked.jsonl"),
+        )
+        .unwrap();
+    }
+    let (picked, truncated) = collect_recent_files_with_truncation(temp.path(), "jsonl", 10);
+    assert!(!truncated);
+    assert!(!picked.is_empty());
+    #[cfg(unix)]
+    {
+        // The walk reports the path it visited: through the link, matching
+        // how it would open the session file later.
+        let through_link = temp.path().join("link-to-project/linked.jsonl");
+        assert_eq!(picked.first().unwrap(), &through_link);
+    }
+}
+
+#[test]
 fn collect_recent_files_walk_caps_collection_in_one_huge_directory() {
     // The visit budget must bound the walk even inside a single directory:
     // collecting, statting, and sorting tens of thousands of entries before
