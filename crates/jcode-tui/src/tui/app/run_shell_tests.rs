@@ -566,3 +566,56 @@ fn sparse_retained_frame_keeps_unchanged_heap_backed_symbols() {
         symbol
     );
 }
+
+#[test]
+fn spinner_patch_applies_saved_ai_palette_under_custom_themes() {
+    // Full frames recolor the spinner through the palette pass when the
+    // active theme opts out of terminal adaptation. The tick patch draws
+    // the cell directly, so it must run the same per-cell pass or the
+    // spinner flips between the saved color and the raw theme color on
+    // alternating ticks (Greptile round 4).
+    // The style crate serializes its own global-state tests through
+    // STYLE_TEST_LOCK, which is private outside that crate. A local lock
+    // keeps parallel jcode-tui runs that touch these globals out.
+    static LOCAL_STYLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = LOCAL_STYLE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            jcode_tui_style::set_palette(jcode_tui_style::Palette::default());
+            let _ = jcode_tui_style::theme::set_theme("system", None);
+            jcode_tui_style::theme_mode::set_theme_mode(jcode_tui_style::ThemeMode::Dark);
+        }
+    }
+    let _restore = Restore;
+    jcode_tui_style::color::pin_truecolor_for_tests();
+    jcode_tui_style::theme_mode::set_theme_mode(jcode_tui_style::ThemeMode::Dark);
+    let mut palette = jcode_tui_style::Palette::default();
+    palette.set(jcode_tui_style::palette::Role::Ai, (10, 200, 240));
+    jcode_tui_style::set_palette(palette);
+    // A custom TOML theme opts out of terminal adaptation, so the spinner
+    // patch takes the palette-only branch.
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        temp.path().join("spinner.toml"),
+        "[colors]\nai = \"#81c784\"\n",
+    )
+    .expect("write spinner.toml");
+    jcode_tui_style::theme::set_theme("spinner", Some(temp.path())).expect("set spinner theme");
+
+    assert!(!jcode_tui_style::theme::active_theme_uses_terminal_adaptation());
+
+    // Build the patched cell exactly as `draw_status_spinner_only` does.
+    let mut cell = ratatui::buffer::Cell::EMPTY;
+    cell.set_symbol("⠙").set_style(status_spinner_patch_style());
+    if !jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+        jcode_tui_style::palette::adapt_cell_for_palette(&mut cell);
+    }
+    assert_eq!(
+        cell.fg,
+        jcode_tui_style::color::rgb(10, 200, 240),
+        "the tick must carry the saved [display.colors] ai override, like a full frame"
+    );
+}

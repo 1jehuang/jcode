@@ -661,6 +661,15 @@ impl StatusSpinnerRenderer {
         let mut cell = previous_frame[(area.x, area.y)].clone();
         cell.set_symbol(symbol)
             .set_style(status_spinner_patch_style());
+        // The spinner cell is patched outside the full-frame draw, so mirror
+        // `finish_frame` for it. Terminal-adapting themes adapt the foreground
+        // inside `status_spinner_patch_style`; custom TOML themes opt out of
+        // that, and instead need the palette pass here so a saved
+        // `[display.colors]` override reaches the tick exactly as it does the
+        // full frame (idle-animation rows do the same per-cell pass).
+        if !jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+            jcode_tui_style::palette::adapt_cell_for_palette(&mut cell);
+        }
 
         // Keep ratatui's virtual buffers authoritative while preserving the user's cursor position.
         // The only terminal mutation outside ratatui here is cursor save/restore; cell contents still
