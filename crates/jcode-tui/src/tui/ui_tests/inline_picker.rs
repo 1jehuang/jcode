@@ -292,6 +292,14 @@ base_url = "https://gateway.example.test/v1"
 [[providers.label-gw.models]]
 id = "vendor/my-model"
 name = "Juno"
+
+[providers.other-gw]
+type = "openai-compatible"
+base_url = "https://gateway-b.example.test/v1"
+
+[[providers.other-gw.models]]
+id = "vendor/my-model"
+name = "Vela"
 "#,
     )
     .expect("write config");
@@ -333,6 +341,24 @@ name = "Juno"
     assert!(
         text.contains("vendor/my-model"),
         "a provider without a configured label keeps the raw id:\n{text}"
+    );
+
+    // Two profiles naming the same wire id must not fight over the row: with
+    // `label-gw` active locally, a row owned by `other-gw` shows `other-gw`'s
+    // label, never the ambient profile's.
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].options[0].provider = "other-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:other-gw".to_string();
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Vela"),
+        "the row's own provider label wins over the ambient profile:\n{text}"
+    );
+    assert!(
+        !text.contains("Juno"),
+        "the locally active profile must not stamp its name on another\n        profile's row:\n{text}"
     );
 
     if let Some(prev_home) = prev_home {
