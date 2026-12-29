@@ -4065,6 +4065,22 @@ impl App {
             return;
         }
 
+        // A pending prompt owns the composer: answer it before shell, or a `!` credential runs in bash.
+        if let Some(pending) = self.pending_login.take() {
+            self.handle_login_input(pending, input);
+            return;
+        }
+
+        if let Some(pending) = self.pending_account_input.take() {
+            self.handle_pending_account_input(pending, input);
+            return;
+        }
+
+        if let Some(name) = self.pending_ssh_remote_name.take() {
+            commands::handle_pending_ssh_remote_target(self, name, input);
+            return;
+        }
+
         // Shell input dispatches on the typed text only, before file chips
         // expand: an attached chip whose path text survived in the composer
         // ("!cat @main.rs") would otherwise inject the file's contents into
@@ -4111,24 +4127,8 @@ impl App {
 
         self.follow_chat_bottom(); // Reset to bottom and resume auto-scroll on new input
 
-        // Finalize any uncommitted streamed text so the new prompt lands in
-        // order instead of under the last tool call.
+        // Finalize uncommitted streamed text so the new prompt lands in order.
         self.commit_pending_streaming_assistant_message();
-
-        if let Some(pending) = self.pending_login.take() {
-            self.handle_login_input(pending, input);
-            return;
-        }
-
-        if let Some(pending) = self.pending_account_input.take() {
-            self.handle_pending_account_input(pending, input);
-            return;
-        }
-
-        if let Some(name) = self.pending_ssh_remote_name.take() {
-            commands::handle_pending_ssh_remote_target(self, name, input);
-            return;
-        }
 
         // File drops remain ordinary input. Registry-aware resolution supports
         // multi-word skill names without weakening that guard.

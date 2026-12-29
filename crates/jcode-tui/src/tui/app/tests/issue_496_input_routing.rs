@@ -188,3 +188,36 @@ fn test_cancel_still_cancels_pending_api_key_prompt() {
         last.content
     );
 }
+
+/// A pending login prompt claims the composer before shell execution: a
+/// pasted credential starting with `!` must reach the prompt handler, never
+/// bash (greptile "prompt answers run shell commands").
+#[test]
+fn test_shell_prefixed_api_key_reaches_pending_login_not_bash() {
+    let mut app = create_test_app();
+    app.pending_login = Some(pending_api_key_login());
+
+    app.set_input_for_test("!sk-or-v1-secret-value");
+    app.submit_input();
+
+    // The prompt consumed the input as a key attempt (rejected as invalid,
+    // not saved as a key), instead of executing a shell command.
+    assert!(
+        !app.display_messages()
+            .iter()
+            .any(|m| m.content.contains("Running local shell")),
+        "shell must not run while a login prompt is pending"
+    );
+    let last = app
+        .display_messages()
+        .last()
+        .expect("the prompt handler must respond");
+    assert!(
+        !last.content.contains("!sk-or-v1-secret-value"),
+        "the pasted credential must not be echoed to the transcript"
+    );
+    assert!(
+        jcode_env::var("OPENROUTER_API_KEY").map_or(true, |v| v != "!sk-or-v1-secret-value"),
+        "the raw !-prefixed value must never be persisted"
+    );
+}
