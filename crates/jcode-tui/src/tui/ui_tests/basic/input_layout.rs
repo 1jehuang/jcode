@@ -52,7 +52,8 @@ fn first_prompt_stays_visible_with_widgets_during_processing_at_47x51() {
     let _lock = viewport_snapshot_test_lock();
     pin_full_tier();
     const PROMPT: &str = "PROMPT_SENTINEL";
-    const WIDGET: &str = "WIDGET_SENTINEL";
+    const WIDGET: &str = "WIDGET SENTINEL";
+    const WIDGET_MODEL_ID: &str = "WIDGET_SENTINEL";
 
     // Keep one terminal through every transition, exercising buffer diffing as
     // well as layout. Unit preparation still bypasses production caches.
@@ -70,7 +71,10 @@ fn first_prompt_stays_visible_with_widgets_during_processing_at_47x51() {
                     // paints it; the upstream row is excluded from the Overview.
                     // No provider prefix: the 47-col dock truncates the identity
                     // row, and the sentinel must survive that truncation.
-                    model: Some(WIDGET.into()),
+                    // The Overview's identity row shows the prettified
+                    // model label (underscores become spaces), never the raw
+                    // wire id, so the sentinel must match the label it paints.
+                    model: Some(WIDGET_MODEL_ID.into()),
                     reasoning_effort: Some("high".into()),
                     context_limit: Some(256_000),
                     observed_context_tokens: Some(1_000),
