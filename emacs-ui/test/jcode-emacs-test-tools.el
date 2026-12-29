@@ -210,22 +210,32 @@
             (should (string-match-p "output truncated" text))
             (should (string-match-p "80 bytes hidden" text))
             (should (string-match-p (regexp-quote (substring payload 0 20)) text))
-            (should (= (length overlays) 1))
-            (let* ((ov (car overlays))
-                   (hidden (with-current-buffer (jcode-emacs--session-buffer session)
-                             (buffer-substring-no-properties
-                              (overlay-start ov) (overlay-end ov)))))
-              (should (eq (overlay-get ov 'invisible) t))
-              (should (equal (replace-regexp-in-string "^│ " "" hidden)
-                             (substring payload 20)))
-              ;; Toggle at the indicator line expands, toggling again folds.
-              (with-current-buffer (jcode-emacs--session-buffer session)
-                (goto-char (point-min))
-                (should (search-forward "output truncated" nil t))
-                (should-not (jcode-emacs-render-toggle-fold-at-point))
-                (should (eq (overlay-get ov 'invisible) nil))
-                (should (jcode-emacs-render-toggle-fold-at-point))
-                (should (eq (overlay-get ov 'invisible) t))))))
+            (should (>= (length overlays) 1))
+            (let ((ov (cl-find-if
+                       (lambda (candidate)
+                         (with-current-buffer (jcode-emacs--session-buffer session)
+                           (string-prefix-p
+                            "│ "
+                            (buffer-substring-no-properties
+                             (overlay-start candidate)
+                             (overlay-end candidate)))))
+                       overlays)))
+              (should ov)
+              (let ((hidden (with-current-buffer
+                                 (jcode-emacs--session-buffer session)
+                               (buffer-substring-no-properties
+                                (overlay-start ov) (overlay-end ov)))))
+                (should (eq (overlay-get ov 'invisible) t))
+                (should (equal (replace-regexp-in-string "^│ " "" hidden)
+                               (substring payload 20)))
+                ;; Toggle at the indicator line expands, toggling again folds.
+                (with-current-buffer (jcode-emacs--session-buffer session)
+                  (goto-char (point-min))
+                  (should (search-forward "output truncated" nil t))
+                  (should-not (jcode-emacs-render-toggle-fold-at-point))
+                  (should (eq (overlay-get ov 'invisible) nil))
+                  (should (jcode-emacs-render-toggle-fold-at-point))
+                  (should (eq (overlay-get ov 'invisible) t)))))))
       (jcode-emacs-test--cleanup ctx))))
 
 (ert-deftest jcode-emacs-test-tools-diff-output-faces ()

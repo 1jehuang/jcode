@@ -18,6 +18,7 @@
   '(jcode-emacs-running-face
     jcode-emacs-success-face
     jcode-emacs-error-icon-face
+    jcode-emacs-warning-face
     jcode-emacs-pending-face
     jcode-emacs-timeout-face
     jcode-emacs-idle-face

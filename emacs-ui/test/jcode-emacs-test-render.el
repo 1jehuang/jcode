@@ -23,7 +23,7 @@
           (let* ((session (jcode-emacs-test--ctx-session ctx))
                  (buffer (jcode-emacs--session-buffer session)))
             (should (equal (jcode-emacs-test--buffer-string session)
-                           "Hello\n[Reasoning]\nstep by step\nAnswer\n"))
+                           "Hello\n▸ 思考过程 · 1 行\nstep by step\nAnswer\n"))
             (should (= (length (jcode-emacs--session-messages session)) 2))
             (should (equal (jcode-emacs--session-status session) "idle"))
             (with-current-buffer buffer
@@ -38,7 +38,7 @@
                                  "step by step"))
                   ;; TAB toggles the fold from the reasoning header line.
                   (goto-char (point-min))
-                  (search-forward "[Reasoning]")
+                  (search-forward "▸ 思考过程")
                   (jcode-emacs-chat-toggle-fold)
                   (should-not (overlay-get ov 'invisible))
                   (jcode-emacs-chat-toggle-fold)
@@ -276,7 +276,7 @@
                 (should overlay)
                 (should (overlay-get overlay 'invisible))
                 (goto-char (point-min))
-                (search-forward "[Reasoning]")
+                (search-forward "▸ 思考过程")
                 ;; Dispatch the key binding that TAB resolves to.
                 (call-interactively (key-binding (kbd "TAB")))
                 (should-not (overlay-get overlay 'invisible))

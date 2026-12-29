@@ -28,7 +28,8 @@
                   "jcode-emacs-test-side-window"
                   "jcode-emacs-test-models"
                   "jcode-emacs-test-info"
-                  "jcode-emacs-test-faces"))
+                  "jcode-emacs-test-faces"
+                  "jcode-emacs-test-folds"))
     (load (expand-file-name file dir) nil 'nomessage)))
 
 (provide 'jcode-emacs-test-all)
