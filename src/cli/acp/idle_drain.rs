@@ -91,6 +91,9 @@ impl AcpRuntime {
             .await
             .insert(session.session_id.clone(), session)
         {
+            // The replaced session's client requests can no longer receive
+            // replies: reject any poke controls still awaiting one.
+            self.reject_pending_poke_replies(&previous).await;
             previous.idle.close();
         }
     }
@@ -171,9 +174,48 @@ impl AcpRuntime {
             self.write_jcode_extension_event(&session.session_id, &event)
                 .await?;
         }
-        let updates = mapper.map_event_routed(event);
-        self.write_routed_updates(&session.session_id, updates)
-            .await
+        // The turn can end before the daemon answers a poke control forwarded
+        // mid-stream; those replies still belong to a pending ACP request, so
+        // route them here instead of letting the drain drop the event.
+        match event {
+            ServerEvent::RuntimeCommandResult {
+                ref id,
+                ref data,
+                ref message,
+                ..
+            } if self
+                .settle_mid_stream_poke_reply(session, *id, data.clone(), message.clone())
+                .await? =>
+            {
+                return Ok(());
+            }
+            ServerEvent::Error {
+                ref id,
+                ref message,
+                retry_after_secs: _,
+            } => {
+                let Some(rpc_id) = session.pending_poke_replies.lock().await.remove(id) else {
+                    // Not a pending poke; map it like any idle event.
+                    let updates = mapper.map_event_routed(ServerEvent::Error {
+                        id: *id,
+                        message: message.clone(),
+                        retry_after_secs: None,
+                    });
+                    return self
+                        .write_routed_updates(&session.session_id, updates)
+                        .await;
+                };
+                self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message.clone())
+                    .await?;
+                return Ok(());
+            }
+            event => {
+                let updates = mapper.map_event_routed(event);
+                self.write_routed_updates(&session.session_id, updates)
+                    .await?
+            }
+        }
+        Ok(())
     }
 
     /// Write mapped updates, addressing nested subagent updates to the child

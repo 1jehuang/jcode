@@ -1160,9 +1160,10 @@ async fn exchange_poke_control_returns_matching_result() {
         json.push('\n');
         peer_writer.write_all(json.as_bytes()).await.unwrap();
     });
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
     let (id, data, message) = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        exchange_poke_control(&session, Some("off".into())),
+        exchange_poke_control(&runtime, &session, Some("off".into())),
     )
     .await
     .expect("result must arrive")
@@ -1192,9 +1193,10 @@ async fn exchange_poke_control_bails_on_error() {
         json.push('\n');
         peer_writer.write_all(json.as_bytes()).await.unwrap();
     });
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        exchange_poke_control(&session, Some("status".into())),
+        exchange_poke_control(&runtime, &session, Some("status".into())),
     )
     .await
     .expect("error must arrive");
@@ -1689,6 +1691,71 @@ mod poke_reconnect {
             "bare /poke must not be resent after a reconnect, saw: {requests:?}"
         );
         assert!(matches!(requests[0], Request::Subscribe { .. }));
+    }
+
+    /// A poke control forwarded mid-stream must still finish when the
+    /// streaming turn ends first: the idle drain routes the daemon's late
+    /// reply to the pending ACP request instead of dropping it.
+    #[tokio::test]
+    async fn pending_poke_reply_settles_after_turn_ends() {
+        let mut harness = Harness::new();
+        let (session, mut conn) = harness.session().await;
+        // The poke harness wires the session directly into the runtime
+        // without the register path, so start the idle drain by hand.
+        harness.runtime.start_idle_drain(&session);
+
+        // The control was forwarded mid-stream; the turn ended before the
+        // daemon answered, so only the pending mapping survives.
+        session
+            .pending_poke_replies
+            .lock()
+            .await
+            .insert(3, json!(9));
+
+        // Daemon answers after the turn ended; the idle drain is running.
+        conn.write(json!({
+            "type": "runtime_command_result", "id": 3,
+            "command": "poke", "data": {"started": false},
+            "message": "poke is off",
+        }))
+        .await;
+
+        let notification = timed(harness.next_output()).await;
+        assert_eq!(notification["method"], "session/update");
+        assert_eq!(
+            notification["params"]["update"]["content"]["text"],
+            "poke is off"
+        );
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["id"], 9);
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+        assert!(
+            session.pending_poke_replies.lock().await.is_empty(),
+            "the settled reply must leave the pending map"
+        );
+    }
+
+    /// Closing the session rejects poke controls still awaiting their daemon
+    /// reply instead of leaving their ACP requests pending forever.
+    #[tokio::test]
+    async fn session_close_rejects_pending_poke_replies() {
+        let mut harness = Harness::new();
+        let (session, _conn) = harness.session().await;
+        session
+            .pending_poke_replies
+            .lock()
+            .await
+            .insert(3, json!(9));
+
+        harness.runtime.reject_pending_poke_replies(&session).await;
+
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["id"], 9);
+        assert_eq!(response["error"]["code"], JSONRPC_SERVER_ERROR);
+        assert!(
+            session.pending_poke_replies.lock().await.is_empty(),
+            "rejected replies must leave the pending map"
+        );
     }
 
     /// A `session/cancel` that arrives while the poke exchange owns the reader

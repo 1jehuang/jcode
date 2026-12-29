@@ -767,6 +767,9 @@ impl AcpRuntime {
             }
         };
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
+            // The client closed this session: poke controls still awaiting
+            // their daemon reply can never be delivered, so reject them.
+            self.reject_pending_poke_replies(&session).await;
             session.idle.close();
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;

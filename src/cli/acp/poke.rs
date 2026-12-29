@@ -3,6 +3,7 @@ use super::*;
 /// Sends a `poke` runtime command and waits for its matching result. Reader
 /// ownership is required: non-matching events are dropped.
 pub(super) async fn exchange_poke_control(
+    runtime: &AcpRuntime,
     session: &DaemonSession,
     arg: Option<String>,
 ) -> Result<(u64, Value, String)> {
@@ -19,11 +20,25 @@ pub(super) async fn exchange_poke_control(
         match session.read_event().await? {
             ServerEvent::Ack { .. } => {}
             ServerEvent::RuntimeCommandResult {
-                id: event_id,
-                data,
-                message,
+                id: reply_id,
+                ref data,
+                ref message,
                 ..
-            } if event_id == id => return Ok((id, data, message)),
+            } => {
+                if reply_id == id {
+                    return Ok((id, data.clone(), message.clone()));
+                }
+                // Another poke control's reply arrived while this exchange
+                // owned the reader; route it so its request still settles.
+                if !runtime
+                    .settle_mid_stream_poke_reply(session, reply_id, data.clone(), message.clone())
+                    .await?
+                {
+                    crate::logging::warn(&format!(
+                        "ACP poke exchange dropped event: id={reply_id}"
+                    ));
+                }
+            }
             ServerEvent::Error {
                 id: event_id,
                 message,
@@ -45,6 +60,26 @@ pub(super) async fn exchange_poke_control(
 }
 
 impl AcpRuntime {
+    /// Reject every poke control still awaiting its daemon reply. Called
+    /// when the connection to the ACP client is gone (session closed or
+    /// replaced), so their requests cannot hang forever waiting for a reply
+    /// that can no longer be routed.
+    pub(super) async fn reject_pending_poke_replies(&self, session: &DaemonSession) {
+        let pending: Vec<(u64, Value)> = {
+            let mut replies = session.pending_poke_replies.lock().await;
+            replies.drain().collect()
+        };
+        for (_daemon_id, rpc_id) in pending {
+            let _ = self
+                .write_error_value(
+                    rpc_id,
+                    JSONRPC_SERVER_ERROR,
+                    "connection lost: poke reply cannot be delivered".to_string(),
+                )
+                .await;
+        }
+    }
+
     /// A poke exchange on an idle session can hit a socket that died with a
     /// daemon restart, the same way `with_reconnect` handles other slash
     /// commands. On a disconnect, reattach the session (the daemon preserves
@@ -57,7 +92,7 @@ impl AcpRuntime {
         session: &DaemonSession,
         arg: Option<String>,
     ) -> Result<(u64, Value, String)> {
-        match exchange_poke_control(session, arg.clone()).await {
+        match exchange_poke_control(self, session, arg.clone()).await {
             Err(err) if is_daemon_disconnect(&err) => {
                 self.reconnect_session(session).await.with_context(|| {
                     format!("{err:#}; reattaching to the restarted daemon failed")
@@ -66,7 +101,7 @@ impl AcpRuntime {
                     .as_deref()
                     .is_some_and(|arg| matches!(arg, "status" | "off" | "stop" | "pause"));
                 if retryable {
-                    exchange_poke_control(session, arg).await
+                    exchange_poke_control(self, session, arg).await
                 } else {
                     Err(err)
                 }
