@@ -676,6 +676,13 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 /// each request's reported tokens and cost; repeating it in the turn-end
 /// paths would double-count the final request's counters and cost.
 pub(super) fn record_turn_stream_window(app: &mut App) {
+    // Mirror `compute_streaming_tps`: a silent or partial request leaves
+    // nonzero observed counters behind, but that window is not a rate
+    // sample. Recording it would bend the next ten turns' average with a
+    // measurement the live display itself rejects.
+    if app.streaming.streaming_tps_incomplete || app.cost.remote_call.tps_incomplete() {
+        return;
+    }
     app.token_accounting.record_stream_window(
         app.streaming.streaming_tps_observed_output_tokens,
         app.streaming.streaming_tps_observed_elapsed,
