@@ -54,6 +54,10 @@ pub(super) struct SessionActivity {
     subagents: HashMap<String, AnnouncedSubagent>,
     /// Last daemon notification mapped, to drop identical repeats.
     pub(super) last_notification: Option<String>,
+    /// Compactions seen this session, so `compactionId`s stay unique across
+    /// prompts and mappers: `run_prompt` builds a fresh mapper per turn, so a
+    /// per-mapper counter would restart and collide on the client timeline.
+    compaction_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +122,12 @@ impl EventMapper {
 }
 
 impl SessionActivity {
+    /// Next compaction sequence number for this session, shared across
+    /// prompt and idle mappers so ids never repeat.
+    pub(super) fn next_compaction_sequence(&mut self) -> u64 {
+        self.compaction_count += 1;
+        self.compaction_count
+    }
     /// Diff a swarm snapshot against the announced roster and produce the
     /// `subagent_update`s that announce new children and patch changed ones.
     ///

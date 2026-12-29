@@ -103,6 +103,30 @@ fn consecutive_compactions_get_distinct_ids() {
     );
 }
 
+/// `run_prompt` builds a fresh mapper per turn and the idle drain keeps its
+/// own; the compaction sequence must live in the session-shared activity
+/// state so ids stay unique across those mappers instead of restarting at 1
+/// and overwriting earlier timeline entries.
+#[test]
+fn compaction_ids_stay_unique_across_fresh_mappers_sharing_activity() {
+    let activity = Arc::new(std::sync::Mutex::new(SessionActivity::default()));
+    let mut first = mapper(AcpProfile::Standard, true)
+        .with_activity(Arc::clone(&activity));
+    let mut second = mapper(AcpProfile::Standard, true).with_activity(activity);
+
+    let first_id = first.map_event(compaction_event("background"))[0]["compactionId"].clone();
+    let second_id = second.map_event(compaction_event("auto"))[0]["compactionId"].clone();
+
+    assert_ne!(
+        first_id, second_id,
+        "a fresh mapper must not restart the compaction sequence"
+    );
+    assert_eq!(
+        second_id, "jcode-compaction-s1-2",
+        "the shared sequence continues where the previous mapper left off"
+    );
+}
+
 fn memory_injected_event() -> ServerEvent {
     ServerEvent::MemoryInjected {
         count: 3,

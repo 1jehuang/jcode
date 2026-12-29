@@ -1840,9 +1840,6 @@ struct EventMapper {
     /// Whether the client advertised `session.compaction`, gating the
     /// `compaction_update` / `compaction_summary_chunk` variants.
     compaction_enabled: bool,
-    /// Daemon compaction sequence -> opaque ACP compactionId, so a
-    /// compaction's in-progress and terminal updates share one stable id.
-    compaction_ids: HashMap<u64, String>,
     last_memory_state: Option<&'static str>,
     /// Last consecutive notification identity (sender, type tag, message), so
     /// identical repeats (progress spam) are dropped instead of

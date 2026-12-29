@@ -43,7 +43,6 @@ impl EventMapper {
             client: AcpClientCapabilities::default(),
             notices_enabled,
             compaction_enabled,
-            compaction_ids: HashMap::new(),
             last_memory_state: None,
             last_notification: None,
             activity: Arc::default(),
@@ -441,9 +440,16 @@ impl EventMapper {
             }
             return Vec::new();
         }
-        let sequence = self.compaction_ids.len() as u64 + 1;
+        // The sequence lives on the session-shared activity state, not on
+        // this mapper: a fresh mapper per prompt would restart a per-mapper
+        // counter and reuse ids across turns, overwriting earlier timeline
+        // entries on the client.
+        let sequence = self
+            .activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_compaction_sequence();
         let compaction_id = format!("jcode-compaction-{}-{sequence}", self.session_id);
-        self.compaction_ids.insert(sequence, compaction_id.clone());
         vec![
             json!({
                 "sessionUpdate": "compaction_update",
