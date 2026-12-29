@@ -17,12 +17,8 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'jcode-emacs-faces)
 (require 'jcode-emacs-session)
-
-(defgroup jcode-emacs-faces nil
-  "Faces used by the jcode-emacs transcript."
-  :group 'jcode-emacs
-  :prefix "jcode-emacs-")
 
 (defface jcode-emacs-user-face
   '((t :weight bold))
@@ -37,8 +33,9 @@
   "Face for system status lines.")
 
 (defface jcode-emacs-error-face
-  '((t :weight bold :foreground "red"))
-  "Face for error status lines.")
+  '((t :inherit error))
+  "Face for error status lines.
+Maps to TUI `error_color()'.")
 
 (defface jcode-emacs-reasoning-face
   '((t :slant italic))
@@ -206,6 +203,21 @@ Returns the block record with markers at start and end of text."
 
 ;;; User messages and acknowledgements
 
+(defun jcode-emacs-render--apply-user-prefix-face (session block)
+  "Apply `jcode-emacs-user-prefix-face' to BLOCK's `› ' prefix on SESSION."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (start (and block (jcode-emacs--block-start block))))
+    (when (and (buffer-live-p buf) (markerp start)
+               (eq (and block (jcode-emacs--block-face block))
+                   'jcode-emacs-user-face))
+      (with-current-buffer buf
+        (let ((s (marker-position start)))
+          (when (and s (>= (- (point-max) s) 2))
+            (jcode-emacs--with-ui
+              (add-text-properties s (+ s 2)
+                                   '(face jcode-emacs-user-prefix-face))))))))
+  block)
+
 (defun jcode-emacs-render-user-message (session content &optional queued)
   "Insert a user message CONTENT into SESSION's transcript.
 When QUEUED is non-nil the block uses `jcode-emacs-queued-face' and is
@@ -219,14 +231,17 @@ tracked for FIFO settlement by `message_accepted'."
       (setf (jcode-emacs--session-pending-user-bubbles session)
             (append (jcode-emacs--session-pending-user-bubbles session)
                     (list block))))
+    (jcode-emacs-render--apply-user-prefix-face session block)
     block))
 
 (defun jcode-emacs-render-peer-user-message (session content)
   "Insert a peer client user message CONTENT into SESSION's transcript."
-  (jcode-emacs-render--insert-block
-   session 'user 'user
-   (concat "› [其他客户端输入] " content)
-   content 'jcode-emacs-user-face))
+  (let ((block (jcode-emacs-render--insert-block
+                session 'user 'user
+                (concat "› [其他客户端输入] " content)
+                content 'jcode-emacs-user-face)))
+    (jcode-emacs-render--apply-user-prefix-face session block)
+    block))
 
 (defun jcode-emacs-render-soft-interrupt-preview (session content)
   "Insert a queued preview bubble for a pending soft interrupt CONTENT.
@@ -237,6 +252,7 @@ matching `client_id' on `soft_interrupt_injected' or retracted on
                 session 'user 'user (concat "› " content) content
                 'jcode-emacs-queued-face)))
     (setf (jcode-emacs--block-queued block) t)
+    (jcode-emacs-render--apply-user-prefix-face session block)
     block))
 
 (defun jcode-emacs-render-message-accepted (session)

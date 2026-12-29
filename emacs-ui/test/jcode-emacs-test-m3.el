@@ -274,8 +274,8 @@
             (should (string-match-p "Task two" todo-text))
             (should (string-match-p "Ship M3" todo-text))
             (should (string-match-p "daily usable" todo-text))
-            (should (string-match-p "\\[ \\] (pending) Task one" todo-text))
-            (should (string-match-p "\\[x\\] (completed) Task two" todo-text)))
+            (should (string-match-p "\\[○\\] (pending) Task one" todo-text))
+            (should (string-match-p "\\[✓\\] (completed) Task two" todo-text)))
           ;; Replacement snapshot drops old todos and old plan.
           (jcode-emacs-test-m3--route
            ctx "todo_state"

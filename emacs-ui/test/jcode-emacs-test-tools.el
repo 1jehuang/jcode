@@ -106,14 +106,14 @@
             (should (string-match-p "\\[tool read [^]]*\\]" card1))
             (should (string-match-p "✓ done" card1))
             (should (string-match-p (regexp-quote "input: {\"path\":\"x\"}") card1))
-            (should (string-match-p (regexp-quote "output:\nAAACCCDDD") card1))
+            (should (string-match-p (regexp-quote "output:\n│ AAACCCDDD") card1))
             (should-not (string-match-p (regexp-quote "{\"cmd\":\"ls\"}") card1))
             (should-not (string-match-p "BBB" card1))
             ;; Card 2 own args/output, no crosstalk.
             (should (string-match-p "\\[tool bash [^]]*\\]" card2))
             (should (string-match-p "✓ done" card2))
             (should (string-match-p (regexp-quote "input: {\"cmd\":\"ls\"}") card2))
-            (should (string-match-p (regexp-quote "output:\nBBBEEE") card2))
+            (should (string-match-p (regexp-quote "output:\n│ BBBEEE") card2))
             (should-not (string-match-p (regexp-quote "{\"path\":\"x\"}") card2))
             (should-not (string-match-p "AAA" card2)))
           ;; Cards isolated in the session registry too.
@@ -152,13 +152,13 @@
           (jcode-emacs-test-tools--flush ctx)
           (let ((text (jcode-emacs-test-tools--text ctx)))
             (should (string-match-p "running" text))
-            (should (string-match-p "[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]" text)))
+            (should (string-match-p "●" text)))
           ;; The spinner timer runs while a card is active.
           (let ((session (jcode-emacs-test--ctx-session ctx)))
             (should (jcode-emacs--session-tool-spinner-timer session))
-            ;; The tick advances the spinner frame and rewrites the header.
+            ;; The tick keeps running-card state fresh without a second glyph.
             (jcode-emacs-tools--spinner-tick session)
-            (should (string-match-p "[⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋]"
+            (should (string-match-p "●"
                                     (jcode-emacs-test-tools--text ctx))))
           (jcode-emacs-test-tools--feed
            ctx "tool_output_delta" '((call_id . "c1") (delta . "ok")))
@@ -216,7 +216,8 @@
                              (buffer-substring-no-properties
                               (overlay-start ov) (overlay-end ov)))))
               (should (eq (overlay-get ov 'invisible) t))
-              (should (equal hidden (substring payload 20)))
+              (should (equal (replace-regexp-in-string "^│ " "" hidden)
+                             (substring payload 20)))
               ;; Toggle at the indicator line expands, toggling again folds.
               (with-current-buffer (jcode-emacs--session-buffer session)
                 (goto-char (point-min))

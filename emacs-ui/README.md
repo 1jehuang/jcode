@@ -97,6 +97,37 @@ Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
 A failed socket connect leaves the connection `disconnected` with a
 readable error instead of hanging in `connecting`.
 
+## Colors and icons
+
+All status markers are plain text glyphs carried by semantic faces; no
+image or emoji-font dependency is required.  The faces inherit standard
+Emacs faces (`success`, `warning`, `error`, `shadow`, `link`,
+`diff-added`, `diff-removed`, `font-lock-*`) so light/dark themes and
+terminal frames adapt automatically.
+
+| Semantic | Glyph | Face | TUI source |
+| --- | --- | --- | --- |
+| running / in-progress | `●` | `jcode-emacs-running-face` | `asap_color()` |
+| done / success | `✓` | `jcode-emacs-success-face` | `success_color()` |
+| failed | `✗` | `jcode-emacs-error-icon-face` | `error_color()` |
+| pending / cancelled | `○` | `jcode-emacs-pending-face` | `pending_color()` |
+| timeout / waiting | `◷` | `jcode-emacs-timeout-face` | `todo_warning_color()` |
+| idle / placeholder | `·` | `jcode-emacs-idle-face` | `dim_color()` |
+| user prefix | `› ` | `jcode-emacs-user-prefix-face` | `user_color()` |
+| output / border | `│ `, `├─` | `jcode-emacs-border-face` | `border_color()` |
+| commit timeline | `● ` | `jcode-emacs-commit-face` | commit colors |
+| tool name | — | `jcode-emacs-tool-name-face` | `tool_color()` |
+| diff add / del | `+N` / `−N` | `jcode-emacs-diff-add-face` / `jcode-emacs-diff-del-face` | `diff_add_color()` / `diff_del_color()` |
+| header icon / name / session | `◆` | `jcode-emacs-header-icon-face` / `-name-face` / `-session-face` | `header_icon_color()` / `header_name_color()` / `header_session_color()` |
+
+Tool output lines are prefixed with a dim `│ ` (each prefix keeps
+`jcode-emacs-border-face`, only the line body uses `jcode-emacs-tool-face`);
+tool-card headers show the status glyph, tool name, input summary and
+`+N −M` diff counts.  Todo checkboxes changed from the previous
+`[x]/[ ]/[-]/[~]` markers to `[✓]/[○]` (and `[●]` for in-progress),
+so keyboard macros or regexps that matched the old markers should be
+updated.  Working-directory paths use `jcode-emacs-link-face`.
+
 ## Lifecycle
 
 - One session = one connection = one transcript buffer (ADR-0004).
