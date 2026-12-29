@@ -543,10 +543,8 @@ pub(super) fn model_suggestion_lines(
     }
     let start = selected.saturating_sub(visible - 1);
     // Budget columns the way picker_render_width does: reserve marker,
-    // provider, method and scroll-indicator cells first, then bound the model
-    // column so rows stay single-line. Names come only from the visible
-    // window: indexing a capped vector by absolute row would panic once the
-    // filtered list outgrows the cap.
+    // provider, method and scroll cells, bound the model column, and measure
+    // only the visible window (a capped vector would panic otherwise).
     let mut display_names = Vec::with_capacity(visible);
     let mut max_method_len = 0usize;
     for row in start..start + visible {
@@ -621,17 +619,18 @@ pub(super) fn model_suggestion_lines(
         } else {
             Style::default().fg(rgb(128, 203, 196))
         };
-        // " current" shares the model column so the row fits max_width.
-        let current_width = if entry.is_current {
-            display_width(" current")
-        } else {
-            0
+        // Name outranks the marker: the suffix gets only spare cells.
+        let current_suffix = match (entry.is_current, model_width) {
+            (true, w) if w >= 9 => " current",
+            (true, w) if w >= 5 => " cur",
+            _ => "",
         };
+        let current_width = display_width(current_suffix);
         let marker = picker_row_marker(row == selected, unavailable, limited);
         let name = truncate_display(display_name, model_width.saturating_sub(current_width));
         let mut spans = vec![Span::styled(format!("{marker} {name}"), style)];
-        if entry.is_current {
-            spans.push(Span::styled(" current", dim));
+        if !current_suffix.is_empty() {
+            spans.push(Span::styled(current_suffix, dim));
         }
         if let Some(route) = route {
             let route_style = if row == selected { style } else { dim };

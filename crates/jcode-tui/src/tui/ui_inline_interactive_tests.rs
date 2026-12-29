@@ -163,6 +163,27 @@ fn model_suggestions_align_provider_and_method_columns() {
 }
 
 #[test]
+fn current_marker_keeps_the_model_name_visible_at_narrow_widths() {
+    let picker = sample_picker();
+    for max_width in [40, 24, 16] {
+        let lines = model_suggestion_lines(&picker, 3, max_width, Default::default());
+        let row: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            display_width(row.as_str()) <= max_width,
+            "current row must fit {max_width}: {row:?}"
+        );
+        // Some of the model name must stay visible next to the marker,
+        // never only the suffix and route. Widths below 16 have no model
+        // column at all once the provider and method floors are paid.
+        let name_span: String = lines[0].spans[0].content.to_string();
+        assert!(
+            name_span.contains('G') && display_width(name_span.as_str()) > 2,
+            "model name must stay visible at width {max_width}: {row:?}"
+        );
+    }
+}
+
+#[test]
 fn current_marker_shares_the_model_column_budget() {
     let mut picker = sample_picker();
     picker.entries[0].name = "m".repeat(60);
