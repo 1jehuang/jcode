@@ -25,7 +25,7 @@ impl Provider for WaitingModel {
     async fn complete(
         &self,
         messages: &[Message],
-        _: &[ToolDefinition],
+        tools: &[ToolDefinition],
         _: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
@@ -39,6 +39,18 @@ impl Provider for WaitingModel {
         };
         let events = match self.calls.fetch_add(1, Ordering::SeqCst) {
             0 => {
+                let todo = tools.iter().find(|t| t.name == "todo").context("todo")?;
+                let fields = &todo.input_schema["properties"]["add"]["items"]["properties"];
+                let wait = fields["waiting_on"]["description"]
+                    .as_str()
+                    .context("waiting_on description")?;
+                anyhow::ensure!(wait.contains("1h") && crate::util::estimate_tokens(wait) <= 25);
+                let auth = fields["requires_user_auth"]["description"]
+                    .as_str()
+                    .context("requires_user_auth description")?;
+                anyhow::ensure!(
+                    auth.contains("background verifier") && auth.contains("waiting_on")
+                );
                 let item = |name: &str| {
                     json!({
                         "name": name, "phase": 1, "lane": "review", "priority": "high",

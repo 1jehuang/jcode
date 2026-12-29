@@ -1030,7 +1030,7 @@ impl Tool for TodoTool {
                             },
                             "waiting_on": {
                                 "type": ["object", "null"],
-                                "description": "Pause on this session's background/await_members task IDs; wakes on completion. For observable user/device actions attach a bounded background verifier instead of requires_user_auth. Verify its result. null clears.",
+                                "description": "Pause while this session's background/await_members tasks run; wakes on completion. null clears.",
                                 "required": ["ids", "reason"],
                                 "additionalProperties": false,
                                 "properties": {
@@ -1040,7 +1040,7 @@ impl Tool for TodoTool {
                             },
                             "requires_user_auth": {
                                 "type": ["object", "null"],
-                                "description": "Pause until the user completes an authentication you have no access to, such as a login, 2FA prompt, or credential. Approvals, decisions, retries, and waits on other agents (use waiting_on) do not qualify; a todo with neither pause stays yours to continue. null clears.",
+                                "description": "Pause until the user completes an authentication you cannot perform or observe. Suppresses automatic wake. For observable user or device steps, run a bounded background verifier and use waiting_on. Approvals, decisions, retries and agent waits do not qualify. null clears.",
                                 "required": ["reason"],
                                 "additionalProperties": false,
                                 "properties": {

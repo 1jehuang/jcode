@@ -495,12 +495,13 @@ impl Tool for HostedTodo {
         let mut schema = self.1.parameters_schema();
         // Gateway room wait IDs are not process-backed or daemon-local tasks.
         let fields = &mut schema["properties"]["add"]["items"]["properties"];
-        fields["waiting_on"]["description"] = if self.0.upgrade().is_some_and(|e| e.launch.is_some()) {
-            "For observable user/device steps, run a bounded background verifier and attach its task ID here to each dependent todo instead of requires_user_auth. New waits resume this chat on completion (up to 1h after reply). Verify results. No swarm IDs. null clears."
+        let coordinator = self.0.upgrade().is_some_and(|e| e.launch.is_some());
+        fields["waiting_on"]["description"] = if coordinator {
+            "Resume on this session's background task IDs for up to 1h. No swarm IDs. null clears."
         } else {
-            "Pause on this session's background task IDs only. Hosted swarm wait IDs are not task IDs. null clears."
-        }.into();
-        fields["requires_user_auth"]["description"] = "Only for authentication you cannot perform or observe. Suppresses automatic wake. For detectable user actions use waiting_on instead. Not for approvals, decisions or retries. null clears.".into();
+            "This session's background task IDs only. No swarm IDs or auto-resume. null clears."
+        }
+        .into();
         schema
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
