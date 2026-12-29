@@ -205,3 +205,49 @@ fn cwd_filter_applies_after_journal_header() {
         "the journal moved session_moved out of /wanted/project: {result:?}"
     );
 }
+
+/// A legacy store with more unindexed snapshots than SCAN_LIMIT must not
+/// hide later entries: each page resolves SCAN_LIMIT new ones, and cached
+/// metadata keeps earlier pages' work, so paging through reaches every
+/// session instead of revisiting the same first subset.
+#[test]
+fn later_pages_reach_sessions_past_scan_limit() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = SessionListHome::new();
+    let total = SCAN_LIMIT + 20;
+    for i in 0..total {
+        write_snapshot(&_home, &format!("session_{i:04}"), "/project");
+    }
+
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let result = session_list_result(&json!({
+            "cwd": "/project",
+            "cursor": cursor.as_deref(),
+        }))
+        .expect("session/list result");
+        seen.extend(listed_ids(&result).into_iter().map(str::to_string));
+        cursor = result
+            .get("nextCursor")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        total,
+        "paging must list every snapshot, missing: {:?}",
+        (0..total)
+            .map(|i| format!("session_{i:04}"))
+            .filter(|id: &String| !seen.iter().any(|seen| seen == id))
+            .collect::<Vec<_>>()
+            .len()
+    );
+    assert!(
+        cursor.is_none(),
+        "the cursor must end after the last session"
+    );
+}

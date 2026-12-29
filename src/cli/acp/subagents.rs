@@ -14,6 +14,12 @@ pub(super) struct AcpClientCapabilities {
     /// `clientCapabilities.session.notices: {}`. Without it, notifications
     /// fall back to plain agent message chunks.
     pub(super) notices: bool,
+    /// `clientCapabilities.session.compaction: {}`, gating the
+    /// `compaction_update` / `compaction_summary_chunk` variants.
+    pub(super) compaction: bool,
+    /// `clientCapabilities.plan: {}`, switching todo snapshots from the
+    /// baseline `plan` update to the identified `plan_update` form.
+    pub(super) plan: bool,
 }
 
 impl AcpClientCapabilities {
@@ -21,6 +27,12 @@ impl AcpClientCapabilities {
         let capabilities = params.get("clientCapabilities");
         Self {
             subagents: capability_enabled(capabilities.and_then(|caps| caps.get("subagents"))),
+            compaction: capability_enabled(
+                capabilities
+                    .and_then(|caps| caps.get("session"))
+                    .and_then(|session| session.get("compaction")),
+            ),
+            plan: capability_enabled(capabilities.and_then(|caps| caps.get("plan"))),
             notices: capability_enabled(
                 capabilities
                     .and_then(|caps| caps.get("session"))

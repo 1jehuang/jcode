@@ -1,7 +1,7 @@
 {
-  "total": 3806,
+  "total": 3810,
   "totals_by_pattern": {
-    "dot_ok": 1614,
+    "dot_ok": 1618,
     "let_underscore": 1261,
     "unwrap_or_default": 931
   },
@@ -3137,7 +3137,7 @@
       "unwrap_or_default": 1
     },
     "src/cli/acp/session_list.rs": {
-      "dot_ok": 5,
+      "dot_ok": 9,
       "let_underscore": 0,
       "unwrap_or_default": 3
     },

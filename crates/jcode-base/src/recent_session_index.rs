@@ -428,8 +428,8 @@ fn snapshot_is_debug(session_id: &str) -> Option<bool> {
     let path = crate::session::session_path(session_id).ok()?;
     let file = std::fs::File::open(path).ok()?;
     let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
-    use serde::de::{IgnoredAny, MapAccess, Visitor};
     use serde::Deserializer as _;
+    use serde::de::{IgnoredAny, MapAccess, Visitor};
     struct IsDebugVisitor;
     impl<'de> Visitor<'de> for IsDebugVisitor {
         type Value = Option<bool>;
@@ -467,28 +467,40 @@ pub fn backfill_is_debug_flags_in_background() {
     let spawned = std::thread::Builder::new()
         .name("is-debug-backfill".into())
         .spawn(|| {
-            let result = with_connection(|connection| {
-                let unverified: Vec<String> = {
-                    let mut statement = connection
-                        .prepare("SELECT session_id FROM recent_sessions WHERE is_debug_backfilled IS NULL")?;
-                    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+            // Only the id collection and each one-row update hold the shared
+            // connection lock; the snapshot reads happen between them so an
+            // install with many large unverified snapshots cannot stall saves
+            // and other index calls for the whole scan.
+            let unverified: Vec<String> = match with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT session_id FROM recent_sessions WHERE is_debug_backfilled IS NULL",
+                )?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+            }) {
+                Ok(unverified) => unverified,
+                Err(error) => {
+                    crate::logging::warn(&format!("is_debug backfill failed: {error}"));
+                    return;
+                }
+            };
+            for session_id in unverified {
+                let Some(is_debug) = snapshot_is_debug(&session_id) else {
+                    continue;
                 };
-                for session_id in unverified {
-                    let Some(is_debug) = snapshot_is_debug(&session_id) else {
-                        continue;
-                    };
+                let update = with_connection(|connection| {
                     connection.execute(
                         "UPDATE recent_sessions
                          SET is_debug = ?2, is_debug_backfilled = 1
                          WHERE session_id = ?1 AND is_debug_backfilled IS NULL",
                         params![session_id, is_debug],
                     )?;
+                    Ok(())
+                });
+                if let Err(error) = update {
+                    crate::logging::warn(&format!("is_debug backfill failed: {error}"));
+                    return;
                 }
-                Ok(())
-            });
-            if let Err(error) = result {
-                crate::logging::warn(&format!("is_debug backfill failed: {error}"));
             }
         });
     if spawned.is_err() {

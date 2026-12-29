@@ -2,6 +2,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use crate::recent_session_index::{self, RecentSessionMetadata};
 
@@ -159,14 +160,13 @@ fn scan_session_store(
     };
     let mut sessions = Vec::new();
     // Unindexed transcripts are the exception, not the rule: resolve at
-    // most SCAN_LIMIT per call so a legacy store with thousands of large
-    // snapshots cannot block the adapter on one page request. The cursor's
-    // offset walks later entries on subsequent pages.
+    // most SCAN_LIMIT new snapshots per call so a legacy store with
+    // thousands of large snapshots cannot block the adapter on one page
+    // request. Resolved metadata is cached process-wide keyed by the
+    // snapshot+journal revision, so later pages reuse it and reach entries
+    // past the bound instead of rescanning the same first subset.
     let mut scanned = 0usize;
     for entry in entries.flatten() {
-        if scanned >= SCAN_LIMIT {
-            break;
-        }
         let path = entry.path();
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -188,40 +188,146 @@ fn scan_session_store(
         if crate::storage::session_is_internal(stem) {
             continue;
         }
-        scanned += 1;
-        let Ok(metadata) = entry.metadata() else {
+        let metadata = entry.metadata().ok();
+        let revision = session_store_revision(&path, metadata.as_ref());
+        let Some(cached) = unindexed_session_store_cache().get(stem, revision) else {
+            // Not cached for this revision: resolve at most SCAN_LIMIT new
+            // snapshots this call; entries past the bound wait for the
+            // next page's scan to reach them.
+            if scanned >= SCAN_LIMIT {
+                break;
+            }
+            scanned += 1;
+            let listed = scan_store_entry(&path, cwd_filter, metadata.as_ref());
+            unindexed_session_store_cache().put(stem, revision, listed.clone());
+            if let Some(listed) = listed {
+                sessions.push(ListedSession {
+                    session_id: stem.to_string(),
+                    working_dir: listed.working_dir,
+                    title: listed.title,
+                    updated_at: listed.updated_at,
+                });
+            }
             continue;
         };
-        let Some(snapshot_header) = read_session_header(&path) else {
-            continue;
-        };
-        let header = apply_journal_header(&path, snapshot_header);
-        if cwd_filter.is_some_and(|filter| filter != header.working_dir) {
-            continue;
+        if let Some(listed) = cached {
+            sessions.push(ListedSession {
+                session_id: stem.to_string(),
+                working_dir: listed.working_dir,
+                title: listed.title,
+                updated_at: listed.updated_at,
+            });
         }
-        if header.internal {
-            continue;
-        }
-        // A `parent_id` alone does not mean internal: user-facing forks
-        // (`session/fork`) copy a saved parent, while spawned workers are
-        // flagged by the runtime `internal_pids` marker, which is the
-        // authoritative signal and was already checked above.
-        let updated_at = header.updated_at.unwrap_or_else(|| {
-            metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .and_then(|duration| DateTime::from_timestamp_millis(duration.as_millis() as i64))
-                .unwrap_or(DateTime::UNIX_EPOCH)
-        });
-        sessions.push(ListedSession {
-            session_id: stem.to_string(),
-            working_dir: header.working_dir,
-            title: header.title,
-            updated_at,
-        });
     }
     Ok(sessions)
+}
+
+/// The cache only needs to know whether a snapshot or its journal changed
+/// since its metadata was resolved; mtime+len of both files is enough and
+/// avoids rereading unchanged transcripts.
+fn session_store_revision(
+    path: &std::path::Path,
+    metadata: Option<&std::fs::Metadata>,
+) -> Option<(u64, u64, u64, u64)> {
+    fn stamp(metadata: Option<&std::fs::Metadata>) -> (u64, u64) {
+        let Some(metadata) = metadata else {
+            return (0, 0);
+        };
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        (modified, metadata.len())
+    }
+    let (snapshot_time, snapshot_len) = stamp(metadata);
+    let journal = crate::session::session_journal_path_from_snapshot(path);
+    let (journal_time, journal_len) = stamp(std::fs::metadata(&journal).ok().as_ref());
+    Some((snapshot_time, snapshot_len, journal_time, journal_len))
+}
+
+/// Process-wide cache of resolved unindexed snapshot metadata, keyed by id
+/// and revision, so `session/list` pages do not rescan a legacy store from
+/// the beginning on every request.
+struct UnindexedStoreCache {
+    entries:
+        std::sync::Mutex<HashMap<String, (Option<(u64, u64, u64, u64)>, Option<UnindexedSession>)>>,
+}
+
+impl UnindexedStoreCache {
+    fn get(
+        &self,
+        id: &str,
+        revision: Option<(u64, u64, u64, u64)>,
+    ) -> Option<Option<UnindexedSession>> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        match entries.get(id) {
+            Some((cached_revision, listed)) if *cached_revision == revision => Some(listed.clone()),
+            _ => None,
+        }
+    }
+
+    fn put(
+        &self,
+        id: &str,
+        revision: Option<(u64, u64, u64, u64)>,
+        listed: Option<UnindexedSession>,
+    ) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), (revision, listed));
+    }
+}
+
+static UNINDEXED_STORE_CACHE: std::sync::OnceLock<UnindexedStoreCache> = std::sync::OnceLock::new();
+
+fn unindexed_session_store_cache() -> &'static UnindexedStoreCache {
+    UNINDEXED_STORE_CACHE.get_or_init(|| UnindexedStoreCache {
+        entries: Default::default(),
+    })
+}
+
+#[derive(Clone)]
+struct UnindexedSession {
+    working_dir: String,
+    title: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+/// Resolve one snapshot-file entry into listing metadata. `None` means the
+/// entry is not a listable session (internal, debug, filtered by cwd, or
+/// unreadable), and the result is cached so later pages do not reread it.
+fn scan_store_entry(
+    path: &std::path::Path,
+    cwd_filter: Option<&str>,
+    metadata: Option<&std::fs::Metadata>,
+) -> Option<UnindexedSession> {
+    let snapshot_header = read_session_header(path)?;
+    let header = apply_journal_header(path, snapshot_header);
+    if cwd_filter.is_some_and(|filter| filter != header.working_dir) {
+        return None;
+    }
+    if header.internal {
+        return None;
+    }
+    // A `parent_id` alone does not mean internal: user-facing forks
+    // (`session/fork`) copy a saved parent, while spawned workers are
+    // flagged by the runtime `internal_pids` marker, which is the
+    // authoritative signal and was already checked above.
+    let updated_at = header.updated_at.unwrap_or_else(|| {
+        metadata
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|duration| DateTime::from_timestamp_millis(duration.as_millis() as i64))
+            .unwrap_or(DateTime::UNIX_EPOCH)
+    });
+    Some(UnindexedSession {
+        working_dir: header.working_dir,
+        title: header.title,
+        updated_at,
+    })
 }
 
 struct SessionHeader {

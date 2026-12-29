@@ -82,6 +82,8 @@ impl AcpRuntime {
             self.profile,
             caps.notices,
             caps.subagents,
+            caps.compaction,
+            caps.plan,
         )
         .with_client_capabilities(caps)
         .with_activity(session.idle.activity.clone())

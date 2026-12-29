@@ -20,7 +20,7 @@ fn compaction_event(trigger: &str) -> ServerEvent {
 }
 
 fn mapper(profile: AcpProfile, compaction_enabled: bool) -> EventMapper {
-    let mut mapper = EventMapper::new("s1".to_string(), profile, false, false);
+    let mut mapper = EventMapper::new("s1".to_string(), profile, false, false, false, false);
     mapper.reconfigure(profile, false, false, compaction_enabled, false);
     mapper
 }
@@ -121,7 +121,14 @@ fn memory_injected_event() -> ServerEvent {
 /// structured notice with the `_meta` payload (event_mapper.rs:255-288).
 #[test]
 fn memory_injected_with_notices_capability_becomes_notice_event() {
-    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, true, false);
+    let mut mapper = EventMapper::new(
+        "s1".to_string(),
+        AcpProfile::Standard,
+        true,
+        false,
+        false,
+        false,
+    );
 
     let updates = mapper.map_event(memory_injected_event());
 
@@ -155,7 +162,14 @@ fn memory_injected_with_notices_capability_becomes_notice_event() {
 /// message chunk (event_mapper.rs:289-293).
 #[test]
 fn memory_injected_without_notices_capability_falls_back_to_chunk() {
-    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, false, false);
+    let mut mapper = EventMapper::new(
+        "s1".to_string(),
+        AcpProfile::Standard,
+        false,
+        false,
+        false,
+        false,
+    );
 
     let updates = mapper.map_event(memory_injected_event());
 
@@ -168,5 +182,53 @@ fn memory_injected_without_notices_capability_falls_back_to_chunk() {
     assert!(
         updates[0].get("_meta").is_none(),
         "no structured payload for a client without notices: {updates:?}"
+    );
+}
+
+/// The public construction path wires client capabilities into the mapper:
+/// a client that advertised `session.compaction` through `initialize` gets
+/// `compaction_update` from a mapper built the way the runtime builds them,
+/// without any `reconfigure` call.
+#[test]
+fn mapper_construction_uses_advertised_compaction_capability() {
+    let caps = AcpClientCapabilities::from_initialize_params(&json!({
+        "clientCapabilities": {"session": {"compaction": {}}}
+    }));
+    let mut mapper = EventMapper::new(
+        "s1".to_string(),
+        AcpProfile::Extended,
+        caps.notices,
+        caps.subagents,
+        caps.compaction,
+        caps.plan,
+    );
+    let updates = mapper.map_event(compaction_event("auto"));
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["sessionUpdate"] == "compaction_update"),
+        "an advertised compaction capability must gate compaction updates on the public path: {updates:?}"
+    );
+}
+
+/// A client that never advertised `session.compaction` still gets the
+/// extended-profile text downgrade from the same public construction path.
+#[test]
+fn mapper_construction_without_compaction_capability_downgrades_to_text() {
+    let caps = AcpClientCapabilities::from_initialize_params(&json!({}));
+    let mut mapper = EventMapper::new(
+        "s1".to_string(),
+        AcpProfile::Extended,
+        caps.notices,
+        caps.subagents,
+        caps.compaction,
+        caps.plan,
+    );
+    let updates = mapper.map_event(compaction_event("auto"));
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["sessionUpdate"] == "agent_message_chunk"),
+        "without the capability the extended profile must downgrade to text: {updates:?}"
     );
 }
