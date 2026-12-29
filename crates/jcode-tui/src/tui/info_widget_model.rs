@@ -240,13 +240,15 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
     // (`agents.swarm_effort` without `agents.swarm_model`), so users can
     // verify the worker effort in the panel.
     if let Some(model) = non_empty(data.swarm_model_override.as_deref()) {
-        let inherited = is_inherit_sentinel(model);
-        let mut text = if inherited {
+        let mut text = if is_inherit_sentinel(model) {
             "inherit coordinator".to_string()
         } else {
             model_display_name(model, non_empty(data.provider_name.as_deref()))
         };
-        if !inherited && let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
+        // Inheritance picks the model and route, not the effort: the spawn
+        // path still applies `agents.swarm_effort` to inherited workers, so
+        // the configured effort stays visible for verification.
+        if let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
         }
         rows.push(RuntimeRow {
@@ -269,13 +271,15 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
     // (`agents.memory_effort` without a model override), so users can
     // verify the sidecar effort in the panel.
     if let Some(model) = non_empty(data.memory_model_override.as_deref()) {
-        let inherited = is_inherit_sentinel(model);
-        let mut text = if inherited {
+        let mut text = if is_inherit_sentinel(model) {
             "inherit coordinator".to_string()
         } else {
             model_display_name(model, non_empty(data.provider_name.as_deref()))
         };
-        if !inherited && let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
+        // Inheritance picks the model, not the effort: the memory sidecar
+        // still pins `agents.memory_effort` on its provider fork, so the
+        // configured effort stays visible for verification.
+        if let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
         }
         rows.push(RuntimeRow {
@@ -467,7 +471,16 @@ mod tests {
     #[test]
     fn identity_row_prettifies_routing_ids_instead_of_showing_them_raw() {
         // Gateway deployment ids carry routing paths. The panel is an indicator,
-        // not a copy-paste surface, so it shows a readable name.
+        // not a copy-paste surface, so it shows a readable name. Isolate the
+        // config: an operator's real config can carry a `[providers.*.models]`
+        // `display_name` for this exact id, and the label lookup wins over the
+        // prettifier, so an ambient config would turn the assertion into a
+        // machine-dependent failure.
+        let _env = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::config::Config::invalidate_cache();
         let mut d = data();
         d.model = Some(
             "fireworks_revolut-non-coding/accounts/revolut-non-coding/deployments/flash-2"
@@ -477,6 +490,11 @@ mod tests {
         assert!(out.contains("Flash 2"), "{out}");
         assert!(!out.contains("deployments"), "{out}");
         assert!(!out.contains("fireworks_revolut"), "{out}");
+        match prev_home {
+            Some(value) => crate::env::set_var("JCODE_HOME", value),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+        crate::config::Config::invalidate_cache();
     }
 
     #[test]
@@ -798,20 +816,21 @@ name = "flash-2"
     fn inherit_sentinels_render_explicit_inherit_rows() {
         // `agents.swarm_model = "inherit"` (or "coordinator") is an explicit
         // setting users must be able to verify in the panel, not a silent no-op:
-        // the row renders "inherit coordinator" and drops the effort suffix
-        // (inherited workers use the coordinator's settings wholesale).
+        // the row renders "inherit coordinator". Inheritance picks the model
+        // and route, not the effort (spawn still applies `agents.swarm_effort`
+        // and the memory sidecar pins `agents.memory_effort`), so the effort
+        // suffix stays visible for verification.
         let mut d = data();
         d.service_tier = None;
         d.swarm_model_override = Some(" Inherit ".to_string());
         d.swarm_model_effort = Some("low".to_string());
         d.memory_model_override = Some("coordinator".to_string());
         let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
-        assert!(out.contains("🐝 inherit coordinator"), "{out}");
+        assert!(out.contains("🐝 inherit coordinator · low"), "{out}");
         assert!(out.contains("🧠 inherit coordinator"), "{out}");
-        assert!(!out.contains("· low"), "{out}");
         // The Overview section renders the same rows via render_model_info.
         let overview = text(render_model_info(&d, Rect::new(0, 0, 40, 8)));
-        assert!(overview.contains("🐝 inherit coordinator"), "{overview}");
+        assert!(overview.contains("🐝 inherit coordinator · low"), "{overview}");
         // Selected model row plus one inherit row per override target.
         assert_eq!(runtime_height(&d), 3);
     }
