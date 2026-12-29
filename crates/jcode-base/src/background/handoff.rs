@@ -8,6 +8,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::path::Path;
 use tokio::sync::oneshot;
 
 /// The owner only has to stop reading and hand over its descriptors.
@@ -366,6 +367,30 @@ impl BackgroundTaskManager {
     }
 }
 
+/// PIDs the previous process image left in the handoff file for this
+/// process, without consuming it. The inherited-children reaper uses this
+/// so it does not steal the exit code of a background command the task
+/// manager has not taken over yet.
+pub(crate) fn load_handed_off_pids(output_dir: &Path, pid: u32) -> Vec<u32> {
+    let path = output_dir.join(format!("reload-handoff-{pid}"));
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            crate::logging::warn(&format!("Cannot read reload handoff: {error}"));
+            return Vec::new();
+        }
+    };
+    let Ok(saved) = serde_json::from_slice::<SavedHandoff>(&bytes) else {
+        return Vec::new();
+    };
+    saved
+        .commands
+        .into_iter()
+        .map(|command| command.pid)
+        .collect()
+}
+
 #[cfg(unix)]
 fn inherit_pipe(saved: SavedPipe) -> Option<PipeHandoff> {
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -381,4 +406,75 @@ fn inherit_pipe(saved: SavedPipe) -> Option<PipeHandoff> {
         fd,
         partial: saved.partial,
     })
+}
+
+/// PIDs the previous process image handed to this one in its background
+/// command handoff file for `pid`. Only used by the inherited-children
+/// reaper, which runs before the background tasks take ownership, to avoid
+/// stealing their exit codes.
+pub(crate) fn handed_off_pids() -> Vec<u32> {
+    handed_off_pids_in(&super::task_dir(), std::process::id())
+}
+
+/// [`handed_off_pids`] against an explicit task directory and receiver pid.
+pub(crate) fn handed_off_pids_in(dir: &Path, pid: u32) -> Vec<u32> {
+    load_handed_off_pids(dir, pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_handed_off_pids_reads_pids_without_consuming() {
+        let dir =
+            std::env::temp_dir().join(format!("jcode-handoff-pids-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = SavedHandoff {
+            commands: vec![
+                SavedCommand {
+                    task_id: "task1".into(),
+                    pid: 111,
+                    stdout: None,
+                    stderr: None,
+                    timeout_ms: None,
+                    deadline_unix_ms: None,
+                },
+                SavedCommand {
+                    task_id: "task2".into(),
+                    pid: 222,
+                    stdout: None,
+                    stderr: None,
+                    timeout_ms: None,
+                    deadline_unix_ms: None,
+                },
+            ],
+            detached: vec!["detached1".into()],
+        };
+        let path = dir.join(format!("reload-handoff-{}", std::process::id()));
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        assert_eq!(
+            load_handed_off_pids(&dir, std::process::id()),
+            vec![111, 222]
+        );
+        // Read-only: the handoff file survives for take_reloaded_tasks.
+        assert!(path.exists());
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(load_handed_off_pids(&dir, std::process::id()).is_empty());
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_handed_off_pids_tolerates_garbage() {
+        let dir =
+            std::env::temp_dir().join(format!("jcode-handoff-garbage-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("reload-handoff-{}", std::process::id()));
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(load_handed_off_pids(&dir, std::process::id()).is_empty());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
 }

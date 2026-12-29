@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
 
 mod elapsed_review;
-mod handoff;
+pub(crate) mod handoff;
 mod model;
 mod ownership;
 mod preview;
