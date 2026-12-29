@@ -44,9 +44,12 @@ impl RemoteConnection {
     /// server may even defer that mutation while a resumed agent is busy.
     /// Fail closed before dispatching any startup work on a different route.
     pub(crate) async fn confirm_initial_model(&mut self, model: &str) -> Result<()> {
-        // A CLI --model pin is a user choice: persist it as the config default
-        // so it survives relaunch, like an in-session picker switch.
-        let request = self.set_model(model, true).await?;
+        // persist_default=false: a CLI --model pin is a startup override for
+        // this session, not a user-initiated switch. Pool launches share the
+        // server with other sessions, so persisting here would let one
+        // temporary launch rewrite the saved default for every later session,
+        // diverging from the non-pool startup path.
+        let request = self.set_model(model, false).await?;
         let mut events = std::collections::VecDeque::new();
         loop {
             let event = match self.next_event().await {

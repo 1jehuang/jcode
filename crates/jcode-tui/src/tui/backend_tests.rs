@@ -77,10 +77,17 @@ async fn initial_model_waits_for_its_own_ack_and_replays_bootstrap_in_order() ->
     let peer = async {
         let mut line = String::new();
         reader.read_line(&mut line).await?;
-        let Request::SetModel { id, model, .. } = serde_json::from_str(&line)? else {
+        let Request::SetModel {
+            id,
+            model,
+            persist_default,
+            ..
+        } = serde_json::from_str(&line)? else {
             panic!("missing initial model request");
         };
         assert_eq!(model, "fixture-model");
+        // A startup --model pin is a session override, not a saved default.
+        assert!(!persist_default);
         for event in [
             initial_model_reply(0, None), // resume sync, not a pin
             ServerEvent::Done { id: 99 },
