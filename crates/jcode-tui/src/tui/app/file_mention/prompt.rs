@@ -70,6 +70,23 @@ fn is_ignored_by_any_gitignore(root: &Path, rel: &str) -> bool {
     false
 }
 
+/// True when any component of `path` below `cwd` is a symlink. Reading
+/// through a symlinked parent would pull workspace-external content into
+/// the prompt even when the final file itself is regular.
+fn no_symlink_component(cwd: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(cwd) else {
+        return true;
+    };
+    let mut current = cwd.to_path_buf();
+    for component in rel.components() {
+        current.push(component.as_os_str());
+        if std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Recursively collect files from a directory, respecting SKIP_DIRS blacklist
 /// and the workspace's git ignore rules. Stops after `max_files` entries per
 /// directory.
@@ -215,10 +232,12 @@ pub(in crate::tui::app) fn build_prompt_with_files(
         // at a path that changed type since it was picked.
         // symlink_metadata does not follow the link: a tracked symlink
         // pointing outside the workspace must never be sent (greptile
-        // security).
-        let is_plain_file = std::fs::symlink_metadata(path)
-            .map(|m| m.is_file())
-            .unwrap_or(false);
+        // security). Every parent component is checked too, so a chip
+        // accepted through a symlinked directory cannot read through it.
+        let is_plain_file = no_symlink_component(&cwd, path)
+            && std::fs::symlink_metadata(path)
+                .map(|m| m.is_file())
+                .unwrap_or(false);
         if !is_plain_file {
             let rp = rel_path.clone();
             file_blocks.push((rp, format!("[skipped: not a regular file {}]", rel_path)));

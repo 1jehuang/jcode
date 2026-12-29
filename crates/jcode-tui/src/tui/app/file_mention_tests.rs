@@ -1191,3 +1191,6 @@ fn search_history_new_is_empty() {
 
 #[path = "file_mention_ranking_tests.rs"]
 mod ranking;
+
+#[path = "file_mention_symlink_tests.rs"]
+mod symlink;

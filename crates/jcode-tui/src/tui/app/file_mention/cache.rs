@@ -375,6 +375,21 @@ pub(super) fn ensure_ignored_dir_scanned(query: &str, index: &mut PathIndex) {
     try_scan_ignored_dir(query, index);
 }
 
+/// True when any component of `rel` under `root` is a symlink. The final
+/// component counts too: rejecting it here keeps a workspace symlink's
+/// children from ever entering the lazy layer.
+fn path_has_symlink_component(root: &Path, rel: &str) -> bool {
+    let mut current = root.to_path_buf();
+    for component in Path::new(rel).components() {
+        let component = component.as_os_str();
+        current.push(component);
+        if std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
+}
+
 fn try_scan_ignored_dir(dir_path: &str, index: &mut PathIndex) {
     let dir_key: Arc<str> = Arc::from(dir_path);
 
@@ -388,6 +403,14 @@ fn try_scan_ignored_dir(dir_path: &str, index: &mut PathIndex) {
         .iter()
         .any(|e| e.path.as_ref() == dir_path || e.path.starts_with(&dir_prefix))
     {
+        return;
+    }
+
+    // A symlinked directory component (e.g. docs/private -> /outside)
+    // would let the scan follow it out of the workspace and offer its
+    // children as workspace paths. Reject before any read_dir.
+    if path_has_symlink_component(&index.root, dir_path) {
+        index.scanned_ignored_dirs.insert(dir_key);
         return;
     }
 
