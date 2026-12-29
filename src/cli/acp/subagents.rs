@@ -52,8 +52,6 @@ fn capability_enabled(value: Option<&Value>) -> bool {
 #[derive(Debug, Default)]
 pub(super) struct SessionActivity {
     subagents: HashMap<String, AnnouncedSubagent>,
-    /// Last daemon notification mapped, to drop identical repeats.
-    pub(super) last_notification: Option<String>,
     /// Compactions seen this session, so `compactionId`s stay unique across
     /// prompts and mappers: `run_prompt` builds a fresh mapper per turn, so a
     /// per-mapper counter would restart and collide on the client timeline.
@@ -260,42 +258,4 @@ fn subagent_state(status: &str) -> Value {
         "failed" | "crashed" => json!({ "state": "idle", "stopReason": "error" }),
         _ => json!({ "state": "unknown" }),
     }
-}
-
-/// Map a daemon todo card snapshot onto an ACP `plan` update. Cancelled todos
-/// are dropped, as the TUI hides them, and other statuses fall back to pending.
-pub(super) fn plan_update(payload: &str) -> Option<Value> {
-    let payload: Value = serde_json::from_str(payload).ok()?;
-    let todos = payload.get("todos")?.as_array()?;
-    let entries: Vec<Value> = todos
-        .iter()
-        .filter_map(|todo| {
-            let content = todo.get("content")?.as_str()?.trim();
-            let status = todo
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("pending");
-            let status = match status {
-                "cancelled" => return None,
-                "in_progress" | "completed" => status,
-                _ => "pending",
-            };
-            let priority = todo
-                .get("priority")
-                .and_then(Value::as_str)
-                .filter(|p| matches!(*p, "high" | "medium" | "low"))
-                .unwrap_or("medium");
-            (!content.is_empty()).then(|| {
-                json!({
-                    "content": content,
-                    "priority": priority,
-                    "status": status,
-                })
-            })
-        })
-        .collect();
-    Some(json!({
-        "sessionUpdate": "plan",
-        "entries": entries,
-    }))
 }

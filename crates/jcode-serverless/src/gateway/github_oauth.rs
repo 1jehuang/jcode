@@ -4,7 +4,7 @@
 use super::{AccountVerifier, SecretString, TenantId};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Semaphore};
 use zeroize::Zeroizing;
 
@@ -62,6 +62,8 @@ impl Broker {
 
     #[cfg(any(target_os = "linux", test))]
     fn configured(bytes: &[u8]) -> Option<Self> {
+        use std::time::Duration;
+
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Credentials<'a> {

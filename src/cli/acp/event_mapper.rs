@@ -49,62 +49,12 @@ impl EventMapper {
             current_tool_id: None,
             tool_inputs: HashMap::new(),
             tool_contents: HashMap::new(),
-            open_tools: Vec::new(),
             subagents_supported,
             plan_supported,
             announced_subagents: HashSet::new(),
             subagent_states: HashMap::new(),
             working_dir: None,
         }
-    }
-
-    /// Set the profile and client capability on a mapper constructed before
-    /// both were known (session construction happens before the first
-    /// prompt). Tool-input bookkeeping stays; only capability-dependent
-    /// behavior changes.
-    pub(super) fn reconfigure(
-        &mut self,
-        profile: AcpProfile,
-        notices_enabled: bool,
-        subagents_supported: bool,
-        compaction_enabled: bool,
-        plan_supported: bool,
-    ) {
-        self.profile = profile;
-        self.notices_enabled = notices_enabled;
-        self.subagents_supported = subagents_supported;
-        self.compaction_enabled = compaction_enabled;
-        self.plan_supported = plan_supported;
-    }
-
-    /// Whether the client advertised the notices capability, so daemon
-    /// notifications map to `session/update/notice` instead of conversation
-    /// text.
-    pub(super) fn notices_enabled(&self) -> bool {
-        self.notices_enabled
-    }
-
-    /// Whether a Compaction event becomes conversation text: true only for
-    /// extended-profile clients without the compaction capability, which
-    /// receive a plain agent message instead of compaction updates.
-    pub(super) fn compaction_becomes_text(&self) -> bool {
-        !self.compaction_enabled && self.profile.is_extended()
-    }
-
-    /// Adopt the daemon-assigned session id on a mapper constructed for a
-    /// probe session before subscribe/attach completed.
-    pub(super) fn set_session_id(&mut self, session_id: String) {
-        self.session_id = session_id;
-    }
-
-    /// Adopt the session's working directory for subagent announcements.
-    pub(super) fn set_working_dir(&mut self, working_dir: String) {
-        self.working_dir = Some(working_dir);
-    }
-
-    /// Whether a `subagent_update` announced this child id already.
-    pub(super) fn has_announced_subagent(&self, session_id: &str) -> bool {
-        self.announced_subagents.contains(session_id)
     }
 
     pub(super) fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
@@ -127,8 +77,6 @@ impl EventMapper {
             ServerEvent::ToolStart { id, name } => {
                 self.current_tool_id = Some(id.clone());
                 self.tool_inputs.entry(id.clone()).or_default();
-                self.open_tools.retain(|open| open != &id);
-                self.open_tools.push(id.clone());
                 vec![json!({
                     "sessionUpdate": "tool_call",
                     "toolCallId": id,
@@ -179,7 +127,6 @@ impl EventMapper {
             } => {
                 // Long sessions would otherwise retain every tool input buffer.
                 let input = self.tool_inputs.remove(&id);
-                self.open_tools.retain(|open| open != &id);
                 let content = vec![tool_text_content(&output)];
                 self.tool_contents.insert(id.clone(), content.clone());
                 let mut update = json!({
@@ -466,26 +413,6 @@ impl EventMapper {
                 }],
             }),
         ]
-    }
-
-    /// End-of-turn cleanup. V1 ToolCallStatus has no `cancelled`, so an
-    /// abandoned tool needs a v1-terminal status or the client spinner stays
-    /// `in_progress` forever. Client-initiated cancels are excluded because
-    /// the client pre-marked those tools itself (v1 prompt-turn spec).
-    pub(super) fn turn_ended(&mut self, close_open_tools: bool) -> Vec<Value> {
-        self.current_tool_id = None;
-        let mut updates = Vec::new();
-        for id in std::mem::take(&mut self.open_tools) {
-            self.tool_inputs.remove(&id);
-            if close_open_tools {
-                updates.push(json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": id,
-                    "status": "failed",
-                }));
-            }
-        }
-        updates
     }
 
     /// Map a daemon swarm snapshot to ACP `subagent_update` notifications for

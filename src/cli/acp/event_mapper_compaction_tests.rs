@@ -20,9 +20,14 @@ fn compaction_event(trigger: &str) -> ServerEvent {
 }
 
 fn mapper(profile: AcpProfile, compaction_enabled: bool) -> EventMapper {
-    let mut mapper = EventMapper::new("s1".to_string(), profile, false, false, false, false);
-    mapper.reconfigure(profile, false, false, compaction_enabled, false);
-    mapper
+    EventMapper::new(
+        "s1".to_string(),
+        profile,
+        false,
+        false,
+        compaction_enabled,
+        false,
+    )
 }
 
 /// Clients without `session.compaction` on the extended profile get the
@@ -31,7 +36,6 @@ fn mapper(profile: AcpProfile, compaction_enabled: bool) -> EventMapper {
 #[test]
 fn compaction_without_capability_becomes_extended_profile_text() {
     let mut mapper = mapper(AcpProfile::Extended, false);
-    assert!(mapper.compaction_becomes_text());
 
     let updates = mapper.map_event(compaction_event("background"));
 
@@ -52,7 +56,6 @@ fn compaction_without_capability_becomes_extended_profile_text() {
 #[test]
 fn compaction_without_capability_is_silent_on_standard_profile() {
     let mut mapper = mapper(AcpProfile::Standard, false);
-    assert!(!mapper.compaction_becomes_text());
 
     let updates = mapper.map_event(compaction_event("auto_recovery"));
 
@@ -210,8 +213,7 @@ fn memory_injected_without_notices_capability_falls_back_to_chunk() {
 
 /// The public construction path wires client capabilities into the mapper:
 /// a client that advertised `session.compaction` through `initialize` gets
-/// `compaction_update` from a mapper built the way the runtime builds them,
-/// without any `reconfigure` call.
+/// `compaction_update` from a mapper built the way the runtime builds them.
 #[test]
 fn mapper_construction_uses_advertised_compaction_capability() {
     let caps = AcpClientCapabilities::from_initialize_params(&json!({

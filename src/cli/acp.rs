@@ -1852,10 +1852,6 @@ struct EventMapper {
     tool_inputs: HashMap<String, String>,
     /// Last content sent per tool call, so later images keep its text.
     tool_contents: HashMap<String, Vec<Value>>,
-    /// Tool ids started this turn but not yet reported done, in start order.
-    /// Turn-end cleanup closes them so aborted tools cannot stay
-    /// `in_progress` in the client forever.
-    open_tools: Vec<String>,
     /// Whether the ACP client advertised the `subagents` capability, gating
     /// `subagent_update` notifications per the ACP v1 spec.
     subagents_supported: bool,

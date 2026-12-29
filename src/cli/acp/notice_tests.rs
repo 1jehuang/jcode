@@ -1,4 +1,4 @@
-use super::notices::{markdown_to_plain_text, notification_title, strip_repeated_heading};
+use super::notices::{notification_title, strip_repeated_heading};
 use super::*;
 use crate::protocol::NotificationType;
 
@@ -194,28 +194,5 @@ fn notice_descriptions_are_plain_text() {
          Compiling...\n\
          test result: ok. 42 passed\n\n\
          Full output: bg action=\"output\" task_id=\"abc123\""
-    );
-}
-
-#[test]
-fn markdown_to_plain_text_keeps_words_and_drops_markup() {
-    assert_eq!(
-        markdown_to_plain_text(
-            "**Background task stalled** `build_7` · see [the log](https://example.com/log)"
-        ),
-        "Background task stalled build_7 · see the log"
-    );
-    // Intraword underscores, globs, and lone asterisks are text, not emphasis.
-    assert_eq!(
-        markdown_to_plain_text("edit my_file_name.rs and src/**/*.rs * 2*3"),
-        "edit my_file_name.rs and src/**/*.rs * 2*3"
-    );
-    assert_eq!(
-        markdown_to_plain_text("_No output captured._\n\n~~~\n**raw** `kept`\n~~~"),
-        "No output captured.\n\n**raw** `kept`"
-    );
-    assert_eq!(
-        markdown_to_plain_text("## Status\n\\*literal\\*"),
-        "Status\n*literal*"
     );
 }
