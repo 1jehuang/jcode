@@ -1,4 +1,4 @@
-use super::super::ctx;
+use super::super::{BgTool, ctx};
 use super::*;
 use crate::bus::{
     BackgroundTaskProgress, BackgroundTaskProgressEvent, BackgroundTaskProgressKind,
@@ -49,7 +49,6 @@ fn write_status(
 
 #[tokio::test(start_paused = true)]
 async fn multi_wait_rejects_disappearing_status_without_masking_unknown() -> Result<()> {
-    use super::super::BgTool;
     use crate::tool::{ToolExecutionMode, remote_exec::UnknownToolOutcome};
     use BackgroundTaskStatus::*;
     let dir = tempfile::tempdir()?;
@@ -92,6 +91,87 @@ async fn first_failure_waits_for_a_failure_or_all_terminal() -> Result<()> {
     assert_eq!(wait().await?.0, "timeout");
     write_status(&manager, sid, &ids[1], Completed, None)?;
     assert_eq!(wait().await?.0, "all_finished");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn multi_wait_reviews_long_waits_without_stopping_tasks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let sid = "bg_multi_wait_review";
+    for mode in ["all", "any", "first_failure"] {
+        // Non-command tasks have no watchdog to trigger the foreground review.
+        let first = manager.spawn("test", sid, |_| std::future::pending()).await;
+        let other = manager.spawn("test", sid, |_| std::future::pending()).await;
+        let ids = [first.task_id, other.task_id];
+        let input = serde_json::json!({
+            "action": "wait", "intent": "wait for jobs", "task_ids": ids,
+            "wait_mode": mode, "max_wait_seconds": 3600, "return_on_progress": false,
+        });
+        let start = Instant::now();
+        let mut wait = std::pin::pin!(BgTool::execute_with_manager(&manager, input, ctx(sid)));
+        until_blocking(sid, &mut wait).await;
+        let result = wait.await?;
+        assert_eq!(start.elapsed().as_secs(), 300, "{mode}");
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["wait_reason"], "elapsed_review");
+        assert_eq!(metadata["timed_out"], false);
+        assert!(result.output.contains("faster approach"));
+        assert!(wait_registry::current(sid).is_none());
+        for id in &ids {
+            assert_eq!(
+                manager.status(id).await.unwrap().status,
+                BackgroundTaskStatus::Running
+            );
+            assert!(manager.cancel(id).await?);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn multi_wait_distinguishes_reviews_and_stalls_for_live_owned_tasks() -> Result<()> {
+    use BackgroundTaskStatus::*;
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let sid = "bg_multi_wait_watchdog";
+    let owner = "bg_multi_wait_other_owner";
+    let ctx = ctx(sid);
+    let ids: [String; 2] = ["finishing".into(), "active".into()];
+    write_status(&manager, owner, &ids[1], Running, None)?;
+    let send = |id: &str, session: &str, elapsed_review: bool| {
+        Bus::global().publish(BusEvent::BackgroundTaskStalled(BackgroundTaskStalled {
+            task_id: id.into(),
+            session_id: session.into(),
+            tool_name: "test".into(),
+            display_name: None,
+            elapsed_review,
+            stall_wake_seconds: 30,
+            running_secs: 300.0,
+            output_tail: String::new(),
+            output_file: manager.output_path_for(id),
+            notify: true,
+            wake: true,
+        }));
+    };
+    for (review, expected) in [(true, "elapsed_review"), (false, "stalled")] {
+        write_status(&manager, sid, &ids[0], Running, None)?;
+        let max = Duration::from_secs(30);
+        let mut wait = std::pin::pin!(wait_many(&manager, &ctx, &ids, max, false, "all"));
+        until_blocking(sid, &mut wait).await;
+        let start = Instant::now();
+        // An event for a now-terminal task or the wrong owner must not win.
+        write_status(&manager, sid, &ids[0], Completed, None)?;
+        send(&ids[0], sid, !review);
+        send(&ids[1], sid, !review);
+        send(&ids[1], owner, review);
+        let (reason, tasks) = wait.await?;
+        assert_eq!(reason, expected);
+        assert_eq!(tasks[0].status, Completed);
+        assert_eq!(tasks[1].status, Running);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(wait_registry::current(sid).is_none());
+    }
     Ok(())
 }
 

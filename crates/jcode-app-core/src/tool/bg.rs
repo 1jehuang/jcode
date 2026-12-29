@@ -414,6 +414,7 @@ fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static s
         background::BackgroundTaskWaitReason::Finished => "finished",
         background::BackgroundTaskWaitReason::Progress => "progress",
         background::BackgroundTaskWaitReason::Checkpoint => "checkpoint",
+        background::BackgroundTaskWaitReason::ElapsedReview => "elapsed_review",
         background::BackgroundTaskWaitReason::Stalled => "stalled",
         background::BackgroundTaskWaitReason::Timeout => "timeout",
     }
@@ -480,7 +481,7 @@ impl Tool for BgTool {
                 "notify": { "type": "boolean", "description": "delivery: default true." },
                 "wake": { "type": "boolean", "description": "delivery: default true." },
                 "stall_wake_seconds": { "type": "integer", "description": "delivery: also wake after N seconds without output (min 30)." },
-                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks without blocking." },
+                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks only. Long waits return for review at 5m of runtime, then every 10m." },
                 "return_on_progress": { "type": "boolean", "description": "wait: also return on first progress event. Default true." },
                 "wait_mode": { "type": "string", "enum": ["any", "all", "first_failure"], "description": "Multi-task wait. Default any." },
                 "tail_lines": { "type": "integer", "description": "Last N lines for output/tail/wait preview." },
@@ -761,6 +762,7 @@ impl BgTool {
                 let capped_wait =
                     super::codemode::cap_wait_seconds(requested_wait.min(MAX_WAIT_SECONDS));
                 let wait_duration = Duration::from_secs(capped_wait);
+                let started = tokio::time::Instant::now();
                 // watch/delivery only updates notification settings and does not
                 // block. Only the actual wait action owns foreground metadata.
 
@@ -789,6 +791,7 @@ impl BgTool {
                             ("user_message".to_string(), tasks)
                         }
                     };
+                    let waited = started.elapsed();
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
                     if capped_wait < requested_wait.min(MAX_WAIT_SECONDS) {
@@ -796,7 +799,9 @@ impl BgTool {
                             "Wait capped at {capped_wait}s by the script time limit.\n"
                         ));
                     }
-                    if reason == "user_message" {
+                    if reason == "elapsed_review" {
+                        output.push_str(&wait::review_note(&tasks, waited));
+                    } else if reason == "user_message" {
                         output.push_str(USER_INPUT_WAIT_NOTE);
                         output.push_str("\n\n");
                     }
@@ -810,12 +815,22 @@ impl BgTool {
                             ),
                             display_status(task)
                         ));
+                        if reason == "elapsed_review"
+                            && !is_terminal(&task.status)
+                            && let Some(progress) = &task.progress
+                        {
+                            output.push_str(&format!(
+                                "  Progress: {}\n",
+                                background::format_progress_summary(progress)
+                            ));
+                        }
                     }
                     return Ok(ToolOutput::new(output).with_title("bg wait multiple").with_metadata(json!({
                         "wait_reason": reason,
                         "wait_mode": mode,
                         "timed_out": reason == "timeout",
                         "max_wait_seconds": capped_wait,
+                        "waited_seconds": waited.as_secs(),
                         "tasks": tasks.iter().map(|task| task_metadata(manager, task)).collect::<Vec<_>>(),
                     })));
                 }
@@ -826,6 +841,7 @@ impl BgTool {
                     ));
                 };
                 let current = manager.status(&task_id).await;
+                let review_after = wait::review_after(current.as_slice());
                 let blocking = capped_wait > 0
                     && current
                         .as_ref()
@@ -840,7 +856,7 @@ impl BgTool {
                 let wait_result = tokio::select! {
                     result = manager.wait(
                         &task_id,
-                        wait_duration,
+                        wait_duration.min(review_after),
                         params
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
@@ -851,11 +867,19 @@ impl BgTool {
                     }
                 };
                 drop(wait_guard);
+                let waited = started.elapsed();
                 match wait_result {
                     Some(wait_result) => {
                         let task = wait_result.task;
                         require_wait_receipt(&ctx, &task)?;
-                        let reason = wait_result.reason;
+                        let reason = match wait_result.reason {
+                            background::BackgroundTaskWaitReason::Timeout
+                                if review_after <= wait_duration && waited >= review_after =>
+                            {
+                                background::BackgroundTaskWaitReason::ElapsedReview
+                            }
+                            reason => reason,
+                        };
                         let reason_str = wait_reason_label(reason);
                         let mut output = match reason {
                             background::BackgroundTaskWaitReason::AlreadyFinished => {
@@ -869,6 +893,9 @@ impl BgTool {
                             }
                             background::BackgroundTaskWaitReason::Checkpoint => {
                                 "Background task emitted a checkpoint event.\n\n".to_string()
+                            }
+                            background::BackgroundTaskWaitReason::ElapsedReview => {
+                                wait::review_note(std::slice::from_ref(&task), waited)
                             }
                             background::BackgroundTaskWaitReason::Stalled => {
                                 "Background task stall watchdog fired: no output or progress for its stall window. The task is still running; inspect it and decide whether to keep waiting or cancel.\n\n".to_string()
@@ -926,6 +953,7 @@ impl BgTool {
                                 "wait_reason": reason_str,
                                 "timed_out": matches!(reason, background::BackgroundTaskWaitReason::Timeout),
                                 "max_wait_seconds": capped_wait,
+                                "waited_seconds": waited.as_secs(),
                                 "return_on_progress": params.return_on_progress.unwrap_or_else(default_wait_return_on_progress),
                                 "exit_code": task.exit_code,
                                 "progress": task.progress,
@@ -962,6 +990,10 @@ fn ctx(session: &str) -> ToolContext {
 #[cfg(test)]
 #[path = "bg_ownership_tests.rs"]
 mod ownership_tests;
+
+#[cfg(test)]
+#[path = "bg_review_tests.rs"]
+mod review_tests;
 
 #[cfg(test)]
 mod tests {
