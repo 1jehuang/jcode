@@ -3,7 +3,6 @@
 //! bearer, GitHub permission or device/sandbox capability is ever restored.
 use super::*;
 use crate::TenantStore;
-use std::sync::Weak;
 use tokio::time::sleep;
 
 /// Retirement uses active_turns == 0. Include the time spent waiting for a
@@ -159,10 +158,7 @@ impl Runtime {
             let mut workspace = MobileWorkspace::inbox(
                 &ctx,
                 session,
-                account
-                    .as_ref()
-                    .map(Arc::downgrade)
-                    .unwrap_or_else(Weak::new),
+                account.as_ref().map(Arc::downgrade).unwrap_or_default(),
                 item.expires,
                 Base::committed(item.parent.clone()),
             );

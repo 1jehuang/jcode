@@ -60,6 +60,24 @@ impl Fixture {
     fn tenant_root(&self) -> PathBuf {
         self._root.path().join("tenants/owner")
     }
+
+    async fn wait_for_commit_on_disk(&self, turn: &str) -> Result<()> {
+        let path = self
+            .tenant_root()
+            .join(format!("sessions/{ID}.checkpoint.json"));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let cp: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                if cp["continuity"]["turn_id"] == turn && cp["continuity"]["outcome"] == "committed"
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -100,19 +118,7 @@ async fn accepts_two_while_busy_finishes_in_order_after_send_socket_closes() -> 
     // even a receipt GET. The client can sleep while the queue drains.
     drop(stream);
     f.finish.notify_one();
-    timeout(Duration::from_secs(5), async {
-        loop {
-            let path = f
-                .tenant_root()
-                .join(format!("sessions/{ID}.checkpoint.json"));
-            let cp: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            if cp["continuity"]["turn_id"] == THIRD && cp["continuity"]["outcome"] == "committed" {
-                break;
-            }
-            sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await?;
+    f.wait_for_commit_on_disk(THIRD).await?;
     f.receipt(SECOND, "committed").await?;
     f.receipt(THIRD, "committed").await?;
     assert!(!payload.exists());
@@ -445,7 +451,7 @@ async fn paired_mobile_process() -> Result<()> {
         .await?
         .error_for_status()?;
     timeout(Duration::from_secs(3), f.started.notified()).await?;
-    let mut client = tokio::process::Command::new(std::env::var_os("JCODE_INBOX_CLIENT").unwrap());
+    let mut client = tokio::process::Command::new(jcode_env::var_os("JCODE_INBOX_CLIENT").unwrap());
     client
         .kill_on_drop(true)
         .env_clear()
@@ -471,6 +477,7 @@ async fn paired_mobile_process() -> Result<()> {
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     drop(stream);
     f.finish.notify_one();
+    f.wait_for_commit_on_disk(turns[1]).await?;
     f.receipt(turns[1], "committed").await?;
     f.receipt(turns[0], "committed").await?;
     assert_eq!(f.wait_for("ready").await?["revision"], turns[1]);

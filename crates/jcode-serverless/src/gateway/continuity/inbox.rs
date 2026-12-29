@@ -205,10 +205,10 @@ pub(in crate::gateway) async fn receipt(
     };
     if state == State::Queued
         && let Some(cp) = checkpoint(ctx, session)?
+        && pending_turn(&cp) == Some(turn)
+        && observe::other_owner(ctx, session)?
     {
-        if pending_turn(&cp) == Some(turn) && observe::other_owner(ctx, session)? {
-            state = State::Running;
-        }
+        state = State::Running;
     }
     observe::respond_private(stream, &wire(ctx, session, turn, state)?).await
 }
