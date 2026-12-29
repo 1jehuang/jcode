@@ -249,3 +249,22 @@ fn effective_selected_row_skips_headers_in_file_mention_mode() {
     // file-mention popover).
     assert_eq!(effective_selected_row(0, &rows, false), 0);
 }
+
+#[test]
+fn composer_mode_keeps_file_mention_when_a_slash_word_ends_the_input() {
+    // Cursor sits right after "@ma" mid-sentence while a slash token ends the
+    // input. Suggestion generation picks the cursor's @ mention, so the mode
+    // must too: Enter must accept the file row, not replace the whole draft
+    // with the slash token (greptile "completion erases the draft").
+    let input = "compare @ma against /tmp/reference";
+    let cursor = input.find('@').unwrap() + 3; // right after "@ma"
+    assert_eq!(
+        composer_mode(input, cursor, false),
+        ComposerMode::FileMention
+    );
+    // Cursor at the end still sees the slash token, as before.
+    assert_eq!(
+        composer_mode(input, input.len(), false),
+        ComposerMode::SlashCommand
+    );
+}

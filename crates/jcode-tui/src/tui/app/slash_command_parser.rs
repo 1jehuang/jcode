@@ -25,7 +25,7 @@ pub(super) fn find_known_commands(input: &str, names: &[&str]) -> Vec<SlashComma
 }
 
 /// Return the slash-token span currently being edited, if any.
-pub(super) fn active_token_before_cursor(input: &str, cursor: usize) -> Option<(usize, usize)> {
+pub(crate) fn active_token_before_cursor(input: &str, cursor: usize) -> Option<(usize, usize)> {
     let cursor = cursor.min(input.len());
     if !input.is_char_boundary(cursor) {
         return None;

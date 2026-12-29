@@ -67,7 +67,7 @@ fn composer_mode(input: &str, cursor: usize, is_remote_mode: bool) -> ComposerMo
         } else {
             ComposerMode::ShellLocal
         }
-    } else if app::has_safe_slash_command_token(input)
+    } else if app::slash_token_before(input, cursor)
         || input[..cursor].trim_start().starts_with('/')
     {
         ComposerMode::SlashCommand
