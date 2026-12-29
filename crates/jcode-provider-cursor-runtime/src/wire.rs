@@ -667,14 +667,54 @@ pub struct ExecServerMessage {
     pub variant: ExecServerMessageVariant,
 }
 
+/// Returns true for ExecServerMessage fields that carry an execution payload.
+fn is_exec_payload_field(field: u64) -> bool {
+    matches!(
+        field,
+        2 | 3
+            | 4
+            | 5
+            | 7
+            | 8
+            | 9
+            | 10
+            | 11
+            | 14
+            | 16
+            | 17
+            | 18
+            | 20
+            | 21
+            | 22
+            | 23
+            | 36
+            | 41
+            | 42
+            | 43
+    )
+}
+
 /// Decode an `ExecServerMessage` from protobuf wire bytes.
 pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
     let mut id = None;
     let mut exec_id = None;
     let mut variant = None;
 
+    if jcode_env::var_os("CURSOR_STREAM_DEBUG").is_some() {
+        let fields = checked_fields(bytes)?;
+        let desc: Vec<(u64, u8, usize)> =
+            fields.iter().map(|f| (f.field, f.wire, f.data.len())).collect();
+        eprintln!(
+            "cursor-stream: ExecServerMessage len={} fields={desc:?}",
+            bytes.len()
+        );
+    }
+
     for field in checked_fields(bytes)? {
-        if !matches!(field.field, 1 | 15 | 19) && variant.is_some() {
+        // Known execution payload fields are mutually exclusive. Unknown new
+        // metadata fields (for example field 55 emitted next to mcp_state)
+        // must not turn an otherwise valid request into an ambiguity error.
+        if is_exec_payload_field(field.field) && variant.is_some() {
             bail!("Ambiguous Cursor execution request");
         }
         match field.field {
