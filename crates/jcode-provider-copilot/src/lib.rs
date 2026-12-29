@@ -55,6 +55,13 @@ pub fn is_retired_model(model: &str) -> bool {
 pub struct PersistedCatalog {
     pub models: Vec<String>,
     pub fetched_at_rfc3339: String,
+    /// Per-model input limits reported by `/models`, so a warm start uses the
+    /// account's real caps before the live catalog arrives.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub context_limits: HashMap<String, usize>,
+    /// Per-model output token caps reported by `/models`.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub output_limits: HashMap<String, usize>,
 }
 
 pub fn is_known_display_model(model: &str) -> bool {

@@ -234,6 +234,19 @@ fn model_id_for_capability_lookup(model: &str, provider: Option<&str>) -> (Strin
     (lookup, is_1m)
 }
 
+/// Context-limit cache key for a Copilot model's live catalog limit.
+///
+/// Copilot's `/models` endpoint reports per-model limits that can differ from
+/// the same model id served elsewhere (it caps prompts well below the vendor
+/// window), so its limits live under a provider-scoped key rather than the
+/// bare model id shared with other providers.
+pub fn copilot_context_limit_cache_key(model: &str) -> String {
+    let model = model.trim().to_ascii_lowercase();
+    let model = model.strip_prefix("copilot:").unwrap_or(&model);
+    format!("copilot:{model}")
+}
+
+/// Static Copilot limits, used only until the live catalog reports one.
 fn copilot_context_limit_for_model(model: &str) -> usize {
     match model {
         "claude-sonnet-4" | "claude-sonnet-4-6" | "claude-sonnet-4.6" => 128_000,
@@ -341,7 +354,12 @@ pub fn context_limit_for_model_with_provider_and_cache(
     let model = model.as_str();
 
     if matches!(provider, Some("copilot")) {
-        return Some(copilot_context_limit_for_model(model));
+        // The limit Copilot reports for this account and model wins over the
+        // static table, which can only guess and drifts as Copilot changes caps.
+        return Some(
+            cached_context_limit(&copilot_context_limit_cache_key(model))
+                .unwrap_or_else(|| copilot_context_limit_for_model(model)),
+        );
     }
 
     // Claude models: classify long-context behavior centrally. For generations
@@ -782,6 +800,48 @@ mod tests {
         );
     }
 
+    /// Copilot's live `/models` limit wins over the static Copilot table, and is
+    /// only read from the provider-scoped key so another provider's catalog entry
+    /// for the same bare id cannot leak in.
+    #[test]
+    fn copilot_reported_limit_wins_over_static_table() {
+        let reported = |key: &str| (key == "copilot:claude-sonnet-4.6").then_some(160_000);
+        assert_eq!(
+            context_limit_for_model_with_provider_and_cache(
+                "claude-sonnet-4.6",
+                Some("copilot"),
+                reported,
+            ),
+            Some(160_000)
+        );
+        assert_eq!(
+            context_limit_for_model_with_provider_and_cache(
+                "copilot:Claude-Sonnet-4.6",
+                Some("copilot"),
+                reported,
+            ),
+            Some(160_000)
+        );
+        // Unreported models keep the static fallback.
+        assert_eq!(
+            context_limit_for_model_with_provider_and_cache("gpt-5.4", Some("copilot"), reported),
+            Some(128_000)
+        );
+        // A bare-id entry from another provider is not a Copilot limit.
+        assert_eq!(
+            context_limit_for_model_with_provider_and_cache(
+                "claude-sonnet-4.6",
+                Some("copilot"),
+                |key| (key == "claude-sonnet-4.6").then_some(1_000_000),
+            ),
+            Some(128_000)
+        );
+        assert_eq!(
+            copilot_context_limit_cache_key(" COPILOT:gpt-5.4 "),
+            "copilot:gpt-5.4"
+        );
+    }
+
     /// With nothing configured the custom endpoint still falls back to the static
     /// Claude value as a last resort, rather than reporting no limit at all.
     #[test]
@@ -1036,10 +1096,11 @@ mod tests {
             }),
             Some(1_050_000)
         );
-        // Copilot provider limits still take precedence over the cache.
+        // A bare-id cache entry (another provider's catalog or config) must not
+        // override Copilot; only Copilot's own reported limit can.
         assert_eq!(
-            context_limit_for_model_with_provider_and_cache("gpt-5.4", Some("copilot"), |_| {
-                Some(1_050_000)
+            context_limit_for_model_with_provider_and_cache("gpt-5.4", Some("copilot"), |model| {
+                (model == "gpt-5.4").then_some(1_050_000)
             }),
             Some(128_000)
         );
