@@ -363,6 +363,54 @@ fn undo_restores_file_chip_after_backspace() {
     );
 }
 
+/// While a turn is running the renderer hides FileMention rows
+/// (command_suggestions_active), so the key handler must not claim their
+/// keys either: Enter has to submit/queue the typed text and arrows move
+/// the cursor instead of an invisible selection (greptile "Hidden
+/// suggestions claim keys").
+#[test]
+fn hidden_file_mentions_do_not_claim_keys_while_processing() {
+    let mut app = create_test_app();
+    app.is_remote = false;
+    app.input = "@main".to_string();
+    app.cursor_pos = app.input.len();
+    app.is_processing = true;
+
+    seed_suggestions(
+        &mut app,
+        vec![("src/main.rs".to_string(), "file")],
+    );
+
+    let selected_before = app.command_suggestion_selected;
+    assert!(!app.handle_command_suggestion_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE
+    ));
+    assert!(!app.handle_command_suggestion_key(
+        crossterm::event::KeyCode::Down,
+        crossterm::event::KeyModifiers::NONE
+    ));
+    assert!(!app.handle_command_suggestion_key(
+        crossterm::event::KeyCode::Up,
+        crossterm::event::KeyModifiers::NONE
+    ));
+    assert_eq!(app.command_suggestion_selected, selected_before);
+    assert_eq!(app.input, "@main", "Enter must not accept an unseen row");
+    assert!(app.file_chips.is_empty());
+
+    // Idle again, the same keys work: this is the processing gate, not a
+    // removal of the feature.
+    app.is_processing = false;
+    seed_suggestions(
+        &mut app,
+        vec![("src/main.rs".to_string(), "file")],
+    );
+    assert!(app.handle_command_suggestion_key(
+        crossterm::event::KeyCode::Down,
+        crossterm::event::KeyModifiers::NONE
+    ));
+}
+
 /// A popover showing only the "⏳ No matching files" sentinel must not trap
 /// navigation keys: Up/Down fall through to normal input handling instead of
 /// moving a selection among message rows (greptile "No matches block

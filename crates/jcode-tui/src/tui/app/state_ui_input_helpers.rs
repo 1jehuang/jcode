@@ -1180,6 +1180,17 @@ impl App {
             return false;
         }
 
+        // Same visibility rule the renderer applies (ui_input.rs
+        // command_suggestions_active): while a turn runs, FileMention rows
+        // are hidden, so their Enter and arrow keys must fall through to
+        // submit/queue and cursor motion instead of moving an unseen
+        // selection or replacing the text with an invisible choice.
+        let mention_mode =
+            crate::tui::ui::input_ui::is_at_file_mode(&self.input, self.cursor_pos, self.is_remote);
+        if mention_mode && self.is_processing() {
+            return false;
+        }
+
         // A popover showing only sentinel rows (building-index hint,
         // "⏳ No matching files") has nothing to navigate: every row is a
         // message, not a completion. Up/Down must fall through to normal

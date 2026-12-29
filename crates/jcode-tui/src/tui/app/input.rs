@@ -4065,31 +4065,12 @@ impl App {
             return;
         }
 
-        // Expand @file references: read file contents into the prompt.
-        let file_chips = std::mem::take(&mut self.file_chips);
-        input = expand_file_chips(self, input, &file_chips);
-
-        self.follow_chat_bottom(); // Reset to bottom and resume auto-scroll on new input
-
-        // Finalize any uncommitted streamed text so the new prompt lands in
-        // order instead of under the last tool call.
-        self.commit_pending_streaming_assistant_message();
-
-        if let Some(pending) = self.pending_login.take() {
-            self.handle_login_input(pending, input);
-            return;
-        }
-
-        if let Some(pending) = self.pending_account_input.take() {
-            self.handle_pending_account_input(pending, input);
-            return;
-        }
-
-        if let Some(name) = self.pending_ssh_remote_name.take() {
-            commands::handle_pending_ssh_remote_target(self, name, input);
-            return;
-        }
-
+        // Shell input dispatches on the typed text only, before file chips
+        // expand: an attached chip whose path text survived in the composer
+        // ("!cat @main.rs") would otherwise inject the file's contents into
+        // the command passed to bash -c as extra command lines. The chips
+        // stay attached: their path is still in the composer text, so
+        // consuming them here would silently lose the attachment.
         if let Some(command) = extract_input_shell_command(&input) {
             self.push_display_message(DisplayMessage::user(raw_input));
 
@@ -4118,6 +4099,34 @@ impl App {
                 command.to_string(),
                 self.session.working_dir.clone(),
             );
+            return;
+        }
+
+        // Expand @file references: read file contents into the prompt. Shell
+        // input never reaches this point, so the command text stays as typed.
+        let file_chips = std::mem::take(&mut self.file_chips);
+        if extract_input_shell_command(&input).is_none() {
+            input = expand_file_chips(self, input, &file_chips);
+        }
+
+        self.follow_chat_bottom(); // Reset to bottom and resume auto-scroll on new input
+
+        // Finalize any uncommitted streamed text so the new prompt lands in
+        // order instead of under the last tool call.
+        self.commit_pending_streaming_assistant_message();
+
+        if let Some(pending) = self.pending_login.take() {
+            self.handle_login_input(pending, input);
+            return;
+        }
+
+        if let Some(pending) = self.pending_account_input.take() {
+            self.handle_pending_account_input(pending, input);
+            return;
+        }
+
+        if let Some(name) = self.pending_ssh_remote_name.take() {
+            commands::handle_pending_ssh_remote_target(self, name, input);
             return;
         }
 
