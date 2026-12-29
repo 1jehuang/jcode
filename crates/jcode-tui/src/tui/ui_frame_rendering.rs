@@ -77,10 +77,15 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
     // exactly how the parallel suite produced load-dependent flakes: a wheel-up
     // read a sibling's scroll extent, and a frame comparison picked up a
     // sibling's flicker notice. Serialize here so no call site can forget.
-    // Reentrant per thread, so tests that already hold the lock pay nothing.
+    // Reentrant per thread via the guard's held-tracking, so tests that
+    // already hold the lock pay nothing instead of deadlocking on it.
     #[cfg(test)]
-    let _render_guard = render_state_test_lock();
+    crate::tui::ui::with_render_state_lock(|| draw_locked(frame, app));
+    #[cfg(not(test))]
+    draw_locked(frame, app);
+}
 
+fn draw_locked(frame: &mut Frame, app: &dyn TuiState) {
     if !secondary_render_active() {
         record_idle_animation_area(None);
     }
