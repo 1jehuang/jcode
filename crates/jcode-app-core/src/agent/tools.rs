@@ -112,13 +112,21 @@ pub(super) fn cap_sdk_tool_content_for_history(
 /// Relayed rounds come from a remote agent loop (hosted models, SDK relay)
 /// whose tools ran elsewhere: a locally stored fold ref is a dead citation
 /// there, because `fold_expand` executes where the tool ran, next to a
-/// ledger that never saw this content.
+/// ledger that never saw this content. The `is_error` flag does not skip
+/// the cap: an oversized failed result is truncated like any other, only
+/// never folded. It stays a parameter so callers document which rounds are
+/// relayed-error rounds, and so a future folding path keeps refusing to
+/// fold them (relayed rounds never fold, error or not).
+#[expect(
+    unused_variables,
+    reason = "is_error is deliberately unused: relayed rounds never fold, so the only job left for the flag is documentation at the call sites"
+)]
 pub(super) fn cap_sdk_tool_content_for_history_unfolded(
     tool_name: &str,
     content: String,
     is_error: bool,
 ) -> String {
-    if is_error || content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
+    if content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
         return content;
     }
     truncate_sdk_tool_content_for_history(tool_name, content)
@@ -369,6 +377,34 @@ mod tests {
                 .contains(&format!("kept first {kept_chars} chars")),
             "notice must report the actually kept char count: {}",
             capped.output
+        );
+    }
+
+    #[test]
+    fn unfolded_error_result_above_cap_is_capped_not_folded() {
+        // Greptile P1 regression: a failed SDK/hosted tool result above the
+        // history cap must not enter saved history in full. It passes through
+        // the same truncation as successful results and never gains a fold
+        // ref, because relayed rounds cannot expand one.
+        let error_text = "E connection refused: ".repeat(40_000);
+        assert!(error_text.chars().count() > MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        let capped = cap_sdk_tool_content_for_history_unfolded("custom", error_text.clone(), true);
+        assert!(
+            capped.chars().count() < error_text.chars().count(),
+            "oversized error result must be capped, not stored in full"
+        );
+        assert!(capped.contains("Tool output truncated by jcode"));
+        assert!(capped.contains("tool `custom` produced"));
+        assert!(
+            !capped.contains("[folded "),
+            "error output must never carry a fold ref"
+        );
+        // Small error results stay verbatim: the cap only bites above the
+        // limit.
+        let small = "boom: no such tool";
+        assert_eq!(
+            cap_sdk_tool_content_for_history_unfolded("custom", small.to_string(), true),
+            small
         );
     }
 
