@@ -88,7 +88,11 @@ impl SessionPicker {
                 *self.list_state.offset_mut() = list_offset;
             }
         }
-        changed || cloud_changed
+        // `closures_changed` must reach the return value too: an expired
+        // closure changes neither `live_presence` nor the cloud snapshot, so
+        // without it an idle picker kept the old row order until an unrelated
+        // event repainted it (Greptile round 4).
+        changed || cloud_changed || closures_changed
     }
 
     /// A recent final-client EOF, not recent messages or a daemon-owned Agent.

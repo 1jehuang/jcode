@@ -218,6 +218,39 @@ fn test_maybe_refresh_live_presence_throttles_and_detects_changes() {
     picker.set_live_presence_for_test(vec![live_presence("session_live", true)]);
     assert!(!picker.maybe_refresh_live_presence());
 }
+
+#[test]
+fn test_expired_closure_alone_still_reports_a_change() {
+    // A closure that ages out of the recent window changes neither the live
+    // presence snapshot nor the cloud poll, so its expiry reaches callers
+    // only through `closures_changed`. If that flag stays out of the return
+    // value, an idle picker keeps the promoted row order until an unrelated
+    // event repaints it (Greptile round 4).
+    let mut picker = SessionPicker::new(vec![make_session(
+        "closure_expired",
+        "expired",
+        false,
+        SessionStatus::Closed,
+    )]);
+    picker
+        .recent_window_closures
+        .insert("closure_expired".into(), Utc::now());
+    picker.rebuild_items();
+    assert!(picker.session_recently_closed(picker.all_sessions.first().unwrap()));
+    // Age the closure past `resume_recent_close_seconds` (default window),
+    // then run the refresh on an otherwise-unchanged picker: the rebuild
+    // must drop the promoted row AND the method must report the change.
+    picker
+        .recent_window_closures
+        .insert(
+            "closure_expired".into(),
+            Utc::now() - ChronoDuration::days(1),
+        );
+    picker.live_presence_refreshed_at = None;
+    assert!(picker.maybe_refresh_live_presence());
+    assert!(!picker.session_recently_closed(picker.all_sessions.first().unwrap()));
+}
+
 #[test]
 fn test_latest_view_sorts_strictly_by_recency_without_triage() {
     // Oldest first in the input vector so the test proves the sort, not the
