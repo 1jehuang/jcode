@@ -30,6 +30,7 @@ fn debug_provider_route(
             "openai" | "codex" => method.is_openai_credential_route(),
             "openrouter" => method == Method::OpenRouter,
             "cursor" => method == Method::Cursor,
+            "cursor-acp" => method == Method::CursorAcp,
             "copilot" => method == Method::Copilot,
             "gemini" => method == Method::CodeAssistOAuth,
             "antigravity" => method == Method::Antigravity,
@@ -642,34 +643,10 @@ pub(super) async fn execute_debug_command(
         let claude_usage = crate::usage::get_sync();
         let claude_usage_exhausted =
             claude_usage.five_hour >= 0.99 && claude_usage.seven_day >= 0.99;
-        let default_model = match provider.as_str() {
-            "claude" | "anthropic" => {
-                if claude_usage_exhausted {
-                    "claude-sonnet-4-6"
-                } else {
-                    jcode_provider_core::DEFAULT_CLAUDE_MODEL
-                }
-            }
-            "openai" | "codex" => jcode_provider_core::DEFAULT_OPENAI_MODEL,
-            "openrouter" => "anthropic/claude-sonnet-4",
-            "cursor" => "gpt-5",
-            "cursor-acp" => "default",
-            "copilot" => "copilot:claude-sonnet-4",
-            "gemini" => "gemini-2.5-pro",
-            "antigravity" => "default",
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "Unknown provider '{}'. Use: claude, openai, openrouter, cursor, cursor-acp, copilot, gemini, antigravity",
-                    provider
-                ));
-            }
-        };
-        let model_spec = crate::provider::MultiProvider::model_switch_request_for_session_model(
-            default_model,
-            Some(&provider),
-        );
         let mut agent = agent.lock().await;
-        agent.set_model(&model_spec)?;
+        let selection =
+            debug_provider_route(&provider, agent.model_routes(), claude_usage_exhausted)?;
+        agent.set_route_selection(&selection)?;
         crate::telemetry::record_provider_switch();
         let payload = serde_json::json!({
             "model": agent.provider_model(),
@@ -779,6 +756,8 @@ mod tests {
                 ("anthropic-api-key", "claude-opus-101", true),
                 ("copilot", "claude-opus-102.1", true),
                 ("jcode-subscription", "gpt-99", true),
+                ("cursor-acp", "gpt-99", true),
+                ("cursor-acp", "claude-opus-103", true),
             ]
             .map(
                 |(method, model, available)| jcode_provider_core::ModelRoute {
@@ -803,6 +782,14 @@ mod tests {
             "claude-oauth@work:claude-sonnet-4-6"
         );
         assert_eq!(pick("copilot", false).unwrap(), "copilot:claude-opus-102.1");
+        // set_provider must stay catalog-driven for every method, including
+        // Cursor ACP; a regression back to a hardcoded model list would ignore
+        // the eligible cursor-acp releases and fail here.
+        assert_eq!(
+            pick("cursor-acp", false).unwrap(),
+            "cursor-acp:gpt-99",
+            "cursor-acp selection must come from the model routes, not a hardcoded list"
+        );
         assert!(pick("openai", false).is_err());
     }
 

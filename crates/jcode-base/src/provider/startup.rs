@@ -416,7 +416,6 @@ impl MultiProvider {
             "[TIMING] provider_init parts: creds={creds_ms}ms, runtimes={runtimes_ms}ms, route={route_ms}ms"
         ));
         result.spawn_cursor_acp_catalog_refresh_if_needed();
-        result.auto_select_active_multi_account();
         crate::logging::info(&format!(
             "[TIMING] provider_init: anthropic={}, openai={}, copilot={}, antigravity={}, gemini={}, cursor={}, cursor_acp={}, bedrock={}, openrouter={}, total={}ms",
             result

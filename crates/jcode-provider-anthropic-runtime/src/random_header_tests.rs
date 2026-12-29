@@ -221,3 +221,66 @@ default_model = "claude-sonnet-4-6"
     ));
     jcode_base::config::Config::invalidate_cache();
 }
+
+/// The catalog cache identity must cover the configured random headers and
+/// rotation window. Catalog requests draw their effective headers from the
+/// candidate set, so a changed candidate file or rotation setting changes
+/// which account/route serves discovery; reusing the previous scope would let a
+/// fresh catalog from the old settings suppress discovery for the new ones.
+/// Reading the scope must not draw a candidate (that would consume a rotation
+/// slot), so the scope must stay identical across repeated reads.
+#[test]
+fn catalog_scope_tracks_random_header_configuration_without_drawing() {
+    let _guard = jcode_base::storage::lock_test_env();
+    jcode_base::provider_catalog::reset_shared_random_header_rotations_for_tests();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-anthropic-api-key");
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "anthropic-api");
+
+    let base = AnthropicProvider::new();
+    let base_scope = base.catalog_scope_for_route(false);
+    assert_eq!(base_scope, base.catalog_scope_for_route(false));
+
+    let _random = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"x-tenant":["a","b"]}"#,
+    );
+    let with_candidates = AnthropicProvider::new();
+    let candidates_scope = with_candidates.catalog_scope_for_route(false);
+    assert_eq!(
+        candidates_scope,
+        with_candidates.catalog_scope_for_route(false)
+    );
+    assert_ne!(
+        base_scope, candidates_scope,
+        "configured random headers must change the catalog cache identity"
+    );
+
+    let _rotation = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "3");
+    let rotated = AnthropicProvider::new();
+    let rotation_scope = rotated.catalog_scope_for_route(false);
+    assert_ne!(
+        candidates_scope, rotation_scope,
+        "a changed rotation window must change the catalog cache identity"
+    );
+
+    let _changed = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"x-tenant":["a","c"]}"#,
+    );
+    let changed_candidates = AnthropicProvider::new();
+    assert_ne!(
+        rotation_scope,
+        changed_candidates.catalog_scope_for_route(false),
+        "a changed candidate set must change the catalog cache identity"
+    );
+
+    // Same credential, no random headers: the identity must return to the
+    // base scope so unconfigured sessions keep sharing one catalog.
+    drop(_changed);
+    drop(_rotation);
+    drop(_random);
+    let cleared = AnthropicProvider::new();
+    assert_eq!(base_scope, cleared.catalog_scope_for_route(false));
+}

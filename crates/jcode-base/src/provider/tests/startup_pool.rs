@@ -403,6 +403,73 @@ fn startup_pool_head_binds_when_config_default_fails_to_apply() {
     });
 }
 
+/// Provider construction must not wait on per-account usage endpoints. The
+/// constructor-time probe-based rotation could spend ~15s per uncached account
+/// inside `new_fast()` and fresh-session forks; startup routing now uses the
+/// cached, account-scoped pool route only.
+#[test]
+fn startup_construction_skips_blocking_usage_probe_rotation() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _guard = runtime.enter();
+        for label in ["claude-spent", "claude-fresh"] {
+            auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                label: label.into(),
+                access: format!("access-{label}"),
+                refresh: "refresh".into(),
+                expires: chrono::Utc::now().timestamp_millis() + 86_400_000,
+                email: None,
+                subscription_type: Some("max".into()),
+                scopes: vec![],
+            })
+            .unwrap();
+        }
+        auth::claude::set_active_account_override(Some("claude-spent".into()));
+        crate::config::Config::set_default_model(None, None).unwrap();
+        // Neither account is in the auto-switch pool, so no pool route can
+        // change the selection: any account change could only come from the
+        // removed probe-based rotation.
+        crate::auth::account_pool::AccountPool::default()
+            .save()
+            .unwrap();
+        // Seed persisted usage: the active account is exhausted, the other one
+        // has headroom. The old constructor probe rotated on exactly this.
+        let persisted = serde_json::json!({
+            "label:claude-spent": {
+                "last_good": {
+                    "fetched_unix_ms": chrono::Utc::now().timestamp_millis(),
+                    "five_hour": 1.0, "five_hour_resets_at": "2999-01-01T00:00:00Z",
+                    "seven_day": 1.0, "seven_day_resets_at": "2999-01-01T00:00:00Z",
+                    "seven_day_opus": null, "model_scoped": [], "extra_usage_enabled": false
+                }, "error": null, "error_unix_ms": null
+            },
+            "label:claude-fresh": {
+                "last_good": {
+                    "fetched_unix_ms": chrono::Utc::now().timestamp_millis(),
+                    "five_hour": 0.1, "five_hour_resets_at": null,
+                    "seven_day": 0.1, "seven_day_resets_at": null,
+                    "seven_day_opus": null, "model_scoped": [], "extra_usage_enabled": false
+                }, "error": null, "error_unix_ms": null
+            }
+        });
+        crate::usage::import_limits_snapshot(&serde_json::to_vec(&persisted).unwrap());
+
+        let router = MultiProvider::new_fast();
+        let notices = router.drain_startup_notices();
+        assert!(
+            notices
+                .iter()
+                .all(|notice| !notice.contains("Auto-switched")),
+            "construction must not emit probe-based rotation notices: {notices:?}"
+        );
+        assert_eq!(
+            auth::claude::active_account_label().as_deref(),
+            Some("claude-spent"),
+            "construction must not rewrite the global active account"
+        );
+    });
+}
+
 fn startup_pool_fixture() -> crate::auth::account_pool::AccountPool {
     crate::env::set_var("OPENAI_API_KEY", "sk-openai-3");
     for label in ["openai-1", "openai-2", "openai-3"] {

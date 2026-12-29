@@ -929,6 +929,13 @@ pub fn apply_named_provider_profile_env_from_config(
         profile.provider_type,
         crate::config::NamedProviderType::AnthropicCompatible
     ) {
+        let merged_random = resolved_provider_random_header_candidates(
+            &config.provider,
+            Some(profile),
+            "[provider]",
+        )?;
+        let rotation = effective_random_headers_rotation_requests(&config.provider, Some(profile));
+        let merged_headers = merged_provider_header_overrides(&config.provider, Some(profile));
         crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", profile_name);
         crate::env::set_var("JCODE_ANTHROPIC_API_BASE", &api_base);
         crate::env::set_var("JCODE_RUNTIME_PROVIDER", "anthropic-api");
@@ -1014,7 +1021,6 @@ pub fn apply_named_provider_profile_env_from_config(
         // user_agent as base, this profile's own values winning per header
         // name) so the anthropic runtime's JCODE_ANTHROPIC_HEADERS parsing
         // applies the same precedence as the OpenAI-compatible runtime.
-        let merged_headers = merged_provider_header_overrides(&config.provider, Some(profile));
         if merged_headers.is_empty() {
             crate::env::remove_var("JCODE_ANTHROPIC_HEADERS");
         } else {
@@ -1025,12 +1031,6 @@ pub fn apply_named_provider_profile_env_from_config(
                 })?,
             );
         }
-        let merged_random = resolved_provider_random_header_candidates(
-            &config.provider,
-            Some(profile),
-            "[provider]",
-        )?;
-        let rotation = effective_random_headers_rotation_requests(&config.provider, Some(profile));
         if merged_random.is_empty() {
             crate::env::remove_var("JCODE_ANTHROPIC_RANDOM_HEADERS");
             crate::env::remove_var("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION");

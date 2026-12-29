@@ -945,12 +945,11 @@ impl AnthropicProvider {
             catalog::local_scope_for_route(true, self.oauth_account_label().as_deref())
         } else {
             // The cache identity must hash the credential that actually signs
-            // direct catalog requests. A `[provider.headers]` x-api-key override
-            // (or a named-profile key) changes the account the catalog belongs
-            // to; hashing only the underlying ANTHROPIC_API_KEY would let a
-            // fresh catalog from the previous account suppress discovery for
-            // the new one. The digest is a hash, never the key itself.
-            use sha2::{Digest, Sha256};
+            // direct catalog requests (a `[provider.headers]` x-api-key override
+            // changes the account the catalog belongs to) plus the configured
+            // random-header candidates and rotation window, so a changed
+            // candidate file or rotation setting cannot reuse the previous
+            // catalog. The digest is a hash, never the key itself.
             let effective = self
                 .direct_transport
                 .headers
@@ -963,10 +962,8 @@ impl AnthropicProvider {
                         .ok()
                         .map(|key| key.as_bytes().to_vec())
                 });
-            format!(
-                "api-key::{:x}",
-                Sha256::digest(effective.as_deref().unwrap_or_default())
-            )
+            self.direct_transport
+                .catalog_scope_digest(effective.as_deref().unwrap_or_default())
         }
     }
 

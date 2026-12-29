@@ -783,3 +783,73 @@ fn shared_random_header_rotation_shares_per_profile_and_isolates_distinct_profil
         "request 3 across main+swarm must rotate to the other candidate"
     );
 }
+
+/// A rejected Anthropic profile switch must leave the environment untouched.
+/// Validation used to run after the profile name, endpoint, key source and
+/// headers were already applied, so a missing `random_header_files` file left
+/// the rejected profile's endpoint and credentials active for later provider
+/// construction. Every fallible input is now resolved before the first env
+/// mutation.
+#[test]
+fn anthropic_profile_switch_failure_leaves_env_untouched() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_HOME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_ENV_FILE",
+        "JCODE_ANTHROPIC_AUTH",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_RUNTIME_PROVIDER",
+    ]);
+    let temp = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config dir");
+    std::fs::write(
+        &config_path,
+        r#"
+        [providers.broken-claude]
+        type = "anthropic-compatible"
+        base_url = "https://broken.example.com/v1/"
+        auth = "header"
+        api_key_env = "BROKEN_CLAUDE_TOKEN"
+        default_model = "claude-custom"
+
+        [providers.broken-claude.random_header_files]
+        x-file-user-id = "missing-candidates.txt"
+        "#,
+    )
+    .expect("write config");
+
+    let error = apply_named_provider_profile_env("broken-claude")
+        .expect_err("missing random_header_files file must reject the switch");
+    assert!(error.to_string().contains("could not be read"), "{error}");
+    for key in [
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_AUTH",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_RUNTIME_PROVIDER",
+    ] {
+        assert!(
+            jcode_env::var_os(key).is_none(),
+            "rejected switch must not leave '{key}' set for later provider construction"
+        );
+    }
+
+    crate::config::Config::invalidate_cache();
+}

@@ -116,10 +116,63 @@ pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
         // a named-profile key via JCODE_ANTHROPIC_HEADERS) changes the account
         // the catalog belongs to. Readers and writers must agree on the
         // scope or a fresh refresh lands where readers never look (greptile
-        // 4900729251). The digest is a hash, never the key itself.
+        // 4900729251). Catalog requests also draw effective headers from the
+        // configured random-header candidates, so the candidate set and
+        // rotation window belong in the identity too. This must stay in
+        // lockstep (same fields, same order, same bytes) with the runtime's
+        // AnthropicProvider::catalog_scope_for_route, which hashes its
+        // DirectTransportConfig instead of re-reading env. The digest is a
+        // hash, never the key itself.
         let effective_key = effective_anthropic_catalog_api_key();
-        format!("api-key::{:x}", Sha256::digest(effective_key.as_bytes()))
+        let (candidates, rotation_requests) = resolved_catalog_random_header_inputs();
+        let mut hasher = Sha256::new();
+        hasher.update(effective_key.as_bytes());
+        hasher.update([0]);
+        hasher.update(rotation_requests.to_le_bytes());
+        hasher.update([0]);
+        for (name, values) in &candidates {
+            hasher.update(name.trim().to_ascii_lowercase().as_bytes());
+            hasher.update([0]);
+            for value in values {
+                hasher.update(value.trim().as_bytes());
+                hasher.update([0]);
+            }
+        }
+        format!("api-key::{:x}", hasher.finalize())
     }
+}
+
+/// Random-header inputs for the catalog scope, resolved in the same order as
+/// the runtime's `DirectTransportConfig::from_env`: the
+/// `JCODE_ANTHROPIC_RANDOM_HEADERS` bridge env when present (the named-profile
+/// switch writes its merged candidates there), otherwise the global
+/// `[provider]` config (including `random_header_files`); the rotation window
+/// from `JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION` or config default.
+fn resolved_catalog_random_header_inputs() -> (std::collections::BTreeMap<String, Vec<String>>, u64)
+{
+    let config = crate::config::config();
+    let config_candidates = || {
+        crate::provider_catalog::resolved_provider_random_header_candidates(
+            &config.provider,
+            None,
+            "[provider]",
+        )
+        .unwrap_or_else(|_| std::collections::BTreeMap::new())
+    };
+    let candidates = match jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(&raw).unwrap_or_else(|_| config_candidates())
+        }
+        _ => config_candidates(),
+    };
+    let rotation_requests = match jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION") {
+        Ok(raw) => raw
+            .trim()
+            .parse()
+            .unwrap_or(config.provider.random_headers_rotation_requests),
+        Err(_) => config.provider.random_headers_rotation_requests,
+    };
+    (candidates, rotation_requests)
 }
 
 /// The API key that would actually sign a direct Anthropic catalog fetch:
