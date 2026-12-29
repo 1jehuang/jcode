@@ -55,6 +55,13 @@ bundled `lisp/` directory automatically.
    `treemacs` package; otherwise a readable error is shown). Incoming
    `side_panel_state` updates still refresh the buffer but never pop the
    side window back up after you hide it.
+6. Model switching: `C-c j m` always refreshes `list_models` and prompts
+   with `provider/model` candidates annotated with `[current]` and
+   availability (for example `unavailable: no API key`); the choice is
+   applied with `set_model` and the header line updates from
+   `model_info`. `C-c j D` shows the current model and all routes from
+   `runtime_info` in `*jcode-models*` (`g` refreshes, `q` closes); errors
+   are reported in the transcript and minibuffer without losing input.
 
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.

@@ -72,6 +72,7 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   side-panel
   models
   models-current
+  runtime-info
   (pending-images nil)
   (created-by-client nil)
   side-window-source
@@ -132,6 +133,8 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
 (declare-function jcode-emacs-panels-handle-context-cap-changed "jcode-emacs-panels"
                   (session frame))
 (declare-function jcode-emacs-panels-handle-models "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-handle-runtime-info "jcode-emacs-panels"
                   (session frame))
 (declare-function jcode-emacs-panels-header-line "jcode-emacs-panels" (session))
 (declare-function jcode-emacs-commands-handle-compacted "jcode-emacs-commands"
@@ -249,7 +252,8 @@ an independent input buffer in `jcode-emacs-input-mode'."
 (defconst jcode-emacs-session--pre-bind-events
   '("todo_state" "side_panel_state" "applet_state" "session_status"
     "connection_phase" "session_renamed" "model_info" "token_usage"
-    "context_cap_changed" "models" "compacted" "session_recovery")
+    "context_cap_changed" "models" "runtime_info" "compacted"
+    "session_recovery")
   "Session-scoped events that may arrive before `attached'.")
 
 (defun jcode-emacs-session-route-event (ev frame)
@@ -486,6 +490,9 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
    ((equal ev "models")
     (when (fboundp 'jcode-emacs-panels-handle-models)
       (jcode-emacs-panels-handle-models session frame)))
+   ((equal ev "runtime_info")
+    (when (fboundp 'jcode-emacs-panels-handle-runtime-info)
+      (jcode-emacs-panels-handle-runtime-info session frame)))
    ((equal ev "compacted")
     (when (fboundp 'jcode-emacs-commands-handle-compacted)
       (jcode-emacs-commands-handle-compacted session frame)))
