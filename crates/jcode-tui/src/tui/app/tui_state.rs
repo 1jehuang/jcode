@@ -178,6 +178,27 @@ impl App {
                 return jcode_provider_core::reasoning::openai_model_efforts(&key, Some(levels));
             }
         }
+        // Named OpenAI-compatible profiles with `supports_reasoning_effort = true`
+        // accept the DeepSeek-style top-level `reasoning_effort` field. The
+        // name-based heuristic above returns nothing for these, so expose the
+        // direct-compat effort ladder instead of an empty list. Only trust the
+        // local client config (never over SSH, where the server is authoritative),
+        // and honor a model-level `reasoning = false` override.
+        if !crate::tui::is_ssh_remote()
+            && let Some(provider) = provider_name.as_deref()
+            && let Some(profile) = crate::config::config().providers.get(provider)
+            && profile.supports_reasoning_effort == Some(true)
+        {
+            let model_disabled = provider_model.as_deref().is_some_and(|model| {
+                let model = model.trim();
+                profile.models.iter().any(|m| {
+                    m.id.trim().eq_ignore_ascii_case(model) && m.reasoning == Some(false)
+                })
+            });
+            if !model_disabled {
+                return jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec();
+            }
+        }
         inferred_reasoning_efforts(provider_name.as_deref(), provider_model.as_deref())
     }
 
