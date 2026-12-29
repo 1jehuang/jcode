@@ -352,6 +352,12 @@ impl McpManager {
         let sender = sender.expect("owned MCP connection leader must have a sender");
         let mut attempt_guard =
             OwnedConnectionAttemptGuard::new(Arc::clone(&self.connecting), name, sender.clone());
+        // On-demand connects (mcp_call, ensure_server_connected) deliberately
+        // pass disabled servers: a `shared: false, disabled: true` server must
+        // stay usable by name. Only a toggle that flipped to disabled WHILE
+        // the handshake was in flight must close the completed connection,
+        // since no later disable pass will see it.
+        let enabled_at_start = config.is_enabled();
         let connection =
             McpClient::connect_in_dir(name.to_string(), config, self.project_dir.as_deref()).await;
 
@@ -360,11 +366,14 @@ impl McpManager {
         let result = match connection {
             Ok(mut client) => {
                 // A disable can complete while this handshake was in flight:
-                // the saved flag is the authoritative toggle, and inserting a
-                // live client for a disabled server would leave it connected
-                // (and reachable via mcp_call) with no one left to close it.
-                // Close it here instead.
-                if !config.is_enabled() {
+                // compare the live config now. A server that was already
+                // disabled at connect time keeps its on-demand connection.
+                let disabled_during_connect = enabled_at_start
+                    && config_read(&self.config)
+                        .servers
+                        .get(name)
+                        .is_some_and(|current| !current.is_enabled());
+                if disabled_during_connect {
                     drop(clients);
                     drop(connecting);
                     drop(attempt_guard);

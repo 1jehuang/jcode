@@ -791,8 +791,19 @@ impl McpConfig {
                 // (without explicit flags) must not silently re-enable the
                 // server on the next reload. They are re-applied after the
                 // merge below.
+                //
+                // Only a `persist_toggle` write counts as a saved toggle: it
+                // is the only writer that sets `enabled` and `disabled`
+                // together as a consistent pair. A hand-written global flag
+                // (e.g. just `"disabled": true`, or `"enabled": true` on a
+                // server a project explicitly disables) is an ordinary
+                // setting and must NOT override a later project-level flag.
                 for (name, server) in &config.servers {
-                    if server.enabled.is_some() || server.disabled.is_some() {
+                    let saved_toggle_shape = server
+                        .enabled
+                        .zip(server.disabled)
+                        .is_some_and(|(enabled, disabled)| enabled == !disabled);
+                    if saved_toggle_shape {
                         saved_toggle_flags.insert(name.clone(), server.clone());
                     }
                 }

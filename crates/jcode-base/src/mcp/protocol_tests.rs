@@ -337,6 +337,45 @@ fn expansion_after_merge_ignores_shadowed_references() {
 }
 
 #[test]
+fn load_for_dir_keeps_explicit_project_disable_over_plain_global_flag() {
+    // A hand-written global flag is an ordinary setting, not a saved /mcp
+    // toggle: only `persist_toggle` writes `enabled` and `disabled` as a
+    // consistent pair. A global `"enabled": true` must not override the
+    // same server's project-level `"disabled": true`.
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let project = tempfile::tempdir().expect("project tempdir");
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    std::fs::write(
+        home.path().join("mcp.json"),
+        r#"{"mcpServers":{"shared-srv":{"command":"global-bin","enabled":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".mcp.json"),
+        r#"{"mcpServers":{"shared-srv":{"command":"global-bin","disabled":true}}}"#,
+    )
+    .unwrap();
+
+    let result = std::panic::catch_unwind(|| {
+        let config = McpConfig::load_for_dir(Some(project.path()));
+        let server = config.servers.get("shared-srv").expect("server survives");
+        assert!(
+            !server.is_enabled(),
+            "the project-level disable must win over the plain global enabled flag"
+        );
+    });
+
+    match previous_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    result.expect("plain global flag must not ride over the project disable");
+}
+
+#[test]
 fn load_for_dir_reapplies_saved_toggle_flags_over_project_definitions() {
     // A server defined only in a project config keeps its saved /mcp toggle
     // across reloads: `persist_toggle` records just the flag in the global
