@@ -8,12 +8,12 @@ use crate::recent_session_index::{self, RecentSessionMetadata};
 
 pub(super) const PAGE_SIZE: usize = 50;
 
-/// Upper bound on unindexed snapshots resolved per `session/list` call. The
-/// fallback exists for pre-index installs and broken indexes; a healthy store
-/// resolves a handful per call, but an old install with thousands of large
-/// transcripts would otherwise re-read all of them on every page request.
-/// Later pages pick up the remainder through the cursor as callers page
-/// through, so no session is hidden by the bound.
+/// Upper bound on unindexed snapshots resolved per `session/list` request.
+/// The fallback exists for pre-index installs and broken indexes; a healthy
+/// store resolves a handful per call, but an old install with thousands of
+/// large transcripts would otherwise re-read all of them on every page
+/// request. A truncated scan serves empty pages with a next cursor until the
+/// store is fully resolved, so no session is hidden by the bound.
 pub(super) const SCAN_LIMIT: usize = 256;
 
 pub(super) struct ListedSession {
@@ -71,6 +71,15 @@ impl OriginFilter {
 
 /// One `session/list` page: newest-first sessions plus the cursor for the
 /// next page when more remain.
+///
+/// The cursor is a pure offset into the sorted list, so the list must be
+/// complete before any session is emitted: a page sliced from a truncated
+/// scan would never be a prefix of the final list, and later offsets would
+/// repeat or drop entries. While the bounded scan still has unresolved
+/// snapshots, the page is empty and the cursor (same offset) tells the
+/// client to keep paging; each request resolves at most SCAN_LIMIT more, so
+/// the client's paging amortizes the legacy-store migration and pages are
+/// then sliced from the stable complete list.
 fn session_list_page(
     cwd_filter: Option<&str>,
     origin: OriginFilter,
@@ -80,7 +89,10 @@ fn session_list_page(
         Some(cursor) => decode_cursor(cursor)?,
         None => 0,
     };
-    let sessions = list_sessions(cwd_filter, origin)?;
+    let (sessions, scan_truncated) = list_sessions(cwd_filter, origin)?;
+    if scan_truncated {
+        return Ok((Vec::new(), Some(encode_cursor(offset))));
+    }
     let page = sessions
         .iter()
         .skip(offset)
@@ -98,7 +110,13 @@ fn session_list_page(
 /// maintains it beside persistence), but it can miss sessions written by
 /// older builds or pre-index installs, so unindexed records are resolved
 /// from their persisted snapshots.
-fn list_sessions(cwd_filter: Option<&str>, origin: OriginFilter) -> Result<Vec<ListedSession>> {
+/// Returns the list plus whether the unindexed scan stopped early at
+/// `SCAN_LIMIT`, which the caller turns into an empty page with a next
+/// cursor so paging completes the scan before any session is emitted.
+fn list_sessions(
+    cwd_filter: Option<&str>,
+    origin: OriginFilter,
+) -> Result<(Vec<ListedSession>, bool)> {
     let mut sessions: Vec<ListedSession> = Vec::new();
     let mut indexed: std::collections::HashSet<String> = Default::default();
 
@@ -163,7 +181,8 @@ fn list_sessions(cwd_filter: Option<&str>, origin: OriginFilter) -> Result<Vec<L
         });
     }
 
-    for session in scan_session_store(cwd_filter, origin, &indexed)? {
+    let (mut scanned_sessions, scan_truncated) = scan_session_store(cwd_filter, origin, &indexed)?;
+    for session in scanned_sessions.drain(..) {
         if !indexed.contains(&session.session_id) {
             sessions.push(session);
         }
@@ -174,7 +193,7 @@ fn list_sessions(cwd_filter: Option<&str>, origin: OriginFilter) -> Result<Vec<L
             .cmp(&a.updated_at)
             .then(a.session_id.cmp(&b.session_id))
     });
-    Ok(sessions)
+    Ok((sessions, scan_truncated))
 }
 
 /// Persisted sessions not covered by the recent-session index, read from
@@ -190,20 +209,27 @@ fn scan_session_store(
     cwd_filter: Option<&str>,
     origin: OriginFilter,
     indexed_ids: &std::collections::HashSet<String>,
-) -> Result<Vec<ListedSession>> {
+) -> Result<(Vec<ListedSession>, bool)> {
     let dir = crate::storage::jcode_dir()?.join("sessions");
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let mut sessions = Vec::new();
     // Unindexed transcripts are the exception, not the rule: resolve at
-    // most SCAN_LIMIT new snapshots per call so a legacy store with
+    // most SCAN_LIMIT new snapshots per request so a legacy store with
     // thousands of large snapshots cannot block the adapter on one page
     // request. Resolved metadata is cached process-wide keyed by the
-    // snapshot+journal revision, so later pages reuse it and reach entries
-    // past the bound instead of rescanning the same first subset.
+    // snapshot+journal revision, and the caller keeps paging (empty pages,
+    // same cursor) until the scan completes, so every session is reachable
+    // and offsets stay stable once real pages start.
     let mut scanned = 0usize;
-    for entry in entries.flatten() {
+    let mut truncated = false;
+    // `read_dir` order is filesystem-dependent, so sort by file name for a
+    // deterministic order across calls; otherwise the bound can stop the
+    // scan at a different subset on every request.
+    let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
         let path = entry.path();
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -229,9 +255,14 @@ fn scan_session_store(
         let revision = session_store_revision(&path, metadata.as_ref());
         let Some(cached) = unindexed_session_store_cache().get(stem, revision) else {
             // Not cached for this revision: resolve at most SCAN_LIMIT new
-            // snapshots this call; entries past the bound wait for the
-            // next page's scan to reach them.
+            // snapshots this request; entries past the bound are reached by
+            // the caller's next page, which resolves the next batch from
+            // the cache-warm prefix.
             if scanned >= SCAN_LIMIT {
+                truncated = true;
+                crate::logging::info(
+                    "session/list scan stopped at SCAN_LIMIT unresolved snapshots; paging resumes the scan",
+                );
                 break;
             }
             scanned += 1;
@@ -260,7 +291,7 @@ fn scan_session_store(
             });
         }
     }
-    Ok(sessions)
+    Ok((sessions, truncated))
 }
 
 /// Whether cached, unfiltered metadata satisfies one request's filters.

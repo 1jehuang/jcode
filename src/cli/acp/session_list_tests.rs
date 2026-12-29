@@ -208,9 +208,10 @@ fn cwd_filter_applies_after_journal_header() {
 }
 
 /// A legacy store with more unindexed snapshots than SCAN_LIMIT must not
-/// hide later entries: each page resolves SCAN_LIMIT new ones, and cached
-/// metadata keeps earlier pages' work, so paging through reaches every
-/// session instead of revisiting the same first subset.
+/// hide later entries: the first page resolves at most SCAN_LIMIT new ones
+/// and reports a cursor whenever the scan stopped early, so the next request
+/// finishes the scan before slicing. Paging must list every snapshot
+/// exactly once, with no duplicates and nothing missing.
 #[test]
 fn later_pages_reach_sessions_past_scan_limit() {
     let _guard = crate::storage::lock_test_env();
@@ -222,7 +223,7 @@ fn later_pages_reach_sessions_past_scan_limit() {
 
     let mut seen = Vec::new();
     let mut cursor: Option<String> = None;
-    for _ in 0..20 {
+    for _ in 0..40 {
         let result = session_list_result(&json!({
             "cwd": "/project",
             "cursor": cursor.as_deref(),
@@ -237,19 +238,64 @@ fn later_pages_reach_sessions_past_scan_limit() {
             break;
         }
     }
+    seen.sort_unstable();
     assert_eq!(
-        seen.len(),
-        total,
-        "paging must list every snapshot, missing: {:?}",
+        seen,
         (0..total)
             .map(|i| format!("session_{i:04}"))
-            .filter(|id: &String| !seen.iter().any(|seen| seen == id))
-            .collect::<Vec<_>>()
-            .len()
+            .collect::<Vec<_>>(),
+        "paging must list every snapshot exactly once: {} seen, {} unique",
+        seen.len(),
+        seen.iter().collect::<std::collections::BTreeSet<_>>().len()
     );
     assert!(
         cursor.is_none(),
         "the cursor must end after the last session"
+    );
+}
+
+/// The cwd filter must not silently truncate paging: when the filtered
+/// matches sit beyond the SCAN_LIMIT bound, the first page is empty but the
+/// scan-truncation flag still issues a next cursor, and the continuation
+/// completes the scan and returns the matching sessions.
+#[test]
+fn empty_first_page_with_filter_keeps_paging_to_matches_past_scan_limit() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = SessionListHome::new();
+    // Fill the bounded scan with sessions from another project, then add the
+    // filtered matches beyond the SCAN_LIMIT bound.
+    for i in 0..SCAN_LIMIT {
+        write_snapshot(&_home, &format!("noise_{i:04}"), "/other/project");
+    }
+    write_snapshot(&_home, "wanted_0000", "/wanted/project");
+    write_snapshot(&_home, "wanted_0001", "/wanted/project");
+
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..10 {
+        let result = session_list_result(&json!({
+            "cwd": "/wanted/project",
+            "cursor": cursor.as_deref(),
+        }))
+        .expect("session/list result");
+        seen.extend(listed_ids(&result).into_iter().map(str::to_string));
+        cursor = result
+            .get("nextCursor")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        vec!["wanted_0000", "wanted_0001"],
+        "filtered matches past the scan bound must still be reachable: {seen:?}"
+    );
+    assert!(
+        cursor.is_none(),
+        "the cursor must end after the filtered matches"
     );
 }
 
