@@ -762,7 +762,7 @@ Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and re
 Link a session-owned background verifier to a coordinator todo using [waiting_on](HARNESS.md#resume-when-a-user-or-device-takes-an-observable-step). The hosted request streams its reply and can then wait for completion without another user message. The model is idle during the wait. The gateway releases the coordinator's session-hour reservation while parked and rechecks the allowance before resuming. Tool execution, explicit `bg wait`, active workers and continuation remain subject to normal metering.
 
 * Only dependencies newly activated in this request count. An old card, an auth-only pause, an ordinary `wake` flag or a hosted swarm wait ID cannot open a turn. Completed, cancelled and impossible work does not subscribe.
-* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. Unknown remote outcomes stop execution rather than prompting a retry.
+* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. If a result is unavailable, the live coordinator receives an unverified notice, not a completion or an automatic retry.
 * User input can interrupt the wait. Stop drops the listener with the original request, not necessarily the device process. A single one-hour window from the first parked reply bounds the request's listeners. Expiry reports an unverified result, not success. The verifier or device may have a shorter runtime limit.
 * This is not a durable scheduler. It preserves the current session lease during rolling drain, never persists credentials for a future call, and does not restart a finished, stopped or lost turn.
 
@@ -784,8 +784,9 @@ before creating a todo lane. Todo lanes use the normal worker link and mirror.
 
 If `Promise.all` rejects in `codemode`, already dispatched calls can still
 finish. The sandbox waits for their receipts within the original script
-deadline. Check their effects before retrying a failed group. A genuinely
-missing receipt still stops the turn rather than replaying the work.
+deadline. A missing result ends the group, not the hosted turn. The agent
+receives the uncertainty and any available partial results. Check the original
+effects before retrying anything. Do not repeat the whole group.
 
 While a coordinator turn is attached, the gateway checks `owner: "worker"`
 lanes on attachment, todo updates (including `codemode` and worker mirrors)
@@ -1107,6 +1108,14 @@ the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
 
 ## Why a hosted turn stopped
+
+An empty output is a valid tool result. A lost connection or an expired wait
+after dispatch is different: the gateway may not know if the tool ran. In a
+live hosted turn that is a tool error, not a turn failure. The agent gets the
+error under the original call ID. Calls not yet started in the same response
+are marked **not run** so the agent can reconsider them. The gateway neither
+reissues the command nor restarts the turn. A stopped agent or a closed
+inference callback cannot use this path.
 
 A **cause** explains what failed. A **receipt** tells you whether an action
 might already have run. For example, a video preview can fail after a file
