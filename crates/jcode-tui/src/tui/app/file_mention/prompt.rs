@@ -92,6 +92,14 @@ fn ignored_by_parent_gitignore(root: &Path, rel_path: &Path, is_dir: bool) -> bo
     let Ok(root_abs) = root.canonicalize() else {
         return false;
     };
+    // The workspace's own repository boundary caps the walk. Git never
+    // applies gitignore files above the repository root, so reading them
+    // would drop files git itself includes (greptile "outside rules remove
+    // attachments"). `.git` is a directory in a normal checkout and a file in
+    // a linked worktree; both forms mark the boundary.
+    if root_abs.join(".git").exists() {
+        return false;
+    }
     let mut ancestor = root_abs.parent();
     while let Some(dir) = ancestor {
         let gitignore_path = dir.join(".gitignore");
@@ -102,13 +110,16 @@ fn ignored_by_parent_gitignore(root: &Path, rel_path: &Path, is_dir: bool) -> bo
                 && let Ok(below_root) = root_abs.strip_prefix(dir)
             {
                 let candidate = below_root.join(rel_path);
-                if matcher.matched(&candidate, is_dir).is_ignore() {
-                    return true;
+                let verdict = matcher.matched(&candidate, is_dir);
+                if !verdict.is_none() {
+                    return verdict.is_ignore();
                 }
             }
         }
         // The repository root's gitignore applies; above it git stops.
-        if dir.join(".git").is_dir() {
+        // `.git` exists as a directory (normal checkout) or a file (linked
+        // worktree); either form ends the repository.
+        if dir.join(".git").exists() {
             break;
         }
         ancestor = dir.parent();

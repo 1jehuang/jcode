@@ -88,3 +88,30 @@ fn folder_attachment_excludes_files_ignored_by_parent_gitignore() {
         "non-ignored files must still attach: {prompt}"
     );
 }
+
+/// A negation in the nearest gitignore wins over an exclusion in a farther
+/// one, like git itself: repo-root `*.txt` with a workspace `!keep.txt` must
+/// keep `docs/keep.txt` in the attachment (greptile "kept files disappear").
+#[test]
+fn folder_attachment_keeps_files_whitelisted_by_nearest_gitignore() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let cwd = repo.join("workspace");
+    std::fs::create_dir_all(cwd.join("docs")).unwrap();
+    std::fs::write(repo.join(".gitignore"), "*.txt\n").unwrap();
+    std::fs::write(cwd.join(".gitignore"), "!keep.txt\n").unwrap();
+    std::fs::write(cwd.join("docs/keep.txt"), "KEPTCONTENT").unwrap();
+    std::fs::write(cwd.join("docs/drop.txt"), "DROPPED").unwrap();
+
+    let prompt = build_prompt_with_files("Q", &[PathBuf::from("docs")], &cwd);
+
+    assert!(
+        prompt.contains("--- docs/keep.txt ---"),
+        "the workspace-level negation must keep the file attached: {prompt}"
+    );
+    assert!(
+        !prompt.contains("DROPPED"),
+        "the repo-level exclusion must still drop non-whitelisted .txt files"
+    );
+}
+
