@@ -716,40 +716,6 @@ fn build_prompt_with_files_uses_supplied_workspace_cwd() {
     assert!(prompt.contains("hello from workspace"));
 }
 
-/// A folder chip must honor nested .gitignore rules, not only the
-/// workspace-root one: `config/.gitignore` excluding `secrets.env` must keep
-/// that file's contents out of the attachment (greptile "folder attachments
-/// expose ignored secrets").
-#[test]
-fn folder_attachment_excludes_files_ignored_by_nested_gitignore() {
-    let temp = tempfile::tempdir().unwrap();
-    let cwd = temp.path();
-    std::fs::create_dir_all(cwd.join("config")).unwrap();
-    std::fs::write(cwd.join("config/.gitignore"), "secrets.env\n").unwrap();
-    std::fs::write(cwd.join("config/secrets.env"), "hunter2").unwrap();
-    std::fs::write(cwd.join("config/keep.txt"), "kept").unwrap();
-
-    let prompt = build_prompt_with_files("Q", &[PathBuf::from("config")], cwd);
-
-    assert!(
-        !prompt.contains("hunter2"),
-        "a nested gitignore exclusion must stay out of the folder attachment"
-    );
-    assert!(
-        prompt.contains("--- config/keep.txt ---"),
-        "non-ignored files in the folder must still attach: {prompt}"
-    );
-
-    // Root-level rules keep working through the same path.
-    std::fs::write(cwd.join(".gitignore"), "*.log\n").unwrap();
-    std::fs::write(cwd.join("config/app.log"), "LOGDATA").unwrap();
-    let prompt = build_prompt_with_files("Q", &[PathBuf::from("config")], cwd);
-    assert!(
-        !prompt.contains("LOGDATA"),
-        "root .gitignore rules must still apply to folder attachments"
-    );
-}
-
 /// An oversized file is truncated without ever loading it fully into
 /// memory: size comes from metadata and the preview from a bounded read.
 #[test]
@@ -1146,3 +1112,6 @@ mod ranking;
 
 #[path = "file_mention_symlink_tests.rs"]
 mod symlink;
+
+#[path = "file_mention_ignore_tests.rs"]
+mod ignore_rules;

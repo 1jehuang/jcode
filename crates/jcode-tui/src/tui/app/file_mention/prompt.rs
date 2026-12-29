@@ -33,11 +33,21 @@ pub(super) fn is_likely_binary(path: &Path) -> bool {
 }
 
 /// Check whether `rel` (workspace-relative) is ignored by any `.gitignore`
-/// between the workspace root and the file itself. Mirrors the index walk
-/// (`ignore::WalkBuilder` with nested gitignore rules): loading only the
-/// workspace-root file would let `config/.gitignore` exclusions such as
-/// `config/secrets.env` ride along in a folder attachment (greptile security).
-fn is_ignored_by_any_gitignore(root: &Path, rel: &str) -> bool {
+/// between the workspace root and the file itself, and by rules inherited
+/// from gitignore files in directories above the workspace root, up to the
+/// enclosing repository root. Mirrors the index walk (`git ls-files
+/// --exclude-standard` and `ignore::WalkBuilder` with `parents` enabled):
+/// loading only the workspace-root file would let `config/.gitignore`
+/// exclusions such as `config/secrets.env` ride along in a folder attachment
+/// (greptile security).
+///
+/// `is_dir` matters for dir-only patterns (`build/`): the ignore crate
+/// skips them for non-directory paths, so the directory check must pass
+/// `is_dir=true` or a nested `build/` rule never prunes the descent. Files
+/// keep `is_dir=false`: a dir-only pattern must not exclude a same-named
+/// regular file, and the files under an ignored directory are already
+/// guarded at descend time.
+fn is_ignored_by_any_gitignore(root: &Path, rel: &str, is_dir: bool) -> bool {
     let rel_path = Path::new(rel);
     let mut dir = rel_path.parent();
     while let Some(ancestor) = dir {
@@ -56,7 +66,7 @@ fn is_ignored_by_any_gitignore(root: &Path, rel: &str) -> bool {
                     .unwrap_or(rel_path)
                     .to_string_lossy()
                     .to_string();
-                if matcher.matched(&below, false).is_ignore() {
+                if matcher.matched(&below, is_dir).is_ignore() {
                     return true;
                 }
             }
@@ -66,6 +76,42 @@ fn is_ignored_by_any_gitignore(root: &Path, rel: &str) -> bool {
         } else {
             ancestor.parent()
         };
+    }
+    ignored_by_parent_gitignore(root, rel_path, is_dir)
+}
+
+/// Rules inherited from gitignore files above the workspace root. Git reads
+/// parent gitignores down from the repository root, and both index paths
+/// (`git ls-files --exclude-standard`, the `ignore` walker with `parents`)
+/// honor them, so a folder attachment must too or files the index excludes
+/// ride along (greptile security). The walk stops after the enclosing
+/// repository root: git never applies gitignore files above it.
+fn ignored_by_parent_gitignore(root: &Path, rel_path: &Path, is_dir: bool) -> bool {
+    // Temp dirs on macOS live under symlinked paths; canonicalize so the
+    // ancestor walk sees the real filesystem chain.
+    let Ok(root_abs) = root.canonicalize() else {
+        return false;
+    };
+    let mut ancestor = root_abs.parent();
+    while let Some(dir) = ancestor {
+        let gitignore_path = dir.join(".gitignore");
+        if gitignore_path.is_file() {
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
+            if builder.add(&gitignore_path).is_none()
+                && let Ok(matcher) = builder.build()
+                && let Ok(below_root) = root_abs.strip_prefix(dir)
+            {
+                let candidate = below_root.join(rel_path);
+                if matcher.matched(&candidate, is_dir).is_ignore() {
+                    return true;
+                }
+            }
+        }
+        // The repository root's gitignore applies; above it git stops.
+        if dir.join(".git").is_dir() {
+            break;
+        }
+        ancestor = dir.parent();
     }
     false
 }
@@ -120,7 +166,7 @@ fn collect_dir_files(
                     .ok()
                     .and_then(|r| r.to_str())
                     .unwrap_or_default();
-                if !rel_dir.is_empty() && is_ignored_by_any_gitignore(cwd, rel_dir) {
+                if !rel_dir.is_empty() && is_ignored_by_any_gitignore(cwd, rel_dir, true) {
                     continue;
                 }
                 collect_dir_files(&path, cwd, out, seen, per_dir, max_files);
@@ -133,7 +179,7 @@ fn collect_dir_files(
                     .ok()
                     .and_then(|r| r.to_str())
                     .unwrap_or_default();
-                if !rel.is_empty() && is_ignored_by_any_gitignore(cwd, rel) {
+                if !rel.is_empty() && is_ignored_by_any_gitignore(cwd, rel, false) {
                     continue;
                 }
                 // Only regular files; FIFOs/device nodes would block the
