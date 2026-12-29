@@ -18,10 +18,16 @@ start a Cloud chat to retrieve a reply.
   checkout first. No local files, unpushed commits, unsaved edits, credentials
   or running processes move to a guest. If the task needs that computer, wait.
   Never silently select a different one.
-* **A dispatched tool lost its receipt.** It may have run, including a write
-  whose result never arrived. Execution stops with an unknown outcome. Check
-  the original file, job or service before considering another attempt. Neither
-  reconnecting nor starting a sandbox makes it safe to repeat the operation.
+* **A dispatched tool lost its result.** The computer can finish a write and
+  disconnect before confirming it. The live hosted agent gets an error for
+  that call, skips any remaining calls planned in the same response, and
+  continues in the same turn. It can check the original file, job or service
+  and work on independent steps. Jcode does not automatically repeat the call.
+  You don't need to send “keep going.”
+* **The turn itself stopped.** If the agent also lost its inference connection
+  or was stopped before it could finish, the gateway may not have a final
+  answer. Follow any [review warning](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome)
+  in the original chat. Reconnecting doesn't undo a write or retry a command.
 * **The reply finished.** When the computer is offline and the hosted session
   is ready, send a follow-up in place, including photos, files or a voice
   transcript. Mobile sends video frames without audio. Stop, model switch,

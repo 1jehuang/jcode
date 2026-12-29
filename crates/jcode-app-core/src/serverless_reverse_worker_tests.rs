@@ -41,7 +41,17 @@ impl Provider for WriteToolProvider {
                 }),
             ]
         } else {
-            let last_text = format!("done after {} messages", messages.len());
+            let lost = messages.iter().flat_map(|m| &m.content).any(|block| {
+                matches!(block, crate::message::ContentBlock::ToolResult {
+                    tool_use_id, content, is_error: Some(true)
+                } if tool_use_id == "call_write_1" && content.contains("outcome unknown")
+                    && content.contains("Verify the effects"))
+            });
+            let last_text = if lost {
+                "Checking the write instead of repeating it".to_string()
+            } else {
+                format!("done after {} messages", messages.len())
+            };
             vec![
                 Ok(StreamEvent::TextDelta(last_text)),
                 Ok(StreamEvent::MessageEnd {
@@ -164,8 +174,7 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
 }
 
 #[tokio::test]
-async fn foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict() -> Result<()> {
-    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+async fn foreground_worker_eof_after_dispatch_returns_uncertainty_to_the_agent() -> Result<()> {
     use tokio::io::{AsyncBufReadExt, BufReader, duplex, split};
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let storage = tempfile::tempdir()?;
@@ -218,10 +227,12 @@ async fn foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict() -
         };
         let (response, dispatched) = tokio::join!(post, worker);
         dispatched?;
-        let response = response?;
-        assert_eq!(response.status(), 409);
-        assert_eq!(turn_stop(&response.text().await?), Some(TurnStop::Unknown));
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        let response: serde_json::Value = response?.error_for_status()?.json().await?;
+        assert_eq!(
+            response["response"],
+            "Checking the write instead of repeating it"
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
         assert_eq!(
             std::fs::read_to_string(&marker)?,
             "hello from reverse worker"
