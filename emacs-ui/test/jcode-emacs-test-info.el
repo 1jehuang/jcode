@@ -238,6 +238,88 @@
       (jcode-emacs-test--cleanup ctx)
       (ignore-errors (delete-directory dir t)))))
 
+(ert-deftest jcode-emacs-test-info-window-refresh-preserves-layout ()
+  "Info windows reuse their window on refresh and keep the input window."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-info-win"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (conn (jcode-emacs-test--ctx-conn ctx))
+         (chat (jcode-emacs--session-buffer session))
+         (input (jcode-emacs--session-input-buffer session))
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil))
+          (setf (jcode-emacs--connection-capabilities conn)
+                '("sessions" "runtime_commands" "runtime_info"))
+          (dolist (spec (list (list #'jcode-emacs-overview
+                                    jcode-emacs-info-overview-buffer-name)
+                              (list #'jcode-emacs-memory
+                                    jcode-emacs-info-memory-buffer-name)
+                              (list #'jcode-emacs-commits
+                                    jcode-emacs-info-commits-buffer-name)))
+            (delete-other-windows)
+            (jcode-emacs-sessions-show session)
+            (should (get-buffer-window input))
+            (funcall (nth 0 spec) session)
+            (let ((info-buf (get-buffer (nth 1 spec))))
+              (should info-buf)
+              (should (eq (window-buffer (selected-window)) info-buf))
+              (let ((windows-before (length (window-list))))
+                (with-current-buffer info-buf
+                  (jcode-emacs-info-refresh))
+                (should (= (length (window-list)) windows-before))
+                (should (eq (window-buffer (selected-window)) info-buf))
+                (should (= (cl-count-if
+                            (lambda (w) (eq (window-buffer w) info-buf))
+                            (window-list))
+                           1))
+                (should (get-buffer-window input))
+                (with-current-buffer info-buf
+                  (quit-window))
+                (should (get-buffer-window input))
+                (should (get-buffer-window chat))))
+            (jcode-emacs-test-info--cleanup-buffers)))
+      (set-window-configuration config)
+      (jcode-emacs-test-info--cleanup-buffers)
+      (jcode-emacs-test--cleanup ctx))))
+
+(ert-deftest jcode-emacs-test-info-overview-refreshes-runtime-info ()
+  "Each overview open requests a fresh runtime_info when supported."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-info-runtime"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (conn (jcode-emacs-test--ctx-conn ctx)))
+    (unwind-protect
+        (progn
+          (setf (jcode-emacs--connection-capabilities conn)
+                '("sessions" "runtime_info"))
+          (jcode-emacs-overview session)
+          (jcode-emacs-overview session)
+          (let ((count 0))
+            (dolist (frame (jcode-emacs-test--sent-frames-ctx ctx))
+              (when (equal (gethash "req" frame) "get_runtime_info")
+                (setq count (1+ count))))
+            (should (= count 2))))
+      (jcode-emacs-test-info--cleanup-buffers)
+      (jcode-emacs-test--cleanup ctx))))
+
+(ert-deftest jcode-emacs-test-info-commits-empty-repo ()
+  "Commits window shows (no commits) for an empty git repository."
+  (let* ((dir (make-temp-file "jcode-info-empty-" t))
+         (ctx (jcode-emacs-test--new-session-ctx "s-info-empty"))
+         (session (jcode-emacs-test--ctx-session ctx)))
+    (unwind-protect
+        (progn
+          (let ((default-directory dir))
+            (should (eq 0 (call-process "git" nil nil nil "init" "-q"))))
+          (setf (jcode-emacs--session-working-dir session) dir)
+          (let ((buf (jcode-emacs-commits session)))
+            (with-current-buffer buf
+              (let ((text (buffer-string)))
+                (should (string-match-p "(no commits)" text))
+                (should-not (string-match-p "Unable to read commits" text))))))
+      (jcode-emacs-test-info--cleanup-buffers)
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory dir t)))))
+
 (ert-deftest jcode-emacs-test-info-keybindings ()
   "Command map and info mode map bind O/M/G and g/q."
   (should (eq (lookup-key jcode-emacs-command-map (kbd "O"))

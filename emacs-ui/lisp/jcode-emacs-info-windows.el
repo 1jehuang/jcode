@@ -104,15 +104,20 @@
   buf)
 
 (defun jcode-emacs-info--display (buf)
-  "Display BUF interactively as a floating info window and select it."
+  "Display BUF interactively as a floating info window and select it.
+If BUF is already shown in a window, reuse and select that window
+instead of calling `display-buffer', so refreshing does not replace a
+neighbouring session input/transcript window."
   (unless noninteractive
-    (let ((win (display-buffer
-                buf
-                '((display-buffer-reuse-window)
-                  (display-buffer-pop-up-window)
-                  (inhibit-same-window . t)))))
-      (when (window-live-p win)
-        (select-window win))))
+    (let ((existing (get-buffer-window buf)))
+      (if existing
+          (select-window existing)
+        (let ((win (display-buffer
+                    buf '((display-buffer-reuse-window
+                            display-buffer-pop-up-window)
+                          (inhibit-same-window . t)))))
+          (when (window-live-p win)
+            (select-window win))))))
   buf)
 
 ;;; Overview
@@ -213,16 +218,21 @@
   (let* ((session (jcode-emacs-info--resolve-session session))
          (conn (jcode-emacs--session-connection session))
          (buf (jcode-emacs-info--render-overview session)))
-    (when (and (not (jcode-emacs--session-runtime-info session))
-               (jcode-emacs-session--connection-live-p conn))
+    (when (and (jcode-emacs-session--connection-live-p conn)
+               (jcode-emacs-protocol-capability-p conn "runtime_info"))
       (ignore-errors
         (jcode-emacs-protocol-request
          conn "get_runtime_info"
          (list (cons "session_id" (jcode-emacs--session-id session)))
          (lambda (frame)
-           (when (and (hash-table-p frame)
-                      (equal (gethash "ev" frame) "runtime_info"))
-             (jcode-emacs-info-handle-runtime-info session frame)))
+           (cond
+            ((and (hash-table-p frame)
+                  (equal (gethash "ev" frame) "runtime_info"))
+             (jcode-emacs-info-handle-runtime-info session frame))
+            ((and (hash-table-p frame)
+                  (equal (gethash "ev" frame) "error"))
+             (let ((msg (or (gethash "message" frame) "unknown error")))
+               (message "jcode-emacs: get_runtime_info error: %s" msg)))))
          5)))
     (jcode-emacs-info--display buf)))
 
@@ -371,10 +381,14 @@ or an error string."
                     (list 'ok entries)))))
              (t
               (let ((err (string-trim (buffer-string))))
-                (list 'error
-                      (if (string-empty-p err)
-                          "Not a git repository or git log failed"
-                        err)))))))
+                (cond
+                 ((string-match-p "does not have any commits yet" err)
+                  (list 'empty nil))
+                 (t
+                  (list 'error
+                        (if (string-empty-p err)
+                            "Not a git repository or git log failed"
+                          err)))))))))
       (file-missing
        (list 'error "git executable not found"))
       (error
