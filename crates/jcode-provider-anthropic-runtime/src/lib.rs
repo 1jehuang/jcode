@@ -2169,26 +2169,22 @@ async fn stream_response(
         };
         // A configured `anthropic-beta` (from JCODE_ANTHROPIC_HEADERS) replaces
         // the built-in beta list instead of appending a second header.
-        if !direct_transport
+        let has_configured_beta = direct_transport
             .headers
             .as_ref()
-            .map(|headers| headers.contains_key("anthropic-beta"))
-            .unwrap_or(false)
-        {
+            .is_ok_and(|headers| headers.contains_key("anthropic-beta"));
+        if !has_configured_beta {
             req = req.header("anthropic-beta", beta_header);
         }
     }
 
-    // Configured headers win over every built-in value. `RequestBuilder::headers`
-    // replaces, while `header` appends, so applying them last keeps a
-    // configured `x-api-key` or auth header from shipping two credentials.
+    // Configured headers replace built-ins so a credential never ships twice.
     if !is_oauth {
-        req = req.headers(
-            direct_transport
-                .headers
-                .clone()
-                .map_err(anyhow::Error::msg)?,
-        );
+        let configured = direct_transport
+            .headers
+            .clone()
+            .map_err(anyhow::Error::msg)?;
+        req = req.headers(configured);
     }
 
     let req =
