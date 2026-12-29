@@ -336,11 +336,13 @@ side-panel window and buffer."
         (jcode-emacs-panels--close-side-panel)
       (let ((buf (jcode-emacs-panels--render-side-panel snapshot)))
         (unless noninteractive
-          (unless (get-buffer-window buf)
-            (display-buffer
-             buf
-             '((display-buffer-in-side-window)
-               (side . right) (slot . 0) (window-width . 0.4)))))
+          (if (fboundp 'jcode-emacs-side-window-auto-show)
+              (jcode-emacs-side-window-auto-show session buf)
+            (unless (get-buffer-window buf)
+              (display-buffer
+               buf
+               '((display-buffer-in-side-window)
+                 (side . right) (slot . 0) (window-width . 0.4))))))
         buf))))
 
 (provide 'jcode-emacs-panels)
