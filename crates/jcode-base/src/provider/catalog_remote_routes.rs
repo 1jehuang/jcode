@@ -520,7 +520,28 @@ pub(super) fn configured_reasoning_efforts_in(
         if let Some(efforts) = profile_reasoning_efforts_for_model(profile_config, &model_lower) {
             return Some(efforts);
         }
-        return None;
+    }
+    // A display label two profiles share cannot identify the serving profile
+    // by itself: prefer the same-label profile that actually lists the model,
+    // and only fall through when no same-label profile does (greptile
+    // "shared labels mix effort choices").
+    for (profile_name, profile_config) in providers {
+        let profile_label = profile_config
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(profile_name);
+        if profile_label.to_ascii_lowercase() != provider_lower {
+            continue;
+        }
+        if profile_config
+            .models
+            .iter()
+            .any(|entry| entry.id.trim().to_ascii_lowercase() == model_lower)
+        {
+            return profile_reasoning_efforts_for_model(profile_config, &model_lower);
+        }
     }
     None
 }

@@ -918,3 +918,46 @@ fn named_provider_profile_display_name_survives_non_chat_filter() {
         "labelled route must survive the non-chat filter"
     );
 }
+
+#[test]
+fn shared_display_label_resolves_efforts_from_the_profile_listing_the_model() {
+    let rung = |effort: Option<&str>| crate::config::ReasoningEffortRungConfig {
+        reasoning_effort: effort.map(ToString::to_string),
+        disabled: false,
+    };
+    let model_with = |id: &str, high: Option<&str>| crate::config::NamedProviderModelConfig {
+        id: id.to_string(),
+        reasoning_map: Some(crate::config::ReasoningEffortMapConfig {
+            high: Some(rung(high)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let first = crate::config::NamedProviderConfig {
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        display_name: Some("Twin Gateway".to_string()),
+        // First in map order, but does not serve the requested model.
+        models: vec![model_with("other-model", Some("very_high"))],
+        ..Default::default()
+    };
+    let second = crate::config::NamedProviderConfig {
+        base_url: "http://127.0.0.1:2/v1".to_string(),
+        display_name: Some("Twin Gateway".to_string()),
+        // Serves the model with reasoning force-off: the client must offer
+        // no ladder, not the first twin's rungs or a family-based guess.
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "shared-model".to_string(),
+            reasoning: Some(false),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert("twin-a".to_string(), first);
+    providers.insert("twin-b".to_string(), second);
+
+    let efforts =
+        configured_reasoning_efforts_in(Some("Twin Gateway"), Some("shared-model"), &providers)
+            .expect("the same-label profile listing the model must own the ladder");
+    assert_eq!(efforts, Vec::<String>::new());
+}
