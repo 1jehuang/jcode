@@ -22,6 +22,15 @@ pub(in crate::gateway) struct Base {
     after_turn_id: Option<String>,
 }
 
+impl Base {
+    pub(super) fn committed(turn: String) -> Self {
+        Self {
+            revision: Some(turn),
+            after_turn_id: None,
+        }
+    }
+}
+
 pub(in crate::gateway) async fn message(
     provider: &str,
     body: &[u8],
@@ -30,7 +39,7 @@ pub(in crate::gateway) async fn message(
         session_id,
         revision,
         after_turn_id,
-        mut content,
+        content,
         images,
     } = serde_json::from_slice(body)?;
     ensure!(
@@ -39,6 +48,22 @@ pub(in crate::gateway) async fn message(
             && revision.iter().chain(&after_turn_id).all(|id| uuid(id)),
         "invalid native session or revision"
     );
+    let req = user_message(provider, content, images).await?;
+    Ok((
+        session_id,
+        req,
+        Base {
+            revision,
+            after_turn_id,
+        },
+    ))
+}
+
+pub(super) async fn user_message(
+    provider: &str,
+    mut content: String,
+    images: Vec<(String, String)>,
+) -> Result<TurnRequest> {
     ensure!(
         content.len() <= 200_000 && images.len() <= 4,
         "invalid native message"
@@ -69,14 +94,7 @@ pub(in crate::gateway) async fn message(
             ..mobile::turn_context()
         }),
     };
-    Ok((
-        session_id,
-        req,
-        Base {
-            revision,
-            after_turn_id,
-        },
-    ))
+    Ok(req)
 }
 
 /// Call only after acquiring the same session lease as a desktop submission.

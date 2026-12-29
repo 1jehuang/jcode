@@ -648,7 +648,7 @@ pub(super) async fn handle(
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.
     handle_live_turn(
-        stream,
+        Some(stream),
         &ctx,
         &id,
         &serde_json::to_vec(&request)?,

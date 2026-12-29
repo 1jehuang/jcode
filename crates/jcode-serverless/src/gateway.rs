@@ -1675,7 +1675,7 @@ async fn handle_request(
             migration.grant_expires = grant_expires;
             migration.expected_revision = viewer.revision;
             return handle_live_turn(
-                &mut stream,
+                Some(&mut stream),
                 &ctx,
                 session_id,
                 &body,

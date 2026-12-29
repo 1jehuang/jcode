@@ -152,12 +152,17 @@ impl<'a> TurnErrorSink<'a> {
         }
     }
 
-    pub(super) async fn plain(
+    pub(super) async fn plain<'s>(
         &self,
-        stream: &mut TcpStream,
+        stream: impl Into<Option<&'s mut TcpStream>>,
         status: &str,
         message: &str,
     ) -> Result<()> {
+        let Some(stream) = stream.into() else {
+            // A detached inbox turn has already acknowledged *queueing*. A
+            // refusal here must go to its receipt, never to the old socket.
+            bail!("inbox admission refused ({status})");
+        };
         self.send(stream, status, "text/plain", message.as_bytes(), message)
             .await
     }
@@ -204,9 +209,19 @@ pub(super) struct SandboxAuth<'a> {
     pub(super) mobile_command: Option<uuid::Uuid>,
 }
 
+/// Only the two pre-checkpoint ownership conflicts may wait and try again.
+#[derive(Debug)]
+pub(super) struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session has an active owner")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_live_turn(
-    stream: &mut TcpStream,
+    mut stream: Option<&mut TcpStream>,
     ctx: &TenantContext,
     session_id: &str,
     body: &[u8],
@@ -223,6 +238,19 @@ pub(super) async fn handle_live_turn(
     sandbox: Option<SandboxAuth<'_>>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
+    if stream.is_none() {
+        anyhow::ensure!(
+            stream_events.is_none()
+                && sandbox.is_none()
+                && !migration.enabled
+                && migration.resume.is_none()
+                && supersede_stale.is_none()
+                && ctx
+                    .mobile_workspace(session_id)
+                    .is_some_and(|w| w.continuation().is_some()),
+            "only a queued phone continuation may run detached"
+        );
+    }
     let errors = TurnErrorSink::new(ctx, session_id, &metrics);
     let Ok(mut req) = serde_json::from_slice::<TurnRequest>(body) else {
         return errors
@@ -238,7 +266,13 @@ pub(super) async fn handle_live_turn(
     if migration.resume.is_none()
         && let Err(warning) = req.guard_chat_keys()
     {
-        return respond(stream, "400 Bad Request", "text/plain", warning.as_bytes()).await;
+        return respond(
+            stream.context("unsafe queued message")?,
+            "400 Bad Request",
+            "text/plain",
+            warning.as_bytes(),
+        )
+        .await;
     }
     if turn_id.is_some_and(|id| !valid_session_id(id)) {
         return errors
@@ -337,6 +371,7 @@ pub(super) async fn handle_live_turn(
     };
     let mut active = match registered {
         Ok(active) => active,
+        Err(_) if stream.is_none() => return Err(anyhow::Error::msg(Busy)),
         Err(_) => {
             return errors
                 .plain(stream, "409 Conflict", "session already has an active turn")
@@ -346,6 +381,7 @@ pub(super) async fn handle_live_turn(
     active.progress.snapshot().recovery_events = recovery_events;
     let lease = match handoff::Lease::acquire(ctx, session_id) {
         Ok(Some(lease)) => lease,
+        Ok(None) if stream.is_none() => return Err(anyhow::Error::msg(Busy)),
         // Same wire response as a local owner so pre-handoff clients also
         // stop automatic continuation instead of switching providers.
         Ok(None) => {
@@ -512,6 +548,9 @@ pub(super) async fn handle_live_turn(
     // Commit to the negotiated stream only after admission. Earlier errors are
     // ordinary HTTP replies. Do not use a second request to negotiate or retry.
     let mut events = if let Some(format) = stream_events {
+        let stream = stream
+            .as_deref_mut()
+            .context("streaming requires a connection")?;
         if format == jcode_form_wire::Format::Form {
             // Small interactive deltas must not wait for the preceding ACK.
             let _ = stream.set_nodelay(true);
@@ -579,17 +618,19 @@ pub(super) async fn handle_live_turn(
                 )
                 .await;
         }
-        let ack = serde_json::to_vec(&serde_json::json!({
-            "session_id":session_id, "tenant_id":tenant_key, "turn_id":token,
-        }))?;
-        let delivery = tokio::time::timeout(Duration::from_secs(3), async {
-            respond(stream, "202 Accepted", "application/json", &ack).await?;
-            stream.shutdown().await?;
-            Ok::<_, anyhow::Error>(())
-        })
-        .await;
-        if !matches!(delivery, Ok(Ok(()))) {
-            oplog::log("gateway phone acknowledgement not confirmed, continuing accepted turn");
+        if let Some(stream) = stream.as_deref_mut() {
+            let ack = serde_json::to_vec(&serde_json::json!({
+                "session_id":session_id, "tenant_id":tenant_key, "turn_id":token,
+            }))?;
+            let delivery = tokio::time::timeout(Duration::from_secs(3), async {
+                respond(stream, "202 Accepted", "application/json", &ack).await?;
+                stream.shutdown().await?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await;
+            if !matches!(delivery, Ok(Ok(()))) {
+                oplog::log("gateway phone acknowledgement not confirmed, continuing accepted turn");
+            }
         }
     }
     let started = Instant::now();
@@ -779,7 +820,14 @@ pub(super) async fn handle_live_turn(
         outcome_future,
     );
     let outcome: std::result::Result<_, (&str, anyhow::Error)> = match events.as_mut() {
-        Some(emitter) => emitter.drive(stream, outcome_future).await,
+        Some(emitter) => {
+            emitter
+                .drive(
+                    stream.as_deref_mut().context("missing connection")?,
+                    outcome_future,
+                )
+                .await
+        }
         None => outcome_future.await,
     };
     active.progress.save_session_cost(
@@ -789,6 +837,7 @@ pub(super) async fn handle_live_turn(
         receipt.is_some(),
     );
     if let Some(token) = receipt {
+        let stream = stream.context("missing handoff connection")?;
         {
             let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
             m.active_turns = m.active_turns.saturating_sub(1);
@@ -894,6 +943,7 @@ pub(super) async fn handle_live_turn(
         // The viewer polls only the exact durable identity, never a second POST.
         return Ok(());
     }
+    let stream = stream.context("missing response connection")?;
     match outcome {
         Ok((response, turn_count, served_account, usage, response_usage)) => {
             let mut out = serde_json::json!({
