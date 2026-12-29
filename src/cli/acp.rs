@@ -388,6 +388,11 @@ struct AcpRuntime {
     elicitation_form: Arc<AtomicBool>,
     /// Outbound request ids -> waiters; entries live only while expected.
     pending_requests: PendingRequestMap,
+    /// `elicitation/create` request ids -> the tool call their decision
+    /// belongs to, so a `ToolDone` for that call can close exactly the forms
+    /// the finished tool opened (a decision timeout can answer the daemon
+    /// while the form is still open).
+    tool_pending_request_ids: Arc<Mutex<HashMap<Value, String>>>,
     next_request_id: Arc<AtomicU64>,
 }
 
@@ -409,6 +414,7 @@ impl AcpRuntime {
             socket_override: None,
             elicitation_form: Arc::new(AtomicBool::new(false)),
             pending_requests: Arc::new(Mutex::new(elicitation::PendingRequests::default())),
+            tool_pending_request_ids: Arc::new(Mutex::new(HashMap::new())),
             next_request_id: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -1399,7 +1405,7 @@ impl AcpRuntime {
                 ServerEvent::DecisionRequest {
                     request_id,
                     question,
-                    tool_call_id: _,
+                    tool_call_id,
                     options,
                 } => {
                     // Forward out-of-band: awaiting the form reply inline would
@@ -1415,6 +1421,7 @@ impl AcpRuntime {
                                 &decision_session,
                                 request_id,
                                 question,
+                                tool_call_id,
                                 options,
                                 epoch,
                             )
@@ -1423,6 +1430,14 @@ impl AcpRuntime {
                             crate::logging::warn(&format!("Decision forwarding failed: {err:#}"));
                         }
                     });
+                }
+                ServerEvent::ToolDone { ref id, .. } => {
+                    // A decision timeout can answer the daemon while the
+                    // elicitation form is still open; retire exactly the
+                    // forms this tool opened so the client sees them close
+                    // instead of a stale question outliving its tool call.
+                    self.cancel_pending_requests_for_tool(&session.session_id, id)
+                        .await;
                 }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted

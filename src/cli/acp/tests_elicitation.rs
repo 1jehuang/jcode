@@ -221,6 +221,7 @@ async fn without_capability_decision_is_answered_without_elicitation() {
             &session,
             "dec-1".into(),
             "Deploy now?".into(),
+            "tool-1".into(),
             decision_options(),
             rig.runtime.session_cancel_epoch("session-1").await,
         )
@@ -250,6 +251,7 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
                 epoch,
             )
@@ -315,6 +317,7 @@ async fn free_form_answer_maps_to_text_choice() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
                 epoch,
             )
@@ -358,6 +361,7 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
                     &session,
                     "dec-1".into(),
                     "Deploy now?".into(),
+                    "tool-1".into(),
                     decision_options(),
                     epoch,
                 )
@@ -407,6 +411,7 @@ async fn session_cancel_dismisses_pending_elicitation() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
                 epoch,
             )
@@ -497,6 +502,7 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 &session_a,
                 "dec-a".into(),
                 "Deploy A?".into(),
+                "tool-1".into(),
                 decision_options(),
                 epoch_a,
             )
@@ -508,6 +514,7 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 &session_b,
                 "dec-b".into(),
                 "Deploy B?".into(),
+                "tool-1".into(),
                 decision_options(),
                 epoch_b,
             )
@@ -576,6 +583,7 @@ async fn decision_spawned_before_cancel_never_elicits_after_it() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
                 stale_epoch,
             )
@@ -624,6 +632,7 @@ async fn duplicate_labels_stay_submittable() {
                 &session,
                 "dec-1".into(),
                 "Which deploy?".into(),
+                "tool-1".into(),
                 options,
                 epoch,
             )
@@ -686,6 +695,7 @@ async fn literal_suffixed_label_does_not_collide() {
                 &session,
                 "dec-1".into(),
                 "Which deploy?".into(),
+                "tool-1".into(),
                 options,
                 epoch,
             )

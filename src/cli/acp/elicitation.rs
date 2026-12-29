@@ -168,6 +168,7 @@ impl AcpRuntime {
         session: &DaemonSession,
         request_id: String,
         question: String,
+        tool_call_id: String,
         options: Vec<crate::protocol::DecisionOption>,
         epoch: u64,
     ) -> Result<()> {
@@ -217,6 +218,7 @@ impl AcpRuntime {
             "sessionId": session.session_id,
             "mode": "form",
             "message": question,
+            "toolCallId": tool_call_id,
             "requestedSchema": {
                 "type": "object",
                 "properties": {
@@ -297,6 +299,7 @@ impl AcpRuntime {
             return false;
         };
         let sender = self.pending_requests.lock().await.requests.remove(id);
+        self.tool_pending_request_ids.lock().await.remove(id);
         let Some((_, sender)) = sender else {
             return false;
         };
@@ -332,6 +335,12 @@ impl AcpRuntime {
                 .requests
                 .insert(id.clone(), (session_id.to_string(), tx));
         }
+        if method == "elicitation/create"
+            && let Some(tool_call_id) = params.get("toolCallId").and_then(Value::as_str)
+        {
+            self.track_tool_pending_request(id.clone(), tool_call_id)
+                .await;
+        }
 
         self.write_value(json!({
             "jsonrpc": "2.0",
@@ -341,6 +350,52 @@ impl AcpRuntime {
         }))
         .await?;
         Ok(rx)
+    }
+
+    /// Register an outbound `elicitation/create` id against the tool call
+    /// its decision belongs to, so `cancel_pending_requests_for_tool` can
+    /// close exactly the forms that tool opened.
+    pub(super) async fn track_tool_pending_request(&self, id: Value, tool_call_id: &str) {
+        self.tool_pending_request_ids
+            .lock()
+            .await
+            .insert(id, tool_call_id.to_string());
+    }
+
+    /// Cancel only the elicitations opened for `tool_call_id`. Used when the
+    /// matching tool finishes (a decision timeout can answer the daemon
+    /// while the form is still open), so an expired question closes instead
+    /// of staying open to collect an answer the agent already moved past.
+    pub(super) async fn cancel_pending_requests_for_tool(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+    ) {
+        const JSONRPC_REQUEST_CANCELLED_BY_TOOL: i64 = -32800;
+        let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
+        let mut pending = self.pending_requests.lock().await;
+        let mut tool_pending_ids = self.tool_pending_request_ids.lock().await;
+        pending.requests.retain(|id, (pending_session, sender)| {
+            if pending_session == session_id
+                && tool_pending_ids
+                    .get(id)
+                    .is_some_and(|pending_tool| pending_tool == tool_call_id)
+            {
+                tool_pending_ids.remove(id);
+                cancelled.push(std::mem::replace(sender, oneshot::channel().0));
+                false
+            } else {
+                true
+            }
+        });
+        drop(pending);
+        drop(tool_pending_ids);
+        for sender in cancelled {
+            let _ = sender.send(Err((
+                JSONRPC_REQUEST_CANCELLED_BY_TOOL,
+                "cancelled".to_string(),
+            )));
+        }
     }
 
     /// Current cancel epoch for `session_id`; a decision task spawned now
@@ -362,14 +417,18 @@ impl AcpRuntime {
         let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
         let mut pending = self.pending_requests.lock().await;
         pending.bump_epoch(session_id);
-        pending.requests.retain(|_, (pending_session, sender)| {
+        let mut tool_pending_ids = self.tool_pending_request_ids.lock().await;
+        pending.requests.retain(|id, (pending_session, sender)| {
             if pending_session == session_id {
+                tool_pending_ids.remove(id);
                 cancelled.push(std::mem::replace(sender, oneshot::channel().0));
                 false
             } else {
                 true
             }
         });
+        drop(pending);
+        drop(tool_pending_ids);
         for sender in cancelled {
             if sender
                 .send(Err((

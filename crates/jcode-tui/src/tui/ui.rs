@@ -2456,7 +2456,7 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
     };
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
     let trimmed = text.trim_end();
-    let badge_start = [
+    let badge_columns = [
         messages::SWARM_EXPAND_BADGE,
         messages::SWARM_COLLAPSE_BADGE,
         messages::SWARM_DIFF_EXPAND_BADGE,
@@ -2465,9 +2465,13 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
     .iter()
     .find_map(|badge| {
         let prefix = trimmed.strip_suffix(badge)?;
-        Some(line_display_width(prefix))
+        let start = line_display_width(prefix);
+        Some(start..start + line_display_width(badge))
     })?;
-    if point.column < badge_start {
+    // Only the badge itself is a button: clicks beyond it (selecting text
+    // beside the card) must not toggle the message. `copy_point_from_snapshot`
+    // clamps far clicks to the line end, so an upper bound is required.
+    if !badge_columns.contains(&point.column) {
         return None;
     }
     prepared.message_index_at_line(point.abs_line)
