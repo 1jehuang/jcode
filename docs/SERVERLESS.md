@@ -662,6 +662,15 @@ the roll. A failed second check removes only the unexposed candidate. Wait
 for the older processes to drain or add capacity. Never stop a live owner to
 make room for a rollout.
 
+On Linux, `jcode server serverless-gateway` checks for freed heap pages once
+a minute, including while draining. The default threshold is 64 MiB of
+retention growth above the post-trim baseline. Set `JCODE_HEAP_RETENTION_TRIM_MB=0`
+to disable these checks. They neither close workers nor release live data.
+Only newly started binaries pick up this change. The rollout checks above
+still apply. To exercise a draining glibc build with synthetic sessions, run
+`python3 scripts/serverless/test_gateway_heap.py --binary /path/to/jcode`.
+Repeat with `--disabled` for a control.
+
 ### Last error in the Sessions dashboard
 
 **Last error** shows when the gateway last sent a turn error for that session,

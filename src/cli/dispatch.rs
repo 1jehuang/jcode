@@ -726,7 +726,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     "jcode serverless-gateway (agent runtime) listening on {}",
                     gw.addr()
                 );
-                tokio::signal::ctrl_c().await?;
+                server_lifecycle::wait_for_gateway_shutdown().await?;
             }
             ServerCommand::Keepalive => {
                 run_server_keepalive(
