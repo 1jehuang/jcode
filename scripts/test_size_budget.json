@@ -13,6 +13,7 @@
     "crates/jcode-app-core/src/tool/tests.rs": 1921,
     "crates/jcode-base/src/compaction_tests.rs": 1218,
     "crates/jcode-base/src/live_tests.rs": 3046,
+    "crates/jcode-base/src/mobile_runner_local_tests.rs": 1251,
     "crates/jcode-base/src/mobile_sync_tests.rs": 1338,
     "crates/jcode-base/src/provider/tests.rs": 1214,
     "crates/jcode-base/src/provider/tests/model_resolution.rs": 2223,

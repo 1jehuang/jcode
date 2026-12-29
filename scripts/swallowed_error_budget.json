@@ -341,6 +341,11 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
+    "crates/jcode-app-core/src/server/mobile_session_actions.rs": {
+      "dot_ok": 6,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
     "crates/jcode-app-core/src/server/mobile_views.rs": {
       "dot_ok": 3,
       "let_underscore": 0,
@@ -3349,6 +3354,11 @@
     "crates/jcode-serverless/src/gateway/worker/owner.rs": {
       "dot_ok": 1,
       "let_underscore": 1,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-serverless/src/gateway/continuity/observe.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
       "unwrap_or_default": 0
     },
     "crates/jcode-serverless/src/gateway/continuity/phone.rs": {

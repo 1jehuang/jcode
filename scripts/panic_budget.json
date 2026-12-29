@@ -41,6 +41,7 @@
     "crates/jcode-sdk/src/ssh.rs": 8,
     "crates/jcode-sdk/src/structured.rs": 1,
     "crates/jcode-sdk/src/worktrees.rs": 1,
+    "crates/jcode-serverless/src/gateway/mobile/history.rs": 3,
     "crates/jcode-serverless/src/gateway/mobile/store.rs": 5,
     "crates/jcode-serverless/src/gateway/turn_stream.rs": 2,
     "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": 1,
