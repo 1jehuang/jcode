@@ -343,12 +343,31 @@ Creates missing session state/buffers and returns the session."
         (jcode-emacs-render-refresh-header session))
       session)))
 
+(defun jcode-emacs-input-window--target-height (total)
+  "Return the desired input-window height for a split of TOTAL lines."
+  (let* ((setting (if (boundp 'jcode-emacs-input-window-height)
+                      jcode-emacs-input-window-height
+                    0.2))
+         (raw (cond
+               ((floatp setting) (round (* setting total)))
+               ((integerp setting) setting)
+               (t 4)))
+         (min-height (max 1 window-min-height))
+         ;; Leave at least `window-min-height' lines for the transcript.
+         (max-height (max min-height (- total min-height))))
+    (max min-height (min raw max-height))))
+
 (defun jcode-emacs-sessions--show-input-below (input)
-  "Display INPUT in a window below the selected window and select it.
-Returns the input window.  If the frame is too small to split, show
-INPUT in the selected window instead of signaling an error."
+  "Display INPUT below the selected window using the configured height.
+`jcode-emacs-input-window-height' is a fraction or line count; the
+input height is clamped to `window-min-height'.  Returns the input
+window.  If the frame is too small to split, show INPUT in the selected
+window instead of signaling an error."
   (condition-case nil
-      (let ((win (split-window-below)))
+      (let* ((total (window-total-height (selected-window)))
+             (target (jcode-emacs-input-window--target-height total))
+             (top-size (- total target))
+             (win (split-window-below top-size)))
         (set-window-buffer win input)
         (select-window win)
         (with-current-buffer input
