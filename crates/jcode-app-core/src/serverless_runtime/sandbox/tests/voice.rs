@@ -2,11 +2,16 @@
 use super::*;
 use crate::message::ContentBlock;
 use jcode_serverless::gateway::CAPABILITIES_HEADER;
+use tokio::sync::Notify;
 
+const ACK: &str = "I'm checking.";
 const SPOKEN: &str = "The report is ready.";
 
 #[derive(Clone)]
-struct Model(Arc<native::Driver>);
+struct Model {
+    driver: Arc<native::Driver>,
+    received_ack: Arc<Notify>,
+}
 
 #[async_trait]
 impl Provider for Model {
@@ -24,9 +29,9 @@ impl Provider for Model {
         system: &str,
         resume: Option<&str>,
     ) -> Result<EventStream> {
-        // Only the initial call and the continuation after speak are opted in.
-        let round = self.0.observed.lock().unwrap().len();
-        let voice = round < 2;
+        // Only the first request (two speak calls and its final answer) opted in.
+        let round = self.driver.observed.lock().unwrap().len();
+        let voice = round < 3;
         ensure!(system.contains(&system_prompt(false)), "lost mobile prompt");
         ensure!(system.contains("## Jarvis root coordination") == voice);
         ensure!(system.contains("## Jarvis voice interaction") == voice);
@@ -35,7 +40,12 @@ impl Provider for Model {
         if voice {
             ensure!(system.contains(crate::jarvis_voice::SYSTEM_PROMPT_APPEND));
         }
-        if round == 1 {
+        if matches!(round, 1 | 2) {
+            let (id, text) = if round == 1 {
+                ("route_0", ACK)
+            } else {
+                ("route_1", SPOKEN)
+            };
             let receipt = messages
                 .iter()
                 .flat_map(|m| &m.content)
@@ -45,13 +55,17 @@ impl Provider for Model {
                         content,
                         is_error: None | Some(false),
                         ..
-                    } if tool_use_id == "route_0" => Some(content),
+                    } if tool_use_id == id => Some(content),
                     _ => None,
                 })
                 .context("missing successful speak result")?;
-            ensure!(receipt.contains(SPOKEN) && receipt.contains("playback is not confirmed"));
+            ensure!(receipt.contains(text) && receipt.contains("playback is not confirmed"));
         }
-        self.0.complete(messages, tools, system, resume).await
+        if round == 1 {
+            // A gateway that buffers speech until TurnDone cannot pass this gate.
+            timeout(Duration::from_secs(10), self.received_ack.notified()).await?;
+        }
+        self.driver.complete(messages, tools, system, resume).await
     }
 }
 
@@ -62,12 +76,15 @@ async fn mobile_voice_is_scoped_to_the_opted_in_stream() -> Result<()> {
     let signer = TenantGrantSigner::new(SecretString::new("mobile-voice-test"));
     let grant = signer.issue(&TenantId::remote("voice-owner")?, "anthropic", 120);
     let driver = Arc::new(native::Driver::default());
-    driver
-        .steps
-        .lock()
-        .unwrap()
-        .push_back(("speak", json!({"text":SPOKEN})));
-    let provider = Arc::new(Model(driver.clone()));
+    driver.steps.lock().unwrap().extend([
+        ("speak", json!({"text":ACK})),
+        ("speak", json!({"text":SPOKEN})),
+    ]);
+    let received_ack = Arc::new(Notify::new());
+    let provider = Arc::new(Model {
+        driver: driver.clone(),
+        received_ack: received_ack.clone(),
+    });
     let guest = Arc::new(Fixture::default());
     let gateway = super::super::super::start_gateway_with(
         "127.0.0.1:0".parse()?,
@@ -111,7 +128,7 @@ async fn mobile_voice_is_scoped_to_the_opted_in_stream() -> Result<()> {
         ("turns.v1", "Show the report", false),
         ("turns.v1,mobile.voice.v10", "Show the totals", false),
     ] {
-        let wire = client
+        let mut response = client
             .post(format!("{base}/turn"))
             .header(GRANT_HEADER, grant.expose())
             .bearer_auth("phone-account")
@@ -121,14 +138,24 @@ async fn mobile_voice_is_scoped_to_the_opted_in_stream() -> Result<()> {
             .json(&json!({"req":"send_message","session_id":id,"content":content}))
             .send()
             .await?
-            .error_for_status()?
-            .text()
-            .await?;
-        let frames: Vec<Value> = wire
-            .lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .map(serde_json::from_str)
-            .collect::<serde_json::Result<_>>()?;
+            .error_for_status()?;
+        let mut frames = Vec::new();
+        let mut line = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            for part in chunk.split_inclusive(|&b| b == b'\n') {
+                line.extend_from_slice(part);
+                if line.ends_with(b"\n") {
+                    if let Some(data) = line.strip_prefix(b"data: ") {
+                        let frame: Value = serde_json::from_slice(data)?;
+                        if frame["mobile_speech"] == json!([ACK]) {
+                            received_ack.notify_one();
+                        }
+                        frames.push(frame);
+                    }
+                    line.clear();
+                }
+            }
+        }
         let (end, progress) = frames.split_last().context("missing SSE frames")?;
         assert_eq!(end["type"], "end");
         assert_eq!(end["status"], "200 OK", "{end}");
@@ -136,7 +163,7 @@ async fn mobile_voice_is_scoped_to_the_opted_in_stream() -> Result<()> {
         let body: Value = serde_json::from_str(end["body"].as_str().context("missing body")?)?;
         assert_eq!(body["response"], "done");
         assert!(body.get("mobile_speech").is_none());
-        calls += if voice { 2 } else { 1 };
+        calls += if voice { 3 } else { 1 };
         assert_eq!(driver.observed.lock().unwrap().len(), calls);
         let mut speech = Vec::new();
         for frame in progress {
@@ -151,7 +178,7 @@ async fn mobile_voice_is_scoped_to_the_opted_in_stream() -> Result<()> {
             }
         }
         if voice {
-            assert_eq!(speech, [json!([SPOKEN])]);
+            assert_eq!(speech, [json!([ACK]), json!([SPOKEN])]);
         } else {
             assert!(
                 speech.is_empty(),
