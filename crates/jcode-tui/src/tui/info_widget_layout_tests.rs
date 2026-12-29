@@ -1047,6 +1047,42 @@ mod pinned_overview {
         }
     }
 
+    /// A measured band taller than its final host area must clamp, not
+    /// vanish: the placement probe still draws a shortened Overview in that
+    /// area, so dropping the reserve would let the panel cover full-width
+    /// conversation text. Clamping keeps wrap and placement in agreement.
+    #[test]
+    fn oversized_band_clamps_to_host_instead_of_dropping_the_reserve() {
+        let band = crate::tui::ui::viewport::PinnedBand {
+            height: 16,
+            reserve: 38,
+        };
+        // 15 rows remain: fewer than the 16-row panel but well above the
+        // Overview's own minimum. The reserve must survive, clamped to 15.
+        let clamped = overview_band_fits_host(Some(band), 15);
+        let clamped = clamped.expect("an 8+-row host must keep a clamped reserve");
+        assert_eq!(clamped.height, 15, "the band clamps to the host height");
+        assert_eq!(clamped.reserve, 38, "the width reserve is untouched");
+
+        // A band that fits keeps its exact height.
+        let fitted = overview_band_fits_host(Some(band), 20);
+        assert_eq!(
+            fitted.map(|b| b.height),
+            Some(16),
+            "a fitting band is not modified"
+        );
+
+        // Below the Overview's own minimum both passes reject the panel.
+        assert!(
+            overview_band_fits_host(Some(band), 4).is_none(),
+            "a host under the Overview minimum drops the band entirely"
+        );
+        assert!(
+            overview_band_fits_host(None, 40).is_none(),
+            "no band in, no band out"
+        );
+    }
+
     /// Unpinned (legacy) mode must keep floating behavior: the Overview places
     /// somewhere in the margins, and nothing reserves a column.
     #[test]

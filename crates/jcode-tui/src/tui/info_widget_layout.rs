@@ -127,21 +127,31 @@ fn pinned_overview_band_with_probe(
 }
 
 /// Keep a reserved band only when the messages area that will actually host
-/// the panel can fit it. The wrap pass reserves the band against the whole
-/// chat area, but the render pass places the panel inside `chunks[0]`: in
-/// packed mode that is the packed content height, and in scroll mode it is
-/// the rows left after the fixed chrome (composer, status, notification,
-/// inline UI, overscroll, donut) take their share. A short viewport can leave
-/// fewer rows than the Overview's own minimum, and placement would reject
-/// the panel while `draw_messages` still narrows text around its band,
-/// leaving an empty column beside the conversation.
+/// the panel can fit it, and clamp the reserved height to that area.
+///
+/// The wrap pass reserves the band against the whole chat area, but the
+/// render pass places the panel inside `chunks[0]`: in packed mode that is
+/// the packed content height, and in scroll mode it is the rows left after
+/// the fixed chrome (composer, status, notification, inline UI, overscroll,
+/// donut) take their share. The placement probe keeps the Overview even
+/// when it is taller than that pocket (`calculate_widget_height_impl`
+/// clamps to `max_height` and the renderer truncates), so dropping the
+/// reserve here while placement still draws would leave the panel covering
+/// full-width conversation text. Clamping keeps both passes in agreement:
+/// the panel draws shortened, and the transcript still wraps around exactly
+/// those rows. Below the Overview's own minimum both passes reject it.
 pub(crate) fn overview_band_fits_host(
     band: Option<crate::tui::ui::viewport::PinnedBand>,
     host_height: u16,
 ) -> Option<crate::tui::ui::viewport::PinnedBand> {
-    band.filter(|band| {
-        host_height >= WidgetKind::Overview.min_height() && band.height <= host_height
+    band.map(|mut band| {
+        if host_height < WidgetKind::Overview.min_height() {
+            return None;
+        }
+        band.height = band.height.min(host_height);
+        Some(band)
     })
+    .flatten()
 }
 
 /// How many consecutive frames a widget may stay hidden-in-place before its
