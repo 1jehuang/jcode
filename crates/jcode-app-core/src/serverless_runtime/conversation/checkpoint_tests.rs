@@ -90,7 +90,6 @@ fn streamed_tool_echo_keeps_gateway_compaction() {
     // Streamed clients persist the receipts with their own timing metadata,
     // unlike the gateway's text-only baseline for this turn.
     let (assistant, user) = crate::agent::take_relayed_round(
-        "checkpoint-test",
         &mut String::new(),
         &mut vec![call],
         &mut [("read-1".into(), ("contents".into(), false))].into(),

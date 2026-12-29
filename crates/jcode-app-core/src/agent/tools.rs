@@ -93,6 +93,9 @@ fn cap_tool_output_for_history_internal(
     );
 }
 
+/// History cap for SDK tool content that may fold. Test-only since the relay
+/// path moved to the unfolded variant: no live caller folds SDK content.
+#[cfg(test)]
 pub(super) fn cap_sdk_tool_content_for_history(
     session_id: &str,
     tool_name: &str,
@@ -102,6 +105,26 @@ pub(super) fn cap_sdk_tool_content_for_history(
     if content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
         return fold_tool_output_for_history(session_id, tool_name, &content, is_error);
     }
+    truncate_sdk_tool_content_for_history(tool_name, content)
+}
+
+/// Same byte cap as [`cap_sdk_tool_content_for_history`] but never folds.
+/// Relayed rounds come from a remote agent loop (hosted models, SDK relay)
+/// whose tools ran elsewhere: a locally stored fold ref is a dead citation
+/// there, because `fold_expand` executes where the tool ran, next to a
+/// ledger that never saw this content.
+pub(super) fn cap_sdk_tool_content_for_history_unfolded(
+    tool_name: &str,
+    content: String,
+    is_error: bool,
+) -> String {
+    if is_error || content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
+        return content;
+    }
+    truncate_sdk_tool_content_for_history(tool_name, content)
+}
+
+fn truncate_sdk_tool_content_for_history(tool_name: &str, content: String) -> String {
     let original_chars = content.chars().count();
     let kept = crate::util::truncate_str(&content, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
     let kept_chars = kept.chars().count();

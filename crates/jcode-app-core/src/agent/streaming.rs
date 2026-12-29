@@ -280,28 +280,23 @@ impl Agent {
             return Ok(());
         }
         crate::network_retry::validate_tool_call_ids(calls)?;
-        let round =
-            super::take_relayed_round(&self.session.id, text, calls, results, |call, output| {
-                output.images = self.provider.take_relayed_tool_images(call, &output.output);
-                if let Some(tx) = events
-                    && !output.images.is_empty()
-                {
-                    let images = super::tool_output_side_pane_images(
-                        &call.id,
-                        &call.name,
-                        &call.input,
-                        output,
-                    );
-                    let event = ServerEvent::SidePaneImages {
-                        session_id: self.session.id.clone(),
-                        images,
-                    };
-                    if tx.send(event).is_err() {
-                        // A lost viewer must not prevent checkpointing remote effects.
-                        crate::logging::debug("Client disconnected before tool image delivery");
-                    }
+        let round = super::take_relayed_round(text, calls, results, |call, output| {
+            output.images = self.provider.take_relayed_tool_images(call, &output.output);
+            if let Some(tx) = events
+                && !output.images.is_empty()
+            {
+                let images =
+                    super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
+                let event = ServerEvent::SidePaneImages {
+                    session_id: self.session.id.clone(),
+                    images,
+                };
+                if tx.send(event).is_err() {
+                    // A lost viewer must not prevent checkpointing remote effects.
+                    crate::logging::debug("Client disconnected before tool image delivery");
                 }
-            });
+            }
+        });
         if let Some((assistant, user)) = round {
             self.add_message(Role::Assistant, assistant);
             self.add_message(Role::User, user);

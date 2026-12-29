@@ -2009,7 +2009,6 @@ mod tests;
 /// tool_use blocks whose results arrived, plus the matching tool_result
 /// message. Tools still running stay in `tool_calls`.
 pub fn take_relayed_round(
-    session_id: &str,
     text: &mut String,
     tool_calls: &mut Vec<ToolCall>,
     results: &mut std::collections::HashMap<String, (String, bool)>,
@@ -2037,14 +2036,14 @@ pub fn take_relayed_round(
         if is_error {
             user.push(ContentBlock::ToolResult {
                 tool_use_id: tc.id.clone(),
-                content: cap_sdk_tool_content_for_history(session_id, &tc.name, content, is_error),
+                content: cap_sdk_tool_content_for_history_unfolded(&tc.name, content, true),
                 is_error: Some(true),
             });
         } else {
             let mut output = crate::tool::ToolOutput::new(content);
             attach(tc, &mut output);
             output.output =
-                cap_sdk_tool_content_for_history(session_id, &tc.name, output.output, false);
+                cap_sdk_tool_content_for_history_unfolded(&tc.name, output.output, false);
             user.extend(tool_output_to_content_blocks(tc.id.clone(), output));
         }
     }
