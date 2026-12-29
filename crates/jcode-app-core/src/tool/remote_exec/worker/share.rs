@@ -17,6 +17,8 @@ mod http;
 #[cfg(target_os = "linux")]
 #[path = "share_laptop.rs"]
 pub mod laptop;
+#[path = "share_receipts.rs"]
+mod receipts;
 
 const SIGN_IN: &str = "Sign in on this computer with `jcode account login` before sharing.";
 const SIGN_IN_CHANGED: &str = "Sharing stopped: your Jcode login changed or was removed.";
@@ -43,6 +45,7 @@ struct Device {
     name: String,
     workdir: String,
     scope: DeviceScope,
+    receipts: receipts::Cache,
 }
 
 fn hostname() -> Option<String> {
@@ -111,6 +114,7 @@ impl Device {
             name,
             workdir: workdir.to_owned(),
             scope,
+            receipts: Default::default(),
         })
     }
 
@@ -163,6 +167,8 @@ impl Device {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         loop {
+            // A wake or a new enrollment starts without any old receipts.
+            self.receipts.clear();
             let awake = Awake(
                 (self.scope == DeviceScope::Owner).then(|| (Instant::now(), SystemTime::now())),
             );
@@ -171,6 +177,7 @@ impl Device {
             tokio::select! {
                 biased;
                 result = login.monitor(awake) => result?,
+                _ = self.receipts.expire_idle(), if self.scope == DeviceScope::Owner => unreachable!(),
                 result = self.connections(login, awake, &mut connect) => result?,
             }
         }
@@ -386,6 +393,17 @@ pub(super) struct Access<'a> {
 }
 
 impl Access<'_> {
+    pub(super) fn recorder(&self, session: &str) -> Option<impl FnOnce(&Frame) + Send + use<>> {
+        self.device.receipts.recorder(session)
+    }
+
+    pub(super) fn lookup(&self, id: u64, session: &str) -> Frame {
+        self.device
+            .receipts
+            .take(id, session)
+            .unwrap_or(Frame::ReceiptMiss { id })
+    }
+
     pub(super) fn directory(&self) -> PathBuf {
         PathBuf::from(&self.device.workdir)
     }
@@ -402,6 +420,14 @@ impl Access<'_> {
                 .device
                 .scope
                 .permits_frame(self.lease.owner()?, session_id),
+            Frame::ReceiptLookup { session_id, .. } => {
+                self.device.scope == DeviceScope::Owner
+                    && self
+                        .device
+                        .scope
+                        .permits_frame(self.lease.owner()?, session_id)
+                    && self.device.receipts.enabled()
+            }
             // IDs are unique to this socket. Cancellation can only affect an
             // already admitted request from the same share.
             Frame::Cancel { id } => *id != 0,

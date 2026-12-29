@@ -290,6 +290,10 @@ where
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
                 let shared = device.is_some();
+                let record = device
+                    .as_ref()
+                    .filter(|_| name == "bash")
+                    .and_then(|access| access.recorder(&session_id));
                 let terminal = bash_terminal_v1
                     .filter(|ms| {
                         crate::tool::bash::TERMINAL_SUPPORTED
@@ -373,6 +377,11 @@ where
                             error: Some(format!("{error:#}")),
                         },
                     };
+                    // Save a completed result before handing it to the writer:
+                    // even a successful flush does not mean the peer received it.
+                    if let Some(record) = record {
+                        record(&frame);
+                    }
                     if results.send(frame).is_err() {
                         crate::logging::debug(&format!(
                             "Execution worker output closed for call {id}"
@@ -451,6 +460,14 @@ where
                     task.abort();
                 }
                 callbacks.cancel(id);
+            }
+            Frame::ReceiptLookup { id, session_id } => {
+                let access = device
+                    .as_ref()
+                    .context("receipt lookup outside owner share")?;
+                results
+                    .send(access.lookup(id, &session_id))
+                    .map_err(|_| anyhow::anyhow!("execution worker writer disconnected"))?;
             }
             Frame::EnvPing { id } => {
                 if results.send(Frame::EnvPong { id }).is_err() {

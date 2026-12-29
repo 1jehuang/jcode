@@ -4,8 +4,8 @@ use super::{DEFAULT_SERVERLESS_URL, Device, Login, SIGN_IN_CHANGED, SecretString
 use crate::serverless_client::GrantExchange;
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use jcode_serverless::gateway::{
-    CAP_ENV_STATUS_V1, CAP_WORKER_WIRE_V1, CAPABILITIES_HEADER, ENV_NAME_HEADER,
-    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, WORKDIR_HEADER,
+    CAP_ENV_STATUS_V1, CAP_WORKER_WIRE_V1, CAPABILITIES_HEADER, DeviceScope, ENV_NAME_HEADER,
+    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice, WORKDIR_HEADER,
     WorkerCapabilities,
 };
 use reqwest::header::{CONNECTION, HeaderValue, UPGRADE};
@@ -143,7 +143,7 @@ fn upgrade(
     token: &SecretString,
     grant: HeaderValue,
 ) -> RequestBuilder {
-    client
+    let request = client
         .post(format!("{DEFAULT_SERVERLESS_URL}{MOBILE_DEVICE_PATH}"))
         .version(Version::HTTP_11)
         .bearer_auth(token.expose())
@@ -156,10 +156,23 @@ fn upgrade(
         )
         .header(ENV_NAME_HEADER, &device.name)
         .header(WORKDIR_HEADER, device.workdir.as_bytes())
-        .header(MOBILE_SHARE_HEADER, device.scope.as_str())
+        .header(MOBILE_SHARE_HEADER, device.scope.as_str());
+    if device.scope != DeviceScope::Owner {
+        return request;
+    }
+    let mut offer = match device.receipts.origin() {
+        Some(id) => HeaderValue::from_str(&format!("v1:{id}")).expect("UUID header"),
+        None => HeaderValue::from_static("v1"),
+    };
+    offer.set_sensitive(true);
+    request.header(MobileDevice::RECEIPT_HEADER, offer)
 }
 
-async fn upgraded(response: Response) -> Result<(Upgraded, Wire), Failure> {
+async fn upgraded(
+    response: Response,
+    device: &Device,
+    expires: SystemTime,
+) -> Result<(Upgraded, Wire), Failure> {
     expect(&response, StatusCode::SWITCHING_PROTOCOLS)?;
     let mut protocol = response.headers().get_all(UPGRADE).iter();
     let mut connection = response.headers().get_all(CONNECTION).iter();
@@ -177,8 +190,32 @@ async fn upgraded(response: Response) -> Result<(Upgraded, Wire), Failure> {
         wire.acknowledge(value.as_bytes())
             .map_err(|_| BAD_UPGRADE)?;
     }
+    let mut offered = response
+        .headers()
+        .get_all(MobileDevice::RECEIPT_HEADER)
+        .iter();
+    let socket = if let Some(value) = offered.next() {
+        let text = value.to_str().map_err(|_| BAD_UPGRADE)?;
+        let id = uuid::Uuid::parse_str(text).map_err(|_| BAD_UPGRADE)?;
+        if device.scope != DeviceScope::Owner
+            || offered.next().is_some()
+            || id.get_version_num() != 4
+            || id.to_string() != text
+            || device.receipts.origin() == Some(id)
+        {
+            return Err(BAD_UPGRADE);
+        }
+        Some(id)
+    } else {
+        None
+    };
     // Hyper preserves any frame bytes that followed the headers in one read.
-    Ok((response.upgrade().await?, wire))
+    let stream = response.upgrade().await?;
+    match socket {
+        Some(id) => device.receipts.connected(id, expires),
+        None => device.receipts.clear(), // Legacy peer or downgraded connection.
+    }
+    Ok((stream, wire))
 }
 
 pub(super) async fn connect(
@@ -193,7 +230,7 @@ pub(super) async fn connect(
         .refresh()
         .map_err(|_| Failure::Stop(SIGN_IN_CHANGED))?;
     let response = upgrade(client, device, &token, grant).send().await?;
-    let (stream, wire) = upgraded(response).await?;
+    let (stream, wire) = upgraded(response, device, expires).await?;
     Ok((stream, wire, expires))
 }
 

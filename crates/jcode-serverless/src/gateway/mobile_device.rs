@@ -9,6 +9,7 @@ pub use scope::DeviceScope;
 #[cfg(test)]
 mod tests;
 use std::sync::atomic::{AtomicBool, Ordering};
+use uuid::Uuid;
 
 pub const MOBILE_DEVICE_PATH: &str = "/v1/mobile/device";
 pub const MOBILE_DEVICE_PROTOCOL: &str = "jcode-mobile-device-v1";
@@ -28,6 +29,14 @@ pub type MobileDeviceHandler = Arc<
         + Sync,
 >;
 
+// An owner may carry a completed Bash receipt through one reconnect. The
+// gateway chooses a fresh, opaque socket identity after authentication. This
+// is neither a worker registration credential nor authority to route calls.
+struct ReceiptLink {
+    socket: Uuid,
+    previous: Option<Uuid>,
+}
+
 /// Issued only after a matching account bearer and signed worker grant.
 /// Not serializable, and never contains either credential.
 pub struct MobileDevice {
@@ -37,11 +46,30 @@ pub struct MobileDevice {
     directory: PathBuf,
     status: bool,
     form_v1: bool,
+    receipts: Option<ReceiptLink>,
     expires: Instant,
     draining: Arc<AtomicBool>,
 }
 
 impl MobileDevice {
+    pub const RECEIPT_HEADER: &'static str = "x-jcode-owner-receipts";
+
+    pub fn supports_receipts(&self) -> bool {
+        self.is_owner_device() && self.receipts.is_some()
+    }
+
+    /// The caller also checks the original turn and both live grants. Never
+    /// identify a returning laptop by account, name or path alone.
+    pub fn returns_receipts_for(&self, original: &Self) -> bool {
+        self.supports_receipts()
+            && original.supports_receipts()
+            && self.owner == original.owner
+            && self.name == original.name
+            && self.directory.as_os_str() == original.directory.as_os_str()
+            && self.receipts.as_ref().and_then(|r| r.previous)
+                == original.receipts.as_ref().map(|r| r.socket)
+    }
+
     pub fn owner(&self) -> &TenantId {
         &self.owner
     }
@@ -129,7 +157,14 @@ impl MobileDevice {
         if self.form_v1 {
             let _ = stream.set_nodelay(true);
         }
-        let headers = WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
+        let mut headers =
+            WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
+        if let Some(link) = &self.receipts {
+            headers.insert_str(
+                headers.len() - 2,
+                &format!("{}: {}\r\n", Self::RECEIPT_HEADER, link.socket),
+            );
+        }
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
     }
@@ -155,6 +190,8 @@ pub(super) struct Headers {
     directory: Option<PathBuf>,
     status: Option<bool>,
     form_v1: bool,
+    receipts: bool,
+    previous: Option<Uuid>,
 }
 
 impl Headers {
@@ -163,6 +200,20 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            MobileDevice::RECEIPT_HEADER => {
+                if std::mem::replace(&mut self.receipts, true) {
+                    return false;
+                }
+                if val == "v1" {
+                    return true;
+                }
+                self.previous = val.strip_prefix("v1:").and_then(|s| {
+                    Uuid::parse_str(s)
+                        .ok()
+                        .filter(|id| id.get_version_num() == 4 && id.to_string() == s)
+                });
+                self.previous.is_some()
+            }
             CAPABILITIES_HEADER => {
                 let offers = |name| val.split(',').any(|c| c.trim() == name);
                 self.form_v1 = offers(CAP_WORKER_WIRE_V1);
@@ -228,6 +279,15 @@ impl Headers {
             )
             .await;
         };
+        if self.receipts && scope != DeviceScope::Owner {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid device upgrade",
+            )
+            .await;
+        }
         let Some(account) = account else {
             return respond(
                 &mut stream,
@@ -274,6 +334,10 @@ impl Headers {
             directory,
             status: self.status.unwrap_or(false),
             form_v1: self.form_v1,
+            receipts: self.receipts.then(|| ReceiptLink {
+                socket: Uuid::new_v4(),
+                previous: self.previous,
+            }),
             draining,
             expires: Instant::now() + Duration::from_secs(remaining),
         };

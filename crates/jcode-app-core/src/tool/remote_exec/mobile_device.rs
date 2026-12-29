@@ -6,7 +6,11 @@ use jcode_serverless::{
     TenantId,
     gateway::{MobileDevice, MobileDeviceHandler, MobileWorkspace},
 };
-use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{OnceLock, Weak},
+    time::Duration,
+};
 use tokio::sync::Notify;
 
 const MAX_DEVICES: usize = 8;
@@ -24,6 +28,7 @@ pub(crate) struct Inventory {
 
 struct Connection {
     device: MobileDevice,
+    pool: Weak<Pool>,
     // Reserve a unique name before sending 101. A reservation is not routable.
     client: OnceLock<Arc<Client>>,
 }
@@ -64,7 +69,7 @@ impl Drop for Registration<'_> {
 }
 
 impl Pool {
-    fn reserve(&self, device: MobileDevice) -> Option<Registration<'_>> {
+    fn reserve(self: &Arc<Self>, device: MobileDevice) -> Option<Registration<'_>> {
         let mut devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
         let links = devices.entry(device.owner().clone()).or_default();
         if links.len() >= MAX_DEVICES
@@ -76,6 +81,7 @@ impl Pool {
         }
         let connection = Arc::new(Connection {
             device,
+            pool: Arc::downgrade(self),
             client: OnceLock::new(),
         });
         links.insert(connection.device.name().to_owned(), connection.clone());
@@ -308,8 +314,79 @@ pub(super) struct Selection {
 }
 
 enum Binding<'a> {
-    Device(&'a MobileDevice, &'a MobileWorkspace),
+    Device(
+        &'a Arc<Connection>,
+        &'a MobileWorkspace,
+        &'a Weak<sandbox::Permit>,
+    ),
     Sandbox(Option<&'a MobileWorkspace>),
+}
+
+/// Not a routing binding. Only the exact turn that dispatched Bash may
+/// retrieve its already completed output. Retaining a Request cannot keep
+/// either the turn permit or the selected connection alive.
+pub(super) struct ReturnPath {
+    source: Weak<Connection>,
+    turn: Weak<sandbox::Permit>,
+}
+
+impl ReturnPath {
+    // Serialize the nonblocking enqueue with turn teardown and selection
+    // changes, just as for Call. Never hold the selection lock over I/O.
+    fn while_selected<T>(
+        &self,
+        workspace: &MobileWorkspace,
+        use_selection: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.get(workspace.session())?;
+        let link = entry.shared.as_ref()?.connection.as_ref()?;
+        if !entry.sandbox_turn.ptr_eq(&self.turn)
+            || !entry.permits(workspace)
+            || !self.source.ptr_eq(&Arc::downgrade(link))
+            || !link.device.permits(workspace)
+        {
+            return None;
+        }
+        use_selection()
+    }
+
+    pub(super) async fn lookup(self, id: u64) -> Option<Frame> {
+        let source = self.source.upgrade()?;
+        let pool = source.pool.upgrade()?;
+        let workspace = self.turn.upgrade()?.workspace.clone()?;
+        let session_id = source.device.frame_session(&workspace)?;
+        let next = loop {
+            let changed = pool.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.while_selected(&workspace, || Some(()))?;
+            if let Some(link) = pool
+                .visible(&workspace)
+                .into_iter()
+                .find(|link| link.device.name() == source.device.name())
+            {
+                break link;
+            }
+            changed.await;
+        };
+        if !next.device.returns_receipts_for(&source.device)
+            || next.device.frame_session(&workspace)? != session_id
+        {
+            return None;
+        }
+        // RPC IDs are process-wide and never reused on this gateway. A
+        // lookup has no command, working directory or execution fallback.
+        let mut query = self.while_selected(&workspace, || {
+            next.online(&workspace)?
+                .submit(Frame::ReceiptLookup { id, session_id })
+                .ok()
+        })?;
+        let reply = query.recv(Duration::from_secs(10)).await.ok()?;
+        self.while_selected(&workspace, || {
+            (reply.completed_owner_bash() && next.device.permits(&workspace)).then_some(reply)
+        })
+    }
 }
 
 /// Used for routed calls and for usage reporting only. Never share a device
@@ -327,7 +404,8 @@ pub(super) fn submit(
     with_current(session, |client, cwd, binding| {
         let mut frame = call(cwd);
         let request = match binding {
-            Binding::Device(device, workspace) => {
+            Binding::Device(link, workspace, owner) => {
+                let device = &link.device;
                 let Frame::Call {
                     name,
                     session_id,
@@ -344,7 +422,15 @@ pub(super) fn submit(
                     OFFLINE
                 );
                 *session_id = device.frame_session(workspace).context(OFFLINE)?;
-                client.submit(frame)?
+                client.submit(frame).map(|mut request| {
+                    if request.bash && device.supports_receipts() {
+                        request.return_path = Some(ReturnPath {
+                            source: Arc::downgrade(link),
+                            turn: owner.clone(),
+                        });
+                    }
+                    request
+                })?
             }
             Binding::Sandbox(workspace) => submit_sandbox(session, client, workspace, frame)?,
         };
@@ -470,7 +556,7 @@ fn with_current<T>(
         return use_client(
             client,
             Some(link.device.directory().to_owned()),
-            Binding::Device(&link.device, &selection.workspace),
+            Binding::Device(link, &selection.workspace, &entry.sandbox_turn),
         );
     }
     anyhow::ensure!(

@@ -409,6 +409,21 @@ local enrollment, grant lifetime, private worker namespace and directory on
 every call. Neither the service file nor the enrollment stores a bearer token.
 See `verification/hosted/README.md` for the exact bounded policy checks.
 
+If Wi-Fi drops after Bash has exited, an upgraded owner laptop can return
+the completed result to the original turn. Both peers must support this.
+The gateway waits up to 10 seconds within the original deadline. It asks
+only for the original request ID in the original chat. It never sends the
+command again or selects the reconnected laptop for subsequent work.
+
+The device keeps up to 16 small Bash replies per connection in memory
+(64 KiB each, available for 60 seconds). Only the immediately preceding
+connection is eligible. The `x-jcode-owner-receipts` upgrade header offers
+`v1` or `v1:<previous socket UUID>`. A fresh UUID in the authenticated 101
+enables this path. The gateway checks both device grants, the turn, owner,
+directory, name and socket identities. Logout, sleep, a changed enrollment,
+or an absent or incomplete result cannot authorize recovery. If the outcome
+remains unknown, [check the workspace before continuing](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome).
+
 To revoke, run `jcode server laptop disable` on the laptop. With an older
 launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes
 local consent before stopping the service. It does not undo completed work.
