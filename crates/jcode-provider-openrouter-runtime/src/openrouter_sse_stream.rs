@@ -184,6 +184,23 @@ fn can_adjust_default_limit(api_base: &str, request: &Value) -> bool {
             .all(|key| request.get(*key).is_none())
 }
 
+/// Static overrides with a freshly drawn rotation candidate layered on top,
+/// so every outgoing POST counts its own request toward the window.
+fn draw_random_header_overrides(
+    http_header_overrides: &HeaderMap,
+    random_header_candidates: &Arc<BTreeMap<String, Vec<String>>>,
+    random_header_rotation: &Arc<Mutex<RandomHeaderRotation>>,
+) -> HeaderMap {
+    let mut rotation = random_header_rotation
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    jcode_base::provider_catalog::effective_provider_http_header_overrides(
+        http_header_overrides,
+        random_header_candidates,
+        &mut rotation,
+    )
+}
+
 const MIN_USEFUL_OUTPUT: u32 = 512;
 
 /// Only a pre-inference reservation rejection can authorize a corrected POST.
@@ -414,25 +431,14 @@ pub(super) async fn run_stream_with_retries(
             request["model"].as_str().unwrap_or(&model),
             request["service_tier"].as_str(),
         );
-        // Build this attempt's effective headers: static overrides with the
-        // rotated random candidates layered on top. Built per attempt so each
-        // retry counts as its own request toward the rotation window.
-        let attempt_headers = {
-            let mut rotation = random_header_rotation
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            jcode_base::provider_catalog::effective_provider_http_header_overrides(
-                &http_header_overrides,
-                &random_header_candidates,
-                &mut rotation,
-            )
-        };
         let result = stream_response(
             attempt_client,
             api_base.clone(),
             auth.clone(),
             send_openrouter_headers,
-            attempt_headers,
+            http_header_overrides.clone(),
+            Arc::clone(&random_header_candidates),
+            Arc::clone(&random_header_rotation),
             &conversation_id,
             &mut request,
             can_adjust_limit && attempt == 0,
@@ -524,6 +530,8 @@ async fn stream_response(
     auth: ProviderAuth,
     send_openrouter_headers: bool,
     http_header_overrides: HeaderMap,
+    random_header_candidates: Arc<BTreeMap<String, Vec<String>>>,
+    random_header_rotation: Arc<Mutex<RandomHeaderRotation>>,
     conversation_id: &str,
     request: &mut Value,
     can_adjust_limit: bool,
@@ -566,6 +574,15 @@ async fn stream_response(
         Some(&model),
     );
 
+    // Draw per POST: the random-header window counts every request that
+    // leaves the wire, so the output-limit correction retry draws its own
+    // candidate instead of reusing this attempt's pick.
+    let effective_overrides = draw_random_header_overrides(
+        &http_header_overrides,
+        &random_header_candidates,
+        &random_header_rotation,
+    );
+
     if send_openrouter_headers {
         req = req
             .header("HTTP-Referer", "https://github.com/jcode")
@@ -576,8 +593,8 @@ async fn stream_response(
     // Config-driven overrides apply last so they win over every built-in
     // header, including the kimi coding-agent User-Agent and the client's
     // default User-Agent.
-    if !http_header_overrides.is_empty() {
-        req = req.headers(http_header_overrides);
+    if !effective_overrides.is_empty() {
+        req = req.headers(effective_overrides);
     }
 
     // Clone only headers and transport, before serializing the (possibly very
@@ -640,7 +657,17 @@ async fn stream_response(
                 "OpenRouter declined the default output limit, retrying once with max_tokens={limit}"
             ));
             request["max_tokens"] = Value::from(limit);
+            // The corrected POST is its own outgoing request: draw a fresh
+            // candidate set instead of reusing the declined POST's headers.
+            let fresh = draw_random_header_overrides(
+                &http_header_overrides,
+                &random_header_candidates,
+                &random_header_rotation,
+            );
             req = retry;
+            if !fresh.is_empty() {
+                req = req.headers(fresh);
+            }
             continue;
         }
         let hint = if azure_responses

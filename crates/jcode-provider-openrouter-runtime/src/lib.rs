@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use jcode_base::config::ReasoningEffortMapConfig;
 use jcode_base::provider_catalog::{
-    OPENAI_COMPAT_PROFILE, is_safe_env_file_name, is_safe_env_key_name,
+    OPENAI_COMPAT_PROFILE, RandomHeaderRotation, is_safe_env_file_name, is_safe_env_key_name,
     load_api_key_from_env_or_config, load_env_value_from_env_or_config,
     load_openai_compatible_profile_api_key, normalize_api_base, openai_compatible_profile_by_id,
     openai_compatible_profile_id_for_api_base, openai_compatible_profile_static_context_limits,
@@ -49,7 +49,7 @@ use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderName};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
