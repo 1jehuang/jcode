@@ -6,6 +6,7 @@
 //! whose `fold_expand` refs resolve nowhere.
 
 use super::copy_if_exists;
+use crate::folding::acquire_owners_lock;
 use crate::storage;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -82,8 +83,28 @@ pub(super) fn install_fold_state(stage: &Path) -> Result<()> {
     }
     let ledger = storage::jcode_dir()?.join("folding");
     std::fs::create_dir_all(&ledger)?;
+    // Hold the ledger's shared ownership lock across the whole merge: a
+    // concurrent local fold runs its own read-modify-save under this lock,
+    // so taking it here keeps either writer from dropping the other's
+    // grants from owners.json.
+    let _owners_lock = acquire_owners_lock()
+        .with_context(|| format!("lock {}", ledger.join(".owners.lock").display()))?;
     for ref_id in staged.keys() {
-        copy_if_exists(&staged_dir.join(ref_id), &ledger.join(ref_id))?;
+        let source = staged_dir.join(ref_id);
+        let destination = ledger.join(ref_id);
+        // Existing originals are byte-identical (content addressing) and can
+        // be mid-expansion by another session: `std::fs::copy` would
+        // truncate and rewrite them, so a concurrent fold_expand could
+        // read empty or partial output. Skip what is already here and
+        // publish only missing files, atomically: readers either see the
+        // old state or the fully written file, never a partial one.
+        if destination.exists() || !source.is_file() {
+            continue;
+        }
+        let tmp = ledger.join(format!(".tmp-move-{}-{ref_id}", std::process::id()));
+        std::fs::copy(&source, &tmp).with_context(|| format!("copy {}", source.display()))?;
+        std::fs::rename(&tmp, &destination)
+            .with_context(|| format!("publish {}", destination.display()))?;
     }
     let mut owners = load_owners(&ledger);
     for (ref_id, sessions) in staged {

@@ -307,6 +307,16 @@ fn owners_lock_path(base: &Path) -> PathBuf {
     base.join(".owners.lock")
 }
 
+/// Take the folding ledger's shared ownership lock on this machine's data
+/// dir. Callers that read-modify-write `owners.json` outside the folding
+/// module (cloud-move import) must hold this across their whole cycle so a
+/// concurrent local fold cannot lose its grant. Returns `None` when the
+/// ledger directory cannot be created or the lock cannot be taken; callers
+/// decide how to fail.
+pub fn acquire_owners_lock() -> Option<std::fs::File> {
+    lock_owners_file(&ledger_dir()?)
+}
+
 #[cfg(unix)]
 fn lock_owners_file(base: &Path) -> Option<std::fs::File> {
     let file = std::fs::OpenOptions::new()
