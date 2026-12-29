@@ -44,6 +44,8 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   output-full
   input-text
   output-overlay
+  output-fold-overlay
+  output-user-expanded
   output-folded
   output-done
   error)
@@ -99,11 +101,27 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
       (when (or (> add 0) (> del 0))
         (cons add del)))))
 
+(defun jcode-emacs-tools--human-bytes (bytes)
+  "Format BYTES as a compact human-readable string."
+  (cond
+   ((< bytes 1024) (format "%d B" bytes))
+   ((< bytes (* 1024 1024)) (format "%.1f KB" (/ bytes 1024.0)))
+   (t (format "%.1f MB" (/ bytes (* 1024.0 1024.0))))))
+
+(defun jcode-emacs-tools--output-stats (text)
+  "Return a compact `N 行 · SIZE' summary for TEXT, or nil."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (format "%d 行 · %s"
+            (jcode-emacs-render--line-count text)
+            (jcode-emacs-tools--human-bytes (string-bytes text)))))
+
 (defun jcode-emacs-tools--header-text (name status _spinner-index
-                                            &optional summary diff)
+                                            &optional summary diff
+                                            output-stats error-text)
   "Return the header line for tool NAME with STATUS.
 SPINNER-INDEX is kept for animation bookkeeping but is not rendered;
-SUMMARY and DIFF (ADDED . REMOVED) are optional dim/diff segments."
+SUMMARY, DIFF (ADDED . REMOVED), OUTPUT-STATS and ERROR-TEXT are optional
+dim/diff/warning segments."
   (let* ((icon (jcode-emacs-tools--status-glyph status))
          (icon-face (jcode-emacs-tools--status-icon-face status))
          (label-face (jcode-emacs-tools--status-label-face status)))
@@ -124,6 +142,12 @@ SUMMARY and DIFF (ADDED . REMOVED) are optional dim/diff segments."
                " "
                (propertize (format "−%d" (cdr diff))
                            'face 'jcode-emacs-diff-del-face)))
+     (when output-stats
+       (concat " " (propertize "·" 'face 'jcode-emacs-border-face)
+               " " (propertize output-stats 'face 'jcode-emacs-idle-face)))
+     (when (and error-text (not (string-empty-p error-text)))
+       (concat " " (propertize "✗ 1 error"
+                               'face 'jcode-emacs-error-icon-face)))
      "]")))
 
 (defun jcode-emacs-tools--prefix-bytes (string max-bytes)
@@ -256,7 +280,9 @@ Also stop when SESSION's transcript buffer is dead or detached."
                (jcode-emacs--tool-card-status card)
                (jcode-emacs--tool-card-spinner-index card)
                (jcode-emacs-tools--summary input)
-               (jcode-emacs-tools--diff-counts output))))
+               (jcode-emacs-tools--diff-counts output)
+               (jcode-emacs-tools--output-stats output)
+               (jcode-emacs--tool-card-error card))))
     (when (and buf (buffer-live-p buf))
       (with-current-buffer buf
         (jcode-emacs--with-ui
@@ -266,6 +292,8 @@ Also stop when SESSION's transcript buffer is dead or detached."
               (goto-char s)
               (delete-region s e)
               (insert text)
+              (add-text-properties s (point)
+                                   (list 'jcode-emacs-tool-card card))
               (set-marker header-end (point)))))))))
 
 (defun jcode-emacs-tools--set-status (session card status &optional error)
@@ -332,7 +360,9 @@ Only the line body gets `jcode-emacs-tool-face'; each prefix keeps
   (point))
 
 (defun jcode-emacs-tools--render-output (session card)
-  "Re-render CARD's output region on SESSION, applying truncation and diff faces."
+  "Re-render CARD's output region on SESSION.
+Apply truncation, default folding after `tool_done', diff faces and the
+per-card user-expanded state."
   (let* ((buf (jcode-emacs--session-buffer session))
          (full (or (jcode-emacs--tool-card-output-full card) ""))
          (limit (if (boundp 'jcode-emacs-tool-output-limit)
@@ -344,12 +374,17 @@ Only the line body gets `jcode-emacs-tool-face'; each prefix keeps
                     full))
          (hidden (if over (substring full (length visible)) ""))
          (error-text (jcode-emacs--tool-card-error card))
+         (expanded (jcode-emacs--tool-card-output-user-expanded card))
+         (foldp (and (jcode-emacs--tool-card-output-done card)
+                     (not (string-empty-p full))))
          (ostart (jcode-emacs--tool-card-output-start card))
          (oend (jcode-emacs--tool-card-output-end card)))
     (with-current-buffer buf
-      (when (jcode-emacs--tool-card-output-overlay card)
-        (delete-overlay (jcode-emacs--tool-card-output-overlay card))
-        (setf (jcode-emacs--tool-card-output-overlay card) nil))
+      (dolist (overlay (list (jcode-emacs--tool-card-output-overlay card)
+                             (jcode-emacs--tool-card-output-fold-overlay card)))
+        (when overlay (delete-overlay overlay)))
+      (setf (jcode-emacs--tool-card-output-overlay card) nil
+            (jcode-emacs--tool-card-output-fold-overlay card) nil)
       (let ((s (marker-position ostart))
             (e (marker-position oend)))
         (jcode-emacs--with-ui
@@ -361,13 +396,20 @@ Only the line body gets `jcode-emacs-tool-face'; each prefix keeps
               (insert (format "\n… output truncated: %d bytes hidden (TAB to expand)\n"
                               (string-bytes hidden)))
               (add-text-properties ind-start (point)
-                                   '(face jcode-emacs-system-face)))
+                                   '(face jcode-emacs-warning-face)))
             (let ((hstart (point)))
               (jcode-emacs-tools--insert-output hidden)
               (let ((ov (make-overlay hstart (point))))
-                (overlay-put ov 'invisible t)
+                (overlay-put ov 'invisible (not expanded))
                 (overlay-put ov 'jcode-emacs-fold t)
+                (overlay-put ov 'jcode-emacs-tool-card card)
                 (setf (jcode-emacs--tool-card-output-overlay card) ov))))
+          (when foldp
+            (let ((ov (make-overlay s (point))))
+              (overlay-put ov 'invisible (not expanded))
+              (overlay-put ov 'jcode-emacs-fold t)
+              (overlay-put ov 'jcode-emacs-tool-card card)
+              (setf (jcode-emacs--tool-card-output-fold-overlay card) ov)))
           (when (and error-text (not (string-empty-p error-text)))
             (let ((es (point)))
               (insert "\n")
@@ -377,11 +419,13 @@ Only the line body gets `jcode-emacs-tool-face'; each prefix keeps
                 (setq es icon-start))
               (insert (format "error: %s" error-text))
               (add-text-properties es (point) '(face jcode-emacs-error-face))))
+          (add-text-properties s (point)
+                               (list 'jcode-emacs-tool-card card))
           (when (jcode-emacs-tools--diff-p full)
             (jcode-emacs-tools--apply-diff-faces s (point)))
           (set-marker ostart s)
           (set-marker oend (point))))
-      (setf (jcode-emacs--tool-card-output-folded card) (and over t)))))
+      (setf (jcode-emacs--tool-card-output-folded card) foldp))))
 
 (defun jcode-emacs-tools--append-output (session card text)
   "Append TEXT to CARD's output on SESSION and re-render it."
@@ -389,6 +433,49 @@ Only the line body gets `jcode-emacs-tool-face'; each prefix keeps
     (setf (jcode-emacs--tool-card-output-full card)
           (concat (or (jcode-emacs--tool-card-output-full card) "") text)))
   (jcode-emacs-tools--render-output session card))
+
+(defun jcode-emacs-tools--card-overlays (card)
+  "Return CARD's live fold overlays."
+  (delq nil (list (jcode-emacs--tool-card-output-overlay card)
+                  (jcode-emacs--tool-card-output-fold-overlay card))))
+
+(defun jcode-emacs-tools--set-user-expanded (card value)
+  "Set CARD's output user-expanded state to VALUE."
+  (setf (jcode-emacs--tool-card-output-user-expanded card) value))
+
+(defun jcode-emacs-tools--toggle-card (card)
+  "Toggle all output folds for CARD and remember the user's choice.
+Returns the new invisible state."
+  (let* ((overlays (jcode-emacs-tools--card-overlays card))
+         (overlay (car overlays)))
+    (if (not overlay)
+        (user-error "jcode-emacs: no foldable output at point")
+      (let ((new (not (overlay-get overlay 'invisible))))
+        (dolist (ov overlays)
+          (overlay-put ov 'invisible new))
+        (jcode-emacs-tools--set-user-expanded card (not new))
+        (message "%s" (if new "Folded" "Expanded"))
+        new))))
+
+(defun jcode-emacs-tools-expand-all-output (&optional session)
+  "Expand all tool-output and reasoning folds on SESSION."
+  (interactive)
+  (let ((session (or session (jcode-emacs-session-current))))
+    (unless session
+      (user-error "jcode-emacs: no session for current buffer"))
+    (let ((count (jcode-emacs-render-set-all-folds session nil)))
+      (message "Expanded %d fold(s)" count)
+      count)))
+
+(defun jcode-emacs-tools-collapse-all-output (&optional session)
+  "Collapse all tool-output and reasoning folds on SESSION."
+  (interactive)
+  (let ((session (or session (jcode-emacs-session-current))))
+    (unless session
+      (user-error "jcode-emacs: no session for current buffer"))
+    (let ((count (jcode-emacs-render-set-all-folds session t)))
+      (message "Collapsed %d fold(s)" count)
+      count)))
 
 ;;; Event handlers
 

@@ -92,6 +92,14 @@ START/END may be markers (streaming blocks) or buffer positions (history)."
         (concat (substring line 0 60) "…")
       line)))
 
+(defun jcode-emacs-render--line-count (text)
+  "Return the number of display lines in TEXT.
+A trailing newline does not create an extra empty line."
+  (if (or (not (stringp text)) (string-empty-p text))
+      0
+    (let ((count (length (split-string text "\n" nil))))
+      (if (string-suffix-p "\n" text) (1- count) count))))
+
 (defun jcode-emacs-render-refresh-header (session)
   "Request redisplay of SESSION's header line."
   (let ((buf (jcode-emacs--session-buffer session)))
@@ -333,6 +341,49 @@ An empty TEXT retracts the message; replacement works after `text_done'."
 
 ;;; Reasoning blocks
 
+(defun jcode-emacs-render--reasoning-header-text (block)
+  "Return BLOCK's visible fold header text."
+  (let ((overlay (jcode-emacs--block-fold-overlay block)))
+    (if (and overlay (overlay-get overlay 'invisible))
+        (format "▸ 思考过程 · %d 行"
+                (jcode-emacs-render--line-count
+                 (jcode-emacs--block-text block)))
+      "▾ 思考过程")))
+
+(defun jcode-emacs-render--refresh-reasoning-header (block)
+  "Rewrite BLOCK's header to match its current fold state."
+  (when (and block (eq (jcode-emacs--block-kind block) 'reasoning))
+    (let ((start (jcode-emacs--block-start block))
+          (body-start (jcode-emacs--block-body-start block))
+          (body-end (jcode-emacs--block-body-end block))
+          (end (jcode-emacs--block-end block))
+          (overlay (jcode-emacs--block-fold-overlay block)))
+      (when (and (markerp start) (marker-position start)
+                 (markerp body-start) (marker-position body-start))
+        (with-current-buffer (marker-buffer start)
+          (let ((s (marker-position start))
+                (bs (marker-position body-start))
+                (header (jcode-emacs-render--reasoning-header-text block)))
+            (jcode-emacs--with-ui
+              (goto-char s)
+              (delete-region s bs)
+              (insert header "\n")
+              (add-text-properties s (point)
+                                   (list 'face 'jcode-emacs-reasoning-face
+                                         'jcode-emacs-reasoning-block block))
+              (set-marker start s)
+              (let ((body-start-pos (point))
+                    (body-end-pos (+ (point)
+                                     (length (or (jcode-emacs--block-text block)
+                                                 "")))))
+                (set-marker body-start body-start-pos)
+                (set-marker body-end body-end-pos)
+                (when (markerp end)
+                  (set-marker end body-end-pos)))
+              (when overlay
+                (move-overlay overlay (marker-position body-start)
+                              (marker-position body-end))))))))))
+
 (defun jcode-emacs-render-reasoning-delta (session text)
   "Append reasoning TEXT to SESSION's active folded reasoning block."
   (when (and (stringp text) (not (string-empty-p text)))
@@ -380,6 +431,8 @@ An empty TEXT retracts the message; replacement works after `text_done'."
                   (puthash key block blocks)
                   (jcode-emacs-session-turn-add-key session key)
                   (setf (jcode-emacs--session-reasoning-key session) key)
+                  (overlay-put overlay 'jcode-emacs-reasoning-block block)
+                  (jcode-emacs-render--refresh-reasoning-header block)
                   block)))))))))
 
 (defun jcode-emacs-render--append-reasoning (session block text)
@@ -399,7 +452,8 @@ An empty TEXT retracts the message; replacement works after `text_done'."
           (move-overlay overlay (marker-position body-start)
                         (marker-position body-end)))
         (setf (jcode-emacs--block-text block)
-              (concat (or (jcode-emacs--block-text block) "") text))))))
+              (concat (or (jcode-emacs--block-text block) "") text))
+        (jcode-emacs-render--refresh-reasoning-header block)))))
 
 (defun jcode-emacs-render-reasoning-done (session &optional _duration-secs)
   "Mark SESSION's active reasoning block complete."
@@ -407,7 +461,8 @@ An empty TEXT retracts the message; replacement works after `text_done'."
          (block (and key (jcode-emacs--session-blocks session)
                      (gethash key (jcode-emacs--session-blocks session)))))
     (when block
-      (setf (jcode-emacs--block-active block) nil))
+      (setf (jcode-emacs--block-active block) nil)
+      (jcode-emacs-render--refresh-reasoning-header block))
     (setf (jcode-emacs--session-reasoning-key session) nil)))
 
 (defun jcode-emacs-render-fold-overlay-at-point ()
@@ -423,22 +478,73 @@ An empty TEXT retracts the message; replacement works after `text_done'."
 (defun jcode-emacs-render-toggle-fold-at-point ()
   "Toggle the fold overlay at point.  Returns the new invisible state."
   (interactive)
-  (let ((overlay (jcode-emacs-render-fold-overlay-at-point)))
+  (let ((card (get-text-property (point) 'jcode-emacs-tool-card))
+        (block (get-text-property (point) 'jcode-emacs-reasoning-block)))
+    (cond
+     ((and card (fboundp 'jcode-emacs-tools--toggle-card))
+      (jcode-emacs-tools--toggle-card card))
+     (block
+      (jcode-emacs-render--toggle-block-fold block))
+     (t
+      (let ((overlay (jcode-emacs-render-fold-overlay-at-point)))
+        (if (not overlay)
+            (user-error "jcode-emacs: no foldable block at point")
+          (let ((new (not (overlay-get overlay 'invisible)))
+                (block (overlay-get overlay 'jcode-emacs-reasoning-block)))
+            (overlay-put overlay 'invisible new)
+            (when block
+              (jcode-emacs-render--refresh-reasoning-header block))
+            (message "%s" (if new "Folded" "Expanded"))
+            new)))))))
+
+(defun jcode-emacs-render--toggle-block-fold (block)
+  "Toggle reasoning BLOCK's fold overlay and refresh its header."
+  (let ((overlay (jcode-emacs--block-fold-overlay block)))
     (if (not overlay)
         (user-error "jcode-emacs: no foldable block at point")
       (let ((new (not (overlay-get overlay 'invisible))))
         (overlay-put overlay 'invisible new)
+        (jcode-emacs-render--refresh-reasoning-header block)
         (message "%s" (if new "Folded" "Expanded"))
         new))))
+
+(defun jcode-emacs-render-set-all-folds (session invisible)
+  "Set every fold overlay in SESSION to INVISIBLE.
+Returns the number of overlays touched.  Tool cards remember the
+explicit user state so later streaming updates do not undo it."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (count 0))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (dolist (overlay (overlays-in (point-min) (point-max)))
+          (when (overlay-get overlay 'jcode-emacs-fold)
+            (setq count (1+ count))
+            (overlay-put overlay 'invisible invisible)
+            (let ((block (overlay-get overlay 'jcode-emacs-reasoning-block))
+                  (card (overlay-get overlay 'jcode-emacs-tool-card)))
+              (when block
+                (jcode-emacs-render--refresh-reasoning-header block))
+              (when (and card
+                         (fboundp 'jcode-emacs-tools--set-user-expanded))
+                (jcode-emacs-tools--set-user-expanded card (not invisible))))))))
+    count))
 
 ;;; Status lines, tools, usage, history
 
 (defun jcode-emacs-render-insert-status (session text &optional kind)
   "Insert a system or error status line TEXT into SESSION's transcript.
-KIND may be `error' (default is system)."
-  (let* ((is-error (eq kind 'error))
-         (face (if is-error 'jcode-emacs-error-face 'jcode-emacs-system-face))
-         (rendered (concat (if is-error "[error] " "[system] ") text))
+KIND may be `error', `warning', `success', or nil (system)."
+  (let* ((face (pcase kind
+                 ('error 'jcode-emacs-error-face)
+                 ('warning 'jcode-emacs-warning-face)
+                 ('success 'jcode-emacs-success-face)
+                 (_ 'jcode-emacs-system-face)))
+         (prefix (pcase kind
+                   ('error "[error] ")
+                   ('warning "[warning] ")
+                   ('success "[success] ")
+                   (_ "[system] ")))
+         (rendered (concat prefix text))
          (buf (jcode-emacs--session-buffer session)))
     (with-current-buffer buf
       (jcode-emacs--with-ui

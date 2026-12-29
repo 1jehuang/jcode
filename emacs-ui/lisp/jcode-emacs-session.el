@@ -524,10 +524,24 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
    ((equal ev "error")
     (let ((message (gethash "message" frame)))
       (setf (jcode-emacs--session-last-error session) message)
-      (jcode-emacs-render-insert-status session (format "error: %s" message) 'error)))
+      (jcode-emacs-render-insert-status
+       session
+       (format "%s: %s"
+               (if (jcode-emacs-session--warning-message-p message)
+                   "warning" "error")
+               message)
+       (if (jcode-emacs-session--warning-message-p message)
+           'warning 'error))))
    (t nil)))
 
 ;;; Sending messages
+
+(defun jcode-emacs-session--warning-message-p (message)
+  "Return non-nil when MESSAGE describes a warning-class condition."
+  (and (stringp message)
+       (string-match-p
+        "\\(?:rate[ -]?limit\\|too many requests\\|throttl\\|timeout\\|timed out\\|quota\\)"
+        message)))
 
 (defun jcode-emacs-session--connection-live-p (conn)
   "Return non-nil when CONN can accept outgoing frames."

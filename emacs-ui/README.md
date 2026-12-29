@@ -45,7 +45,8 @@ bundled `lisp/` directory automatically.
    `M-x jcode-emacs-install-keybindings` to apply.
 4. Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
    walks the send history. Transcript buffer: `TAB` folds/unfolds cards
-   and reasoning blocks.
+   and reasoning blocks. Completed tool output and reasoning fold by
+   default; `C-c j E` expands all folds and `C-c j X` collapses all folds.
 5. Right side window: `C-c j S` toggles a side window showing the current
    source (`side-panel` by default), `C-c j C` cycles sources
    (`side-panel` → `todo` → `treemacs`), `C-c j +` widens it by 4 columns
@@ -81,7 +82,7 @@ the handshake; it does not create or display session buffers.
 | `jcode-emacs-transport` | `'stdio` | `'stdio` subprocess or `'socket` Unix socket |
 | `jcode-emacs-prefix` | `"C-c j"` | Buffer-local command prefix (nil skips binding) |
 | `jcode-emacs-stream-flush-interval` | `0.05` | Coalescing interval for streaming events |
-| `jcode-emacs-tool-output-limit` | `8192` | Visible tool output bytes before folding |
+| `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
 | `jcode-emacs-reconnect-max-attempts` | `5` | Max reconnect attempts after disconnect |
 | `jcode-emacs-reconnect-initial-delay` | `0.1` | Initial backoff delay in seconds |
 | `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |
@@ -110,6 +111,7 @@ terminal frames adapt automatically.
 | running / in-progress | `●` | `jcode-emacs-running-face` | `asap_color()` |
 | done / success | `✓` | `jcode-emacs-success-face` | `success_color()` |
 | failed | `✗` | `jcode-emacs-error-icon-face` | `error_color()` |
+| warning / attention | — | `jcode-emacs-warning-face` | `warning_color()` |
 | pending / cancelled | `○` | `jcode-emacs-pending-face` | `pending_color()` |
 | timeout / waiting | `◷` | `jcode-emacs-timeout-face` | `todo_warning_color()` |
 | idle / placeholder | `·` | `jcode-emacs-idle-face` | `dim_color()` |
@@ -123,7 +125,11 @@ terminal frames adapt automatically.
 Tool output lines are prefixed with a dim `│ ` (each prefix keeps
 `jcode-emacs-border-face`, only the line body uses `jcode-emacs-tool-face`);
 tool-card headers show the status glyph, tool name, input summary and
-`+N −M` diff counts.  Todo checkboxes changed from the previous
+`+N −M` diff counts plus line/byte stats.  Completed output is folded by
+default; streamed/running output stays visible.  Reasoning shows
+`▸ 思考过程 · N 行` while folded and `▾ 思考过程` when expanded, and `C-c j
+E` / `C-c j X` apply to both reasoning and tool-output folds.  Todo
+checkboxes changed from the previous
 `[x]/[ ]/[-]/[~]` markers to `[✓]/[○]` (and `[●]` for in-progress),
 so keyboard macros or regexps that matched the old markers should be
 updated.  Working-directory paths use `jcode-emacs-link-face`.

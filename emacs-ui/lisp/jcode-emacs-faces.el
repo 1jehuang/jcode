@@ -33,6 +33,11 @@ Maps to TUI `success_color()'.")
   "Failed status icon.
 Maps to TUI `error_color()'.")
 
+(defface jcode-emacs-warning-face
+  '((t :inherit warning))
+  "Warning / attention status text and glyphs.
+Maps to TUI `warning_color()'.")
+
 (defface jcode-emacs-pending-face
   '((t :inherit shadow))
   "Pending / cancelled status icon.

@@ -658,6 +658,10 @@ and places point at the end so the user can type and press RET."
     (define-key map (kbd "O") #'jcode-emacs-overview)
     (define-key map (kbd "M") #'jcode-emacs-memory)
     (define-key map (kbd "G") #'jcode-emacs-commits)
+    (when (fboundp 'jcode-emacs-tools-expand-all-output)
+      (define-key map (kbd "E") #'jcode-emacs-tools-expand-all-output))
+    (when (fboundp 'jcode-emacs-tools-collapse-all-output)
+      (define-key map (kbd "X") #'jcode-emacs-tools-collapse-all-output))
     map)
   "Keymap bound to the `C-c j' prefix.")
 
