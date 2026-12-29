@@ -1927,10 +1927,12 @@ impl crate::tui::TuiState for App {
             agent_edited: self.agent_edited_paths(),
             session_input_tokens: (overview_input > 0).then_some(overview_input),
             session_output_tokens: (overview_output > 0).then_some(overview_output),
-            session_cost: self
-                .cost
-                .total_cost
-                .is_finite()
+            // A priced request followed by an unpriced or partial one makes
+            // the subtotal incomplete (`price_available` mirrors the usage
+            // row's "price unknown" caveat). Showing the dollar amount then
+            // would present a subtotal as the session price, so only a
+            // complete price reaches the spend row.
+            session_cost: (self.cost.total_cost.is_finite() && self.cost.price_available())
                 .then_some(self.cost.total_cost as f32)
                 .filter(|cost| *cost > 0.0),
             avg_tokens_per_second: show_tps
