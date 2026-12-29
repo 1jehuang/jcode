@@ -148,3 +148,32 @@ fn theme_switch_drops_color_baking_render_caches() {
         "streaming renderer prefix must be dropped so the reply re-renders in the new theme"
     );
 }
+
+#[test]
+fn theme_switch_keeps_inline_image_payloads() {
+    // Images are not a color bake: attached clients draw them from the
+    // retained payloads, so a theme switch must leave them in place
+    // (Greptile round 5).
+    let mut app = create_test_app();
+    app.remote_side_pane_images = vec![crate::session::RenderedImage {
+        history_message_index: None,
+        media_type: "image/png".to_string(),
+        data: "image-data".to_string(),
+        label: Some("screenshot.png".to_string()),
+        source: crate::session::RenderedImageSource::ToolResult {
+            tool_name: "read".to_string(),
+        },
+        anchor: None,
+    }];
+
+    assert!(super::commands_dispatch::dispatch_local_command(
+        &mut app,
+        "/theme dark"
+    ));
+
+    assert_eq!(
+        app.remote_side_pane_images.len(),
+        1,
+        "theme switch must not drop inline image payloads"
+    );
+}

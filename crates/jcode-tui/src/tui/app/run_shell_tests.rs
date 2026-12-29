@@ -421,6 +421,10 @@ fn status_spinner_reset_targets_next_frame_boundary() {
 
 #[test]
 fn status_spinner_partial_mutates_only_status_cell() {
+    // Reads `theme::ai_color()`, which tests that swap the global theme and
+    // palette also read/write; take the shared render lock so a parallel
+    // theme test cannot swap it between the render and the assertion.
+    let _lock = crate::tui::ui::render_state_test_lock();
     let area = Rect::new(0, 0, 8, 2);
     let mut buffer = Buffer::empty(area);
     buffer.set_string(0, 0, "abcdefgh", Style::default().fg(Color::White));
@@ -575,12 +579,11 @@ fn spinner_patch_applies_saved_ai_palette_under_custom_themes() {
     // spinner flips between the saved color and the raw theme color on
     // alternating ticks (Greptile round 4).
     // The style crate serializes its own global-state tests through
-    // STYLE_TEST_LOCK, which is private outside that crate. A local lock
-    // keeps parallel jcode-tui runs that touch these globals out.
-    static LOCAL_STYLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = LOCAL_STYLE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // STYLE_TEST_LOCK, which is private outside that crate, so take the
+    // shared render-state lock that every other theme/palette test uses;
+    // a private mutex here would only exclude this one test while the render
+    // tests mutate the same globals (Greptile round 5).
+    let _lock = crate::tui::ui::render_state_test_lock();
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -611,11 +614,63 @@ fn spinner_patch_applies_saved_ai_palette_under_custom_themes() {
     let mut cell = ratatui::buffer::Cell::EMPTY;
     cell.set_symbol("⠙").set_style(status_spinner_patch_style());
     if !jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+        let frame_bg = cell.bg;
         jcode_tui_style::palette::adapt_cell_for_palette(&mut cell);
+        cell.bg = frame_bg;
     }
     assert_eq!(
         cell.fg,
         jcode_tui_style::color::rgb(10, 200, 240),
         "the tick must carry the saved [display.colors] ai override, like a full frame"
+    );
+}
+
+#[test]
+fn spinner_patch_keeps_the_frame_background() {
+    // The patched cell inherits the background of the finished frame, which
+    // has already been through the palette pass. Running the full per-cell
+    // pass again would remap that background a second time (Greptile round
+    // 5), so the patch must adapt only the foreground.
+    let _lock = crate::tui::ui::render_state_test_lock();
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            jcode_tui_style::set_palette(jcode_tui_style::Palette::default());
+            let _ = jcode_tui_style::theme::set_theme("system", None);
+            jcode_tui_style::theme_mode::set_theme_mode(jcode_tui_style::ThemeMode::Dark);
+        }
+    }
+    let _restore = Restore;
+    jcode_tui_style::color::pin_truecolor_for_tests();
+    jcode_tui_style::theme_mode::set_theme_mode(jcode_tui_style::ThemeMode::Dark);
+    let mut palette = jcode_tui_style::Palette::default();
+    palette.set(jcode_tui_style::palette::Role::UserBg, (60, 60, 80));
+    palette.set(jcode_tui_style::palette::Role::SelectionBg, (1, 2, 3));
+    jcode_tui_style::set_palette(palette);
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        temp.path().join("spinner-bg.toml"),
+        "[colors]\nbackground = \"#232832\"\n",
+    )
+    .expect("write spinner-bg.toml");
+    jcode_tui_style::theme::set_theme("spinner-bg", Some(temp.path())).expect("set theme");
+    assert!(!jcode_tui_style::theme::active_theme_uses_terminal_adaptation());
+
+    // A finished frame whose background already went through the palette pass.
+    let mut frame_bg = ratatui::buffer::Cell::EMPTY;
+    frame_bg.set_bg(jcode_tui_style::color::rgb(60, 60, 80));
+    jcode_tui_style::palette::adapt_cell_for_palette(&mut frame_bg);
+    let expected_bg = frame_bg.bg;
+
+    let mut cell = ratatui::buffer::Cell::EMPTY;
+    cell.set_symbol("⠙")
+        .set_style(status_spinner_patch_style())
+        .set_bg(expected_bg);
+    let frame_bg = cell.bg;
+    jcode_tui_style::palette::adapt_cell_for_palette(&mut cell);
+    cell.bg = frame_bg;
+    assert_eq!(
+        cell.bg, expected_bg,
+        "the patch must not recolor the background it inherited from the frame"
     );
 }

@@ -668,7 +668,12 @@ impl StatusSpinnerRenderer {
         // `[display.colors]` override reaches the tick exactly as it does the
         // full frame (idle-animation rows do the same per-cell pass).
         if !jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+            // The background came from the finished frame and already went
+            // through the palette pass, so keep it: adapting it again would
+            // remap it a second time (user_bg would land on selection_bg).
+            let frame_bg = cell.bg;
             jcode_tui_style::palette::adapt_cell_for_palette(&mut cell);
+            cell.bg = frame_bg;
         }
 
         // Keep ratatui's virtual buffers authoritative while preserving the user's cursor position.
