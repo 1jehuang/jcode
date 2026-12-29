@@ -17,6 +17,7 @@
 (require 'subr-x)
 (require 'jcode-emacs-session)
 (require 'jcode-emacs-render)
+(require 'jcode-emacs-slash)
 
 (defvar-local jcode-emacs-input--session nil
   "Session struct bound to the current input buffer.")
@@ -35,6 +36,8 @@
     (define-key map (kbd "C-j") #'jcode-emacs-input-newline)
     (define-key map (kbd "M-p") #'jcode-emacs-input-previous)
     (define-key map (kbd "M-n") #'jcode-emacs-input-next)
+    (define-key map (kbd "TAB") #'completion-at-point)
+    (define-key map (kbd "C-M-i") #'completion-at-point)
     map)
   "Keymap for `jcode-emacs-input-mode'.")
 
@@ -45,6 +48,8 @@
   (setq-local jcode-emacs-input--session nil)
   (setq-local jcode-emacs-input--draft "")
   (setq-local jcode-emacs-input--ring-index nil)
+  (add-hook 'completion-at-point-functions
+            #'jcode-emacs-slash-completion-at-point nil t)
   (setq-local mode-line-process '(:eval (jcode-emacs-input-status-line
                                          jcode-emacs-input--session))))
 
@@ -111,16 +116,28 @@ on success; a send failure keeps the draft intact."
       (user-error "jcode-emacs: input buffer is not bound to a session"))
     (when (string-empty-p text)
       (user-error "jcode-emacs: empty message"))
-    (condition-case err
-        (progn
-          (jcode-emacs-session-send-message session text)
+    (let ((slash-result (jcode-emacs-slash-execute-input session text)))
+      (cond
+       ((eq slash-result 'executed)
+        (when (buffer-live-p (current-buffer))
           (let ((inhibit-read-only t))
             (erase-buffer))
           (setq jcode-emacs-input--ring-index nil
                 jcode-emacs-input--draft "")
-          (jcode-emacs-input--push-ring session text))
-      (error
-       (user-error "jcode-emacs: send failed: %s" (error-message-string err))))))
+          (jcode-emacs-input--push-ring session text)))
+       ((eq slash-result 'did-you-mean) nil)
+       (t
+        (condition-case err
+            (progn
+              (jcode-emacs-session-send-message session text)
+              (let ((inhibit-read-only t))
+                (erase-buffer))
+              (setq jcode-emacs-input--ring-index nil
+                    jcode-emacs-input--draft "")
+              (jcode-emacs-input--push-ring session text))
+          (error
+           (user-error "jcode-emacs: send failed: %s"
+                       (error-message-string err)))))))))
 
 (defun jcode-emacs-input-previous ()
   "Show the previous (older) message from the send ring."
