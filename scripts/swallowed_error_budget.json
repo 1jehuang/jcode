@@ -3361,6 +3361,11 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
+    "crates/jcode-serverless/src/gateway/continuity/observe/delta.rs": {
+      "dot_ok": 5,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
+    },
     "crates/jcode-serverless/src/gateway/continuity/phone.rs": {
       "dot_ok": 2,
       "let_underscore": 0,
