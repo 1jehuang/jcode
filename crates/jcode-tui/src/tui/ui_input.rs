@@ -255,6 +255,11 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     if app.login_input_hint().is_some() || app.voice_composer_preview().is_some() {
         return 1;
     }
+    // A pending decision locks the composer with no hint row (see
+    // `draw_input_locked_for_decision`), so it reserves no height either.
+    if app.pending_decision().is_some() {
+        return 0;
+    }
     // Command suggestions render as an overlay (see
     // `draw_command_suggestions_overlay`) and intentionally reserve no layout
     // height: opening the palette must not move the transcript or footer.
@@ -263,7 +268,15 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     }
     let mode = composer_mode(app.input(), app.is_remote_mode());
 
-    u16::from(shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed())
+    // Mirror `composer_text_hint`: the queue/send hint shown while a turn is
+    // processing with a draft in the box also gets its own row. Without this
+    // the layout reserves no hint row and the hint steals the draft's only
+    // row, hiding the text the user is typing.
+    let followup_hint = app.is_processing() && !app.input().is_empty();
+
+    u16::from(
+        shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed() || followup_hint,
+    )
 }
 
 pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {

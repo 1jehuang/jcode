@@ -461,7 +461,9 @@ pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'stat
 }
 
 /// Queue/send-now hint rendered inline on the composer's last row, right
-/// aligned next to the send-mode indicator (only when it fits).
+/// aligned next to the send-mode indicator (only when it fits). Suppressed
+/// while the processing queue hint already owns its own hint row above the
+/// draft (same text twice in adjacent rows would be redundant chrome).
 pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option<&'static str> {
     if !app.is_processing() || app.input().is_empty() || app.login_input_hint().is_some() {
         return None;
@@ -472,6 +474,15 @@ pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option
         return None;
     }
     if composer_mode(app.input(), app.is_remote_mode()).is_shell() {
+        return None;
+    }
+    if shell_mode_hint(composer_mode(app.input(), app.is_remote_mode())).is_none()
+        && !app.next_prompt_new_session_armed()
+        && app.is_processing()
+        && !app.input().is_empty()
+    {
+        // The processing queue hint owns the dedicated hint row (see
+        // `draw_input`); no inline duplicate on the draft's last row.
         return None;
     }
     Some(if app.queue_mode() {

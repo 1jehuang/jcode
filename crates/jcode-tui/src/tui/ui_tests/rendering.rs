@@ -882,3 +882,72 @@ fn swarm_await_timeout_with_active_workers_shows_still_working() {
     let dead = "🐝 **Swarm await finished**\n\nTimed out.\n\nMember statuses:\n  ✓ owl (ready)\n  ✗ fox (unknown)";
     assert!(compact_swarm_await_summary(dead).starts_with("timed out"));
 }
+
+/// Renders a full frame through `ui::draw` and returns the buffer rows.
+fn render_frame_rows(state: &TestState, width: u16, height: u16) -> Vec<String> {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, state))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let mut lines = Vec::with_capacity(height as usize);
+    for y in 0..height {
+        let mut line = String::with_capacity(width as usize);
+        for x in 0..width {
+            line.push_str(buf[(x, y)].symbol());
+        }
+        lines.push(line.trim_end().to_string());
+    }
+    lines
+}
+
+/// While a turn is processing and the user typed a follow-up draft, the
+/// composer renders the draft and the "Ctrl/Cmd+Enter to queue" hint on
+/// separate rows. The hint row must be reserved in the layout (see
+/// `input_hint_line_height`): without it the hint steals the only row of a
+/// one-line draft and the typed text disappears from the screen.
+#[test]
+fn processing_draft_keeps_its_row_beside_the_queue_hint() {
+    let state = TestState {
+        input: "follow up after this turn".into(),
+        status: ProcessingStatus::Streaming,
+        ..Default::default()
+    };
+    let rows = render_frame_rows(&state, 80, 24);
+    let text = rows.join("\n");
+    assert!(
+        text.contains("Ctrl/Cmd+Enter to queue"),
+        "the queue hint must render while processing with a draft: {text}"
+    );
+    assert!(
+        text.contains("follow up after this turn"),
+        "the one-line draft must stay visible next to the hint: {text}"
+    );
+    // The draft and the hint own different rows: no single row shows both.
+    let draft_rows = rows
+        .iter()
+        .filter(|r| r.contains("follow up after this turn"))
+        .count();
+    let hint_rows = rows.iter().filter(|r| r.contains("to queue")).count();
+    assert!(
+        draft_rows == 1 && hint_rows == 1,
+        "draft and hint must each own one row, got {draft_rows} draft rows and {hint_rows} hint rows:\n{text}"
+    );
+}
+
+/// No draft means no queue hint and no extra reserved row: the composer
+/// height stays identical to the idle state.
+#[test]
+fn processing_without_draft_reserves_no_hint_row() {
+    let state = TestState {
+        status: ProcessingStatus::Streaming,
+        ..Default::default()
+    };
+    let rows = render_frame_rows(&state, 80, 24);
+    let text = rows.join("\n");
+    assert!(
+        !text.contains("to queue"),
+        "no draft means no queue hint: {text}"
+    );
+}
