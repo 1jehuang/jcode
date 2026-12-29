@@ -404,6 +404,11 @@ async fn notify_session_persists_but_reports_error_for_dead_session() {
         })
         .expect("dead session should answer Error so the runner resumes headlessly");
     assert!(error.contains("is not currently live"));
+    assert!(
+        error.contains("saved for when it reconnects or resumes"),
+        "persisted-only must not claim the save failed: {error}"
+    );
+    assert!(!error.contains("could not be persisted"));
 
     // The persisted copy remains on disk as the reconnect backstop.
     let persisted =

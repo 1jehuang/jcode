@@ -135,14 +135,13 @@ pub(super) async fn handle_notify_session(
     if ran_immediately || notified || delivered {
         let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
     } else {
-        // Unknown sessions cannot be resumed; known-but-dead ones can, and
-        // the runner picks its fallback from which message this is.
+        // Both outcomes stay an Error: the runner headless-resumes either way.
         let error_message = match queued_interrupt {
             Some(super::state::QueueOutcome::NotFound) => {
                 format!("Session '{}' is not currently live", session_id)
             }
             _ => format!(
-                "Session '{}' is not currently live and the message could not be persisted",
+                "Session '{}' is not currently live and the message was saved for when it reconnects or resumes",
                 session_id
             ),
         };
