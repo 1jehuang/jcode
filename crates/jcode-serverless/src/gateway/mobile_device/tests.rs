@@ -56,6 +56,7 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
                     assert_eq!(device.owner().as_key(), "alice");
                     assert_eq!(device.name(), "desk");
                     assert_eq!(device.supports_status(), device.is_owner_device());
+                    assert_eq!(device.uses_form_v1(), device.is_owner_device());
                     assert_eq!(device.directory(), std::path::Path::new("/code"));
                     assert!(
                         matches!(device.scope, DeviceScope::Owner)
@@ -89,7 +90,7 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         grant.expose()
     );
     let enrolled = format!(
-        "{}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}",
+        "{}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}, {CAP_WORKER_WIRE_V1}",
         good.replace("session_exec-demo", "@owner-v1")
     );
     for bad in [
@@ -133,9 +134,11 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
     let reply = request(good).await?;
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
     assert!(reply.contains(&format!("Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\n")));
+    assert!(!reply.contains("X-Jcode-Worker-Wire"));
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let reply = request(enrolled).await?;
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
+    assert!(reply.contains("\r\nX-Jcode-Worker-Wire: form.v1\r\n"));
     assert_eq!(count.load(Ordering::SeqCst), 2);
     Ok(())
 }
@@ -157,6 +160,7 @@ fn owner_admission_needs_live_independent_device_and_turn_proofs() -> Result<()>
         name: "laptop".into(),
         directory: "/work".into(),
         status: false,
+        form_v1: false,
         expires: Instant::now() + Duration::from_secs(ttl),
         draining: Default::default(),
     };

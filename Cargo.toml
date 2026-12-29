@@ -32,6 +32,7 @@ members = [
     "crates/jcode-command-risk",
     "crates/jcode-core",
     "crates/jcode-env",
+    "crates/jcode-form-wire",
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",

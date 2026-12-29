@@ -14,12 +14,15 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::AsyncWriteExt;
 
+mod delta;
+
 #[derive(Default)]
 pub(in crate::gateway) struct Viewer {
     pub(in crate::gateway) mobile: bool,
     pub(in crate::gateway) tool_intents: bool,
     pub(in crate::gateway) tool_metrics: bool,
     pub(super) known: Option<String>,
+    prefix: Option<delta::Offer>,
     pub(in crate::gateway) local_only: bool,
     pub(in crate::gateway) revision: Option<String>,
 }
@@ -37,6 +40,12 @@ impl Viewer {
             }
             "x-jcode-phone-tool-metrics" if !self.tool_metrics && value == "1" => {
                 self.tool_metrics = true
+            }
+            "x-jcode-phone-history-prefix" if self.prefix.is_none() => {
+                let Some(prefix) = delta::Offer::parse(value) else {
+                    return false;
+                };
+                self.prefix = Some(prefix);
             }
             "x-jcode-continuity-view" if !self.mobile && value == "mobile" => self.mobile = true,
             "x-jcode-continuity-known"
@@ -73,7 +82,11 @@ pub(in crate::gateway) async fn observe(
         )
         .await;
     }
-    if !native_id(id) || viewer.revision.is_some() || (!viewer.mobile && viewer.known.is_some()) {
+    if !native_id(id)
+        || viewer.revision.is_some()
+        || (!viewer.mobile && viewer.known.is_some())
+        || (viewer.prefix.is_some() && viewer.known.is_none())
+    {
         return respond(
             stream,
             "400 Bad Request",
@@ -92,7 +105,7 @@ pub(in crate::gateway) async fn observe(
         .await;
     }
     let body = match read(ctx, id, viewer, metrics, grant).await {
-        Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
+        Ok(Some(body)) if body.bytes.len() <= MAX_BODY_BYTES => body,
         Ok(None) => {
             return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
         }
@@ -106,7 +119,7 @@ pub(in crate::gateway) async fn observe(
             .await;
         }
     };
-    respond_private(stream, &body).await
+    respond_snapshot(stream, &body.bytes, body.prefix).await
 }
 
 async fn read(
@@ -115,7 +128,7 @@ async fn read(
     viewer: Viewer,
     metrics: &Mutex<GatewayMetrics>,
     _grant: &str,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<delta::Body>> {
     let ctx = ctx.clone();
     let id = id.to_owned();
     let (ctx, id, cp) = tokio::task::spawn_blocking(move || {
@@ -157,8 +170,24 @@ async fn read(
 }
 
 pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Result<()> {
+    respond_snapshot(stream, body, None).await
+}
+
+async fn respond_snapshot(
+    stream: &mut TcpStream,
+    body: &[u8],
+    prefix: Option<delta::Offer>,
+) -> Result<()> {
+    let content = match prefix {
+        Some(base) => format!(
+            "{}\r\nX-Jcode-Phone-History-Prefix: {}",
+            jcode_form_wire::HISTORY_MIME,
+            base.header()
+        ),
+        None => "application/json".to_owned(),
+    };
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
@@ -206,7 +235,7 @@ fn snapshot(
     viewer: Viewer,
     mut cp: TurnCheckpoint,
     peer: Option<LiveTurnProgress>,
-) -> Result<Vec<u8>> {
+) -> Result<delta::Body> {
     let tenant = ctx.tenant_id().as_key();
     let local = active.active_turn_id(tenant, id);
     let pending = pending_turn(&cp);
@@ -340,7 +369,7 @@ fn snapshot(
         }
         reply["cursor"] = cursor.into();
     }
-    Ok(serde_json::to_vec(&reply)?)
+    Ok(delta::encode(serde_json::to_vec(&reply)?, &viewer))
 }
 
 fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {

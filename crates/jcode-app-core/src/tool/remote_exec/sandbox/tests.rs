@@ -24,6 +24,7 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
             id,
             working_dir,
             health_only: false,
+            wire_form_v1: true,
         }) = transport::read_frame(&mut reader).await?
         else {
             anyhow::bail!("no probe");
@@ -49,6 +50,64 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
     )?;
     select(session);
     Ok(peer)
+}
+
+#[tokio::test]
+async fn sandbox_worker_wire_requires_the_private_probe_id() -> Result<()> {
+    let session = "sandbox-routing::wire";
+    let _turn = enter(session, false, true, true);
+    for correct_id in [false, true] {
+        let (stream, peer) = tokio::io::duplex(4096);
+        let mut peer = BufReader::new(peer);
+        let install = attach(
+            session.into(),
+            "/guest".into(),
+            Guest {
+                id: [1; 32],
+                github: None,
+            },
+            stream,
+            Duration::from_secs(60),
+            (),
+        );
+        let handshake = async {
+            let Some(Frame::ProbeEnv {
+                id,
+                wire_form_v1: true,
+                ..
+            }) = Wire::Json.read(&mut peer).await?
+            else {
+                anyhow::bail!("missing offer")
+            };
+            let reply_id = if correct_id { id } else { id + 1 };
+            let answer = serde_json::json!({"type":"env_info", "id":reply_id, "wire_form_v1_ack":true, "info":{"os":"linux", "arch":"test", "working_dir":"/guest"}});
+            peer.write_all(format!("{answer}\n").as_bytes()).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (installed, sent) = tokio::join!(install, handshake);
+        sent?;
+        if !correct_id {
+            assert!(installed.is_err());
+            assert!(client(session).is_none());
+            continue;
+        }
+        installed?;
+        let (worker, _) = client(session).unwrap();
+        let mut request = worker.submit(Frame::EnvPing { id: 100 })?;
+        assert!(matches!(
+            Wire::FormV1.read(&mut peer).await?,
+            Some(Frame::EnvPing { id: 100 })
+        ));
+        let mut bytes = Vec::new();
+        Wire::FormV1.encode(&Frame::EnvPong { id: 100 }, &mut bytes)?;
+        peer.write_all(&bytes).await?;
+        assert!(matches!(
+            request.recv(Duration::from_secs(5)).await?,
+            Frame::EnvPong { id: 100 }
+        ));
+        assert!(release(session)?);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -241,6 +300,7 @@ async fn release_refuses_pending_work_and_idle_does_not_fail_over() -> Result<()
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: None,
         health_only: false,
+        wire_form_v1: false,
     })?;
     assert!(release(session).is_err());
     tokio::time::sleep(Duration::from_millis(140)).await;

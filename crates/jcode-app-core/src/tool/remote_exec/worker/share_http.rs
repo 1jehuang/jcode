@@ -1,11 +1,12 @@
 //! Dedicated account exchange and HTTP/1.1 upgrade. Never use the TUI's
 //! bootstrap, grant cache, fallback URLs, provider discovery or vault upload.
-use super::{DEFAULT_SERVERLESS_URL, Device, Login, SIGN_IN_CHANGED, SecretString};
+use super::{DEFAULT_SERVERLESS_URL, Device, Login, SIGN_IN_CHANGED, SecretString, Wire};
 use crate::serverless_client::GrantExchange;
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use jcode_serverless::gateway::{
-    CAP_ENV_STATUS_V1, CAPABILITIES_HEADER, ENV_NAME_HEADER, MOBILE_DEVICE_PATH,
-    MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, WORKDIR_HEADER,
+    CAP_ENV_STATUS_V1, CAP_WORKER_WIRE_V1, CAPABILITIES_HEADER, ENV_NAME_HEADER,
+    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, WORKDIR_HEADER,
+    WorkerCapabilities,
 };
 use reqwest::header::{CONNECTION, HeaderValue, UPGRADE};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Upgraded, Version};
@@ -149,13 +150,16 @@ fn upgrade(
         .header(GRANT_HEADER, grant)
         .header(UPGRADE, MOBILE_DEVICE_PROTOCOL)
         .header(CONNECTION, "Upgrade")
-        .header(CAPABILITIES_HEADER, CAP_ENV_STATUS_V1)
+        .header(
+            CAPABILITIES_HEADER,
+            format!("{CAP_ENV_STATUS_V1},{CAP_WORKER_WIRE_V1}"),
+        )
         .header(ENV_NAME_HEADER, &device.name)
         .header(WORKDIR_HEADER, device.workdir.as_bytes())
         .header(MOBILE_SHARE_HEADER, device.scope.as_str())
 }
 
-async fn upgraded(response: Response) -> Result<Upgraded, Failure> {
+async fn upgraded(response: Response) -> Result<(Upgraded, Wire), Failure> {
     expect(&response, StatusCode::SWITCHING_PROTOCOLS)?;
     let mut protocol = response.headers().get_all(UPGRADE).iter();
     let mut connection = response.headers().get_all(CONNECTION).iter();
@@ -168,8 +172,13 @@ async fn upgraded(response: Response) -> Result<Upgraded, Failure> {
     {
         return Err(BAD_UPGRADE);
     }
+    let mut wire = Wire::Json;
+    for value in response.headers().get_all(WorkerCapabilities::WIRE_HEADER) {
+        wire.acknowledge(value.as_bytes())
+            .map_err(|_| BAD_UPGRADE)?;
+    }
     // Hyper preserves any frame bytes that followed the headers in one read.
-    response.upgrade().await.map_err(Into::into)
+    Ok((response.upgrade().await?, wire))
 }
 
 pub(super) async fn connect(
@@ -177,14 +186,15 @@ pub(super) async fn connect(
     device: &Device,
     login: &Login,
     token: SecretString,
-) -> Result<(Upgraded, SystemTime), Failure> {
+) -> Result<(Upgraded, Wire, SystemTime), Failure> {
     let response = exchange(client, &token).send().await?;
     let (grant, expires) = grant(response, &login.tenant).await?;
     login
         .refresh()
         .map_err(|_| Failure::Stop(SIGN_IN_CHANGED))?;
     let response = upgrade(client, device, &token, grant).send().await?;
-    Ok((upgraded(response).await?, expires))
+    let (stream, wire) = upgraded(response).await?;
+    Ok((stream, wire, expires))
 }
 
 #[cfg(test)]

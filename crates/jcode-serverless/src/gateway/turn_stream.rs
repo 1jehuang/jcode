@@ -1,15 +1,17 @@
-//! Server-sent events for a streaming turn response (`x-jcode-stream-turn: 1`).
+//! Negotiated Form or legacy SSE response to `x-jcode-stream-turn: 1`.
 //!
-//! Wire format, one `data:` line per event:
+//! Legacy format, one `data:` line per event:
 //! - `{"type":"progress","text":"<delta>","input_tokens":N,"output_tokens":N}`
 //!   plus `"events":[...]`, the new [`super::LiveTurnEvent`]s since the last frame
 //! - `{"type":"end","status":"200 OK","body":"<the non-streaming response body>"}`
 //!
 //! The terminal `end` event carries exactly what a non-streaming turn would
 //! have returned, so clients share one outcome parser for both transports.
+use super::LiveTurnEvent;
 use super::cancellation::LiveProgress;
+use jcode_form_wire::{self as wire, Format, Tag};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -17,6 +19,8 @@ use tokio::time::timeout;
 
 /// Only batch while progress is arriving. There is no idle frame timer.
 const FRAME_INTERVAL: Duration = Duration::from_millis(30);
+// Limit interactive traffic to one write per tick, not one write per token.
+const FORM_INTERVAL: Duration = Duration::from_millis(8);
 /// Comment frames keep idle proxies from closing a turn that is running tools.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 /// `drive` polls execution and cancellation on the same task as the viewer.
@@ -24,6 +28,7 @@ const KEEPALIVE: Duration = Duration::from_secs(15);
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Emitter {
+    format: Format,
     progress: Arc<LiveProgress>,
     seq: u64,
     sent_text: usize,
@@ -42,9 +47,15 @@ pub(super) struct Emitter {
 }
 
 impl Emitter {
+    #[cfg(test)]
     pub(super) fn new(progress: Arc<LiveProgress>) -> Self {
+        Self::with_format(progress, Format::Sse)
+    }
+
+    pub(super) fn with_format(progress: Arc<LiveProgress>, format: Format) -> Self {
         progress.snapshot().serving_updates.pending = Some(Default::default());
         Self {
+            format,
             progress,
             seq: 0,
             sent_text: 0,
@@ -71,6 +82,10 @@ impl Emitter {
         tokio::pin!(turn);
         use tokio::time::{Instant, sleep_until};
         let progress = self.progress.clone();
+        let interval = match self.format {
+            Format::Sse => FRAME_INTERVAL,
+            Format::Form => FORM_INTERVAL,
+        };
         let mut next_frame = Instant::now();
         let mut heartbeat = next_frame + KEEPALIVE;
         loop {
@@ -86,12 +101,15 @@ impl Emitter {
                 }, if !self.dead => {
                     if self.flush_progress(stream).await {
                         let now = Instant::now();
-                        next_frame = now + FRAME_INTERVAL;
+                        next_frame = now + interval;
                         heartbeat = now + KEEPALIVE;
                     }
                 }
                 _ = sleep_until(heartbeat), if !self.dead => {
-                    self.write(stream, b": keepalive\n\n").await;
+                    match self.format {
+                        Format::Sse => self.write(stream, b": keepalive\n\n").await,
+                        Format::Form => self.write(stream, &wire::encode_header(Tag::Heartbeat, 0).expect("heartbeat has no payload")).await,
+                    }
                     heartbeat = Instant::now() + KEEPALIVE;
                 }
             }
@@ -108,9 +126,20 @@ impl Emitter {
         if self.dead {
             return Ok(());
         }
-        let event = serde_json::json!({ "type": "end", "status": status, "body": body });
-        self.write(stream, format!("data: {event}\n\n").as_bytes())
-            .await;
+        let bytes = match self.format {
+            Format::Sse => {
+                let event = serde_json::json!({ "type": "end", "status": status, "body": body });
+                format!("data: {event}\n\n").into_bytes()
+            }
+            Format::Form => match wire::end(status, body) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    self.fail_delivery(stream).await;
+                    return Ok(());
+                }
+            },
+        };
+        self.write(stream, &bytes).await;
         if !self.dead {
             Self::shutdown(stream).await;
         }
@@ -121,7 +150,7 @@ impl Emitter {
     async fn flush_progress(&mut self, stream: &mut (impl AsyncWrite + Unpin)) -> bool {
         match self.progress_frames() {
             Ok(Some(frames)) => {
-                self.write(stream, frames.as_bytes()).await;
+                self.write(stream, &frames).await;
                 true
             }
             Ok(None) => false,
@@ -133,7 +162,7 @@ impl Emitter {
         }
     }
 
-    fn progress_frames(&mut self) -> Result<Option<String>, std::fmt::Error> {
+    fn progress_frames(&mut self) -> io::Result<Option<Vec<u8>>> {
         if self.dead {
             return Ok(None);
         }
@@ -196,10 +225,7 @@ impl Emitter {
         let tokens_changed = tokens != self.tokens;
         let changed_cost = session_api_cost.filter(|_| self.session_api_cost != session_api_cost);
         self.session_api_cost = session_api_cost;
-        if delta.is_empty()
-            && events.is_empty()
-            && !tokens_changed
-            && changed_cost.is_none()
+        let sparse = changed_cost.is_none()
             && !workers_changed
             && !sync
             && !committed
@@ -207,20 +233,27 @@ impl Emitter {
             && !omission
             && identities.is_empty()
             && !machine_changed
-            && !environments_changed
-        {
+            && !environments_changed;
+        if sparse && delta.is_empty() && events.is_empty() && !tokens_changed {
             return Ok(None);
         }
         self.tokens = tokens;
+        // The event count and byte offset are independent on resume. Never
+        // coalesce adjacent text events or synthesize a missing legacy string.
+        if self.format == Format::Form
+            && wire::compact(sparse, tokens_changed, exact_delta(&delta, &events))
+        {
+            return compact_frames(&delta, &events).map(Some);
+        }
         // Initial polling can get ahead of buffered SSE frames. Preserve each
         // intermediate rotation's sequence, but share one write deadline across
         // the whole tick rather than granting a new one for every rotation.
-        let mut frames = String::new();
+        let mut frames = Vec::new();
         let mut event = if let Some(latest) = identities.pop_back() {
             for identity in identities {
                 let mut frame = serde_json::json!(identity);
                 frame["type"] = "progress".into();
-                write!(frames, "data: {frame}\n\n")?;
+                self.structured(&mut frames, &frame)?;
             }
             let mut event = serde_json::json!(latest);
             event["seq"] = self.seq.into();
@@ -275,8 +308,27 @@ impl Emitter {
         if let Some(output) = tokens.1 {
             event["output_tokens"] = output.into();
         }
-        write!(frames, "data: {event}\n\n")?;
+        self.structured(&mut frames, &event)?;
         Ok(Some(frames))
+    }
+
+    fn structured(&self, out: &mut Vec<u8>, event: &serde_json::Value) -> io::Result<()> {
+        match self.format {
+            Format::Sse => {
+                out.extend_from_slice(b"data: ");
+                serde_json::to_writer(&mut *out, event)?;
+                out.extend_from_slice(b"\n\n");
+            }
+            Format::Form => {
+                let pos = out.len();
+                out.resize(pos + wire::HEADER_LEN, 0);
+                serde_json::to_writer(&mut *out, event)?;
+                let header =
+                    wire::encode_header(Tag::Progress, out.len() - pos - wire::HEADER_LEN)?;
+                out[pos..pos + wire::HEADER_LEN].copy_from_slice(&header);
+            }
+        }
+        Ok(())
     }
 
     async fn write(&mut self, stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) {
@@ -310,6 +362,43 @@ impl Emitter {
     }
 }
 
+fn exact_delta(delta: &str, events: &[LiveTurnEvent]) -> bool {
+    if events.is_empty() {
+        return !delta.is_empty();
+    }
+    let mut rest = delta;
+    for event in events {
+        match event {
+            LiveTurnEvent::Text { text } if !delta.is_empty() => {
+                let Some(tail) = rest.strip_prefix(text) else {
+                    return false;
+                };
+                rest = tail;
+            }
+            LiveTurnEvent::Text { .. } | LiveTurnEvent::Reasoning { .. } => {}
+            _ => return false,
+        }
+    }
+    rest.is_empty()
+}
+
+fn compact_frames(delta: &str, events: &[LiveTurnEvent]) -> io::Result<Vec<u8>> {
+    let mut frames = Vec::with_capacity(delta.len() + wire::HEADER_LEN * events.len().max(1));
+    if events.is_empty() {
+        wire::append(&mut frames, Tag::Plain, delta.as_bytes())?;
+    }
+    for event in events {
+        let (tag, text) = match event {
+            LiveTurnEvent::Text { text } if delta.is_empty() => (Tag::TextEvent, text),
+            LiveTurnEvent::Text { text } => (Tag::Text, text),
+            LiveTurnEvent::Reasoning { text } => (Tag::Reasoning, text),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        wire::append(&mut frames, tag, text.as_bytes())?;
+    }
+    Ok(frames)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,7 +412,7 @@ mod tests {
     async fn preview_notices_are_independent_and_coalesce_on_reconnect() {
         fn frame(emitter: &mut Emitter) -> serde_json::Value {
             let frames = emitter.progress_frames().unwrap().unwrap();
-            serde_json::from_str(frames.strip_prefix("data: ").unwrap()).unwrap()
+            serde_json::from_slice(frames.strip_prefix(b"data: ").unwrap()).unwrap()
         }
         let p = Arc::new(LiveProgress::default());
         let mut emitter = Emitter::new(p.clone());
@@ -622,3 +711,6 @@ mod tests {
         assert_eq!(p.seq, 3);
     }
 }
+
+#[cfg(test)]
+mod wire_tests;

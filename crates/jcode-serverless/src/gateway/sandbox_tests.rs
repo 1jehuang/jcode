@@ -180,6 +180,7 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
         let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
         assert_eq!(health.contains(CAP_ENV_SANDBOX_V1), verify && execute);
         assert!(!health.contains(CAP_MOBILE_CLOUD_V1));
+        assert!(!health.contains(jcode_form_wire::ATTACH_CAP));
         assert!(!health.contains(CAP_SANDBOX_GITHUB_RELAY_V1));
         if !verify || !execute {
             let reply = f
@@ -299,6 +300,167 @@ async fn mobile_keeps_its_private_scope_and_directory() {
         )
         .await;
     assert!(duplicate.starts_with("HTTP/1.1 409"), "{duplicate}");
+    assert!(f.executed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn mobile_slow_optional_discovery_returns_the_original_create_as_json() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let vault = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fixture::with_proxy(
+        TenantGrantSigner::new(SecretString::new("slow-attach")),
+        format!("http://{}", vault.local_addr().unwrap()),
+        |handlers| handlers.mobile_models = Some(|_| vec![]),
+    )
+    .await;
+    let proxy = async {
+        let (mut routing, _) = vault.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut routing)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert!(line.starts_with("GET /v1/vault/routing "));
+        routing
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        let (mut stalled, _) = vault.accept().await.unwrap();
+        line.clear();
+        BufReader::new(&mut stalled)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert!(line.starts_with("GET /v1/vault/providers "));
+        stalled // Hold open until the gateway has responded.
+    };
+    let caps = format!("X-Jcode-Capabilities: {}\r\n", jcode_form_wire::ATTACH_CAP);
+    let create = f.post(
+        "/v1/mobile/cloud",
+        "anthropic",
+        &caps,
+        r#"{"req":"create_session"}"#,
+    );
+    let (response, _stalled) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(create, proxy)
+    })
+    .await
+    .expect("waiting for optional discovery must not cost the 5 s vault timeout");
+    assert!(response.starts_with("HTTP/1.1 200") && response.contains("application/json"));
+    let attached: serde_json::Value =
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(attached["event"]["ev"], "attached");
+    assert!(attached["event"]["session"]["session_id"].is_string());
+}
+
+#[tokio::test]
+async fn mobile_attach_wire_matches_the_authorized_runtime_only_for_idle_same_provider() {
+    use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
+    use jcode_form_wire::{ATTACH_CAP, ATTACH_MIME, decode_attach};
+    use serde_json::{Value, json};
+
+    let signer = TenantGrantSigner::new(SecretString::new("mobile-attach"));
+    let proxy = AuthProxyServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        "127.0.0.1:1".parse().unwrap(),
+        signer.clone(),
+        TenantSecretVault::new(),
+    )
+    .await
+    .unwrap();
+    let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
+        handlers.mobile_models = Some(|slots| {
+            assert_eq!(slots, ["anthropic"]);
+            vec![jcode_harness_api::ModelRouteInfo {
+                api_method: "serverless:anthropic".into(),
+                model: "test-model".into(),
+                available: true,
+                provider: "Test".into(),
+                detail: String::new(),
+                usage: None,
+            }]
+        });
+        handlers.mobile_oauth = Some(|_, manifest, provider| {
+            assert_eq!(provider, "anthropic");
+            MobileAccountPreview::for_route(&manifest.routes[0], manifest).map(Some)
+        });
+    })
+    .await;
+    let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
+    assert!(health.contains(ATTACH_CAP));
+    let upload = json!({"account_token":"account-canary", "provider":"anthropic",
+        "credentials":{"anthropic":"private-test-login"},
+        "routing":{"version":1,"failover_enabled":true,"routes":[
+            {"slot":"anthropic","provider":"anthropic","account_key":"claude:private",
+             "auto_switch":true,"masked_email":"a***e@example.test"}
+        ]}
+    });
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let cloud = "/v1/mobile/cloud";
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let post = |owner, provider: &str, input: Value| {
+        let grant = f
+            .signer
+            .issue(&TenantId::remote(owner).unwrap(), provider, 60);
+        client
+            .post(format!("http://{}{cloud}", f.gateway.addr()))
+            .header(GRANT_HEADER, grant.expose())
+            .header(CAPABILITIES_HEADER, format!("turns.v1, {ATTACH_CAP}"))
+            .json(&input)
+            .send()
+    };
+    let mut input = json!({"req":"create_session"});
+    for _ in 0..2 {
+        let response = post("alice", "anthropic", input).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], ATTACH_MIME);
+        let bytes = response.bytes().await.unwrap();
+        let (first, second) = decode_attach(&bytes, MAX_BODY_BYTES).unwrap();
+        let attached: Value = serde_json::from_slice(first).unwrap();
+        let runtime: Value = serde_json::from_slice(second).unwrap();
+        let id = &attached["event"]["session"]["session_id"];
+        assert_eq!(attached["event"]["ev"], "attached");
+        assert_eq!(runtime["event"]["session_id"], *id);
+        assert_eq!(runtime["event"]["routes"][0]["model"], "test-model");
+        assert_eq!(runtime["event"]["auth_method"], "oauth");
+        assert_eq!(
+            runtime["selected_account_masked_email"],
+            "a***e@example.test"
+        );
+        assert!(!runtime.to_string().contains("private"));
+        let read = json!({"req":"get_runtime_info", "session_id":id});
+        let normal = post("alice", "anthropic", read).await.unwrap();
+        assert_eq!(normal.headers()["content-type"], "application/json");
+        assert_eq!(normal.json::<Value>().await.unwrap(), runtime);
+        input = json!({"req":"attach_session", "session_id":id});
+    }
+    for cap in ["", "X-Jcode-Capabilities: wire.attach.v10\r\n"] {
+        let response = f.post(cloud, "anthropic", cap, &input.to_string()).await;
+        assert!(response.contains("application/json") && response.contains("attached"));
+    }
+    let other = post("alice", "openai", input.clone()).await.unwrap();
+    assert_eq!(other.headers()["content-type"], "application/json");
+    assert_eq!(
+        other.json::<Value>().await.unwrap()["provider"],
+        "anthropic"
+    );
+    let missing = post("bob", "anthropic", input.clone()).await.unwrap();
+    let error = missing.json::<Value>().await.unwrap();
+    assert_eq!(error["event"]["ev"], "error");
+    assert!(error.get("provider").is_none());
+    assert_eq!(post("alice", "worker", input).await.unwrap().status(), 403);
     assert!(f.executed.try_recv().is_err());
 }
 
@@ -533,6 +695,12 @@ async fn mobile_cost_is_scoped_and_passive_info_does_not_authorize_or_renew() {
         assert_eq!(runtime["session_api_cost"], expected);
         assert_eq!(runtime["auth_method"], "api_key");
         assert!(runtime.get("active_turn_id").is_none());
+        let attach = json!({"req":"attach_session", "session_id":id});
+        let caps = format!("X-Jcode-Capabilities: {}\r\n", jcode_form_wire::ATTACH_CAP);
+        let response = f
+            .post("/v1/mobile/cloud", "anthropic", &caps, &attach.to_string())
+            .await;
+        assert!(response.contains("application/json") && response.contains("active_turn_id"));
         assert!(info(&other).await.get("session_api_cost").is_none());
         finish.notify_one();
     };

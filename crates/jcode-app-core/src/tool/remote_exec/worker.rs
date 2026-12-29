@@ -135,7 +135,7 @@ where
     if set_global_worker_mode {
         WORKER_MODE.store(true, Ordering::Relaxed);
     }
-    serve_worker(reader, writer, binding, lifecycle, None).await
+    serve_worker(reader, writer, binding, lifecycle, None, Wire::Json).await
 }
 
 async fn serve_worker<R, W>(
@@ -144,6 +144,7 @@ async fn serve_worker<R, W>(
     binding: Option<(String, Option<PathBuf>)>,
     lifecycle: WorkerLifecycle,
     device: Option<share::Access<'_>>,
+    mut wire: Wire,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -152,8 +153,9 @@ where
     let registry = Registry::new(Arc::new(NoModel)).await;
     let (results, outgoing) = mpsc::unbounded_channel::<Frame>();
     let mut write_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-        transport::write_frames(writer, outgoing),
+        transport::write_frames(writer, outgoing, wire),
     ));
+    let mut stdio_startup = binding.is_none() && device.is_none();
     let mut tasks = tokio::task::JoinSet::<u64>::new();
     let mut seen = std::collections::HashSet::new();
     let callbacks = worker_callbacks::ReturnPaths::default();
@@ -173,7 +175,7 @@ where
     let flush_by = 'serve: loop {
         // Pin across task completions. Recreating a partially read frame here
         // could discard its prefix or accidentally accept a different request.
-        let mut next = std::pin::pin!(transport::read_frame(&mut reader));
+        let mut next = std::pin::pin!(wire.read(&mut reader));
         let frame = loop {
             if draining && tasks.is_empty() {
                 let limit = deadline.deadline();
@@ -239,6 +241,7 @@ where
         };
         // Check the *original* frame before binding substitutions, callbacks,
         // probes or task creation. New RPC kinds are denied by default.
+        let can_upgrade = std::mem::take(&mut stdio_startup);
         if let Some(access) = &device {
             access.admit(&frame)?;
         }
@@ -488,11 +491,33 @@ where
                         id,
                         info,
                         status_v1: false,
+                        wire_form_v1_ack: false,
                     })
                     .is_err()
                 {
                     anyhow::bail!("execution worker writer disconnected");
                 }
+            }
+            Frame::ProbeEnv {
+                id,
+                working_dir,
+                wire_form_v1: true,
+                health_only: false,
+            } if can_upgrade => {
+                // Serialize this one startup exchange. The ID is already in
+                // `seen`, and no other response can get ahead of the JSON ACK.
+                let info =
+                    tokio::time::timeout(Duration::from_secs(15), collect_worker_env(working_dir))
+                        .await?;
+                results
+                    .send(Frame::EnvInfo {
+                        id,
+                        info,
+                        status_v1: true,
+                        wire_form_v1_ack: true,
+                    })
+                    .map_err(|_| anyhow::anyhow!("execution worker writer disconnected"))?;
+                wire = Wire::FormV1;
             }
             Frame::ProbeEnv {
                 id, working_dir, ..
@@ -509,6 +534,7 @@ where
                             id,
                             info,
                             status_v1: true,
+                            wire_form_v1_ack: false,
                         })
                         .is_err()
                     {
@@ -926,7 +952,7 @@ where
         String::new()
     };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
@@ -934,6 +960,7 @@ where
         jcode_serverless::gateway::CAP_PROBE_ENV_V1,
         jcode_serverless::gateway::CAP_RUN_HOOK_V1,
         jcode_serverless::gateway::CAP_ENV_STATUS_V1,
+        jcode_serverless::gateway::CAP_WORKER_WIRE_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
     req.push_str(&format!(
@@ -989,6 +1016,7 @@ where
         }
         anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
     }
+    let mut wire = Wire::Json;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await?;
@@ -1002,18 +1030,24 @@ where
         if line == "\r\n" || line == "\n" {
             break;
         }
+        if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case(jcode_serverless::gateway::WorkerCapabilities::WIRE_HEADER)
+        {
+            wire.acknowledge(value.trim_ascii().as_bytes())?;
+        }
     }
     // Preserve protocol bytes that arrived in the same packet as the headers.
     let (read_half, write_half) = tokio::io::split(reader);
-    run_worker_bound(
+    serve_worker(
         read_half,
         write_half,
-        false,
         Some((
             session_id.to_string(),
             working_dir.map(std::path::Path::to_path_buf),
         )),
         lifecycle,
+        None,
+        wire,
     )
     .await
 }

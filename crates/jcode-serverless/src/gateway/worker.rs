@@ -83,8 +83,9 @@ pub(super) async fn upgrade(
     turn: Option<&str>,
     metrics: Metrics,
 ) -> Result<()> {
+    let form_v1 = binding.offer.capabilities.form_v1;
     let Some(turn) = turn else {
-        return serve(stream, Arc::new(binding), None, metrics).await;
+        return serve(stream, Arc::new(binding), None, form_v1, metrics).await;
     };
     let Some(origin) = binding.offer.fingerprint() else {
         return rejected(stream).await;
@@ -93,7 +94,7 @@ pub(super) async fn upgrade(
         let ctx = &binding.ctx;
         let session = &binding.session;
         if let Some(active) = live(&metrics, ctx, session, turn) {
-            return reconnect(stream, turn, active, origin, metrics).await;
+            return reconnect(stream, turn, active, origin, form_v1, metrics).await;
         }
         #[cfg(target_os = "linux")]
         if owner::transfer(&stream, ctx, session, turn, owner::Request::Worker(origin)).await {
@@ -131,6 +132,7 @@ async fn reconnect(
     turn: &str,
     active: Arc<LiveProgress>,
     origin: [u8; 32],
+    form_v1: bool,
     metrics: Metrics,
 ) -> Result<()> {
     let Some(binding) = active
@@ -143,7 +145,7 @@ async fn reconnect(
     let binding = binding.clone();
     let expected = Arc::downgrade(&active);
     drop(active);
-    serve(stream, binding, Some((turn, expected)), metrics).await
+    serve(stream, binding, Some((turn, expected)), form_v1, metrics).await
 }
 
 struct Registration(Metrics, u64);
@@ -191,6 +193,7 @@ async fn serve(
     mut stream: TcpStream,
     binding: Arc<Binding>,
     recovery: Option<(&str, std::sync::Weak<LiveProgress>)>,
+    form_v1: bool,
     metrics: Metrics,
 ) -> Result<()> {
     let Some(_connection) = register(&metrics, &binding, recovery) else {
@@ -224,9 +227,7 @@ async fn serve(
     } else {
         None
     };
-    let switch_resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
-    );
+    let switch_resp = WorkerCapabilities::upgrade_response(WORKER_UPGRADE_PROTOCOL, form_v1);
     stream.write_all(switch_resp.as_bytes()).await?;
     stream.flush().await?;
     let attached = (binding.attach)(
@@ -236,7 +237,10 @@ async fn serve(
         offer.workdir.clone(),
         offer.name.clone(),
         offer.client.clone(),
-        offer.capabilities,
+        WorkerCapabilities {
+            form_v1,
+            ..offer.capabilities
+        },
     );
     tokio::pin!(attached);
     if let (Some(idle), Some(socket)) = (idle, shutdown) {

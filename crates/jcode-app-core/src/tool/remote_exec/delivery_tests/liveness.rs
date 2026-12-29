@@ -43,6 +43,7 @@ async fn health_probe(peer: &mut Peer) -> u64 {
         id,
         health_only: true,
         working_dir: None,
+        wire_form_v1: false,
     } = read(peer).await
     else {
         panic!("expected a health probe before dispatch");
@@ -62,6 +63,7 @@ async fn env_info(peer: &mut Peer, id: u64, cwd: &str) {
         Frame::EnvInfo {
             id,
             status_v1: false,
+            wire_form_v1_ack: false,
             info: WorkerEnvInfo {
                 os: "linux".into(),
                 arch: "test".into(),

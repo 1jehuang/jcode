@@ -1,7 +1,7 @@
 //! Explicit Cloud device sharing. The gateway verifies the
 //! account and grant. Independently constrain every request to the user's CLI
 //! selection here, before any of the broader reverse-worker RPCs can run.
-use super::{Frame, ROUTED, WorkerLifecycle, serve_worker};
+use super::{Frame, ROUTED, Wire, WorkerLifecycle, serve_worker};
 use crate::serverless_client::{DEFAULT_SERVERLESS_URL, SERVERLESS_URL_ENV};
 use crate::subscription_catalog as catalog;
 use anyhow::{Context, Result, bail, ensure};
@@ -134,7 +134,7 @@ impl Device {
         )
     }
 
-    async fn serve<S>(&self, stream: S, lease: Lease<'_>) -> Result<()>
+    async fn serve<S>(&self, stream: S, wire: Wire, lease: Lease<'_>) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -149,6 +149,7 @@ impl Device {
             None,
             WorkerLifecycle::default(),
             Some(access),
+            wire,
         )
         .await
     }
@@ -156,7 +157,7 @@ impl Device {
     async fn run<S>(
         &self,
         login: &Login,
-        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, SystemTime), http::Failure>,
+        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, Wire, SystemTime), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -179,7 +180,7 @@ impl Device {
         &self,
         login: &Login,
         awake: Awake,
-        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, SystemTime), http::Failure>,
+        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, Wire, SystemTime), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -195,18 +196,18 @@ impl Device {
             // Login verification may outlast a grant. Drop that socket before
             // polling the worker even once and use the usual retry backoff.
             let connection = match connection {
-                Ok(Ok((stream, expires))) => {
+                Ok(Ok((stream, wire, expires))) => {
                     login.refresh()?;
                     expires
                         .duration_since(SystemTime::now())
-                        .map(|remaining| (stream, expires, remaining))
+                        .map(|remaining| (stream, wire, expires, remaining))
                         .map_err(|_| http::Failure::Retry)
                 }
                 Ok(Err(failure)) => Err(failure),
                 Err(_) => Err(http::Failure::Retry),
             };
             match connection {
-                Ok((stream, expires, remaining)) if !remaining.is_zero() => {
+                Ok((stream, wire, expires, remaining)) if !remaining.is_zero() => {
                     previously_connected = true;
                     eprintln!(
                         "Connected. Select {} with the env tool in Cloud.",
@@ -217,6 +218,7 @@ impl Device {
                     // does not close the socket at the end of the lease.
                     let serving = self.serve(
                         stream,
+                        wire,
                         Lease::SignedIn {
                             login,
                             expires,
@@ -469,7 +471,9 @@ pub(crate) async fn serve_test_share(
         Some(cwd.into()),
         DeviceScope::parse(scope).context("invalid test scope")?,
     )?;
-    device.serve(stream, Lease::Fixture(tenant)).await
+    device
+        .serve(stream, Wire::Json, Lease::Fixture(tenant))
+        .await
 }
 
 #[cfg(test)]

@@ -36,6 +36,7 @@ pub struct MobileDevice {
     name: String,
     directory: PathBuf,
     status: bool,
+    form_v1: bool,
     expires: Instant,
     draining: Arc<AtomicBool>,
 }
@@ -55,6 +56,9 @@ impl MobileDevice {
     }
     pub fn supports_status(&self) -> bool {
         self.status
+    }
+    pub fn uses_form_v1(&self) -> bool {
+        self.form_v1
     }
     pub fn remaining(&self) -> Duration {
         self.expires.saturating_duration_since(Instant::now())
@@ -122,9 +126,7 @@ impl MobileDevice {
             !self.remaining().is_zero() && !self.draining(),
             "device registration expired"
         );
-        let headers = format!(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
-        );
+        let headers = WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
     }
@@ -149,6 +151,7 @@ pub(super) struct Headers {
     name: Option<String>,
     directory: Option<PathBuf>,
     status: Option<bool>,
+    form_v1: bool,
 }
 
 impl Headers {
@@ -157,10 +160,11 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
-            CAPABILITIES_HEADER => self
-                .status
-                .replace(val.split(',').any(|c| c.trim() == CAP_ENV_STATUS_V1))
-                .is_none(),
+            CAPABILITIES_HEADER => {
+                let offers = |name| val.split(',').any(|c| c.trim() == name);
+                self.form_v1 = offers(CAP_WORKER_WIRE_V1);
+                self.status.replace(offers(CAP_ENV_STATUS_V1)).is_none()
+            }
             "upgrade" => {
                 val == MOBILE_DEVICE_PROTOCOL && !std::mem::replace(&mut self.upgrade, true)
             }
@@ -266,6 +270,7 @@ impl Headers {
             name,
             directory,
             status: self.status.unwrap_or(false),
+            form_v1: self.form_v1,
             draining,
             expires: Instant::now() + Duration::from_secs(remaining),
         };

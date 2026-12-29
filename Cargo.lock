@@ -3793,6 +3793,7 @@ dependencies = [
  "jcode-core",
  "jcode-docs-data",
  "jcode-env",
+ "jcode-form-wire",
  "jcode-harness-api",
  "jcode-import-core",
  "jcode-message-types",
@@ -4108,6 +4109,10 @@ dependencies = [
  "dirs",
  "tokio",
 ]
+
+[[package]]
+name = "jcode-form-wire"
+version = "0.1.0"
 
 [[package]]
 name = "jcode-fuzzy"
@@ -4711,6 +4716,7 @@ dependencies = [
  "hex",
  "jcode-build-meta",
  "jcode-env",
+ "jcode-form-wire",
  "jcode-harness-api",
  "jcode-message-types",
  "jcode-protocol",

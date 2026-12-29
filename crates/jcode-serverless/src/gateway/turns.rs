@@ -216,7 +216,7 @@ pub(super) async fn handle_live_turn(
     admission: Option<TurnAdmission>,
     executor: Option<TurnExecutor>,
     supersede_stale: Option<&str>,
-    stream_events: bool,
+    stream_events: Option<jcode_form_wire::Format>,
     recovery_events: bool,
     include_response_usage: bool,
     migration: handoff::Headers,
@@ -476,7 +476,7 @@ pub(super) async fn handle_live_turn(
     let outgoing = Arc::new(StdMutex::new(None));
     // Only a native relay with the live SSE control channel can repair this
     // login. Never ask a standalone, worker-inference or polling client.
-    if stream_events
+    if stream_events.is_some()
         && recovery_events
         && migration.enabled
         && matches!(req.provider.as_str(), "anthropic" | "openai")
@@ -509,18 +509,23 @@ pub(super) async fn handle_live_turn(
         outgoing: outgoing.clone(),
     };
     let mut receipt = None;
-    // Streaming turns commit to 200 + SSE now; the real status travels in the
-    // terminal event. Everything before this point still uses plain errors.
-    let mut events = if stream_events {
-        stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
-            )
-            .await?;
+    // Commit to the negotiated stream only after admission. Earlier errors are
+    // ordinary HTTP replies. Do not use a second request to negotiate or retry.
+    let mut events = if let Some(format) = stream_events {
+        if format == jcode_form_wire::Format::Form {
+            // Small interactive deltas must not wait for the preceding ACK.
+            let _ = stream.set_nodelay(true);
+        }
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nX-Jcode-Turn-Result: v1\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
+            format.mime(),
+        );
+        stream.write_all(headers.as_bytes()).await?;
         stream.flush().await?;
-        Some(super::turn_stream::Emitter::new(Arc::clone(
-            &active.progress,
-        )))
+        Some(super::turn_stream::Emitter::with_format(
+            Arc::clone(&active.progress),
+            format,
+        ))
     } else {
         None
     };

@@ -33,6 +33,26 @@ pub struct WorkerCapabilities {
     pub bash_terminal: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub status: bool,
+    // Framing is negotiated anew on each socket, not an affinity or authority
+    // claim. Preserve the worker fingerprint across mixed-version deployments.
+    #[serde(skip)]
+    pub form_v1: bool,
+}
+
+impl WorkerCapabilities {
+    pub const WIRE_HEADER: &'static str = "X-Jcode-Worker-Wire";
+    pub const FORM_V1: &'static str = "form.v1";
+
+    pub(super) fn upgrade_response(protocol: &str, form_v1: bool) -> String {
+        let mut headers = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {protocol}\r\nConnection: Upgrade\r\n"
+        );
+        if form_v1 {
+            headers.push_str(&format!("{}: {}\r\n", Self::WIRE_HEADER, Self::FORM_V1));
+        }
+        headers.push_str("\r\n");
+        headers
+    }
 }
 
 pub type WorkerAttachHandler = Arc<

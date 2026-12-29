@@ -264,7 +264,7 @@ pub use capabilities::{
     CAP_SANDBOX_GITHUB_RELAY_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1,
     CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1,
     CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1,
-    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, CAP_WORKER_WIRE_V1, HOSTED_NO_REPLAY,
     SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
@@ -382,6 +382,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = None;
     let mut stream_turn = false;
+    let mut turn_wire = None;
     let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
     let mut viewer = continuity::Viewer::default();
@@ -468,6 +469,7 @@ async fn handle_request(
                     "x-jcode-phone-local"
                         | "x-jcode-phone-tool-intents"
                         | "x-jcode-phone-tool-metrics"
+                        | "x-jcode-phone-history-prefix"
                 )
             {
                 if !viewer.record(&key, val) {
@@ -490,6 +492,18 @@ async fn handle_request(
             } else if key == WORKDIR_HEADER {
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
+                if capabilities_header.is_some()
+                    && (path == "/v1/mobile/cloud"
+                        || (path.starts_with("/v1/sessions/") && path.ends_with("/worker")))
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate capabilities",
+                    )
+                    .await;
+                }
                 if path == git_delivery::PATH && capabilities_header.is_some() {
                     return github_oauth::bad_request(&mut stream).await;
                 }
@@ -550,6 +564,19 @@ async fn handle_request(
                 supersede_stale_turn = Some(val.to_owned());
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
+            } else if key == jcode_form_wire::TURN_HEADER {
+                if turn_wire
+                    .replace(val == jcode_form_wire::TURN_OFFER)
+                    .is_some()
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate turn format",
+                    )
+                    .await;
+                }
             } else if key == PROGRESS_FROM_HEADER {
                 receipts.set_progress_read(val);
             } else if key == SERVING_MODEL_HEADER {
@@ -679,9 +706,10 @@ async fn handle_request(
                 CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
-                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 | CAP_SANDBOX_GITHUB_V1 => {
-                    sandbox && handlers.mobile_models.is_some()
-                }
+                CAP_MOBILE_CLOUD_V1
+                | CAP_NATIVE_CONTINUITY_V1
+                | CAP_SANDBOX_GITHUB_V1
+                | jcode_form_wire::ATTACH_CAP => sandbox && handlers.mobile_models.is_some(),
                 _ => true,
             })
             .collect::<Vec<_>>();
@@ -1270,6 +1298,7 @@ async fn handle_request(
         .await;
     };
     ctx.grant_provider = Some(grant_provider.clone());
+    let format = jcode_form_wire::Format::negotiate(stream_turn, turn_wire == Some(true));
 
     if method == "POST"
         && matches!(
@@ -1304,6 +1333,7 @@ async fn handle_request(
             &body,
             handlers,
             metrics,
+            (capabilities_header.as_deref(), grant_expires),
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
                 native,
                 grant_expires,
@@ -1314,7 +1344,7 @@ async fn handle_request(
                         .any(|cap| cap.trim() == CAP_SANDBOX_GITHUB_V1)
                 }),
                 turn_id: turn_id_header,
-                stream: stream_turn,
+                stream: format,
                 client_version: version_header,
                 client_os: os_header,
             }),
@@ -1527,6 +1557,7 @@ async fn handle_request(
                         probe: offers(CAP_PROBE_ENV_V1),
                         bash_terminal: offers(CAP_BASH_TERMINAL_V1),
                         status: offers(CAP_ENV_STATUS_V1),
+                        form_v1: offers(CAP_WORKER_WIRE_V1),
                     },
                 },
                 attach,
@@ -1654,7 +1685,7 @@ async fn handle_request(
                 handlers.turn_admission,
                 handlers.turn_executor,
                 supersede_stale_turn.as_deref(),
-                stream_turn,
+                format,
                 capabilities_header.as_deref().is_some_and(|caps| {
                     check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()
                 }),

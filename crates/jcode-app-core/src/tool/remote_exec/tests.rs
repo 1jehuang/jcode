@@ -264,6 +264,7 @@ async fn worker_probes_env_and_runs_shell_hooks() {
         id: 10,
         working_dir: Some(dir.path().to_path_buf()),
         health_only: false,
+        wire_form_v1: false,
     };
     to_worker
         .write_all((serde_json::to_string(&probe).unwrap() + "\n").as_bytes())
@@ -274,6 +275,7 @@ async fn worker_probes_env_and_runs_shell_hooks() {
         id: 10,
         info,
         status_v1: true,
+        wire_form_v1_ack: false,
     } = serde_json::from_str(&line).unwrap()
     else {
         panic!("expected EnvInfo frame, got {line}");
@@ -291,6 +293,7 @@ async fn worker_probes_env_and_runs_shell_hooks() {
         id: 12,
         info,
         status_v1: false,
+        wire_form_v1_ack: false,
     } = serde_json::from_str(&line).unwrap()
     else {
         panic!("expected health reply, got {line}");

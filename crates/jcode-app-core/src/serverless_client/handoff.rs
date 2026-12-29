@@ -692,6 +692,7 @@ impl Submission<'_> {
             .header("x-jcode-client-os", std::env::consts::OS)
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
+            .header(jcode_form_wire::TURN_HEADER, jcode_form_wire::TURN_OFFER)
             .header(SERVING_MODEL_HEADER, "1")
             .header(RESPONSE_USAGE_HEADER, "1")
             .header(SESSION_API_COST_HEADER, "1")
@@ -818,19 +819,13 @@ impl Submission<'_> {
             && jcode_serverless::gateway::valid_session_id(self.session_id)
             && resp.url().as_str() == url
             && body_refusal_headers(self.gateway_url, kind, status, resp.headers());
-        let streamed = status == StatusCode::OK
-            && resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .is_some_and(|value| {
-                    value.to_str().is_ok_and(|content_type| {
-                        let mime = content_type
-                            .split_once(';')
-                            .map_or(content_type, |(mime, _)| mime);
-                        mime.trim().eq_ignore_ascii_case("text/event-stream")
-                    })
-                });
-        let (status, body) = if streamed {
+        let format = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|mime| jcode_form_wire::Format::response(mime, true))
+            .filter(|_| status == StatusCode::OK);
+        let (status, body) = if let Some(format) = format {
             // A follow-up can arrive as soon as the final frame is shown.
             // Prepare only the next independent transports during this body.
             // These headers say nothing about the outcome of the current turn.
@@ -861,8 +856,9 @@ impl Submission<'_> {
                 &mut offset,
                 self.sync_missing_route(),
                 can_lookup,
+                format,
             );
-            // The SSE is authoritative. Dropping the watcher also cancels
+            // The stream is authoritative. Dropping the watcher also cancels
             // any in-progress check or upgrade before a handoff or lookup.
             let result = if let Some(watcher) = &mut repair {
                 let watch = watcher.watch(self, client);
@@ -908,7 +904,7 @@ impl Submission<'_> {
             }
             (status, body.to_owned())
         };
-        let native_vault = streamed
+        let native_vault = format.is_some()
             && self.revision_supported
             && kind == PostKind::Initial
             && local.is_some()
