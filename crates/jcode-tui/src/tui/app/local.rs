@@ -668,19 +668,24 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
     app.set_status_notice(crate::message::input_shell_status_notice(&shell.result));
 }
 
-pub(super) fn finish_turn(app: &mut App) {
-    app.remember_terminal_title_work();
-    let elapsed = app.visible_turn_elapsed();
-    // Window-average tok/s: record this turn's observed stream window
-    // (tokens plus streaming-only time). Token and cost accounting stay at
-    // the per-request settlement point (`settle_local_call` in
-    // `finish_inline_attempt`), which already adds each request's reported
-    // tokens and cost; repeating it here would double-count the final
-    // request's counters and cost.
+/// Record one completed turn's observed streaming window for the Overview's
+/// avg tok/s row. Shared by the local `finish_turn` and the remote
+/// `turn_completed` handler so both transports accrue the same window
+/// samples. Token and cost accounting stay at the per-request settlement
+/// point (`settle_local_call` in `finish_inline_attempt`), which already adds
+/// each request's reported tokens and cost; repeating it in the turn-end
+/// paths would double-count the final request's counters and cost.
+pub(super) fn record_turn_stream_window(app: &mut App) {
     app.token_accounting.record_stream_window(
         app.streaming.streaming_tps_observed_output_tokens,
         app.streaming.streaming_tps_observed_elapsed,
     );
+}
+
+pub(super) fn finish_turn(app: &mut App) {
+    app.remember_terminal_title_work();
+    let elapsed = app.visible_turn_elapsed();
+    record_turn_stream_window(app);
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
