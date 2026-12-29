@@ -40,6 +40,11 @@ struct VecDelta {
     removed: Vec<String>,
     /// The key already existed before the pass first touched it.
     existed: bool,
+    /// The key was present in the last state this journal recorded for it.
+    /// `forget` removes whole keys from `edges` and `reverse_edges`, so a
+    /// missing key in a later write can mean the pass deleted it; restoring
+    /// then needs to recreate the key instead of skipping it.
+    present: bool,
 }
 
 /// Net effect of the pass on one key of a single-value map: the value the key
@@ -272,6 +277,28 @@ fn record_keyed<T: serde::Serialize>(
     }
 }
 
+/// Cancel opposite deltas so the journal keeps only the pass's net effect.
+/// A value the pass added and later removed would otherwise sit in both
+/// lists, and rollback's add-first order would resurrect a link to a memory
+/// the rollback itself removed. Both retains must test the pre-cancellation
+/// lists, so compute the survivors before assigning either side.
+fn cancel_opposite(delta: &mut VecDelta) {
+    let added = delta
+        .added
+        .iter()
+        .filter(|json| !delta.removed.contains(*json))
+        .cloned()
+        .collect::<Vec<_>>();
+    let removed = delta
+        .removed
+        .iter()
+        .filter(|json| !delta.added.contains(*json))
+        .cloned()
+        .collect::<Vec<_>>();
+    delta.added = added;
+    delta.removed = removed;
+}
+
 fn record_vec<T: serde::Serialize>(
     baseline: &HashMap<String, Vec<T>>,
     new: &HashMap<String, Vec<T>>,
@@ -289,6 +316,11 @@ fn record_vec<T: serde::Serialize>(
         if baseline.contains_key(key) {
             delta.existed = true;
         }
+        // A key this write removed outright (forget drops whole edge keys)
+        // must be recreated at rollback. A key missing again after the pass
+        // recreated it nets out to nothing: its adds are cancelled below and
+        // `present` then guards the store-removal case.
+        delta.present = new.contains_key(key);
         if let Some(new_list) = new.get(key) {
             for item in new_list {
                 let Some(item_json) = json_of(item) else {
@@ -317,6 +349,7 @@ fn record_vec<T: serde::Serialize>(
                 }
             }
         }
+        cancel_opposite(delta);
     }
 }
 
@@ -344,7 +377,10 @@ fn restore_store(path: &Path, state: &StoreState) -> Result<usize> {
     }
     for (kind, keys) in &state.vecs {
         for (key, delta) in keys {
-            if delta.added.is_empty() && delta.removed.is_empty() {
+            // A key that existed before the pass and nets out to nothing needs
+            // no work. A key the pass created must not linger as an empty
+            // list even when its adds and removes cancel, so it still runs.
+            if delta.added.is_empty() && delta.removed.is_empty() && delta.existed {
                 continue;
             }
             // A key the pass created from scratch must not linger as an empty
@@ -400,10 +436,19 @@ fn restore_vec_delta<T: serde::Serialize + serde::de::DeserializeOwned>(
     delta: &VecDelta,
     baseline_had_key: bool,
 ) -> Result<()> {
+    // The pass removed this key outright (forget drops whole edge keys), so
+    // the removal must be undone even though the key is gone from the store.
+    // A key the pass created and then removed nets out to nothing:
+    // cancellation empties its `removed` list and the guard below leaves the
+    // key dead. A concurrent deletion by another session that removed a key
+    // the pass never removed keeps winning: `removed` is empty there.
+    if !map.contains_key(key) && !delta.present && !delta.removed.is_empty() {
+        map.insert(key.to_string(), Vec::new());
+    }
     let Some(list) = map.get_mut(key) else {
-        // The whole key is gone from the current store: another writer
-        // deleted it after the pass. Respect that deletion instead of
-        // resurrecting the pre-pass items.
+        // The whole key is gone from the current store and the pass did not
+        // remove it: another writer deleted it after the pass. Respect that
+        // deletion instead of resurrecting the pre-pass items.
         return Ok(());
     };
     list.retain(|item| serde_json::to_string(item).is_ok_and(|json| !delta.added.contains(&json)));
@@ -643,5 +688,83 @@ mod tests {
         assert_eq!(rollback().unwrap(), 1);
         let after = load(&path);
         assert!(after.memories.is_empty());
+    }
+
+    #[test]
+    fn rollback_recreates_edge_keys_forget_removed_wholesale() {
+        let _lock = test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.json");
+        let edge = |target: &str| Edge::new(target, EdgeKind::HasTag);
+        let mut baseline = graph_with(&[("m1", "linked"), ("t1", "tag one")]);
+        baseline.edges.insert("m1".into(), vec![edge("t1")]);
+        baseline
+            .reverse_edges
+            .insert("t1".into(), vec!["m1".into()]);
+        other_session_save(&path, &baseline);
+
+        let _guard = armed();
+        // The pass forgets both memories: remove_memory drops m1's whole
+        // forward-edge key and t1's whole reverse-edge key.
+        let mut pass = baseline.clone();
+        pass.remove_memory("m1");
+        pass.remove_memory("t1");
+        pass_save(&path, &pass);
+
+        rollback().unwrap();
+        let after = load(&path);
+        assert!(after.memories.contains_key("m1"), "memory restored");
+        assert!(after.memories.contains_key("t1"), "tag memory restored");
+        assert_eq!(
+            after.edges.get("m1").map(Vec::len),
+            Some(1),
+            "forward-edge key the pass removed must come back with its link"
+        );
+        assert_eq!(
+            after.reverse_edges.get("t1").map(Vec::len),
+            Some(1),
+            "reverse-edge key the pass removed must come back with its link"
+        );
+    }
+
+    #[test]
+    fn rollback_leaves_links_the_pass_added_then_forgot_dead() {
+        let _lock = test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.json");
+        let edge = |target: &str| Edge::new(target, EdgeKind::HasTag);
+        let baseline = graph_with(&[("m1", "keeper")]);
+        other_session_save(&path, &baseline);
+
+        let _guard = armed();
+        // First pass write: remember a new memory and link it to m1.
+        let mut pass = baseline.clone();
+        pass.memories
+            .insert("m2".into(), entry("m2", "replacement"));
+        pass.edges.insert("m1".into(), vec![edge("m2")]);
+        pass.reverse_edges.insert("m2".into(), vec!["m1".into()]);
+        pass_save(&path, &pass);
+        // Second pass write: forget the replacement, dropping the link again.
+        pass.remove_memory("m2");
+        pass_save(&path, &pass);
+
+        rollback().unwrap();
+        let after = load(&path);
+        assert!(
+            !after.memories.contains_key("m2"),
+            "pass-added memory stays forgotten"
+        );
+        let stale = after
+            .edges
+            .get("m1")
+            .is_some_and(|list| list.iter().any(|e| e.target == "m2"));
+        assert!(
+            !stale,
+            "rollback must not resurrect a link to a memory it removed"
+        );
+        assert!(
+            !after.reverse_edges.contains_key("m2"),
+            "reverse key for the forgotten memory stays gone"
+        );
     }
 }

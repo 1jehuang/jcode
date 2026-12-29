@@ -223,7 +223,10 @@ fn test_memory_optimize_command_dispatch() {
 }
 
 // The undo journal is process-global; tests that touch it must serialize
-// and clear any journal a panicked earlier test may have left behind.
+// and clear any journal a panicked earlier test may have left behind. The
+// lock is taken *inside* `with_temp_jcode_home`: its env lock is what stops
+// a concurrent poll test from arming the journal mid-test, and a journal
+// discard taken before waiting on that env lock would race exactly that.
 fn journal_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -233,8 +236,8 @@ fn journal_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[test]
 fn test_memory_optimize_queue_arms_and_finish_discards_journal() {
-    let _lock = journal_lock();
     with_temp_jcode_home(|| {
+        let _lock = journal_lock();
         let mut app = create_test_app();
         app.memory_enabled = true;
         super::commands::queue_memory_optimize_turn(
@@ -251,9 +254,45 @@ fn test_memory_optimize_queue_arms_and_finish_discards_journal() {
 }
 
 #[test]
-fn test_memory_optimize_turn_error_rolls_back_pass_writes() {
-    let _lock = journal_lock();
+fn test_memory_optimize_queue_while_armed_keeps_first_pass_rollback() {
     with_temp_jcode_home(|| {
+        let _lock = journal_lock();
+        // First pass arms the journal and is still in flight.
+        let mut first = create_test_app();
+        first.memory_enabled = true;
+        super::commands::queue_memory_optimize_turn(
+            &mut first,
+            "queued".to_string(),
+            "display".to_string(),
+        );
+        assert!(first.memory_optimize.armed, "first pass owns the journal");
+
+        // A second run while the first is active must not clear the first
+        // pass's rollback flag: its journal is still armed and only its own
+        // finish/error path may consume it.
+        let mut second = create_test_app();
+        second.memory_enabled = true;
+        super::commands::queue_memory_optimize_turn(
+            &mut second,
+            "queued".to_string(),
+            "display".to_string(),
+        );
+        assert!(!second.memory_optimize.armed, "second pass gets no rollback");
+        assert!(
+            first.memory_optimize.armed,
+            "first pass keeps its rollback ownership"
+        );
+
+        // The first pass failing still consumes its journal and rolls back.
+        first.handle_turn_error("model exploded");
+        assert!(!first.memory_optimize.armed, "failed pass disarms once done");
+    });
+}
+
+#[test]
+fn test_memory_optimize_turn_error_rolls_back_pass_writes() {
+    with_temp_jcode_home(|| {
+        let _lock = journal_lock();
         // Seed the store with one memory another session already saved.
         let manager = crate::memory::MemoryManager::new();
         let mut graph = crate::memory_graph::MemoryGraph::new();
@@ -315,8 +354,8 @@ fn test_memory_optimize_turn_error_rolls_back_pass_writes() {
 
 #[test]
 fn test_memory_optimize_turn_error_without_armed_journal_is_silent() {
-    let _lock = journal_lock();
     with_temp_jcode_home(|| {
+        let _lock = journal_lock();
         let mut app = create_test_app();
         app.memory_enabled = true;
         assert!(!app.memory_optimize.armed);
@@ -330,8 +369,8 @@ fn test_memory_optimize_turn_error_without_armed_journal_is_silent() {
 
 #[test]
 fn test_memory_optimize_remote_pass_never_arms_journal() {
-    let _lock = journal_lock();
     with_temp_jcode_home(|| {
+        let _lock = journal_lock();
         let mut app = create_test_app();
         app.memory_enabled = true;
         app.is_remote = true;

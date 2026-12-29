@@ -160,14 +160,14 @@ pub(super) fn queue_memory_optimize_turn(
         return;
     }
     // The pass rewrites the real store through ordinary tool calls, so a
-    // later model failure must be able to undo partial changes. Arm the
-    // process-global undo journal for this session; `handle_turn_error`
-    // rolls it back and `finish_turn` discards it on success. Remote passes
-    // bail out above, so arming always guards the local run loop that can
-    // roll back. A refused arm (another pass already owns the journal) only
-    // disables rollback, it never blocks the pass.
-    app.memory_optimize.armed = crate::memory::arm(app.session_id());
-    if !app.memory_optimize.armed {
+    // later model failure must be able to undo partial changes: arm the
+    // process-global undo journal for this session (`handle_turn_error` rolls
+    // it back, `finish_turn` discards it). A refused arm (another pass owns
+    // the journal) keeps that pass's ownership; the second run queues
+    // without its own rollback.
+    if crate::memory::arm(app.session_id()) {
+        app.memory_optimize.armed = true;
+    } else {
         crate::logging::warn(
             "Memory optimize: undo journal already in use, changes cannot be undone on failure",
         );
