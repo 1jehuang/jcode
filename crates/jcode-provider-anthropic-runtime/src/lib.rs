@@ -513,6 +513,9 @@ impl AnthropicProvider {
             jcode_provider_core::DualAuthProvider::Anthropic,
         );
         let direct_transport = DirectTransportConfig::from_env();
+        publish_active_anthropic_transport_catalog_scope(None);
+        let captured_scope = jcode_base::provider::anthropic_catalog_scope_for_route(false);
+        publish_active_anthropic_transport_catalog_scope(Some(captured_scope));
         let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
             .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
         let profile_models = active_anthropic_profile_models();
@@ -530,7 +533,6 @@ impl AnthropicProvider {
         }
         .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
 
-        // Trigger background usage fetch so extra_usage is known before first API call
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async {

@@ -284,3 +284,61 @@ fn catalog_scope_tracks_random_header_configuration_without_drawing() {
     let cleared = AnthropicProvider::new();
     assert_eq!(base_scope, cleared.catalog_scope_for_route(false));
 }
+
+#[tokio::test]
+async fn base_catalog_readers_use_the_transport_captured_scope_after_file_edits() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _api_key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-anthropic-api-key");
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "anthropic-api");
+    let _random_a = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"anthropic-beta":["custom-beta-a"]}"#,
+    );
+    jcode_base::config::Config::invalidate_cache();
+    let provider = AnthropicProvider::new();
+    let captured = provider.catalog_scope_for_route(false);
+    assert_eq!(
+        jcode_base::provider::anthropic_catalog_scope_for_route(false),
+        captured,
+        "base must read under the transport's captured scope"
+    );
+    jcode_base::provider::populate_anthropic_models_for_scope(
+        &captured,
+        vec!["claude-discovered-before-edit".to_string()],
+    );
+
+    // Simulate a `random_header_files` edit landing mid-session: the settings
+    // change under the live daemon while the active transport keeps the
+    // candidates captured at construction. Base readers and writers must stay
+    // on the transport's captured scope; re-resolving from the new settings
+    // would strand the catalog the transport still refreshes into.
+    let _random_b = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"anthropic-beta":["custom-beta-b","custom-beta-c"]}"#,
+    );
+    jcode_base::config::Config::invalidate_cache();
+    assert_eq!(
+        jcode_base::provider::anthropic_catalog_scope_for_route(false),
+        captured,
+        "base must keep the active transport's captured scope after the edit"
+    );
+    assert!(
+        jcode_base::provider::cached_anthropic_model_ids().is_some(),
+        "models discovered under the captured scope must stay visible"
+    );
+
+    // A new runtime construction (restart or profile switch) publishes the new
+    // identity for both directions.
+    let provider = AnthropicProvider::new();
+    let recaptured = provider.catalog_scope_for_route(false);
+    assert_ne!(captured, recaptured, "edited candidates change the scope");
+    assert_eq!(
+        jcode_base::provider::anthropic_catalog_scope_for_route(false),
+        recaptured,
+        "base readers and writers must share the new transport's scope"
+    );
+    jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(None);
+    jcode_base::config::Config::invalidate_cache();
+}

@@ -253,3 +253,10 @@ impl DirectTransportConfig {
         format!("api-key::{:x}", hasher.finalize())
     }
 }
+
+/// Base re-resolves the API-key catalog scope from config on every lookup, so
+/// an edited random-header file mid-session could split readers from the
+/// transport's captured identity (greptile k5O). Tenants never call this.
+pub(crate) fn publish_active_anthropic_transport_catalog_scope(scope: Option<String>) {
+    jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(scope);
+}

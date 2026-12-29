@@ -103,12 +103,42 @@ pub(super) fn current_anthropic_catalog_scope() -> String {
     }
 }
 
+/// Active Anthropic runtime's captured API-key catalog scope, when one has
+/// registered. The runtime hashes the transport snapshot captured at its
+/// construction (profile overrides, random-header candidates, rotation
+/// window), so a `random_header_files` edit mid-session changes the scope
+/// this process reads and writes. Without the override, base re-resolves the
+/// settings from config on every lookup and picks a different scope than the
+/// one the live transport refreshes into, hiding discovered models behind a
+/// stale-scope fallback (greptile k5O).
+static ACTIVE_ANTHROPIC_TRANSPORT_SCOPE: std::sync::LazyLock<std::sync::RwLock<Option<String>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+
+/// Register the active Anthropic runtime's captured API-key catalog scope so
+/// base-side readers and writers share the transport's identity. Re-register
+/// on every runtime construction: a profile switch (or a restart with edited
+/// files) installs the new identity atomically for both directions.
+pub fn set_active_anthropic_transport_catalog_scope(scope: Option<String>) {
+    *ACTIVE_ANTHROPIC_TRANSPORT_SCOPE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = scope;
+}
+
+fn active_anthropic_transport_catalog_scope() -> Option<String> {
+    ACTIVE_ANTHROPIC_TRANSPORT_SCOPE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 /// Resolve a catalog scope for the credential route actually being used.
 /// API keys are fingerprinted so changing organizations cannot reuse access
 /// claims from a different key. OAuth refresh tokens never form cache keys.
 pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
     if oauth {
         format!("oauth::{}", current_claude_account_scope())
+    } else if let Some(captured) = active_anthropic_transport_catalog_scope() {
+        captured
     } else {
         use sha2::{Digest, Sha256};
         // Hash the *effective* key that signs direct catalog requests, not

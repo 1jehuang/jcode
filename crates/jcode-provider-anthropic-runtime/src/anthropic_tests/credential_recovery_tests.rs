@@ -29,9 +29,12 @@ fn with_local_catalogs(test: impl FnOnce(&str, &str)) {
         scopes: vec!["user:inference".into()],
     })
     .unwrap();
+    // Reset before resolving scopes: the reset also drops a transport-published
+    // catalog scope, so both fixture scopes must be computed from this test's
+    // own environment, not whatever an earlier test published.
+    jcode_base::provider::models::reset_model_catalog_services_for_tests();
     let oauth = jcode_base::provider::anthropic_catalog_scope_for_route(true);
     let api = jcode_base::provider::anthropic_catalog_scope_for_route(false);
-    jcode_base::provider::models::reset_model_catalog_services_for_tests();
     test(&oauth, &api);
     jcode_base::provider::models::reset_model_catalog_services_for_tests();
 }
