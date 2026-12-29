@@ -967,7 +967,14 @@ pub(super) async fn handle_client(
 
         // SDK controls reply only after validation. Callback results must never
         // wait for the Agent mutex held by the turn awaiting that callback.
-        if matches!(&request, Request::ConfigureTools { .. } | Request::ListTools { .. } | Request::ToolResult { .. }) {
+        if matches!(
+            &request,
+            Request::ConfigureTools { .. }
+                | Request::ListTools { .. }
+                | Request::ToolResult { .. }
+                | Request::EnablePermissions { .. }
+                | Request::PermissionResponse { .. }
+        ) {
             let id = request.id();
             let response: anyhow::Result<ServerEvent> = match request {
                 Request::ToolResult { call_id, output, error, .. } => {
@@ -1003,6 +1010,39 @@ pub(super) async fn handle_client(
                             }
                             result.map(|()| ServerEvent::Ack { id })
                         }
+                    }
+                }
+                Request::EnablePermissions { session_id, .. } => {
+                    // Approvals are per session and per connection. A client
+                    // must name the session it is attached to, so one
+                    // conversation's prompts cannot be routed to another.
+                    if session_id != client_session_id {
+                        Err(anyhow::anyhow!(
+                            "Permission opt-in belongs to a different session attachment"
+                        ))
+                    } else {
+                        crate::approval::register(
+                            &client_session_id,
+                            &client_connection_id,
+                            client_event_tx.clone(),
+                        );
+                        Ok(ServerEvent::Ack { id })
+                    }
+                }
+                Request::PermissionResponse { request_id, decision, .. } => {
+                    let approval = match decision {
+                        crate::protocol::PermissionDecision::Allow => crate::approval::Approval::Allow,
+                        crate::protocol::PermissionDecision::AllowAlways => {
+                            crate::approval::Approval::AllowAlways
+                        }
+                        crate::protocol::PermissionDecision::Deny => crate::approval::Approval::Deny,
+                    };
+                    if crate::approval::resolve(&request_id, approval) {
+                        Ok(ServerEvent::Ack { id })
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "No pending permission request with that id"
+                        ))
                     }
                 }
                 Request::ListTools { .. } => {
@@ -1103,7 +1143,13 @@ pub(super) async fn handle_client(
         }
         match request {
             Request::ScreenContext { .. } => unreachable!("Passive screen control dispatched before acknowledgment"),
-            Request::ConfigureTools { .. } | Request::ListTools { .. } | Request::ToolResult { .. } => unreachable!("SDK controls dispatched before acknowledgment"),
+            Request::ConfigureTools { .. }
+            | Request::ListTools { .. }
+            | Request::ToolResult { .. }
+            | Request::EnablePermissions { .. }
+            | Request::PermissionResponse { .. } => {
+                unreachable!("SDK controls dispatched before acknowledgment")
+            }
             Request::Message {
                 jarvis_voice,
                 id,
@@ -3315,6 +3361,7 @@ pub(super) async fn handle_client(
         }
     }
 
+    crate::approval::unregister_connection(&client_connection_id);
     Ok(())
     }.await;
 

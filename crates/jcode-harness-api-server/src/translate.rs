@@ -124,6 +124,10 @@ pub struct BridgeState {
     pub runtime_commands_supported: bool,
     /// Set only after a safe legacy ping capability probe succeeds.
     pub session_tools_supported: bool,
+    /// The daemon can route tool approvals to this connection.
+    pub permissions_supported: bool,
+    /// Session the daemon was asked to route approvals for.
+    permissions_enabled_for: Option<String>,
     pub session_tool_policy_supported: bool,
     /// The daemon accepts soft interrupt ids and per-id cancellation, and
     /// replies to `background_tool` with a result.
@@ -330,6 +334,32 @@ impl BridgeState {
 
     fn legacy_id(&mut self) -> u64 {
         NEXT_LEGACY_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Ask the daemon to route this connection's tool approvals here.
+    ///
+    /// Sent lazily, right before the first prompt of an attached session: the
+    /// session id only exists after attach, and a client that never prompts
+    /// should not change the daemon's unattended behaviour. The reply is an
+    /// untracked `ack`; older daemons never receive this because the
+    /// `permissions` capability is only advertised when they support it.
+    fn ensure_permissions_enabled(&mut self, out: &mut Vec<Outbound>) {
+        if !self.permissions_supported {
+            return;
+        }
+        let Some(session_id) = self.session_id.clone() else {
+            return;
+        };
+        if self.permissions_enabled_for.as_deref() == Some(&session_id) {
+            return;
+        }
+        let id = self.legacy_id();
+        out.push(Outbound::Legacy(json!({
+            "type": "enable_permissions",
+            "id": id,
+            "session_id": session_id,
+        })));
+        self.permissions_enabled_for = Some(session_id);
     }
 
     /// Translate one API request (raw JSON) into outbound actions.
@@ -696,7 +726,10 @@ impl BridgeState {
                 {
                     message["images"] = json!(images);
                 }
-                vec![Outbound::Legacy(message)]
+                let mut out = Vec::new();
+                self.ensure_permissions_enabled(&mut out);
+                out.push(Outbound::Legacy(message));
+                out
             }
             "fork_session" => {
                 self.owns_attachment = false;
@@ -1403,21 +1436,30 @@ impl BridgeState {
                 )]
             }
             "permission_response" => {
-                // The legacy protocol does not surface permission prompts on
-                // this path, so the bridge never emits `permission_request`
-                // and there is nothing for a response to answer. Say that,
-                // rather than "not supported", which reads like a bug the
-                // caller should work around. Clients discover this up front
-                // via the absence of the `permissions` capability in `hello`.
-                vec![Outbound::Reply(ServerFrame::reply(
-                    api_id,
-                    ApiEvent::Error {
-                        code: ErrorCode::InvalidRequest,
-                        message: "this server does not issue permission prompts \
-                                  (no `permissions` capability), so there is nothing to respond to"
-                            .into(),
-                    },
-                ))]
+                // A daemon that advertises `permissions` routes prompts here;
+                // an older one never issues them, so answering is meaningless.
+                // Clients discover that up front from the missing capability in
+                // `hello`, which is why this branch can stay a plain refusal for
+                // them instead of silently dropping the decision.
+                if !self.permissions_supported {
+                    return vec![Outbound::Reply(ServerFrame::reply(
+                        api_id,
+                        ApiEvent::Error {
+                            code: ErrorCode::InvalidRequest,
+                            message: "this server does not issue permission prompts \
+                                      (no `permissions` capability), so there is nothing to respond to"
+                                .into(),
+                        },
+                    ))];
+                }
+                let id = self.legacy_id();
+                self.pending_simple.push((id, api_id, SimpleKind::Ok));
+                vec![Outbound::Legacy(json!({
+                    "type": "permission_response",
+                    "id": id,
+                    "request_id": request["request_id"].as_str().unwrap_or(""),
+                    "decision": request["decision"].as_str().unwrap_or("deny"),
+                }))]
             }
             other => vec![Outbound::Reply(ServerFrame::reply(
                 api_id,
@@ -1923,6 +1965,12 @@ impl BridgeState {
                 phase: event["phase"].as_str().unwrap_or("connecting").to_string(),
             })],
             // Argument streaming is not an assistant-message boundary.
+            "permission_request" => vec![ServerFrame::event(ApiEvent::PermissionRequest {
+                session_id: session(self),
+                request_id: event["request_id"].as_str().unwrap_or("").to_string(),
+                tool_name: event["name"].as_str().unwrap_or("").to_string(),
+                description: event["description"].as_str().unwrap_or("").to_string(),
+            })],
             "tool_start" => vec![ServerFrame::event(ApiEvent::ToolStart {
                 session_id: session(self),
                 call_id: event["id"].as_str().unwrap_or("").to_string(),

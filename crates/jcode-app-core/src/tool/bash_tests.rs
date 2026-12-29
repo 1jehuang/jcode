@@ -491,9 +491,7 @@ async fn test_reload_persistable_bash_continues_in_background() {
             .status(&task_id)
             .await
             .expect("status should exist");
-        if status.status != BackgroundTaskStatus::Running
-            || std::time::Instant::now() >= deadline
-        {
+        if status.status != BackgroundTaskStatus::Running || std::time::Instant::now() >= deadline {
             break status;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

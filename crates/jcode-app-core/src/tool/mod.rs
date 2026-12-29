@@ -937,6 +937,22 @@ impl Registry {
             }
         }
 
+        // Interactive approval, when a client asked for it on this session.
+        // Sessions without a registered client (TUI, ACP adapter, headless)
+        // keep the historical unattended behaviour.
+        if crate::approval::is_registered(&ctx.session_id) {
+            let description = approval_description(resolved_name, &input);
+            if let Err(reason) =
+                crate::approval::require(&ctx.session_id, resolved_name, &description).await
+            {
+                crate::logging::event_warn(
+                    "TOOL_LIFECYCLE",
+                    Self::tool_lifecycle_fields("denied", name, resolved_name, &input, &ctx),
+                );
+                return Err(anyhow::anyhow!(reason));
+            }
+        }
+
         crate::logging::event_info(
             "TOOL_LIFECYCLE",
             Self::tool_lifecycle_fields("start", name, resolved_name, &input, &ctx),
@@ -1469,6 +1485,16 @@ impl Registry {
     pub fn compaction(&self) -> Arc<RwLock<CompactionManager>> {
         self.compaction.clone()
     }
+}
+
+/// One-line summary shown in a client approval prompt.
+///
+/// The full input can carry large file bodies or tokens, so the prompt gets the
+/// tool name plus a bounded preview rather than the raw arguments.
+fn approval_description(tool: &str, input: &serde_json::Value) -> String {
+    let rendered = input.to_string();
+    let preview = crate::util::truncate_str(&rendered, 240);
+    format!("Run `{tool}` with {preview}")
 }
 
 #[cfg(test)]
