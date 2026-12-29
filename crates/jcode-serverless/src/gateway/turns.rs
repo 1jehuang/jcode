@@ -421,7 +421,7 @@ pub(super) async fn handle_live_turn(
     }
     let native_phone = ctx
         .mobile_workspace(session_id)
-        .is_some_and(|w| w.continuation_revision().is_some());
+        .is_some_and(|w| w.continuation().is_some());
     // Read and compare under the existing cross-generation lease *before*
     // SSE acceptance, accounting, or replacing the last durable checkpoint.
     let (prepared, submitted) = if resumed.is_none()
