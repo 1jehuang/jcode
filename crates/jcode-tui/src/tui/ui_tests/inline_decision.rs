@@ -596,12 +596,51 @@ fn wrap_preserves_leading_indentation() {
     assert!(rows.iter().all(|row| row.len() <= 14));
     assert_eq!(rows.iter().map(|row| row.len()).sum::<usize>(), 80);
     // Indentation wider than the row budget is clamped, not doubled: the
-    // indent lands once and the text stays inside the budget.
+    // indent fills one row within the budget and the text starts on the
+    // next, so nothing visible is clipped.
     let rows =
         crate::tui::ui::inline_ui::wrap_decision_answer_draft(&format!("{}x", " ".repeat(12)), 10);
     assert_eq!(
-        rows,
-        vec![format!("{}x", " ".repeat(10))],
-        "over-wide indent must clamp to the budget without doubling: {rows:?}"
+        rows.len(),
+        2,
+        "over-wide indent takes its own row, then the text: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| unicode_width::UnicodeWidthStr::width(row.as_str()) <= 10),
+        "indentation must never push a row past the budget: {rows:?}"
+    );
+    assert_eq!(
+        rows.last(),
+        Some(&"x".to_string()),
+        "the answer text must stay visible after the clamped indent: {rows:?}"
+    );
+}
+
+/// Twelve leading spaces plus a single `x` at width 10 is the exact shape the
+/// PR review flagged: the old code counted the indent twice (once before the
+/// word loop, again per empty `split(' ')` item) and emitted a row wider than
+/// the budget, so the chooser clipped the visible `x`. The indent must count
+/// once, fit the row budget, and never hide the answer text.
+#[test]
+fn twelve_space_indent_keeps_answer_text_visible_at_narrow_width() {
+    let rows =
+        crate::tui::ui::inline_ui::wrap_decision_answer_draft(&format!("{}x", " ".repeat(12)), 10);
+    for row in &rows {
+        let width = unicode_width::UnicodeWidthStr::width(row.as_str());
+        assert!(
+            width <= 10,
+            "row wider than budget clips the answer: {width} > 10"
+        );
+    }
+    let joined: String = rows.concat();
+    assert!(
+        joined.trim_end().ends_with('x'),
+        "visible answer text must survive wrapping: rows={rows:?}"
+    );
+    let visible_spaces = joined.chars().filter(|c| *c == ' ').count();
+    assert!(
+        visible_spaces <= 10,
+        "indentation counted twice doubles the leading spaces: rows={rows:?}"
     );
 }

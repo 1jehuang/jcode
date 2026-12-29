@@ -130,18 +130,15 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
         rows.push(paragraph.to_string());
         return;
     }
-    // Splitting on single spaces drops the rest of a leading run, so an
-    // indented paste renders flat here while the composer sends it verbatim.
-    // Keep runs intact and treat only a single space between words as a
-    // break candidate, so leading indentation survives the wrap. Count the
-    // indentation once here: the per-word loop consumes the same run again
-    // through its empty-item entries, so the pending count starts at zero
-    // and only fresh separator runs add to it.
+    // Count the leading indentation once, here: strip it from the text
+    // before splitting so the per-word loop does not also count it as empty
+    // split items. Clamping to the row budget keeps a wide indent from
+    // pushing answer text out of view.
     let indent_len = paragraph.len() - paragraph.trim_start_matches(' ').len();
-    let mut pending_spaces = 0usize;
+    let mut pending_spaces = indent_len.min(width);
     let mut row = String::new();
     let mut row_width = 0usize;
-    for word in paragraph.split(' ') {
+    for word in paragraph[indent_len..].split(' ') {
         if word.is_empty() {
             pending_spaces += 1;
             continue;
@@ -156,30 +153,40 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
         if row_width > 0 {
             rows.push(std::mem::take(&mut row));
         }
-        // Fresh row. Pending spaces the split consumed belong here, clamped
-        // by the row budget so a huge indent cannot push the tail out. The
-        // paragraph's own leading indentation joins the pending count, also
-        // clamped, so an indented paste keeps its indent without doubling it
-        // or exceeding the row budget. A word
-        // wider than the remaining budget hard-splits at the exact column
-        // limit, like the composer. Splitting walks grapheme clusters once
-        // and measures each with the same width function as the row budget:
-        // joined emoji (ZWJ sequences) measure narrower as clusters than as
-        // raw chars, so per-char bookkeeping used to stop early and leave an
-        // oversized final row. One forward pass keeps huge pastes linear here
+        row_width = 0;
+        // Fresh row. Separator spaces the split consumed belong here, clamped
+        // by the row budget. A word wider than the remaining budget hard-splits
+        // at the exact column limit, like the composer: the first fragment
+        // shares its row with the indentation, later fragments start at column
+        // zero. Splitting walks grapheme clusters once and measures each with
+        // the same width function as the row budget, so joined emoji (ZWJ
+        // sequences) split on cluster boundaries and huge pastes stay linear
         // in both the height pass and the draw pass.
-        let indent_spaces = (pending_spaces + indent_len).min(width);
-        row.push_str(&" ".repeat(indent_spaces));
-        row_width = indent_spaces;
-        let tail_budget = width.saturating_sub(indent_spaces);
+        let indent_spaces = pending_spaces.min(width);
         pending_spaces = 0;
+        if indent_spaces > 0 {
+            row.push_str(&" ".repeat(indent_spaces));
+            row_width = indent_spaces;
+        }
+        let mut tail_budget = width - indent_spaces;
+        if tail_budget == 0 {
+            // The indentation alone fills the row; the word starts below it.
+            rows.push(std::mem::take(&mut row));
+            row_width = 0;
+            tail_budget = width;
+        }
         let mut row_tail = String::new();
         let mut row_tail_width = 0usize;
         for cluster in word.graphemes(true) {
             let cluster_width = inline_view_display_width(cluster);
             if row_tail_width + cluster_width > tail_budget && !row_tail.is_empty() {
-                rows.push(std::mem::take(&mut row_tail));
+                row.push_str(&row_tail);
+                rows.push(std::mem::take(&mut row));
+                row_width = 0;
+                row_tail.clear();
                 row_tail_width = 0;
+                // Continuation rows start at column zero: full budget back.
+                tail_budget = width;
             }
             row_tail.push_str(cluster);
             row_tail_width += cluster_width;
