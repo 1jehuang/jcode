@@ -186,10 +186,7 @@ pub(super) fn initialize_result(_params: &Value, profile: AcpProfile) -> Value {
             "close": {},
             "list": {},
             "resume": {},
-            // session/fork is a jcode extension, not stable v1; the root
-            // capability namespace is reserved, so it is advertised under the
-            // _meta extension key for jcode-aware hosts.
-            "_meta": { "com.jcode/fork": {} },
+            "fork": {},
         }
     });
 

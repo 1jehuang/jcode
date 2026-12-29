@@ -161,6 +161,9 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
 
     let socket = crate::server::socket_path();
     std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
+    // A previous run in this test home can leave the socket file behind;
+    // binding over it fails with AddrInUse, so drop it first.
+    let _ = std::fs::remove_file(&socket);
     let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
     let prompt_rx = spawn_fake_acp_daemon(listener);
 
