@@ -221,7 +221,17 @@ impl App {
     }
 
     fn hosted_draft_index(&self) -> Option<usize> {
-        if self.hosted_drafts.is_empty() || self.is_replay || !self.is_serverless_session() {
+        if self.hosted_drafts.is_empty()
+            || self.is_replay
+            || !(self.is_serverless_session()
+                // A failed queued follow-up held with auto-retry disabled is
+                // not hosted-only: `process_remote_followups` dispatches it
+                // with `is_system` on any remote session, and the disabled
+                // drop holds its text and images as one record. Without a
+                // recall gate here the held input would be unreachable
+                // outside serverless (greptile PRRT_kwDOQz8JRs7KJK1-).
+                || (self.is_remote && self.remote_provider_name.is_some()))
+        {
             return None;
         }
         self.hosted_drafts
@@ -231,6 +241,16 @@ impl App {
 
     pub(super) fn has_hosted_draft(&self) -> bool {
         self.hosted_draft_index().is_some()
+    }
+
+    // Held records are private state; tests read them through this accessor
+    // instead of widening the `Draft` fields.
+    #[cfg(test)]
+    pub(super) fn held_draft_texts_and_images(&self) -> Vec<(String, Vec<(String, String)>)> {
+        self.hosted_drafts
+            .iter()
+            .map(|draft| (draft.text.clone(), draft.images.clone()))
+            .collect()
     }
 
     pub(super) fn show_hosted_drafts(&mut self) {

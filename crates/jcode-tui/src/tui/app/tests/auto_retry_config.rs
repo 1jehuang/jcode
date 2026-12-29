@@ -464,9 +464,11 @@ fn test_remote_short_auto_poke_retry_is_capped_by_configured_max_attempts() {
 /// queue: `process_remote_followups` drains `queued_messages` whenever the
 /// client is idle and resends with `retry_attempts = 0`, no delay and no
 /// attempt limit (greptile PRRT_kwDOQz8JRs7J84jd and PRRT_kwDOQz8JRs7KIdGY).
-/// The payload must land in the composer as held input requiring user action.
+/// The payload must survive as one held record requiring user action, its text
+/// and images kept together and separate from any newer draft (greptile
+/// PRRT_kwDOQz8JRs7KJK1-).
 #[test]
-fn disabled_auto_retry_holds_dispatched_queued_followup_in_composer() {
+fn disabled_auto_retry_holds_dispatched_queued_followup_as_one_record() {
     with_temp_jcode_home(|| {
         write_test_config("[provider]\nauto_retry_enabled = false\n");
         crate::config::invalidate_config_cache();
@@ -496,12 +498,16 @@ fn disabled_auto_retry_holds_dispatched_queued_followup_in_composer() {
 
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
-        // Held for the user in the composer, not on the automatic send queue.
+        // Held for the user as one record, not on the automatic send queue.
         assert!(app.queued_messages.is_empty(), "the failed prompt must not be requeued for automatic resend");
         assert!(app.queued_images.is_empty());
-        assert!(app.input.contains("Queued follow-up with"));
-        assert!(app.input.contains("[image 1]"));
-        assert_eq!(app.pending_images, vec![image]);
+        assert_eq!(
+            app.held_draft_texts_and_images(),
+            vec![("Queued follow-up with [image 1]".to_string(), vec![image])]
+        );
+        // Nothing merged into the live composer or its attachment slots.
+        assert!(app.input.is_empty());
+        assert!(app.pending_images.is_empty());
     });
 }
 
@@ -509,7 +515,8 @@ fn disabled_auto_retry_holds_dispatched_queued_followup_in_composer() {
 /// hidden continuation reminder in one pending turn (`is_system`, human text,
 /// images, and a `system_reminder`). That combined shape must not be treated
 /// as a disposable hidden reminder when auto-retry is disabled: the human text
-/// and images survive in the composer (greptile PRRT_kwDOQz8JRs7J84jd).
+/// and images survive as one held record (greptile PRRT_kwDOQz8JRs7J84jd,
+/// PRRT_kwDOQz8JRs7KJK1-).
 #[test]
 fn disabled_auto_retry_preserves_queued_followup_riding_with_reminder() {
     with_temp_jcode_home(|| {
@@ -540,9 +547,23 @@ fn disabled_auto_retry_preserves_queued_followup_riding_with_reminder() {
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.queued_messages.is_empty());
         assert!(app.hidden_queued_system_messages.is_empty());
-        assert!(app.input.contains("Human queued text with"));
-        assert!(app.input.contains("[image 1]"));
-        assert_eq!(app.pending_images, vec![image]);
+        assert_eq!(app.held_draft_texts_and_images(), vec![("Human queued text with [image 1]".to_string(), vec![image])]);
+        assert!(app.input.is_empty());
+        assert!(app.pending_images.is_empty());
+
+        // A draft the user typed meanwhile must stay untouched by the held
+        // record's text and images: sending it must not carry the failed
+        // turn's attachments (greptile PRRT_kwDOQz8JRs7KJK1-).
+        let newer = ("image/png".to_string(), "newer-draft-image".to_string());
+        app.input = "Newer draft text".to_string();
+        app.pending_images = vec![newer.clone()];
+        app.cursor_pos = app.input.len();
+        // The held record is recallable into an empty composer only; it must
+        // never displace or append to the newer draft.
+        assert!(!app.recall_hosted_draft());
+        assert_eq!(app.input, "Newer draft text");
+        assert_eq!(app.pending_images, vec![newer]);
+        assert_eq!(app.held_draft_texts_and_images().len(), 1);
     });
 }
 
@@ -578,6 +599,77 @@ fn disabled_auto_retry_still_drops_hidden_reminders() {
         assert!(app.rate_limit_reset.is_none());
         assert!(app.queued_messages.is_empty());
         assert!(app.hidden_queued_system_messages.is_empty());
+    });
+}
+
+/// A failed queued follow-up must never leak its images into a draft the user
+/// typed meanwhile. The disabled drop holds text and images as one record
+/// instead of merging into the composer, the newer draft stays untouched, and
+/// recalling the record after clearing the composer restores both together
+/// (greptile PRRT_kwDOQz8JRs7KJK1-).
+#[test]
+fn disabled_auto_retry_keeps_failed_followup_images_out_of_a_newer_draft() {
+    with_temp_jcode_home(|| {
+        write_test_config("[provider]\nauto_retry_enabled = false\n");
+        crate::config::invalidate_config_cache();
+
+        let mut app = create_test_app();
+        let failed_image = ("image/png".to_string(), "failed-screenshot".to_string());
+        app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            jarvis_voice: false,
+            content: "Failed queued follow-up with [image 1]".to_string(),
+            images: vec![failed_image.clone()],
+            is_system: true,
+            system_reminder: None,
+            auto_retry: false,
+            retry_attempts: 0,
+            retry_at: None,
+        });
+        app.rate_limit_reset = Some(Instant::now());
+        // The user already typed a newer draft, on a plain remote session:
+        // `process_remote_followups` dispatches queued follow-ups with
+        // `is_system` on any remote provider, not only serverless.
+        app.is_remote = true;
+        app.remote_provider_name = Some("openai".to_string());
+        let newer_image = ("image/png".to_string(), "newer-screenshot".to_string());
+        app.input = "Newer draft text".to_string();
+        app.pending_images = vec![newer_image.clone()];
+        app.cursor_pos = app.input.len();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        assert!(rt.block_on(async {
+            crate::tui::app::remote::dispatch_due_remote_retry(&mut app, &mut remote).await
+        }));
+
+        // The newer draft is exactly what the user typed: no failed text,
+        // no extra attachment markers, no foreign image slots.
+        assert_eq!(app.input, "Newer draft text");
+        assert_eq!(app.pending_images, vec![newer_image]);
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.queued_messages.is_empty());
+        assert!(app.queued_images.is_empty());
+        // One held record owns the failed text and its image together.
+        assert_eq!(
+            app.held_draft_texts_and_images(),
+            vec![(
+                "Failed queued follow-up with [image 1]".to_string(),
+                vec![failed_image.clone()]
+            )]
+        );
+        // The record is reachable on a remote non-serverless session.
+        assert!(app.has_hosted_draft());
+
+        // Once the newer draft is sent and the composer is empty, recall
+        // restores the failed follow-up with text and image together.
+        app.input.clear();
+        app.pending_images.clear();
+        assert!(app.recall_hosted_draft());
+        assert!(app.input.contains("Failed queued follow-up with"));
+        assert!(app.input.contains("[image 1]"));
+        assert_eq!(app.pending_images, vec![failed_image]);
+        assert!(app.held_draft_texts_and_images().is_empty());
     });
 }
 

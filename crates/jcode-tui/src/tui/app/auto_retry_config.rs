@@ -163,28 +163,24 @@ pub(super) fn drop_pending_remote_retry(app: &mut App) -> bool {
             // A dispatched queued human follow-up (`is_system` with user
             // text and/or images): `last_submitted_input` was never
             // populated for queued sends, so the restore path cannot
-            // recover it. Put it back in the composer as held input, NOT on
+            // recover it. Keep it as one held record, NOT on
             // `queued_messages`: that queue is the automatic send path
             // (`process_remote_followups` drains it whenever the client is
             // idle and resends with `retry_attempts = 0`, no delay, no
             // attempt limit), which is exactly the resend loop auto-retry
             // being disabled promised to prevent (greptile
             // PRRT_kwDOQz8JRs7KIdGY). The user resends when ready.
+            // The composer merge is wrong for this payload: restoring the
+            // text into the box but appending its image markers to whatever
+            // draft the user typed meanwhile sends unrelated images with
+            // that draft. `hold_hosted_input` keeps text and images in one
+            // record, separate from the draft until the user recalls it
+            // (greptile PRRT_kwDOQz8JRs7KJK1-).
             // The reminder riding along with the failed turn is dropped:
             // requeueing it in `hidden_queued_system_messages` would let the
             // followup drain auto-send a continuation turn anyway, and the
             // failed turn's error already invalidated that continuation.
-            if !pending.content.trim().is_empty() || !pending.images.is_empty() {
-                app.restore_failover_payload(FallbackResendPayload {
-                    content: pending.content,
-                    images: pending.images,
-                    is_system: pending.is_system,
-                    system_reminder: None,
-                    auto_retry: pending.auto_retry,
-                    retry_attempts: pending.retry_attempts,
-                    raw_input: None,
-                });
-            }
+            app.hold_hosted_input(pending.content, pending.images);
         }
         (Some(pending), false) => {
             // Full restore: `restore_terminal_remote_retry_input` puts the text
