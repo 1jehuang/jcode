@@ -33,16 +33,11 @@ pub(super) fn ensure_started() {
     let already_started = STARTED.swap(true, Ordering::AcqRel);
     #[cfg(all(target_os = "linux", not(test)))]
     if !already_started {
-        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
         if let Ok(path) = crate::build::current_binary_path()
             && let Some(dir) = path.parent()
         {
             let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-            if let Ok(path) = crate::build::current_binary_path()
-                && let Some(dir) = path.parent()
-            {
-                dirs.push(dir.to_path_buf());
-            }
+            dirs.push(dir.to_path_buf());
             if let Ok(path) = crate::build::launcher_binary_path()
                 && let Some(dir) = path.parent()
             {
