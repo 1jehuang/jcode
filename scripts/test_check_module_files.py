@@ -362,20 +362,51 @@ class InlineModuleScopeTests(unittest.TestCase):
         # src/checks/child.rs, not src/test_api/checks/child.rs.
         code, output = self.scan(
             {
+                "Cargo.toml": "[package]\nname = \"probe\"\n",
                 "src/bin/test_api.rs": "mod checks {\n    mod child;\n}\n",
                 "src/bin/checks/child.rs": "",
             },
-            ["src/bin/test_api.rs", "src/bin/checks/child.rs"],
+            ["Cargo.toml", "src/bin/test_api.rs", "src/bin/checks/child.rs"],
         )
         self.assertEqual(code, 0, output)
 
     def test_binary_root_still_reports_a_missing_child(self):
         code, output = self.scan(
             {
+                "Cargo.toml": "[package]\nname = \"probe\"\n",
                 "src/bin/test_api.rs": "mod checks {\n    mod child;\n}\n",
                 "src/bin/test_api/checks/child.rs": "",
             },
-            ["src/bin/test_api.rs", "src/bin/test_api/checks/child.rs"],
+            ["Cargo.toml", "src/bin/test_api.rs", "src/bin/test_api/checks/child.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod child; has no file", output)
+
+    def test_a_nested_bin_directory_is_an_ordinary_module_directory(self):
+        # src/tools/bin/helper.rs is a plain module, so its children live in
+        # helper/; only Cargo's src/bin holds crate roots.
+        code, output = self.scan(
+            {
+                "Cargo.toml": "[package]\nname = \"probe\"\n",
+                "src/tools/bin/helper.rs": "mod checks {\n    mod child;\n}\n",
+                "src/tools/bin/helper/checks/child.rs": "",
+            },
+            [
+                "Cargo.toml",
+                "src/tools/bin/helper.rs",
+                "src/tools/bin/helper/checks/child.rs",
+            ],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_a_nested_bin_directory_still_reports_a_missing_child(self):
+        code, output = self.scan(
+            {
+                "Cargo.toml": "[package]\nname = \"probe\"\n",
+                "src/tools/bin/helper.rs": "mod checks {\n    mod child;\n}\n",
+                "src/tools/bin/checks/child.rs": "",
+            },
+            ["Cargo.toml", "src/tools/bin/helper.rs", "src/tools/bin/checks/child.rs"],
         )
         self.assertEqual(code, 1)
         self.assertIn("mod child; has no file", output)

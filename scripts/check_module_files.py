@@ -130,8 +130,11 @@ def is_crate_root(source: Path, declared: set[Path]) -> bool:
     if source.name in ("mod.rs", "lib.rs", "main.rs"):
         return True
     container = source.parent
-    if container.name == "bin":
-        return True
+    # `src/bin` is Cargo's auto-discovered binary directory. Any other `bin` is
+    # an ordinary module directory, so a file like `src/tools/bin/helper.rs`
+    # keeps the stem and its children live in `helper/`.
+    if container.name == "bin" and container.parent.name == "src":
+        return (container.parent.parent / "Cargo.toml").is_file()
     if container.name in ("tests", "examples", "benches"):
         return (container.parent / "Cargo.toml").is_file()
     return False
