@@ -137,23 +137,52 @@ impl App {
 /// instead of dropping it. `restore_failed_input_to_box` keeps any draft the
 /// user started meanwhile.
 pub(super) fn drop_pending_remote_retry(app: &mut App) -> bool {
-    if app
-        .rate_limit_pending_message
-        .as_ref()
-        .is_some_and(|pending| pending.is_system)
-    {
-        app.rate_limit_pending_message = None;
-    } else {
-        // Full restore: `restore_terminal_remote_retry_input` puts the text
-        // and the consumed image attachments back so the user can resend.
-        app.restore_terminal_remote_retry_input();
+    let mut pending = app.rate_limit_pending_message.take();
+    let pending_is_hidden_reminder = pending.as_ref().is_some_and(|pending| {
+        // `is_system` alone cannot decide disposability: a dispatched queued
+        // follow-up is also `is_system`, but its content is human input the
+        // queue owns (hosted_input `held_hosted_inputs`, queue_recovery
+        // `recover_queued_continuation`). Only the hidden reminder shape
+        // (empty content carried as `system_reminder`, and reminder-only
+        // continuation sends) is disposable here. A queued follow-up with
+        // poke images must be re-queued, not dropped.
+        pending.is_system
+            && pending.images.is_empty()
+            && (pending.content.trim().is_empty()
+                || commands::is_poke_message(&pending.content)
+                || pending.system_reminder.is_some())
+    });
+    match (pending.take(), pending_is_hidden_reminder) {
+        (None, _) => {}
+        (Some(_), true) => {
+            app.rate_limit_pending_message = None;
+        }
+        (Some(pending), false) if pending.is_system => {
+            // A dispatched queued human follow-up (`is_system` with user text):
+            // `last_submitted_input` was never populated for queued sends, so
+            // the restore path cannot recover it. Put it back on the queue,
+            // which owns its redelivery once the connection recovers.
+            app.rate_limit_reset = None;
+            if let Some(reminder) = pending.system_reminder {
+                app.hidden_queued_system_messages.insert(0, reminder);
+            }
+            if !pending.content.trim().is_empty() || !pending.images.is_empty() {
+                input::prepend_queued_payload(app, pending.content, pending.images);
+            }
+        }
+        (Some(pending), false) => {
+            // Full restore: `restore_terminal_remote_retry_input` puts the text
+            // and the consumed image attachments back so the user can resend.
+            app.rate_limit_pending_message = Some(pending);
+            app.restore_terminal_remote_retry_input();
+        }
     }
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
         app.status = ProcessingStatus::Idle;
         app.status_detail = None;
     }
     // `restore_terminal_remote_retry_input` already put the failed input
-    // back; this catches the system-message path and keeps any new draft.
+    // back; this catches the system-message paths and keeps any new draft.
     app.restore_failed_input_to_box();
     app.push_display_message(DisplayMessage::system(
         "Auto-retry disabled; not resending pending remote message.".to_string(),

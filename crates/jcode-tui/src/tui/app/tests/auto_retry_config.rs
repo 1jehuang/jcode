@@ -457,4 +457,83 @@ fn test_remote_short_auto_poke_retry_is_capped_by_configured_max_attempts() {
     });
 }
 
+/// A dispatched queued follow-up is `is_system` with human text, and queued
+/// sends never populate `last_submitted_input`. Disabling auto-retry while such
+/// a follow-up is held (or while its rate-limit hold is armed) must not delete
+/// its text and images: the payload goes back on the queue, which owns its
+/// redelivery (greptile PRRT_kwDOQz8JRs7J84jd).
+#[test]
+fn disabled_auto_retry_requeues_dispatched_queued_followup() {
+    with_temp_jcode_home(|| {
+        write_test_config("[provider]\nauto_retry_enabled = false\n");
+        crate::config::invalidate_config_cache();
+
+        let mut app = create_test_app();
+        let image = ("image/png".to_string(), "queued-screenshot".to_string());
+        app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            jarvis_voice: false,
+            content: "Queued follow-up with [image 1]".to_string(),
+            images: vec![image.clone()],
+            is_system: true,
+            system_reminder: None,
+            auto_retry: false,
+            retry_attempts: 0,
+            retry_at: None,
+        });
+        app.rate_limit_reset = Some(Instant::now());
+        // Queued sends do not save their text in `last_submitted_input`.
+        assert!(app.last_submitted_input.is_none());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        assert!(rt.block_on(async {
+            crate::tui::app::remote::dispatch_due_remote_retry(&mut app, &mut remote).await
+        }));
+
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert_eq!(
+            app.queued_messages,
+            ["Queued follow-up with [image 1]".to_string()]
+        );
+        assert_eq!(app.queued_images, vec![image]);
+    });
+}
+
+/// A reminder-only continuation (`is_system`, empty content, reminder set)
+/// stays disposable when auto-retry is disabled.
+#[test]
+fn disabled_auto_retry_still_drops_hidden_reminders() {
+    with_temp_jcode_home(|| {
+        write_test_config("[provider]\nauto_retry_enabled = false\n");
+        crate::config::invalidate_config_cache();
+
+        let mut app = create_test_app();
+        app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            jarvis_voice: false,
+            content: String::new(),
+            images: vec![],
+            is_system: true,
+            system_reminder: Some("hidden reload continuation".to_string()),
+            auto_retry: true,
+            retry_attempts: 1,
+            retry_at: None,
+        });
+        app.rate_limit_reset = Some(Instant::now());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        assert!(rt.block_on(async {
+            crate::tui::app::remote::dispatch_due_remote_retry(&mut app, &mut remote).await
+        }));
+
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.queued_messages.is_empty());
+        assert!(app.hidden_queued_system_messages.is_empty());
+    });
+}
+
 }
