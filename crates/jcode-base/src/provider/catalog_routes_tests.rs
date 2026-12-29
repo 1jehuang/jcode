@@ -584,3 +584,74 @@ fn openrouter_alternative_routes_skip_models_absent_from_catalog() {
         "catalog-listed model keeps its OpenRouter fallback route"
     );
 }
+
+#[test]
+fn inactive_named_profile_uses_only_matching_text_catalog_routes() {
+    use crate::config::{NamedProviderConfig, NamedProviderModelConfig, NamedProviderType};
+    use jcode_provider_openrouter::{ModelInfo, save_disk_cache_with_source_for_namespace};
+
+    let _guard = EnvGuard::new();
+    let base = "https://gateway.example.test/v1";
+    let future = "future-chat-2099";
+    let mut profile = NamedProviderConfig {
+        base_url: format!("{base}/"),
+        model_catalog: true,
+        models: vec![
+            NamedProviderModelConfig {
+                id: "pinned-chat".into(),
+                ..Default::default()
+            },
+            NamedProviderModelConfig {
+                id: "configured-vision".into(),
+                input: vec!["image".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let models: Vec<ModelInfo> = serde_json::from_value(serde_json::json!([
+        {"id": "pinned-chat"},
+        {"id": future, "input": ["text", "image"]},
+        {"id": "configured-vision"},
+        {"id": "image-only", "input": ["image"]}
+    ]))
+    .unwrap();
+    save_disk_cache_with_source_for_namespace("gateway", &models, Some(base));
+
+    let routes = named_provider_profile_routes("gateway", &profile);
+    assert_eq!(
+        routes.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
+        ["pinned-chat", future]
+    );
+    let mut providers = std::collections::BTreeMap::from([("gateway".into(), profile.clone())]);
+    let route = named_provider_profile_route_for_model_in(future, &providers).unwrap();
+    assert_eq!(route.api_method, "openai-compatible:gateway");
+
+    // An explicit model on another profile takes precedence over discovery.
+    providers.insert(
+        "other".into(),
+        NamedProviderConfig {
+            default_model: Some(future.into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        named_provider_profile_route_for_model_in(future, &providers)
+            .unwrap()
+            .provider,
+        "other"
+    );
+
+    profile.model_catalog = false;
+    assert_eq!(named_provider_profile_routes("gateway", &profile).len(), 1);
+    profile.provider_type = NamedProviderType::OpenRouter;
+    assert_eq!(named_provider_profile_routes("gateway", &profile).len(), 2);
+    profile.model_catalog = true;
+    profile.provider_type = NamedProviderType::AnthropicCompatible;
+    assert_eq!(named_provider_profile_routes("gateway", &profile).len(), 1);
+    profile.provider_type = NamedProviderType::OpenAiCompatible;
+    profile.base_url = "https://other.example.test/v1".into();
+    let fallback = named_provider_profile_routes("gateway", &profile);
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].model, "pinned-chat");
+}
