@@ -227,6 +227,10 @@ async fn serve(
     } else {
         None
     };
+    // Don't hold a tiny call or cancel behind the 101 or a previous RPC.
+    if form_v1 {
+        let _ = stream.set_nodelay(true);
+    }
     let switch_resp = WorkerCapabilities::upgrade_response(WORKER_UPGRADE_PROTOCOL, form_v1);
     stream.write_all(switch_resp.as_bytes()).await?;
     stream.flush().await?;

@@ -126,6 +126,9 @@ impl MobileDevice {
             !self.remaining().is_zero() && !self.draining(),
             "device registration expired"
         );
+        if self.form_v1 {
+            let _ = stream.set_nodelay(true);
+        }
         let headers = WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
