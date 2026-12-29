@@ -1502,6 +1502,17 @@ fn session_matches_picker_query_applies_structured_qualifiers() {
         ..loaded.clone()
     };
 
+    // `dir:` and its `cwd:` alias filter identically; the PR description
+    // advertises `cwd:`, so a user typing it must get the folder filter, not
+    // a transcript text search. (Greptile round 4)
+    let parsed = parse_search_query("cwd:/tmp/qualifier-match");
+    assert_eq!(parsed.dir.as_deref(), Some("/tmp/qualifier-match"));
+    assert!(session_matches_picker_query(
+        &loaded,
+        "cwd:/tmp/qualifier-match"
+    ));
+    assert!(!session_matches_picker_query(&loaded, "cwd:/home"));
+
     // Qualifier + free text combine with logical AND.
     assert!(session_matches_picker_query(
         &loaded,
@@ -1684,6 +1695,47 @@ fn pi_stub_exposes_model_and_provider_for_qualifier_filters() {
     assert!(session_matches_picker_query(session, "provider:anthropic"));
     assert!(!session_matches_picker_query(session, "model:opus"));
     assert!(!session_matches_picker_query(session, "provider:openai"));
+}
+
+/// A Pi conversation that switches models after the scanned prefix must keep
+/// its *current* model on the stub: the full preview only loads for the
+/// selected session, so a `model:` filter that hides the session by its stale
+/// value would make it unrecoverable. The bounded tail read exists for exactly
+/// this case (Greptile round 4).
+#[test]
+fn pi_stub_tail_overrides_a_model_change_beyond_the_scanned_prefix() {
+    let _env_lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("temp dir");
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+
+    let pi_dir = temp.path().join("external/.pi/agent/sessions");
+    std::fs::create_dir_all(&pi_dir).expect("create pi dir");
+    let mut transcript = String::from(concat!(
+        "{\"type\":\"session\",\"id\":\"pi-session-late\",\"timestamp\":\"2026-04-04T12:00:00Z\",\"cwd\":\"/tmp/pi-late\"}\n",
+        "{\"type\":\"model_change\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n"
+    ));
+    // Pad past PI_STUB_SCAN_LINES so the late switch lands outside the prefix,
+    // and past PI_STUB_TAIL_BYTES so the tail path actually engages (small
+    // transcripts are fully covered by the prefix scan).
+    for i in 0..1600 {
+        transcript.push_str(&format!(
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"padding {i}\"}}}}\n"
+        ));
+    }
+    transcript
+        .push_str("{\"type\":\"model_change\",\"provider\":\"openai\",\"modelId\":\"gpt-5.4\"}\n");
+    std::fs::write(pi_dir.join("pi-session-late.jsonl"), transcript).expect("write pi transcript");
+
+    let sessions = load_external_pi_sessions(100);
+    let session = sessions
+        .iter()
+        .find(|session| matches!(session.resume_target, ResumeTarget::PiSession { .. }))
+        .expect("pi session present");
+
+    assert_eq!(session.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(session.provider_key.as_deref(), Some("openai"));
+    assert!(session_matches_picker_query(session, "model:gpt-5.4"));
+    assert!(!session_matches_picker_query(session, "model:sonnet"));
 }
 
 /// Same requirement for OpenCode: the stub scan must recover the modelID /

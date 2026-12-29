@@ -790,7 +790,7 @@ fn qualifier_key(key: &str) -> Option<QualifierKey> {
         "model" => Some(QualifierKey::Model),
         "provider" => Some(QualifierKey::Provider),
         "source" => Some(QualifierKey::Source),
-        "dir" => Some(QualifierKey::Dir),
+        "dir" | "cwd" => Some(QualifierKey::Dir),
         "saved" => Some(QualifierKey::Saved),
         "debug" => Some(QualifierKey::Debug),
         "canary" => Some(QualifierKey::Canary),
