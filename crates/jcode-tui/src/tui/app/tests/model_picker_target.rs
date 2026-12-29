@@ -183,6 +183,49 @@ fn ctrl_g_is_ignored_for_current_and_default_targets() {
 }
 
 #[test]
+fn ctrl_g_in_preview_cycles_save_scope_on_scope_sensitive_targets() {
+    with_temp_jcode_home(|| {
+        // Local path: handle_key -> handle_key_core -> model_picker_preview_hotkey.
+        // After typing /model the picker opens as a preview, so Ctrl+G must
+        // reach cycle_model_picker_save_scope from there too or Enter saves
+        // with a stale scope.
+        for target in [ModelPickerTarget::Swarm, ModelPickerTarget::Memory] {
+            let mut app = create_test_app();
+            app.inline_interactive_state = Some(gpt_picker(true));
+            app.model_picker_target = target;
+
+            app.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+                .unwrap();
+
+            assert!(
+                app.agent_models_global_scope,
+                "preview Ctrl+G on {target:?} must switch to the global scope"
+            );
+            assert!(
+                app.inline_interactive_state.is_some(),
+                "the preview stays open while cycling the save scope"
+            );
+        }
+
+        // Scope-insensitive targets must keep their preview Ctrl+G meanings:
+        // the chord is not forwarded and the scope stays untouched.
+        for target in [ModelPickerTarget::Current, ModelPickerTarget::Default] {
+            let mut app = create_test_app();
+            app.inline_interactive_state = Some(gpt_picker(true));
+            app.model_picker_target = target;
+
+            app.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+                .unwrap();
+
+            assert!(
+                !app.agent_models_global_scope,
+                "preview Ctrl+G must not change the scope on {target:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn ctrl_g_outside_picker_still_cancels_prompt_history_search() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();

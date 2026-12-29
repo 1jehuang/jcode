@@ -2077,19 +2077,27 @@ impl App {
         if !active {
             return Ok(false);
         }
-        // Use Ctrl+O (set default), Ctrl+N (toggle favorite), and Ctrl+T (cycle
-        // the assignment target) so the picker preview no longer steals Ctrl+B /
-        // Ctrl+F / Alt+F, which are the tmux prefix and readline word-navigation
-        // keys users rely on while editing the `/model` command line. Cycling
-        // favorites stays on Shift+Tab. Outside the picker Ctrl+T toggles queue
-        // mode; the preview shadows it only while it is visible.
+        // Use Ctrl+O (set default), Ctrl+N (toggle favorite), Ctrl+T (cycle
+        // the assignment target), and Ctrl+G (cycle the save scope while a
+        // scope-sensitive Swarm/Memory target is selected) so the picker
+        // preview no longer steals Ctrl+B / Ctrl+F / Alt+F, which are the tmux
+        // prefix and readline word-navigation keys users rely on while editing
+        // the `/model` command line. Cycling favorites stays on Shift+Tab.
+        // Outside the picker Ctrl+T toggles queue mode and Ctrl+G keeps its
+        // global meaning; the preview shadows them only while it is visible.
         let is_default =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'o');
         let is_favorite =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'n');
         let is_cycle_target =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 't');
-        if is_default || is_favorite || is_cycle_target {
+        let is_cycle_scope = modifiers.contains(KeyModifiers::CONTROL)
+            && key_char_eq_ignore_ascii_case(code, 'g')
+            && matches!(
+                self.model_picker_target,
+                ModelPickerTarget::Swarm | ModelPickerTarget::Memory
+            );
+        if is_default || is_favorite || is_cycle_target || is_cycle_scope {
             self.handle_inline_interactive_key(code, modifiers)?;
             return Ok(true);
         }
