@@ -252,6 +252,54 @@ After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
 The separate phone progress endpoint still returns only injection receipts.
 
+#### Send before history or a previous reply is ready (`native.inbox.v1`)
+
+An eligible Mobile client can hand a new message to the original hosted
+chat without first loading its history. Advertise `native.inbox.v1` alongside
+`native.continuity.v1`. Require both the hosted tenant grant and matching
+account bearer, `X-Jcode-Capabilities: native.inbox.v1` and a fresh canonical
+UUID in `X-Jcode-Turn-Id`. `POST /v1/mobile/native-inbox` accepts just
+`session_id`, `content` and optional `images` using the native media limits.
+The client cannot choose history, provider, revision or active turn. This is
+not an injection into a running turn and never creates a new session.
+
+`202` acknowledges durable receipt, **not** execution. The response identifies
+`tenant_id`, `session_id`, `turn_id` and `state`. The gateway saves the payload
+and ordered manifest under the tenant's `native-inbox/` before responding.
+It owns the wait even if the phone disconnects. Each chat holds at most eight
+outstanding messages and 64 MiB of queued payloads. A duplicate ID and the
+same message bytes return the existing receipt. Changed bytes conflict.
+Keep only the latest 64 completed inbox receipts. Never reuse an old ID.
+
+After a lost acknowledgement use the tenant grant and
+`X-Jcode-Continuity-View: mobile` on the read-only, uncached
+`GET /v1/sessions/<session>/inbox/<turn>`. Only the exact identity counts.
+`queued` and `running` are pending. `committed` means the saved turn won.
+`blocked` or `failed` requires review. A missing receipt, timeout or malformed
+response is **not** permission to resend. Only an unsupported capability or
+a definite missing checkpoint on the original POST permits legacy routing.
+
+The gateway checks account eligibility, the saved provider and pending
+computer delivery, checking again after a wait. It revalidates the exact
+committed predecessor under the existing turn lease. A stopped, uncertain or
+superseded predecessor cannot release a dependent turn onto a different base.
+Queueing never extends the submitting grant. Live tasks hold their own payload
+lock and count toward drain. A new generation may adopt only unlocked entries.
+An already attempted turn is reconciled, never submitted again. Without the
+original in-memory authorization, only an unattempted entry with an unexpired
+grant and clearance less than five seconds old can start. No account bearer,
+GitHub permission or device authority is restored from the queue.
+
+Roll the gateway first and verify its revision and both capabilities before
+enabling the phone path. No relay migration or auth proxy upgrade is required.
+To test locally, build both library test binaries with `justrust test --lib
+--no-run` for `-p jcode-mobile-core` and `-p jcode-serverless` in their own
+checkouts. Run the latter with `JCODE_TEST_SESSION=1`, isolated `JCODE_HOME`
+and `TMPDIR`, `JCODE_INBOX_CLIENT` pointing to the first executable and
+`--ignored --exact gateway::continuity::tests::native_inbox::paired_mobile_process`.
+The phone process exits before the busy turn releases. The test checks both
+commits by UUID and their order without any further client request.
+
 #### Follow up during an active native reply
 
 An active continuity snapshot is not a writable inbox. A phone must check
