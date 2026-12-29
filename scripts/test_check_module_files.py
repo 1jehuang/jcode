@@ -31,6 +31,14 @@ class InlineModuleScopeTests(unittest.TestCase):
             with mock.patch.object(self.gate, "repo_root_from_git", lambda: root), \
                     mock.patch.object(
                         self.gate, "tracked_rust_files", lambda _: [root / name for name in tracked]
+                    ), mock.patch.object(
+                        self.gate,
+                        "tracked_cargo_manifests",
+                        lambda _: [
+                            root / name
+                            for name in tracked
+                            if name == "Cargo.toml" or name.endswith("/Cargo.toml")
+                        ],
                     ), contextlib.redirect_stdout(out):
                 code = self.gate.main()
             return code, out.getvalue()
@@ -345,6 +353,88 @@ class InlineModuleScopeTests(unittest.TestCase):
                 "src/tests/child.rs": "",
             },
             ["src/lib.rs", "src/tests/child.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod child; has no file", output)
+
+    def test_binary_root_resolves_children_beside_itself(self):
+        # A binary under src/bin/ is a crate root, so rustc looks for
+        # src/checks/child.rs, not src/test_api/checks/child.rs.
+        code, output = self.scan(
+            {
+                "src/bin/test_api.rs": "mod checks {\n    mod child;\n}\n",
+                "src/bin/checks/child.rs": "",
+            },
+            ["src/bin/test_api.rs", "src/bin/checks/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_binary_root_still_reports_a_missing_child(self):
+        code, output = self.scan(
+            {
+                "src/bin/test_api.rs": "mod checks {\n    mod child;\n}\n",
+                "src/bin/test_api/checks/child.rs": "",
+            },
+            ["src/bin/test_api.rs", "src/bin/test_api/checks/child.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod child; has no file", output)
+
+    def test_integration_test_root_resolves_children_beside_itself(self):
+        code, output = self.scan(
+            {
+                "Cargo.toml": "[package]\nname = \"probe\"\n",
+                "tests/root.rs": "mod checks {\n    mod child;\n}\n",
+                "tests/checks/child.rs": "",
+            },
+            ["tests/root.rs", "tests/checks/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_nested_tests_directory_is_not_a_crate_root(self):
+        # src/exec_worker/tests/rotation.rs is a module file, not a target root,
+        # so its children belong in rotation/.
+        code, output = self.scan(
+            {
+                "src/exec_worker/tests/rotation.rs": "mod detail;\n",
+                "src/exec_worker/tests/rotation/detail.rs": "",
+            },
+            ["src/exec_worker/tests/rotation.rs", "src/exec_worker/tests/rotation/detail.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_manifest_declared_target_is_treated_as_a_crate_root(self):
+        # `[[bin]] path = "tools/cli.rs"` makes tools/cli.rs a crate root even
+        # though it is not under src/bin/.
+        code, output = self.scan(
+            {
+                "Cargo.toml": '[package]\nname = "probe"\n\n[[bin]]\nname = "cli"\npath = "tools/cli.rs"\n',
+                "tools/cli.rs": "mod checks {\n    mod child;\n}\n",
+                "tools/checks/child.rs": "",
+            },
+            ["Cargo.toml", "tools/cli.rs", "tools/checks/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_manifest_path_outside_a_target_section_is_not_a_root(self):
+        code, output = self.scan(
+            {
+                "Cargo.toml": '[package]\nname = "probe"\nversion = "0.1.0"\n\n[dependencies]\npath = "tools/cli.rs"\n',
+                "tools/cli.rs": "mod checks {\n    mod child;\n}\n",
+                "tools/cli/checks/child.rs": "",
+            },
+            ["Cargo.toml", "tools/cli.rs", "tools/cli/checks/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_manifest_declared_root_still_reports_a_missing_child(self):
+        code, output = self.scan(
+            {
+                "Cargo.toml": '[package]\nname = "probe"\n\n[[bin]]\nname = "cli"\npath = "tools/cli.rs"\n',
+                "tools/cli.rs": "mod checks {\n    mod child;\n}\n",
+                "tools/cli/checks/child.rs": "",
+            },
+            ["Cargo.toml", "tools/cli.rs", "tools/cli/checks/child.rs"],
         )
         self.assertEqual(code, 1)
         self.assertIn("mod child; has no file", output)

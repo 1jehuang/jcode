@@ -62,11 +62,87 @@ def tracked_rust_files(repo_root: Path) -> list[Path]:
     return [repo_root / name for name in out.split("\0") if name]
 
 
+def tracked_cargo_manifests(repo_root: Path) -> list[Path]:
+    """Every tracked Cargo.toml, so declared target paths can be honoured.
+
+    Returns an empty list outside a git work tree so the gate still runs in a
+    plain directory; crate-root detection then falls back to its layout rules.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    return [
+        repo_root / name
+        for name in out.split("\0")
+        if name == "Cargo.toml" or name.endswith("/Cargo.toml")
+    ]
+
+
+TARGET_HEADER = re.compile(r"^\s*\[\[\s*(?:bin|test|example|bench)\s*\]\]")
+SECTION_HEADER = re.compile(r"^\s*\[")
+MANIFEST_PATH = re.compile(r'^\s*path\s*=\s*"([^"]+)"')
+
+
+def declared_target_roots(repo_root: Path) -> set[Path]:
+    """Targets whose source file Cargo.toml names explicitly.
+
+    `[[bin]] path = "tools/cli.rs"` makes that file a crate root even though it
+    sits nowhere near `src/bin/`, and a crate root's `mod x;` children live
+    beside it rather than in a directory named after it.
+    """
+    roots: set[Path] = set()
+    for manifest in tracked_cargo_manifests(repo_root):
+        try:
+            text = manifest.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        declared = False
+        for line in text.splitlines():
+            if SECTION_HEADER.match(line):
+                declared = bool(TARGET_HEADER.match(line))
+                continue
+            if not declared:
+                continue
+            match = MANIFEST_PATH.match(line)
+            if match:
+                roots.add(manifest.parent / match.group(1))
+    return roots
+
+
+def is_crate_root(source: Path, declared: set[Path]) -> bool:
+    """Whether `source` is a crate root rather than a module file.
+
+    Rust resolves `mod x;` in a crate root to `x.rs` beside the root, and in a
+    module file to `stem/x.rs`. `main.rs`, `lib.rs` and `mod.rs` are always
+    roots; a file directly in a package's `tests/`, `examples/`, `benches/` or
+    `bin/` directory is one too, as is anything Cargo.toml declares. Those
+    directories nested deeper inside a crate are ordinary module directories.
+    """
+    if source in declared:
+        return True
+    if source.name in ("mod.rs", "lib.rs", "main.rs"):
+        return True
+    container = source.parent
+    if container.name == "bin":
+        return True
+    if container.name in ("tests", "examples", "benches"):
+        return (container.parent / "Cargo.toml").is_file()
+    return False
+
+
 def resolves(
     source: Path,
     module: str,
     path_override: str | None,
     enclosing: tuple[tuple[str, str | None], ...] = (),
+    declared: set[Path] = frozenset(),
 ) -> bool:
     """Whether `mod module;` in `source` has a file behind it.
 
@@ -83,9 +159,7 @@ def resolves(
     if path_override is not None:
         return (parent / path_override).exists()
 
-    base = parent
-    if source.name not in ("mod.rs", "lib.rs", "main.rs"):
-        base = parent / source.stem
+    base = parent if is_crate_root(source, declared) else parent / source.stem
     if enclosing:
         for depth, (name, override) in enumerate(enclosing):
             if override is not None:
@@ -410,6 +484,7 @@ def repo_root_from_git() -> Path:
 def main() -> int:
     repo_root = repo_root_from_git()
     missing: list[str] = []
+    declared_roots = declared_target_roots(repo_root)
 
     for source in tracked_rust_files(repo_root):
         try:
@@ -449,7 +524,7 @@ def main() -> int:
                 continue
 
             module = decl.group(1)
-            if not resolves(source, module, pending_path, enclosing):
+            if not resolves(source, module, pending_path, enclosing, declared_roots):
                 rel = source.relative_to(repo_root)
                 missing.append(f"{rel}: mod {module}; has no file")
             pending_path = None
