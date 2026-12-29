@@ -388,14 +388,51 @@ fn restore_store(path: &Path, state: &StoreState) -> Result<usize> {
             let baseline_had_key = delta.existed;
             match kind {
                 MapKind::Edges => {
-                    restore_vec_delta::<Edge>(&mut current.edges, key, delta, baseline_had_key)?
+                    // A restored forward edge must still point somewhere: the
+                    // pass only removed the edge, so the far end's absence from
+                    // the current graph means another session forgot that node
+                    // while the pass ran. Resurrecting the link would leave the
+                    // saved store with a link to nowhere (greptile
+                    // PRRT_kwDOQz8JRs7KIcng). The near end is the edges key
+                    // itself; the keyed restore above already ensured it.
+                    let target_exists = |json: &str| {
+                        // Unparseable journal entry: the graph's own edge format
+                        // should always decode. A miss here means the store
+                        // shape changed under us; restore nothing rather than
+                        // risk a dangling link.
+                        serde_json::from_str::<Edge>(json).is_ok_and(|edge| {
+                            current.memories.contains_key(&edge.target)
+                                || current.tags.contains_key(&edge.target)
+                                || current.clusters.contains_key(&edge.target)
+                        })
+                    };
+                    restore_vec_delta_guarded::<Edge>(
+                        &mut current.edges,
+                        key,
+                        delta,
+                        baseline_had_key,
+                        &target_exists,
+                    )?
                 }
-                MapKind::ReverseEdges => restore_vec_delta::<String>(
-                    &mut current.reverse_edges,
-                    key,
-                    delta,
-                    baseline_had_key,
-                )?,
+                MapKind::ReverseEdges => {
+                    // A restored reverse edge names its source node in the
+                    // serialized item itself; the target end is the edges
+                    // key, which exists by definition (the map holds it).
+                    let source_exists = |json: &str| {
+                        serde_json::from_str::<String>(json).is_ok_and(|source| {
+                            current.memories.contains_key(&source)
+                                || current.tags.contains_key(&source)
+                                || current.clusters.contains_key(&source)
+                        })
+                    };
+                    restore_vec_delta_guarded::<String>(
+                        &mut current.reverse_edges,
+                        key,
+                        delta,
+                        baseline_had_key,
+                        &source_exists,
+                    )?
+                }
                 _ => {}
             }
             restored += 1;
@@ -436,6 +473,19 @@ fn restore_vec_delta<T: serde::Serialize + serde::de::DeserializeOwned>(
     delta: &VecDelta,
     baseline_had_key: bool,
 ) -> Result<()> {
+    restore_vec_delta_guarded(map, key, delta, baseline_had_key, &|_| true)
+}
+
+/// Same as [`restore_vec_delta`], but `target_exists` gates each restored
+/// link item. The serialized item is passed for inspection; the closure decides
+/// whether the link's far end still exists in the current graph.
+fn restore_vec_delta_guarded<T: serde::Serialize + serde::de::DeserializeOwned>(
+    map: &mut HashMap<String, Vec<T>>,
+    key: &str,
+    delta: &VecDelta,
+    baseline_had_key: bool,
+    target_exists: &dyn Fn(&str) -> bool,
+) -> Result<()> {
     // The pass removed this key outright (forget drops whole edge keys), so
     // the removal must be undone even though the key is gone from the store.
     // A key the pass created and then removed nets out to nothing:
@@ -453,6 +503,15 @@ fn restore_vec_delta<T: serde::Serialize + serde::de::DeserializeOwned>(
     };
     list.retain(|item| serde_json::to_string(item).is_ok_and(|json| !delta.added.contains(&json)));
     for json in &delta.removed {
+        // A link the pass removed is only restored when its far end survived:
+        // another session may have forgotten that node while the pass ran, and
+        // recreating the link would leave it pointing at nothing. The edges
+        // map's keys are the near end, so the source end exists by definition
+        // (either it was never removed, or the keyed restore above recreated
+        // it); only the target needs checking.
+        if !target_exists(json) {
+            continue;
+        }
         let present = list
             .iter()
             .any(|item| serde_json::to_string(item).is_ok_and(|current| current == *json));
@@ -591,6 +650,57 @@ mod tests {
             "reverse key created by the pass is removed, not left empty"
         );
         assert_eq!(after.reverse_edges["m4"], vec!["m1".to_string()]);
+    }
+
+    /// A link the pass removed is restored only when its far end still exists
+    /// after the memory entries are restored. Another session may have removed
+    /// the target while the pass ran; recreating the link would leave the
+    /// saved store with a link to nowhere (greptile PRRT_kwDOQz8JRs7KIcng).
+    /// Both directions are covered: forward edges check their `target` node,
+    /// reverse edges check the source node named by the restored item.
+    #[test]
+    fn rollback_skips_links_to_forgotten_nodes() {
+        let _lock = test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.json");
+        let edge = |target: &str| Edge::new(target, EdgeKind::HasTag);
+        let mut baseline = graph_with(&[("a", "keeps link"), ("b", "forgotten later")]);
+        baseline.edges.insert("a".into(), vec![edge("b")]);
+        baseline.reverse_edges.insert("b".into(), vec!["a".into()]);
+        other_session_save(&path, &baseline);
+
+        let _guard = armed();
+        // The pass forgets memory `a` (dropping its edge list wholesale) and
+        // stays armed; the journal records the removed edge for restoration.
+        let mut pass = baseline.clone();
+        pass.memories.remove("a");
+        pass.edges.remove("a");
+        pass.reverse_edges.get_mut("b").unwrap().clear();
+        pass_save(&path, &pass);
+
+        // Meanwhile another session forgets memory `b`.
+        let mut concurrent = load(&path);
+        concurrent.memories.remove("b");
+        concurrent.edges.remove("b");
+        concurrent.reverse_edges.remove("b");
+        other_session_save(&path, &concurrent);
+
+        assert!(rollback().unwrap() >= 1);
+        let after = load(&path);
+        // Memory `a` is restored, but its link to the deleted `b` is not.
+        assert!(after.memories.contains_key("a"));
+        assert!(
+            !after.memories.contains_key("b"),
+            "other session's deletion keeps winning"
+        );
+        assert!(
+            !after.edges.contains_key("a") || after.edges["a"].is_empty(),
+            "a link to a deleted node must not be restored"
+        );
+        assert!(
+            !after.reverse_edges.contains_key("b") || after.reverse_edges["b"].is_empty(),
+            "a reverse link naming a deleted node must not be restored"
+        );
     }
 
     #[test]
