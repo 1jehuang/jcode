@@ -154,6 +154,19 @@ fn theme_switch_keeps_inline_image_payloads() {
     // Images are not a color bake: attached clients draw them from the
     // retained payloads, so a theme switch must leave them in place
     // (Greptile round 5).
+    // `/theme dark` replaces the global theme and palette, so hold the
+    // shared render lock and put the globals back before releasing it
+    // (Greptile round 6).
+    let _render_lock = crate::tui::ui::render_state_test_lock();
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            jcode_tui_style::set_palette(jcode_tui_style::Palette::default());
+            let _ = jcode_tui_style::theme::set_theme("system", None);
+            jcode_tui_style::theme_mode::set_theme_mode(jcode_tui_style::ThemeMode::Dark);
+        }
+    }
+    let _restore = Restore;
     let mut app = create_test_app();
     app.remote_side_pane_images = vec![crate::session::RenderedImage {
         history_message_index: None,
