@@ -213,8 +213,17 @@ impl Provider for CopilotApiProvider {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        // The fork owns its effort lock: the memory sidecar pins
+        // `agents.memory_effort` on a fork, and a shared lock would change the
+        // effort of later main-agent requests.
+        let effort = self
+            .reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         Arc::new(CopilotApiProvider {
             selection: Arc::new(RwLock::new(selection)),
+            reasoning_effort: Arc::new(RwLock::new(effort)),
             ..self.clone()
         })
     }
