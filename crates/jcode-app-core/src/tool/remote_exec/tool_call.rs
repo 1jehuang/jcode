@@ -192,7 +192,13 @@ async fn execute_background(
         // Report the trusted manager ID, not text supplied by JS or a worker.
         codemode::record_bash_handoff(&info.task_id);
     }
-    let delivery = if wake {
+    let delivery = if scoped && notify {
+        if registry.turn_allows("todo") && !ctx.session_id.starts_with("gateway-swarm:::") {
+            "For automatic resume after replying, link this task ID to each dependent todo via waiting_on. Hosted wake alone does not start a new turn."
+        } else {
+            "Hosted wake alone does not start a new turn. Wait for the receipt before ending this turn if needed."
+        }
+    } else if wake {
         "The agent will be woken when the task completes."
     } else if notify {
         "You will be notified when the task completes."

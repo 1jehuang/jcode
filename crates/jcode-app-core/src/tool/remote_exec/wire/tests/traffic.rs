@@ -1,35 +1,9 @@
 //! Paired TCP measurement. Both ends use the real RPC pumps. Only execution
 //! is a fixture: no shell, providers, external network or user workspace.
 use super::*;
-use std::pin::Pin;
-use std::task::{Context as TaskContext, Poll};
+use crate::tool::remote_exec::benchmark::Meter;
 use std::time::Instant;
-use tokio::net::{TcpListener, TcpStream, tcp::OwnedWriteHalf};
-
-struct Meter(OwnedWriteHalf, Arc<AtomicU64>);
-
-impl AsyncWrite for Meter {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-        data: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        let sent = Pin::new(&mut self.0).poll_write(cx, data);
-        if let Poll::Ready(Ok(n)) = sent {
-            self.1.fetch_add(n as u64, Ordering::Relaxed);
-        }
-        sent
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
-    }
-}
+use tokio::net::{TcpListener, TcpStream};
 
 struct Link {
     client: Arc<Client>,

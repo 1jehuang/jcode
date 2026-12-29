@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(test)]
+pub(crate) mod benchmark;
 mod receipt_images;
 pub(crate) use receipt_images::ReceiptImages;
 

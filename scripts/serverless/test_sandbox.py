@@ -40,20 +40,31 @@ def pinned_guest(guest, image):
             yield env, docker, cid
 
 
+def run_test(binary, env, test, *, measure=False):
+    name = 'serverless_runtime::sandbox::tests::' + test
+    args = [binary.resolve(), '--ignored', '--exact', name]
+    if measure:
+        args.append('--nocapture')
+    result = subprocess.run(args, check=True, timeout=90 if measure else 60,
+                            text=True, env=env, stdout=subprocess.PIPE)
+    print(result.stdout, flush=True)
+    if '1 passed' not in result.stdout or (measure and result.stdout.count('worker-ssh ') != 4):
+        raise RuntimeError(f'The selected binary did not complete {name}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--guest', type=Path, required=True)
     parser.add_argument('--image', required=True)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--production-idle', action='store_true')
+    parser.add_argument('--wire', action='store_true',
+                        help='Also compare JSON and Form RPCs on the same Form-capable guest')
     args = parser.parse_args()
     with pinned_guest(args.guest, args.image) as (env, docker, cid):
-        test = 'serverless_runtime::sandbox::tests::pinned_execution_guest_end_to_end'
-        result = subprocess.run([args.binary.resolve(), '--ignored', '--exact', test], check=True,
-                                timeout=60, text=True, env=env, stdout=subprocess.PIPE)
-        print(result.stdout, flush=True)
-        if '1 passed' not in result.stdout:
-            raise RuntimeError('The selected binary did not run the guest test')
+        run_test(args.binary, env, 'pinned_execution_guest_end_to_end')
+        if args.wire:
+            run_test(args.binary, env, 'pinned_execution_guest_wire_pair', measure=True)
         if args.production_idle:
             start = time.monotonic()
             if docker('wait', cid, timeout=205) != '0' or not 175 <= time.monotonic() - start <= 200:

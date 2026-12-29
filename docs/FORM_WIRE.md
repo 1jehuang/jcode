@@ -108,3 +108,37 @@ justrust test --remote --locked -p jcode-app-core -p jcode-serverless --lib -- -
 # From jcode-mobile, with jcode next to it:
 justrust test --remote --locked -p jcode-mobile-core --lib -- --ignored --nocapture benchmark_direct_cloud_ready
 ```
+
+## SSH guest control
+
+The raw TCP timing above does **not** predict the full sandbox round trip.
+On December 29, 2026, two pinned SSH connections to the same isolated Linux
+guest used the same worker binary, Form stream monitor and tool registry. One
+offered Form on the initial JSON probe, the other stayed on JSON. The test
+checks both acknowledgements and identical read output. It alternates order
+and excludes 16 warmups per side. Count both directions before SSH framing.
+
+| 128 RPCs per side | JSON bytes | Form bytes | JSON median | Form median |
+| --- | ---: | ---: | ---: | ---: |
+| Environment ping | 7,260 | 3,328 | 2.135 ms | 2.126 ms |
+| Read the same guest fixture | 1,010,048 | 930,432 | 2.128 ms | 2.140 ms |
+
+This run saved bytes but showed **no meaningful median latency win** through
+the guest. On its own, the pinned `form-tenant` monitor (`91797924e036`)
+requests a 1 ms sleep after a sweep with unchanged cursors. With only
+disposable pipes, 600 sequential 64-byte round trips had a 2.161 ms median.
+Making both directions ready together took 1.077 ms. This is consistent with
+the guest timing, not a bound or proof of a single cause. Keep the monitor,
+host pin and authorization checks in place for both codecs.
+
+With the [isolated guest fixture](SERVERLESS.md#sandbox-lifetime-and-acceptance-test)
+and a reviewed, locally cached image containing a Form-capable worker:
+
+```sh
+justrust test --remote --locked --no-run -p jcode-app-core --lib
+python3 -IB scripts/serverless/test_sandbox.py --guest ../solosystems-backend/infra/jcode-cloud/execution \
+  --image "$LOCAL_GUEST_IMAGE" --binary "$APP_CORE_TEST_BINARY" --wire
+```
+
+Omit `--wire` for older guest images. The ordinary end-to-end test must pass
+on either generation. Neither test contacts the production broker.
