@@ -47,10 +47,11 @@ impl MemoryTool {
     /// manager is built once in `new()` with `project_dir: None`, which made
     /// project writes silently no-op and reads come back empty (issue #491).
     fn scoped_manager(&self, ctx: &ToolContext) -> MemoryManager {
-        match ctx.working_dir.as_deref() {
+        let scoped = match ctx.working_dir.as_deref() {
             Some(dir) if !dir.as_os_str().is_empty() => self.manager.clone().with_project_dir(dir),
             _ => self.manager.clone(),
-        }
+        };
+        scoped.with_writer(ctx.session_id.clone())
     }
 }
 

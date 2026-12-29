@@ -221,3 +221,126 @@ fn test_memory_optimize_command_dispatch() {
         assert!(super::commands::memory_optimize_effective_enabled(&app));
     });
 }
+
+// The undo journal is process-global; tests that touch it must serialize
+// and clear any journal a panicked earlier test may have left behind.
+fn journal_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    crate::memory::discard();
+    guard
+}
+
+#[test]
+fn test_memory_optimize_queue_arms_and_finish_discards_journal() {
+    let _lock = journal_lock();
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.memory_enabled = true;
+        super::commands::queue_memory_optimize_turn(
+            &mut app,
+            "queued".to_string(),
+            "display".to_string(),
+        );
+        assert!(app.memory_optimize.armed, "local pass must arm the journal");
+        // Success path: reaching turn end discards the journal without
+        // touching the store.
+        super::local::finish_turn(&mut app);
+        assert!(!app.memory_optimize.armed, "committed pass must disarm");
+    });
+}
+
+#[test]
+fn test_memory_optimize_turn_error_rolls_back_pass_writes() {
+    let _lock = journal_lock();
+    with_temp_jcode_home(|| {
+        // Seed the store with one memory another session already saved.
+        let manager = crate::memory::MemoryManager::new();
+        let mut graph = crate::memory_graph::MemoryGraph::new();
+        let mut entry = crate::memory_types::MemoryEntry::new(
+            crate::memory_types::MemoryCategory::Fact,
+            "survives",
+        );
+        entry.id = "outside".into();
+        graph.memories.insert("outside".into(), entry);
+        manager.save_global_graph(&graph).unwrap();
+
+        let mut app = create_test_app();
+        app.memory_enabled = true;
+        super::commands::queue_memory_optimize_turn(
+            &mut app,
+            "queued".to_string(),
+            "display".to_string(),
+        );
+        assert!(app.memory_optimize.armed);
+
+        // The pass rewrites one entry and adds a new one through ordinary
+        // tool saves, which carry the pass session; a concurrent session adds
+        // another in between through the same save path.
+        let pass_manager = manager.clone().with_writer(app.session_id());
+        let mut pass = pass_manager.load_global_graph().unwrap();
+        let mut rewritten = pass.memories.get_mut("outside").unwrap().clone();
+        rewritten.content = "rewritten by pass".into();
+        pass.memories.insert(rewritten.id.clone(), rewritten);
+        let mut added = crate::memory_types::MemoryEntry::new(
+            crate::memory_types::MemoryCategory::Fact,
+            "added by pass",
+        );
+        added.id = "from-pass".into();
+        pass.memories.insert("from-pass".into(), added);
+        pass_manager.save_global_graph(&pass).unwrap();
+
+        let other_manager = manager.clone().with_writer("other-session");
+        let mut concurrent = other_manager.load_global_graph().unwrap();
+        let mut other = crate::memory_types::MemoryEntry::new(
+            crate::memory_types::MemoryCategory::Fact,
+            "other session",
+        );
+        other.id = "concurrent".into();
+        concurrent.memories.insert("concurrent".into(), other);
+        other_manager.save_global_graph(&concurrent).unwrap();
+
+        app.handle_turn_error("model exploded");
+        assert!(!app.memory_optimize.armed, "failed pass must disarm");
+
+        let after = manager.load_global_graph().unwrap();
+        assert_eq!(after.memories["outside"].content, "survives");
+        assert!(!after.memories.contains_key("from-pass"));
+        assert!(
+            after.memories.contains_key("concurrent"),
+            "concurrent write from another session survives the rollback"
+        );
+    });
+}
+
+#[test]
+fn test_memory_optimize_turn_error_without_armed_journal_is_silent() {
+    let _lock = journal_lock();
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.memory_enabled = true;
+        assert!(!app.memory_optimize.armed);
+        // An ordinary failed turn owns no journal: no rollback message.
+        app.handle_turn_error("plain failure");
+        assert!(app.display_messages.iter().all(|m| {
+            !m.content.contains("Memory optimization pass failed")
+        }));
+    });
+}
+
+#[test]
+fn test_memory_optimize_remote_pass_never_arms_journal() {
+    let _lock = journal_lock();
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.memory_enabled = true;
+        app.is_remote = true;
+        let _restore = RestoreSshRemote::clear();
+        super::commands::queue_memory_optimize_turn(
+            &mut app,
+            "queued".to_string(),
+            "display".to_string(),
+        );
+        assert!(!app.memory_optimize.armed, "remote pass cannot roll back");
+    });
+}

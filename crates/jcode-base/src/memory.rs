@@ -27,6 +27,9 @@ mod activity;
 mod cache;
 #[path = "memory/pending.rs"]
 mod pending;
+#[path = "memory/undo.rs"]
+mod undo;
+pub use undo::{arm, discard, rollback};
 #[path = "memory_prompt.rs"]
 mod prompt_support;
 
@@ -297,6 +300,10 @@ pub struct MemoryManager {
     /// When true, use isolated test storage instead of real memory
     test_mode: bool,
     include_skills: bool,
+    /// Session that built this manager. Saves credit the memory-optimize undo
+    /// journal only when this session owns the pass; the daemon hosts many
+    /// sessions and their writes are not the pass's.
+    writer: Option<String>,
 }
 
 /// Recall output retains the exact entries supplied to the relevance judge so
@@ -314,7 +321,13 @@ impl MemoryManager {
             project_dir: None,
             test_mode: false,
             include_skills: true,
+            writer: None,
         }
+    }
+
+    pub fn with_writer(mut self, writer: impl Into<String>) -> Self {
+        self.writer = Some(writer.into());
+        self
     }
 
     pub fn with_project_dir(mut self, project_dir: impl Into<PathBuf>) -> Self {
@@ -333,6 +346,7 @@ impl MemoryManager {
             project_dir: None,
             test_mode: true,
             include_skills: true,
+            writer: None,
         }
     }
 
@@ -1466,6 +1480,7 @@ impl MemoryManager {
     /// Save project memories as a MemoryGraph
     pub fn save_project_graph(&self, graph: &MemoryGraph) -> Result<()> {
         if let Some(path) = self.project_memory_path()? {
+            undo::record_write(&path, graph, self.writer.as_deref());
             storage::write_json(&path, graph)?;
             if !self.test_mode {
                 cache_graph(path, graph);
@@ -1477,6 +1492,7 @@ impl MemoryManager {
     /// Save global memories as a MemoryGraph
     pub fn save_global_graph(&self, graph: &MemoryGraph) -> Result<()> {
         let path = self.global_memory_path()?;
+        undo::record_write(&path, graph, self.writer.as_deref());
         storage::write_json(&path, graph)?;
         if !self.test_mode {
             cache_graph(path, graph);

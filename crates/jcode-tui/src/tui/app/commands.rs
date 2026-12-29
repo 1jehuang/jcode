@@ -160,16 +160,17 @@ pub(super) fn queue_memory_optimize_turn(
         return;
     }
     // The pass rewrites the real store through ordinary tool calls, so a
-    // later model failure must be able to undo partial changes. Snapshot
-    // the global graph now; `handle_turn_error` restores it and
-    // `finish_turn` discards it on success. Remote passes bail out above,
-    // so this snapshot always guards the local run loop that can roll back.
-    // A failed snapshot only disables rollback, it never blocks the pass.
-    match super::memory_optimize::MemoryOptimizeBackup::take() {
-        Ok(backup) => app.memory_optimize.backup = Some(backup),
-        Err(error) => crate::logging::warn(&format!(
-            "Memory optimize: snapshot for rollback failed, changes cannot be undone on failure: {error}"
-        )),
+    // later model failure must be able to undo partial changes. Arm the
+    // process-global undo journal for this session; `handle_turn_error`
+    // rolls it back and `finish_turn` discards it on success. Remote passes
+    // bail out above, so arming always guards the local run loop that can
+    // roll back. A refused arm (another pass already owns the journal) only
+    // disables rollback, it never blocks the pass.
+    app.memory_optimize.armed = crate::memory::arm(app.session_id());
+    if !app.memory_optimize.armed {
+        crate::logging::warn(
+            "Memory optimize: undo journal already in use, changes cannot be undone on failure",
+        );
     }
     if app.is_processing {
         super::commands_improve::interrupt_and_queue_synthetic_message(

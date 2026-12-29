@@ -1238,13 +1238,17 @@ impl App {
         self.last_stream_error = Some(error.clone());
         // A failed memory-optimize pass must leave the store unchanged: the
         // pass may have already committed some remember/forget calls before
-        // the model call failed. Restore the pre-pass snapshot taken when the
-        // turn was queued.
-        if let Some(backup) = self.memory_optimize.backup.take() {
+        // the model call failed. Roll back the per-key undo journal armed
+        // when the turn was queued; only the keys this pass touched are
+        // restored, so concurrent writes from other sessions survive.
+        if self.memory_optimize.armed {
+            self.memory_optimize.armed = false;
             let rollback =
                 "Memory optimization pass failed; restored the memory store to its pre-pass state.";
-            match backup.restore() {
-                Ok(()) => self.push_display_message(DisplayMessage::error(rollback.to_string())),
+            match crate::memory::rollback() {
+                Ok(restored) if restored > 0 =>
+                    self.push_display_message(DisplayMessage::error(rollback.to_string())),
+                Ok(_) => {}
                 Err(rollback_error) => self.push_display_message(DisplayMessage::error(format!(
                     "Memory optimization pass failed and the store rollback also failed: {rollback_error}. Some partial changes may remain."
                 ))),
