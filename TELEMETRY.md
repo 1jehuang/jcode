@@ -468,7 +468,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 | `jcode.session.turns` | int | Number of turns |
 | `jcode.tokens.input` | int | Total input tokens |
 | `jcode.tokens.output` | int | Total output tokens |
-| `jcode.tokens.total` | int | Total tokens |
+| `jcode.tokens.total` | int | Total tokens. Omitted when the session total could not be fully observed (for example a mirrored remote response or incomplete token observation) rather than reported as zero |
 | `jcode.tool_calls` | int | Total tool call attempts |
 | `jcode.tool_failures` | int | Failed tool calls |
 | `jcode.session.resumed` | bool | Whether this was a resumed session |
@@ -495,7 +495,7 @@ Resource attributes (on the `ResourceSpans` envelope, not the span itself):
 | `jcode.turn.index` | int | 1-based turn number |
 | `jcode.tokens.input` | int | Input tokens for this turn |
 | `jcode.tokens.output` | int | Output tokens for this turn |
-| `jcode.tokens.total` | int | Total tokens for this turn |
+| `jcode.tokens.total` | int | Total tokens for this turn. Omitted when the turn total is unknown rather than reported as zero |
 | `jcode.tool_calls` | int | Tool calls in this turn |
 | `jcode.tool_failures` | int | Failed tool calls in this turn |
 | `jcode.tool_calls.executed` | int | Actually-executed tool calls (after user approval) |

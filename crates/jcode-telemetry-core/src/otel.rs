@@ -314,7 +314,10 @@ pub struct SessionSpanData<'a> {
     pub turns: u32,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub total_tokens: u64,
+    /// Known total when all token counts were observed. `None` means the total
+    /// is unknown (for example a mirrored remote response) and must be omitted
+    /// from the span rather than reported as zero.
+    pub total_tokens: Option<u64>,
     pub tool_calls: u32,
     pub tool_failures: u32,
     pub resumed: bool,
@@ -335,7 +338,9 @@ pub struct TurnSpanData<'a> {
     pub end_nanos: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub total_tokens: u64,
+    /// Known total when all token counts were observed. `None` means the total
+    /// is unknown and must be omitted from the span rather than reported as zero.
+    pub total_tokens: Option<u64>,
     pub tool_calls: u32,
     pub tool_failures: u32,
     pub executed_tool_calls: u32,
@@ -361,7 +366,6 @@ fn build_session_span_json(cfg: &OtelConfig, data: &SessionSpanData<'_>) -> Valu
         otel_int_attr("jcode.session.turns", data.turns as u64),
         otel_int_attr("jcode.tokens.input", data.input_tokens),
         otel_int_attr("jcode.tokens.output", data.output_tokens),
-        otel_int_attr("jcode.tokens.total", data.total_tokens),
         otel_int_attr("jcode.tool_calls", data.tool_calls as u64),
         otel_int_attr("jcode.tool_failures", data.tool_failures as u64),
         otel_bool_attr("jcode.session.resumed", data.resumed),
@@ -372,6 +376,9 @@ fn build_session_span_json(cfg: &OtelConfig, data: &SessionSpanData<'_>) -> Valu
     ];
     if let Some(parent) = data.parent_session_id {
         attrs.push(otel_string_attr("jcode.session.parent_id", parent));
+    }
+    if let Some(total) = data.total_tokens {
+        attrs.push(otel_int_attr("jcode.tokens.total", total));
     }
     json!({
         "traceId": data.trace_id,
@@ -386,14 +393,13 @@ fn build_session_span_json(cfg: &OtelConfig, data: &SessionSpanData<'_>) -> Valu
 }
 
 fn build_turn_span_json(data: &TurnSpanData<'_>) -> Value {
-    let attrs: Vec<Value> = vec![
+    let mut attrs: Vec<Value> = vec![
         otel_string_attr("jcode.session.id", data.session_id),
         otel_int_attr("jcode.turn.index", data.turn_index as u64),
         otel_string_attr("jcode.provider", data.provider),
         otel_string_attr("jcode.model", data.model),
         otel_int_attr("jcode.tokens.input", data.input_tokens),
         otel_int_attr("jcode.tokens.output", data.output_tokens),
-        otel_int_attr("jcode.tokens.total", data.total_tokens),
         otel_int_attr("jcode.tool_calls", data.tool_calls as u64),
         otel_int_attr("jcode.tool_failures", data.tool_failures as u64),
         otel_int_attr("jcode.tool_calls.executed", data.executed_tool_calls as u64),
@@ -404,6 +410,9 @@ fn build_turn_span_json(data: &TurnSpanData<'_>) -> Value {
         otel_bool_attr("jcode.turn.abandoned", data.turn_abandoned),
         otel_string_attr("jcode.turn.end_reason", data.end_reason),
     ];
+    if let Some(total) = data.total_tokens {
+        attrs.push(otel_int_attr("jcode.tokens.total", total));
+    }
     json!({
         "traceId": data.trace_id,
         "spanId": data.span_id,
@@ -596,7 +605,7 @@ fn build_session_span_proto(data: &SessionSpanData<'_>, cfg: &OtelConfig) -> Vec
     span.extend(pb_fixed64(8, data.end_nanos));
 
     // attributes = 9 (repeated KeyValue)
-    for kv in &[
+    let mut attr_kvs = vec![
         kv_string("jcode.session.id", data.session_id),
         kv_string("jcode.session.correlation_id", data.correlation_id),
         kv_string("jcode.provider", data.provider),
@@ -605,7 +614,6 @@ fn build_session_span_proto(data: &SessionSpanData<'_>, cfg: &OtelConfig) -> Vec
         kv_int("jcode.session.turns", data.turns as u64),
         kv_int("jcode.tokens.input", data.input_tokens),
         kv_int("jcode.tokens.output", data.output_tokens),
-        kv_int("jcode.tokens.total", data.total_tokens),
         kv_int("jcode.tool_calls", data.tool_calls as u64),
         kv_int("jcode.tool_failures", data.tool_failures as u64),
         kv_bool("jcode.session.resumed", data.resumed),
@@ -613,11 +621,15 @@ fn build_session_span_proto(data: &SessionSpanData<'_>, cfg: &OtelConfig) -> Vec
         kv_string("jcode.arch", data.arch),
         kv_string("jcode.version", data.version),
         kv_string("service.name", &cfg.service_name),
-    ] {
-        span.extend(pb_msg(9, kv));
+    ];
+    if let Some(total) = data.total_tokens {
+        attr_kvs.push(kv_int("jcode.tokens.total", total));
     }
     if let Some(parent) = data.parent_session_id {
-        span.extend(pb_msg(9, &kv_string("jcode.session.parent_id", parent)));
+        attr_kvs.push(kv_string("jcode.session.parent_id", parent));
+    }
+    for kv in &attr_kvs {
+        span.extend(pb_msg(9, kv));
     }
 
     // status = 15 { code = 3 } (STATUS_CODE_OK = 1)
@@ -639,14 +651,13 @@ fn build_turn_span_proto(data: &TurnSpanData<'_>) -> Vec<u8> {
     span.extend(pb_fixed64(7, data.start_nanos));
     span.extend(pb_fixed64(8, data.end_nanos));
 
-    for kv in &[
+    let mut attr_kvs = vec![
         kv_string("jcode.session.id", data.session_id),
         kv_int("jcode.turn.index", data.turn_index as u64),
         kv_string("jcode.provider", data.provider),
         kv_string("jcode.model", data.model),
         kv_int("jcode.tokens.input", data.input_tokens),
         kv_int("jcode.tokens.output", data.output_tokens),
-        kv_int("jcode.tokens.total", data.total_tokens),
         kv_int("jcode.tool_calls", data.tool_calls as u64),
         kv_int("jcode.tool_failures", data.tool_failures as u64),
         kv_int("jcode.tool_calls.executed", data.executed_tool_calls as u64),
@@ -656,7 +667,11 @@ fn build_turn_span_proto(data: &TurnSpanData<'_>) -> Vec<u8> {
         kv_bool("jcode.turn.success", data.turn_success),
         kv_bool("jcode.turn.abandoned", data.turn_abandoned),
         kv_string("jcode.turn.end_reason", data.end_reason),
-    ] {
+    ];
+    if let Some(total) = data.total_tokens {
+        attr_kvs.push(kv_int("jcode.tokens.total", total));
+    }
+    for kv in &attr_kvs {
         span.extend(pb_msg(9, kv));
     }
 
@@ -1047,7 +1062,7 @@ mod tests {
             turns: 3,
             input_tokens: 100,
             output_tokens: 50,
-            total_tokens: 150,
+            total_tokens: Some(150),
             tool_calls: 5,
             tool_failures: 0,
             resumed: false,
@@ -1066,6 +1081,135 @@ mod tests {
         assert_eq!(span["name"], "jcode.session");
         assert_eq!(span["traceId"], "aaaabbbbccccddddaaaabbbbccccdddd");
         assert_eq!(span["spanId"], "aaaabbbbccccdddd");
+    }
+
+    #[test]
+    fn unknown_total_tokens_omits_attribute_in_json_and_proto_spans() {
+        let cfg = make_test_cfg(OtlpProtocol::HttpJson);
+        let mut session = make_test_session_data();
+        session.total_tokens = None;
+        let session_json = build_session_span_json(&cfg, &session);
+        let session_attrs = session_json["attributes"].as_array().unwrap();
+        assert!(
+            session_attrs.iter().all(|a| a["key"] != "jcode.tokens.total"),
+            "unknown session total must be omitted, not reported as zero"
+        );
+        assert_eq!(session_attrs
+            .iter()
+            .find(|a| a["key"] == "jcode.tokens.input")
+            .unwrap()["value"]["intValue"], "100");
+
+        let session_proto = build_session_span_proto(&session, &cfg);
+        let session_fields = decode_pb(&session_proto);
+        let has_session_total = all_bytes(&session_fields, 9).iter().any(|blob| {
+            let kv_fields = decode_pb(blob);
+            get_string(&kv_fields, 1).as_deref() == Some("jcode.tokens.total")
+        });
+        assert!(!has_session_total, "unknown session total must not appear in proto span");
+
+        let turn = TurnSpanData {
+            trace_id: "aaaabbbbccccddddaaaabbbbccccdddd",
+            span_id: "1122334455667788",
+            parent_span_id: "aaaabbbbccccdddd",
+            session_id: "sess-1",
+            turn_index: 1,
+            start_nanos: 1_000_000_000,
+            end_nanos: 1_500_000_000,
+            input_tokens: 40,
+            output_tokens: 12,
+            total_tokens: None,
+            tool_calls: 0,
+            tool_failures: 0,
+            executed_tool_calls: 0,
+            file_write_calls: 0,
+            tests_run: 0,
+            tests_passed: 0,
+            turn_success: true,
+            turn_abandoned: false,
+            end_reason: "assistant_turn",
+            provider: "anthropic",
+            model: "claude",
+        };
+        let turn_json = build_turn_span_json(&turn);
+        let turn_attrs = turn_json["attributes"].as_array().unwrap();
+        assert!(
+            turn_attrs.iter().all(|a| a["key"] != "jcode.tokens.total"),
+            "unknown turn total must be omitted, not reported as zero"
+        );
+        assert_eq!(turn_attrs
+            .iter()
+            .find(|a| a["key"] == "jcode.tokens.input")
+            .unwrap()["value"]["intValue"], "40");
+
+        let turn_proto = build_turn_span_proto(&turn);
+        let turn_fields = decode_pb(&turn_proto);
+        let has_turn_total = all_bytes(&turn_fields, 9).iter().any(|blob| {
+            let kv_fields = decode_pb(blob);
+            get_string(&kv_fields, 1).as_deref() == Some("jcode.tokens.total")
+        });
+        assert!(!has_turn_total, "unknown turn total must not appear in proto span");
+    }
+
+    #[test]
+    fn end_session_omits_unknown_total_from_exported_spans() {
+        let _guard = crate::tests::lock_telemetry_test_state();
+        if let Ok(mut state) = crate::SESSION_STATE.lock() {
+            *state = None;
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind failed");
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((stream, _)) = listener.accept() {
+                    let req = serve_one(stream, "HTTP/1.1 200 OK");
+                    if req.method == "POST" {
+                        let _ = tx.send(req);
+                    }
+                }
+            }
+        });
+
+        crate::begin_session_with_mode("openai", "alias", None, false);
+        crate::record_turn();
+        crate::record_token_usage(10, 3, None, None);
+        // A mirrored remote observation keeps the native counters but makes the
+        // lifecycle total unknown.
+        crate::ProviderUsage::default().record_mirrored_session();
+
+        set_test_config(Some(make_test_cfg_for_port(port, OtlpProtocol::HttpJson)));
+        crate::end_session_with_reason("openai", "alias", crate::SessionEndReason::NormalExit);
+        set_test_config(None);
+
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let captured = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("expected session and turn spans");
+            let body: serde_json::Value =
+                serde_json::from_slice(&captured.body).expect("valid OTEL JSON");
+            let span = &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+            let name = span["name"].as_str().unwrap_or_default().to_string();
+            let attrs = span["attributes"].as_array().expect("attributes");
+            assert!(
+                attrs.iter().all(|a| a["key"] != "jcode.tokens.total"),
+                "{name} must omit unknown total instead of reporting zero"
+            );
+            let input = attrs
+                .iter()
+                .find(|a| a["key"] == "jcode.tokens.input")
+                .expect("input tokens");
+            let output = attrs
+                .iter()
+                .find(|a| a["key"] == "jcode.tokens.output")
+                .expect("output tokens");
+            assert_eq!(input["value"]["intValue"], "10", "{name} input");
+            assert_eq!(output["value"]["intValue"], "3", "{name} output");
+            names.push(name);
+        }
+        names.sort();
+        assert_eq!(names, vec!["jcode.session", "jcode.turn"]);
     }
 
     #[test]
@@ -1333,7 +1477,7 @@ mod tests {
             end_nanos: 1_500_000_000,
             input_tokens: 10,
             output_tokens: 20,
-            total_tokens: 30,
+            total_tokens: Some(30),
             tool_calls: 1,
             tool_failures: 0,
             executed_tool_calls: 1,
@@ -1412,7 +1556,7 @@ mod tests {
             turns: 3,
             input_tokens: 100,
             output_tokens: 50,
-            total_tokens: 150,
+            total_tokens: Some(150),
             tool_calls: 5,
             tool_failures: 0,
             resumed: true,
@@ -1523,7 +1667,7 @@ mod tests {
             end_nanos: 0,
             input_tokens: 0,
             output_tokens: 0,
-            total_tokens: 0,
+            total_tokens: Some(0),
             tool_calls: 0,
             tool_failures: 0,
             executed_tool_calls: 0,
@@ -1982,7 +2126,7 @@ mod tests {
             end_nanos: 1_500_000_000,
             input_tokens: 42,
             output_tokens: 17,
-            total_tokens: 59,
+            total_tokens: Some(59),
             tool_calls: 2,
             tool_failures: 0,
             executed_tool_calls: 2,
@@ -2170,7 +2314,7 @@ mod tests {
             turns: 1,
             input_tokens: 0,
             output_tokens: 0,
-            total_tokens: 0,
+            total_tokens: Some(0),
             tool_calls: 0,
             tool_failures: 0,
             resumed: false,
@@ -2291,7 +2435,7 @@ mod tests {
             turns: 3,
             input_tokens: 100,
             output_tokens: 50,
-            total_tokens: 150,
+            total_tokens: Some(150),
             tool_calls: 2,
             tool_failures: 1,
             resumed: false,
