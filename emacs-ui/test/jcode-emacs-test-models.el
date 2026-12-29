@@ -187,5 +187,69 @@
         (kill-buffer buf-name))
       (jcode-emacs-test--cleanup ctx))))
 
+(ert-deftest jcode-emacs-test-models-routes-refresh-multi-session ()
+  "First render binds the session; g refresh works with two sessions."
+  (let* ((ctx-a (jcode-emacs-test--new-session-ctx "s-models-a"))
+         (ctx-b (jcode-emacs-test--new-session-ctx "s-models-b"))
+         (session-a (jcode-emacs-test--ctx-session ctx-a))
+         (session-b (jcode-emacs-test--ctx-session ctx-b))
+         (buf-name jcode-emacs-models-buffer-name))
+    (unwind-protect
+        (progn
+          (setf (jcode-emacs--session-provider session-a) "Anthropic"
+                (jcode-emacs--session-model session-a) "claude-opus-5"
+                (jcode-emacs--session-provider session-b) "OpenAI"
+                (jcode-emacs--session-model session-b) "gpt-5")
+          (let ((buf (jcode-emacs-show-model-routes session-a)))
+            (should (eq (buffer-local-value 'jcode-emacs-models--session buf)
+                        session-a))
+            (with-current-buffer buf
+              (should (string-match-p "Anthropic/claude-opus-5"
+                                      (buffer-string)))
+              (should-not (string-match-p "OpenAI/gpt-5"
+                                           (buffer-string)))
+              ;; g refresh must keep the binding and render session-a.
+              (jcode-emacs-models-refresh)
+              (should (eq jcode-emacs-models--session session-a))
+              (should (string-match-p "Anthropic/claude-opus-5"
+                                      (buffer-string)))
+              (should-not (string-match-p "OpenAI/gpt-5"
+                                           (buffer-string))))))
+      (when (get-buffer buf-name)
+        (kill-buffer buf-name))
+      (jcode-emacs-test--cleanup ctx-a)
+      (jcode-emacs-test--cleanup ctx-b))))
+
+(ert-deftest jcode-emacs-test-models-routes-window-selects-and-refreshes ()
+  "C-c j D selects the models window and g refreshes it in place."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-models-win"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (chat (jcode-emacs--session-buffer session))
+         (buf-name jcode-emacs-models-buffer-name)
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil))
+          (setf (jcode-emacs--session-provider session) "Anthropic"
+                (jcode-emacs--session-model session) "claude-opus-5")
+          (delete-other-windows)
+          (jcode-emacs-sessions-show session)
+          (select-window (get-buffer-window chat))
+          (set-buffer chat)
+          (call-interactively #'jcode-emacs-show-model-routes)
+          (let ((buf (get-buffer buf-name)))
+            (should buf)
+            (should (eq (window-buffer (selected-window)) buf))
+            (let ((windows-before (length (window-list))))
+              (with-current-buffer buf
+                (jcode-emacs-models-refresh))
+              (should (= (length (window-list)) windows-before))
+              (should (eq (window-buffer (selected-window)) buf))
+              (should (eq (buffer-local-value 'jcode-emacs-models--session buf)
+                          session)))))
+      (set-window-configuration config)
+      (when (get-buffer buf-name)
+        (kill-buffer buf-name))
+      (jcode-emacs-test--cleanup ctx))))
+
 (provide 'jcode-emacs-test-models)
 ;;; jcode-emacs-test-models.el ends here

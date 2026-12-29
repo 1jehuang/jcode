@@ -419,9 +419,11 @@ provider/current/availability annotations and apply via `set_model'."
                   (gethash "available" route)))
         (setq available-count (1+ available-count))))
     (with-current-buffer buf
-      (setq-local jcode-emacs-models--session session)
+      ;; Run the derived mode first: it calls `kill-all-local-variables',
+      ;; which would otherwise clear the session binding on first render.
       (unless (derived-mode-p 'jcode-emacs-models-mode)
         (jcode-emacs-models-mode))
+      (setq-local jcode-emacs-models--session session)
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert "# Models and routes\n\n")
@@ -484,7 +486,14 @@ and details such as missing API keys."
     (let ((buf (jcode-emacs-commands--render-model-routes session)))
       (when (called-interactively-p 'any)
         (unless noninteractive
-          (display-buffer buf)))
+          (let ((win (or (get-buffer-window buf)
+                         (display-buffer
+                          buf
+                          '((display-buffer-reuse-window
+                              display-buffer-pop-up-window)
+                            (inhibit-same-window . t))))))
+            (when (window-live-p win)
+              (select-window win)))))
       buf)))
 
 (define-derived-mode jcode-emacs-models-mode special-mode "jcode-models"
