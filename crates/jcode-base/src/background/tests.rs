@@ -834,6 +834,7 @@ async fn only_orphaned_hosted_bash_notifies_without_waking() -> Result<()> {
         loop {
             if let BusEvent::BackgroundTaskCompleted(event) = events.try_recv()?
                 && event.task_id == orphan.task_id
+                && event.output_file == manager.output_path_for(&orphan.task_id)
             {
                 assert!(event.notify && event.wake == saved.wake);
                 assert_eq!(event.output_preview, error);
