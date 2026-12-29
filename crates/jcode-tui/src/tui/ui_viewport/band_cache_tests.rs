@@ -225,3 +225,37 @@ fn source_equality_guard_preserves_decorations_prefixes_and_blanking() {
     let expected = split_visible_rows(rows[..20].to_vec(), 0, 20, band, 0, 100, &|_| 2, &fresh);
     assert_same_split(&actual, &expected);
 }
+
+/// Joined emoji count as one 2-cell grapheme cluster, so a straddle slice
+/// must cut at cluster boundaries. A per-character walk treats the ZWJ as a
+/// 0-width char and repeats the cluster's tail on the continuation row.
+#[test]
+fn straddle_slice_cuts_joined_emoji_at_cluster_boundaries() {
+    let span = Span::raw("👩\u{200d}💻 tail");
+    // The slice boundary lands inside the 2-cell cluster: the suffix must
+    // start at the next cluster (" tail"), never with an orphan ZWJ or a
+    // repeated 💻.
+    let suffix = super::span_suffix(&span, 1);
+    assert_eq!(
+        suffix.content.as_ref(),
+        " tail",
+        "a mid-cluster skip keeps the cluster whole on the leading slice"
+    );
+    // Boundaries that land exactly before the cluster slice normally.
+    let suffix = super::span_suffix(&span, 0);
+    assert_eq!(suffix.content.as_ref(), "👩\u{200d}💻 tail");
+    // Past the whole text: empty suffix, no repetition.
+    let suffix = super::span_suffix(&span, 12);
+    assert_eq!(suffix.content.as_ref(), "");
+
+    // End-to-end: slicing a line at a column inside a joined cluster keeps
+    // every visible character exactly once across prefix and suffix.
+    let line = Line::from("👩\u{200d}💻 done");
+    let sliced = super::slice_line_from(&line, 1);
+    let sliced_text: String = sliced.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(sliced_text, " done", "the cluster must not repeat");
+    assert!(
+        !sliced_text.starts_with('\u{200d}'),
+        "no orphan ZWJ may start the continuation"
+    );
+}

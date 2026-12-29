@@ -253,18 +253,26 @@ fn span_prefix(span: &Span<'static>, width: usize) -> Span<'static> {
 }
 
 /// Cells of `span` from display column `skip` to its end.
+///
+/// Slices at whole grapheme-cluster boundaries, the same rule the wrapper
+/// uses: joined emoji (`👩\u{200d}💻`) measure 2 cells as one cluster, so a
+/// per-`char` walk would land mid-cluster, repeat the cluster's tail on the
+/// continuation row, and start it with an orphan ZWJ. A `skip` that lands
+/// inside a cluster keeps that cluster whole on the leading slice, so the
+/// suffix starts at the next cluster boundary.
 fn span_suffix(span: &Span<'static>, skip: usize) -> Span<'static> {
-    let mut text = String::new();
+    let text = span.content.as_ref();
     let mut used = 0usize;
-    for ch in span.content.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+    let mut start = text.len();
+    for (i, grapheme) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(text, true) {
+        let cluster_width = UnicodeWidthStr::width(grapheme);
         if used >= skip {
-            text.push(ch);
-        } else {
-            used += ch_width;
+            start = i;
+            break;
         }
+        used += cluster_width;
     }
-    Span::styled(text, span.style)
+    Span::styled(text[start..].to_string(), span.style)
 }
 
 /// The line's spans from display column `col` onward, cut mid-span when the
