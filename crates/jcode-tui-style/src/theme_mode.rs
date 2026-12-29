@@ -75,7 +75,9 @@ fn adapt_color_for_light(color: Color) -> Color {
     flip_luminance(r, g, b)
 }
 
-fn color_rgb(color: Color) -> Option<(u8, u8, u8)> {
+/// RGB value of any concrete color, with named colors resolved through
+/// the xterm-256 palette. `None` for `Reset`, which has no fixed value.
+pub(crate) fn color_rgb(color: Color) -> Option<(u8, u8, u8)> {
     Some(match color {
         Color::Reset => return None,
         Color::Rgb(r, g, b) => (r, g, b),

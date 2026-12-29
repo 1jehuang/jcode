@@ -470,6 +470,20 @@ pub(crate) fn themed_native_color(semantic: &[ThemedOverride], color: Color) -> 
             // `Color::Red` is an error stand-in and must keep following the
             // error override, not be skipped because another role chose red
             // (which would leave error text un-themed entirely).
+            //
+            // One exception: a cell that already carries one of the theme's
+            // chosen colors is final. Accessors emit those verbatim
+            // (`warning = "red"` renders `Color::Red`), and re-attributing
+            // such a cell by conventional role would recolor a warning
+            // heading with the error override. Match by resolved RGB, not
+            // by enum value: the theme may express the same color as hex.
+            let named_rgb = crate::theme_mode::color_rgb(named);
+            if semantic.iter().any(|(_, chosen)| {
+                crate::theme_mode::color_rgb(*chosen)
+                    .is_some_and(|chosen| Some(chosen) == named_rgb)
+            }) {
+                return None;
+            }
             let role = match named {
                 Color::Red | Color::LightRed => Role::Error,
                 Color::Green | Color::LightGreen => Role::Success,
@@ -873,6 +887,64 @@ mod themed_semantics {
                 "[display.colors] must win over the theme's semantic override"
             );
         });
+    }
+
+    #[test]
+    fn themed_named_warning_color_keeps_warning_role() {
+        // `warning = "red"` renders `Color::Red` through `warning_color()`,
+        // while an unrelated widget's native `Color::Red` is an error
+        // stand-in. Both hit the same named-color branch: the themed cell
+        // must keep its role, the untouched one must follow the error
+        // override. (Greptile round 4)
+        with_theme(
+            "[colors]\nwarning = \"red\"\nerror = \"#010203\"\n",
+            Palette::default(),
+            || {
+                let error_color = crate::color::rgb(1, 2, 3);
+                assert_eq!(
+                    themed_native_color(
+                        &[(Role::Error, error_color), (Role::Warning, Color::Red)],
+                        Color::Red,
+                    ),
+                    None,
+                    "a warning heading that already carries the theme's chosen red must not be re-attributed to error"
+                );
+                assert_eq!(
+                    themed_native_color(
+                        &[(Role::Error, error_color), (Role::Warning, Color::Red)],
+                        crate::theme::warning_color(),
+                    ),
+                    None,
+                    "the accessor's own output must stay the theme's warning color"
+                );
+                assert_eq!(
+                    themed_native_color(&[(Role::Error, error_color)], Color::LightRed),
+                    Some(error_color),
+                    "an untouched LightRed error stand-in still follows the error override"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn themed_named_color_matches_across_representations() {
+        // The theme chose `#010203` for error; a native `Color::Black` cell
+        // must not be mistaken for it, but the same RGB expressed as a hex
+        // theme value must still shield a cell that carries it.
+        with_theme(
+            "[colors]\nerror = \"#010203\"\n",
+            Palette::default(),
+            || {
+                let error_color = crate::color::rgb(1, 2, 3);
+                let semantic: &[ThemedOverride] = &[(Role::Error, error_color)];
+                assert_eq!(themed_native_color(semantic, Color::Black), None);
+                assert_eq!(
+                    themed_native_color(semantic, error_color),
+                    None,
+                    "a cell already carrying the themed RGB is final, whatever representation produced it"
+                );
+            },
+        );
     }
 
     #[test]
