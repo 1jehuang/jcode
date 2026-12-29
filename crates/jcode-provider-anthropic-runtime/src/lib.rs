@@ -2118,14 +2118,6 @@ async fn stream_response(
     };
 
     let mut req = client.post(url);
-    if !is_oauth {
-        req = req.headers(
-            direct_transport
-                .headers
-                .clone()
-                .map_err(anyhow::Error::msg)?,
-        );
-    }
     req = req.header("anthropic-version", API_VERSION).header(
         "accept",
         if is_oauth {
@@ -2185,6 +2177,18 @@ async fn stream_response(
         {
             req = req.header("anthropic-beta", beta_header);
         }
+    }
+
+    // Configured headers win over every built-in value. `RequestBuilder::headers`
+    // replaces, while `header` appends, so applying them last keeps a
+    // configured `x-api-key` or auth header from shipping two credentials.
+    if !is_oauth {
+        req = req.headers(
+            direct_transport
+                .headers
+                .clone()
+                .map_err(anyhow::Error::msg)?,
+        );
     }
 
     let req =

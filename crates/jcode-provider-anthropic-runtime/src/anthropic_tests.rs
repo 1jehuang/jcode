@@ -1943,6 +1943,9 @@ fn opus_55_empty_signed_thinking_is_replayed_unchanged() {
 #[path = "anthropic_tests_additional_tests.rs"]
 mod additional_direct_api_url_supports_standard_and_profile_overrides;
 
+#[path = "anthropic_tests/override_headers_tests.rs"]
+mod override_headers_tests;
+
 #[tokio::test]
 async fn config_header_overrides_apply_on_the_wire_and_replace_built_in_headers() {
     use std::io::{Read, Write};

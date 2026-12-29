@@ -120,7 +120,11 @@ impl MultiProvider {
         for (id, result) in compatible_results {
             if let Err(err) = result {
                 let message = format!("{id}: {err}");
-                if active_profile.as_deref() == Some(id.as_str()) {
+                // Switching to Cursor ACP leaves a previously selected
+                // compatible profile marked active in the profile slot. Its
+                // offline endpoint or expired key must not fail the refresh of
+                // the actually selected ACP runtime.
+                if active_profile.as_deref() == Some(id.as_str()) && !cursor_acp_is_active {
                     errors.push(message);
                 } else {
                     optional_errors.push(message);
