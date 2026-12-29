@@ -136,9 +136,16 @@ impl App {
         &mut self,
         pending: super::PendingModelConfigPersist,
     ) -> bool {
-        let persisted = match crate::config::Config::set_default_model_if_changed(
+        // Model, provider, and effort persist in one locked write: the pair
+        // is one user choice, and separate locked writes let concurrent
+        // sessions interleave (model A, model B, effort B, effort A) leaving
+        // model B saved with A's effort. The combined setter still writes an
+        // effort-only change when the model was already the saved default
+        // (`persisted == false` used to skip that block).
+        let persisted = match crate::config::Config::set_default_model_with_effort_if_changed(
             Some(&pending.model_spec),
             pending.provider_key.as_deref(),
+            pending.effort.as_deref(),
         ) {
             Ok(true) => {
                 self.set_status_notice("Default model saved");
@@ -165,30 +172,6 @@ impl App {
                 false
             }
         };
-        if let Some(effort) = pending.effort.as_deref() {
-            // Same key-to-config mapping the explicit Ctrl+O picker save uses,
-            // so a debounced picker auto-save persists the effort variant with
-            // the model instead of dropping it (issue #675). The effort save
-            // runs even when the model was already the saved default: an
-            // effort-only change would otherwise be lost because the caller
-            // only writes config when `set_default_model_if_changed` reports
-            // a change, and `persisted == false` would skip this block.
-            let save_result = match pending.provider_key.as_deref() {
-                Some("claude-oauth") | Some("claude-api") => Some(
-                    crate::config::Config::set_anthropic_reasoning_effort(Some(effort)),
-                ),
-                Some("openai-oauth") | Some("openai-api") => Some(
-                    crate::config::Config::set_openai_reasoning_effort(Some(effort)),
-                ),
-                _ => None,
-            };
-            if let Some(Err(e)) = save_result {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Saved default model, but failed to save effort: {}",
-                    e
-                )));
-            }
-        }
         persisted
     }
 }

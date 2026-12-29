@@ -30,7 +30,16 @@ pub(super) fn persist_confirmed_model_default(
         ));
         return;
     }
-    match crate::config::Config::set_default_model_if_changed(Some(model_spec), provider_key) {
+    // Persist the model, provider, and effort variant together in one
+    // locked write: the pair is one user choice, and separate locked writes
+    // let concurrent sessions interleave (model A, model B, effort B, effort
+    // A) leaving model B saved with A's effort. Without an effort variant the
+    // combined setter leaves the configured effort untouched.
+    match crate::config::Config::set_default_model_with_effort_if_changed(
+        Some(model_spec),
+        provider_key,
+        effort,
+    ) {
         Ok(true) => {
             crate::logging::info(&format!(
                 "Persisted confirmed model switch to config.toml: {} via {} (survives relaunch)",
@@ -42,26 +51,6 @@ pub(super) fn persist_confirmed_model_default(
         Err(e) => {
             crate::logging::warn(&format!(
                 "Failed to persist model switch to config.toml: {}",
-                e
-            ));
-        }
-    }
-    // Persist the effort variant the picker picked together with the model:
-    // the client's follow-up SetReasoningEffort only saves the session, so
-    // without this a new session would start at the old configured effort.
-    if let Some(effort) = effort {
-        let save_result = match provider_key {
-            Some("claude-oauth") | Some("claude-api") => Some(
-                crate::config::Config::set_anthropic_reasoning_effort(Some(effort)),
-            ),
-            Some("openai-oauth") | Some("openai-api") => Some(
-                crate::config::Config::set_openai_reasoning_effort(Some(effort)),
-            ),
-            _ => None,
-        };
-        if let Some(Err(e)) = save_result {
-            crate::logging::warn(&format!(
-                "Failed to persist reasoning effort for default model: {}",
                 e
             ));
         }

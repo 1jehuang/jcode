@@ -1399,17 +1399,14 @@ impl RemoteConnection {
         self.composer_focus_after
             .get_or_insert_with(|| Instant::now() + COMPOSER_FOCUS_INTERVAL);
     }
-
     /// Handle tool start - begin tracking for diff generation
     pub fn handle_tool_start(&mut self, id: &str, name: &str) {
         self.tool_diff.handle_tool_start(id, name);
     }
-
     /// Handle tool input delta
     pub fn handle_tool_input(&mut self, id: Option<&str>, delta: &str) {
         self.tool_diff.handle_tool_input(id, delta);
     }
-
     /// Get parsed input for this call (before handle_tool_exec clears it)
     pub fn get_tool_input(&self, id: &str) -> serde_json::Value {
         self.tool_diff.tool_input_json(id)
@@ -1444,6 +1441,9 @@ impl RemoteConnection {
 #[path = "backend/event_state.rs"]
 mod event_state;
 
+#[cfg(test)]
+#[path = "backend/initial_model_tests.rs"]
+mod initial_model_tests;
 #[cfg(test)]
 #[path = "backend_tests.rs"]
 mod tests;

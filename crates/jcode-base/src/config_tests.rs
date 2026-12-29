@@ -1126,6 +1126,9 @@ fn global_voice_devices_fall_back_to_desktop_selection() {
 #[path = "config_tests/default_provider.rs"]
 mod default_provider;
 
+#[path = "config_tests/model_effort_pair.rs"]
+mod model_effort_pair;
+
 /// `display.overscroll_status` was removed; configs that still set it (users
 /// had `"on"` written by older versions) must load without losing settings.
 #[test]

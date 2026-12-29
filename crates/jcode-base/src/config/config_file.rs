@@ -253,6 +253,63 @@ impl Config {
         Self::set_default_model(model, cfg.provider.default_provider.as_deref())
     }
 
+    /// Update the default model, provider, and the provider's reasoning
+    /// effort in one locked read-modify-write, returning whether the model
+    /// or provider actually changed.
+    ///
+    /// The model and its effort are one user choice, so saving them in two
+    /// separate locked writes lets concurrent sessions interleave (model A,
+    /// model B, effort B, effort A) and leave the file with model B paired
+    /// with A's effort, a combination neither user picked. One lock hold
+    /// keeps the pair atomic. `effort` is `None` when the switch carries no
+    /// effort variant, leaving the configured effort untouched.
+    pub fn set_default_model_with_effort_if_changed(
+        model: Option<&str>,
+        provider: Option<&str>,
+        effort: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        let _cross_process = Self::cross_process_lock()?;
+        let mut cfg = Self::load_for_update()?;
+        let model_changed = cfg.provider.default_model.as_deref() != model
+            || cfg.provider.default_provider.as_deref() != provider;
+        if model_changed {
+            cfg.provider.default_model = model.map(|s| s.to_string());
+            cfg.provider.default_provider = provider.map(|s| s.to_string());
+        }
+        if let Some(effort) = effort {
+            match provider {
+                Some("claude-oauth") | Some("claude-api") => {
+                    cfg.provider.anthropic_reasoning_effort = Some(effort.to_string());
+                }
+                Some("openai-oauth") | Some("openai-api") => {
+                    cfg.provider.openai_reasoning_effort = Some(effort.to_string());
+                }
+                _ => {}
+            }
+        }
+        if !model_changed && effort.is_none() {
+            crate::logging::info(&format!(
+                "Default model already saved: {}, provider: {}",
+                model.unwrap_or("(none)"),
+                provider.unwrap_or("(auto)")
+            ));
+            return Ok(false);
+        }
+        cfg.save()?;
+        crate::logging::info(&format!(
+            "Saved default model: {}, provider: {}",
+            model.unwrap_or("(none)"),
+            provider.unwrap_or("(auto)")
+        ));
+        if model_changed
+            && let Some(route) = provider
+            && let Err(error) = crate::auth::account_pool::sync_order_with_default_route(route)
+        {
+            crate::logging::error(&format!("Could not sync account order: {error}"));
+        }
+        Ok(model_changed)
+    }
+
     /// Update the persisted OpenAI reasoning effort preference.
     pub fn set_openai_reasoning_effort(value: Option<&str>) -> anyhow::Result<()> {
         let _cross_process = Self::cross_process_lock()?;
