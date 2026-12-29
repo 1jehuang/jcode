@@ -44,13 +44,6 @@ bundled `lisp/` directory automatically.
 4. Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
    walks the send history. Transcript buffer: `TAB` folds/unfolds cards
    and reasoning blocks.
-5. Floating read-only info windows: `C-c j O` opens `*jcode-overview*`
-   (session/runtime/model/context/todo/side-panel summary), `C-c j M`
-   opens `*jcode-memory*` (sends `runtime_command` `"memory"` and shows
-   its `message`/`data`), and `C-c j G` opens `*jcode-commits*` (local
-   `git log` for the session working directory). In any info window `q`
-   closes the window and `g` refreshes it; commit hashes can be copied
-   with `M-w` or by pressing `RET` on the hash button.
 
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.

@@ -74,8 +74,6 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   models-current
   (pending-images nil)
   (created-by-client nil)
-  runtime-info
-  memory-result
   last-error)
 
 (declare-function jcode-emacs-chat-mode--open-buffer "jcode-emacs-chat-mode" (session))
@@ -221,10 +219,8 @@ Falls back to the sole registered session when the buffer is not bound."
   (let ((chat (and (boundp 'jcode-emacs--session)
                    (symbol-value 'jcode-emacs--session)))
         (input (and (boundp 'jcode-emacs-input--session)
-                    (symbol-value 'jcode-emacs-input--session)))
-        (info (and (boundp 'jcode-emacs-info--session)
-                   (symbol-value 'jcode-emacs-info--session))))
-    (or chat input info
+                    (symbol-value 'jcode-emacs-input--session))))
+    (or chat input
         (let ((all (jcode-emacs-session-list)))
           (and (= (length all) 1) (car all))))))
 
@@ -250,7 +246,7 @@ an independent input buffer in `jcode-emacs-input-mode'."
 
 (defconst jcode-emacs-session--pre-bind-events
   '("todo_state" "side_panel_state" "applet_state" "session_status"
-    "connection_phase" "session_renamed" "model_info" "runtime_info" "token_usage"
+    "connection_phase" "session_renamed" "model_info" "token_usage"
     "context_cap_changed" "models" "compacted" "session_recovery")
   "Session-scoped events that may arrive before `attached'.")
 
@@ -488,12 +484,6 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
    ((equal ev "models")
     (when (fboundp 'jcode-emacs-panels-handle-models)
       (jcode-emacs-panels-handle-models session frame)))
-   ((equal ev "runtime_info")
-    (when (fboundp 'jcode-emacs-info-handle-runtime-info)
-      (jcode-emacs-info-handle-runtime-info session frame)))
-   ((equal ev "runtime_command_result")
-    (when (fboundp 'jcode-emacs-info-handle-runtime-command-result)
-      (jcode-emacs-info-handle-runtime-command-result session frame)))
    ((equal ev "compacted")
     (when (fboundp 'jcode-emacs-commands-handle-compacted)
       (jcode-emacs-commands-handle-compacted session frame)))
