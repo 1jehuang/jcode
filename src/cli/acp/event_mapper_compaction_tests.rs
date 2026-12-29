@@ -110,8 +110,7 @@ fn consecutive_compactions_get_distinct_ids() {
 #[test]
 fn compaction_ids_stay_unique_across_fresh_mappers_sharing_activity() {
     let activity = Arc::new(std::sync::Mutex::new(SessionActivity::default()));
-    let mut first = mapper(AcpProfile::Standard, true)
-        .with_activity(Arc::clone(&activity));
+    let mut first = mapper(AcpProfile::Standard, true).with_activity(Arc::clone(&activity));
     let mut second = mapper(AcpProfile::Standard, true).with_activity(activity);
 
     let first_id = first.map_event(compaction_event("background"))[0]["compactionId"].clone();

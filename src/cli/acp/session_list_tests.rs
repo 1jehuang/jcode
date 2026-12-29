@@ -78,6 +78,7 @@ fn index_entry(session_id: &str, working_dir: &str, updated_at_ms: i64) -> Recen
         last_active_at_ms: None,
         is_debug: false,
         is_debug_verified: true,
+        client_instance_id: None,
     }
 }
 
@@ -250,4 +251,121 @@ fn later_pages_reach_sessions_past_scan_limit() {
         cursor.is_none(),
         "the cursor must end after the last session"
     );
+}
+
+/// The resolved-metadata cache is shared across requests with different cwd
+/// filters. A first request filtered to project A must not cache a filtered
+/// result: a later request for project B still finds B's sessions, and a
+/// later unfiltered request still sees both (session_list.rs:228-256).
+#[test]
+fn cwd_filter_does_not_contaminate_cached_results() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = SessionListHome::new();
+    write_snapshot(&_home, "session_a", "/project-a");
+    write_snapshot(&_home, "session_b", "/project-b");
+
+    let first =
+        session_list_result(&json!({"cwd": "/project-a"})).expect("first session/list result");
+    assert_eq!(listed_ids(&first), vec!["session_a"], "{first:?}");
+
+    // Same process, so the cache is warm: project B must still be listable.
+    let second =
+        session_list_result(&json!({"cwd": "/project-b"})).expect("second session/list result");
+    assert_eq!(listed_ids(&second), vec!["session_b"], "{second:?}");
+
+    let unfiltered = session_list_result(&json!({})).expect("unfiltered result");
+    let mut all = listed_ids(&unfiltered);
+    all.sort_unstable();
+    assert_eq!(all, vec!["session_a", "session_b"], "{unfiltered:?}");
+}
+
+/// The origin filter reports only sessions marked as created by the ACP
+/// adapter, on both list sources: the recent-session index and the snapshot
+/// scan for unindexed sessions.
+#[test]
+fn origin_filter_selects_acp_sessions_from_index_and_scan() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = SessionListHome::new();
+    // Indexed pair: one ACP-created, one plain. Both need snapshots on disk:
+    // the index path checks `session_exists` before listing.
+    write_snapshot(&_home, "session_acp_indexed", "/project");
+    write_snapshot(&_home, "session_plain_indexed", "/project");
+    let mut acp_entry = index_entry("session_acp_indexed", "/project", 1_700_000_000_000);
+    acp_entry.client_instance_id = Some("acp".to_string());
+    recent_session_index::upsert(&acp_entry).expect("upsert acp index entry");
+    recent_session_index::upsert(&index_entry(
+        "session_plain_indexed",
+        "/project",
+        1_700_000_000_001,
+    ))
+    .expect("upsert plain index entry");
+    // Unindexed pair: the origin marker lives in the snapshot header.
+    write_snapshot_with_origin(&_home, "session_acp_scan", "/project", Some("acp"));
+    write_snapshot_with_origin(&_home, "session_plain_scan", "/project", None);
+
+    let result = session_list_result(&json!({"origin": "acp"})).expect("session/list result");
+    let mut listed = listed_ids(&result);
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        vec!["session_acp_indexed", "session_acp_scan"],
+        "only ACP-created sessions may list: {result:?}"
+    );
+
+    // An unknown origin is a client error, not a silent empty list.
+    let err =
+        session_list_result(&json!({"origin": "vim"})).expect_err("unknown origins must fail");
+    assert!(
+        format!("{err}").contains("unknown session/list origin"),
+        "{err}"
+    );
+}
+
+/// The origin marker a journal carries wins over a stale snapshot header, so
+/// an active session moved into the ACP origin still filters correctly on
+/// the scan path.
+#[test]
+fn origin_filter_applies_after_journal_header() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = SessionListHome::new();
+    write_snapshot_with_origin(&_home, "session_moved", "/project", None);
+    let journal = json!({
+        "meta": {
+            "working_dir": "/project",
+            "client_instance_id": "acp",
+        }
+    });
+    std::fs::write(
+        _home.sessions_dir().join("session_moved.journal.jsonl"),
+        format!("{journal}\n"),
+    )
+    .expect("write journal");
+    write_snapshot_with_origin(&_home, "session_plain", "/project", None);
+
+    let result = session_list_result(&json!({"origin": "acp"})).expect("session/list result");
+    assert_eq!(
+        listed_ids(&result),
+        vec!["session_moved"],
+        "the journal's origin marker must govern the filter: {result:?}"
+    );
+}
+
+fn write_snapshot_with_origin(
+    home: &SessionListHome,
+    session_id: &str,
+    working_dir: &str,
+    client_instance_id: Option<&str>,
+) {
+    std::fs::create_dir_all(home.sessions_dir()).expect("create sessions dir");
+    let snapshot = json!({
+        "session_id": session_id,
+        "working_dir": working_dir,
+        "messages": [],
+        "client_instance_id": client_instance_id,
+    });
+    std::fs::write(
+        home.sessions_dir().join(format!("{session_id}.json")),
+        serde_json::to_vec(&snapshot).expect("serialize snapshot"),
+    )
+    .expect("write snapshot");
 }

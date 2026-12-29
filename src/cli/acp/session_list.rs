@@ -25,8 +25,9 @@ pub(super) struct ListedSession {
 
 /// One `session/list` response body built from the request params.
 ///
-/// Returns `Err` for a non-absolute `cwd` or a malformed `cursor`; the
-/// handler maps both onto the JSON-RPC invalid-params error.
+/// Returns `Err` for a non-absolute `cwd`, an unknown `origin`, or a
+/// malformed `cursor`; the handler maps all of them onto the JSON-RPC
+/// invalid-params error.
 pub(super) fn session_list_result(params: &Value) -> Result<Value> {
     let cwd = params.get("cwd").and_then(Value::as_str);
     if let Some(cwd) = cwd
@@ -34,8 +35,15 @@ pub(super) fn session_list_result(params: &Value) -> Result<Value> {
     {
         anyhow::bail!("session/list requires an absolute cwd");
     }
+    let origin = match params.get("origin").and_then(Value::as_str) {
+        Some("acp") => OriginFilter::Acp,
+        Some(other) => {
+            anyhow::bail!("unknown session/list origin: {other} (supported: acp)")
+        }
+        None => OriginFilter::Any,
+    };
     let cursor = params.get("cursor").and_then(Value::as_str);
-    let (sessions, next_cursor) = session_list_page(cwd, cursor)?;
+    let (sessions, next_cursor) = session_list_page(cwd, origin, cursor)?;
     let mut result = json!({ "sessions": sessions });
     if let Some(next_cursor) = next_cursor {
         result["nextCursor"] = json!(next_cursor);
@@ -43,17 +51,36 @@ pub(super) fn session_list_result(params: &Value) -> Result<Value> {
     Ok(result)
 }
 
+/// Which session origins `session/list` reports.
+#[derive(Clone, Copy, PartialEq)]
+enum OriginFilter {
+    /// Every non-internal session.
+    Any,
+    /// Only sessions whose saved origin marker is "acp".
+    Acp,
+}
+
+impl OriginFilter {
+    fn matches(self, client_instance_id: Option<&str>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Acp => client_instance_id == Some("acp"),
+        }
+    }
+}
+
 /// One `session/list` page: newest-first sessions plus the cursor for the
 /// next page when more remain.
 fn session_list_page(
     cwd_filter: Option<&str>,
+    origin: OriginFilter,
     cursor: Option<&str>,
 ) -> Result<(Vec<Value>, Option<String>)> {
     let offset = match cursor {
         Some(cursor) => decode_cursor(cursor)?,
         None => 0,
     };
-    let sessions = list_sessions(cwd_filter)?;
+    let sessions = list_sessions(cwd_filter, origin)?;
     let page = sessions
         .iter()
         .skip(offset)
@@ -71,7 +98,7 @@ fn session_list_page(
 /// maintains it beside persistence), but it can miss sessions written by
 /// older builds or pre-index installs, so unindexed records are resolved
 /// from their persisted snapshots.
-fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
+fn list_sessions(cwd_filter: Option<&str>, origin: OriginFilter) -> Result<Vec<ListedSession>> {
     let mut sessions: Vec<ListedSession> = Vec::new();
     let mut indexed: std::collections::HashSet<String> = Default::default();
 
@@ -96,6 +123,9 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         // The index is recency-ordered, not grouped by working dir, so
         // non-matches are skipped without ending the scan.
         if cwd_filter.is_some_and(|filter| filter != working_dir) {
+            continue;
+        }
+        if !origin.matches(entry.client_instance_id.as_deref()) {
             continue;
         }
         if !crate::session::session_exists(session_id) {
@@ -133,7 +163,7 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         });
     }
 
-    for session in scan_session_store(cwd_filter, &indexed)? {
+    for session in scan_session_store(cwd_filter, origin, &indexed)? {
         if !indexed.contains(&session.session_id) {
             sessions.push(session);
         }
@@ -150,8 +180,15 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
 /// Persisted sessions not covered by the recent-session index, read from
 /// `sessions/session_*.json` without parsing message payloads: the fields we
 /// need live in the snapshot header, and records can be hundreds of MB.
+///
+/// The resolved metadata cache stores entries unfiltered: the cwd filter and
+/// origin filter are request-scoped, so caching a filtered result would leak
+/// one request's filters into every later one (a session hidden for project A
+/// must still appear for project B). Both filters are applied here, on every
+/// request, against the cached metadata.
 fn scan_session_store(
     cwd_filter: Option<&str>,
+    origin: OriginFilter,
     indexed_ids: &std::collections::HashSet<String>,
 ) -> Result<Vec<ListedSession>> {
     let dir = crate::storage::jcode_dir()?.join("sessions");
@@ -198,9 +235,11 @@ fn scan_session_store(
                 break;
             }
             scanned += 1;
-            let listed = scan_store_entry(&path, cwd_filter, metadata.as_ref());
+            let listed = scan_store_entry(&path, metadata.as_ref());
             unindexed_session_store_cache().put(stem, revision, listed.clone());
-            if let Some(listed) = listed {
+            if let Some(listed) = listed
+                && matches_request(&listed, cwd_filter, origin)
+            {
                 sessions.push(ListedSession {
                     session_id: stem.to_string(),
                     working_dir: listed.working_dir,
@@ -210,7 +249,9 @@ fn scan_session_store(
             }
             continue;
         };
-        if let Some(listed) = cached {
+        if let Some(listed) = cached
+            && matches_request(&listed, cwd_filter, origin)
+        {
             sessions.push(ListedSession {
                 session_id: stem.to_string(),
                 working_dir: listed.working_dir,
@@ -220,6 +261,16 @@ fn scan_session_store(
         }
     }
     Ok(sessions)
+}
+
+/// Whether cached, unfiltered metadata satisfies one request's filters.
+fn matches_request(
+    listed: &UnindexedSession,
+    cwd_filter: Option<&str>,
+    origin: OriginFilter,
+) -> bool {
+    cwd_filter.is_none_or(|filter| filter == listed.working_dir)
+        && origin.matches(listed.client_instance_id.as_deref())
 }
 
 /// The cache only needs to know whether a snapshot or its journal changed
@@ -294,21 +345,22 @@ struct UnindexedSession {
     working_dir: String,
     title: Option<String>,
     updated_at: DateTime<Utc>,
+    /// Saved origin marker, e.g. "acp" for adapter-created sessions.
+    client_instance_id: Option<String>,
 }
 
 /// Resolve one snapshot-file entry into listing metadata. `None` means the
-/// entry is not a listable session (internal, debug, filtered by cwd, or
-/// unreadable), and the result is cached so later pages do not reread it.
+/// entry is not a listable session (internal, debug, or unreadable), and the
+/// result is cached so later pages do not reread it. The cwd and origin
+/// filters are deliberately NOT applied here: the cache is shared across
+/// requests with different filters, so it stores unfiltered metadata and
+/// each request filters for itself.
 fn scan_store_entry(
     path: &std::path::Path,
-    cwd_filter: Option<&str>,
     metadata: Option<&std::fs::Metadata>,
 ) -> Option<UnindexedSession> {
     let snapshot_header = read_session_header(path)?;
     let header = apply_journal_header(path, snapshot_header);
-    if cwd_filter.is_some_and(|filter| filter != header.working_dir) {
-        return None;
-    }
     if header.internal {
         return None;
     }
@@ -327,6 +379,7 @@ fn scan_store_entry(
         working_dir: header.working_dir,
         title: header.title,
         updated_at,
+        client_instance_id: header.client_instance_id,
     })
 }
 
@@ -338,6 +391,8 @@ struct SessionHeader {
     /// user-created forks also carry one.
     internal: bool,
     updated_at: Option<DateTime<Utc>>,
+    /// Saved origin marker, e.g. "acp" for adapter-created sessions.
+    client_instance_id: Option<String>,
 }
 
 /// Top-level string fields of a session snapshot, read by skipping nested
@@ -369,6 +424,7 @@ impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
         let mut title: Option<String> = None;
         let mut internal = false;
         let mut updated_at = None;
+        let mut client_instance_id = None;
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "working_dir" => {
@@ -385,6 +441,7 @@ impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
                     internal = map.next_value::<bool>().unwrap_or(false);
                 }
                 "updated_at" => updated_at = map.next_value()?,
+                "client_instance_id" => client_instance_id = map.next_value()?,
                 // Everything else (messages, replay_events, ...) is skipped
                 // without parsing its structure.
                 _ => {
@@ -401,6 +458,7 @@ impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
             title,
             internal,
             updated_at,
+            client_instance_id,
         })
     }
 }
@@ -416,6 +474,8 @@ fn apply_journal_header(path: &std::path::Path, mut header: SessionHeader) -> Se
         working_dir: Option<String>,
         updated_at: Option<DateTime<Utc>>,
         last_active_at: Option<DateTime<Utc>>,
+        #[serde(default)]
+        client_instance_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct JournalLine {
@@ -450,6 +510,7 @@ fn apply_journal_header(path: &std::path::Path, mut header: SessionHeader) -> Se
         .last_active_at
         .or(meta.updated_at)
         .or(header.updated_at);
+    header.client_instance_id = meta.client_instance_id.or(header.client_instance_id);
     header
 }
 
