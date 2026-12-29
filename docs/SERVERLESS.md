@@ -509,7 +509,8 @@ commands, so it can be small, start on demand and stop when idle.
 
 - The runtime reads `JCODE_EXEC_WORKER`, a shell command whose stdin and
   stdout carry newline-delimited JSON. `JCODE_EXEC_WORKDIR` names the
-  workspace path inside the environment.
+  workspace path inside the environment. Managed sandboxes and upgraded
+  worker connections can instead negotiate [Form wire v1](FORM_WIRE.md).
 - `jcode server exec-worker` is the other end. It builds a tool registry with
   a provider that refuses every model call, and serves `call` and `cancel`
   frames, answering with `result` frames. Calls run concurrently.
@@ -829,9 +830,10 @@ the separate turn-result and handoff protocols below apply.
 Clients that see `turns.stream.v1` use the response event stream without
 opening a second `/progress` connection. Legacy gateways retain the snapshot
 fallback. The gateway wakes the stream writer when the turn sequence changes.
-It sends the first update immediately, batches bursts at 30 ms intervals and
-flushes once more before the terminal frame. An idle stream sends only its
-15-second heartbeat. A disconnected stream does not cancel the running turn.
+It sends the first update immediately, batches bursts at 30 ms for legacy SSE
+or 8 ms for [negotiated Form frames](FORM_WIRE.md), and flushes once more
+before the terminal frame. An idle stream sends only its 15-second heartbeat.
+A disconnected stream does not cancel the running turn.
 
 Mid-turn user input wakes the submitting session's forwarder and then the
 specific gateway turn's inbox. Each drains queued messages on wake, including
@@ -1041,7 +1043,7 @@ between body reads, with a two-minute ceiling for a progressing transfer.
 
 A 202 carries cumulative live progress by default. On a lost stream, a native
 relay can request `X-Jcode-Progress-From: <event-count>:<text-bytes>` on
-`/result`. Count only complete SSE frames for the current leg, using UTF-8
+`/result`. Count only complete SSE or Form frames for the current leg, using UTF-8
 byte offsets. Only a 202 with a single exact echo of this header contains
 the unread suffix. The worker map and other display state are still complete.
 Old owners and invalid or ambiguous offsets return the full snapshot without

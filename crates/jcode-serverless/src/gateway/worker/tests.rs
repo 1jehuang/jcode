@@ -107,6 +107,9 @@ async fn round(via_successor: bool) {
                         assert!(caps.probe && !caps.bash_terminal);
                         let initial = count.fetch_add(1, Ordering::SeqCst) == 0;
                         assert_eq!(caps.form_v1, initial == via_successor);
+                        if caps.form_v1 {
+                            assert!(socket.nodelay().unwrap());
+                        }
                         let closed = closed.clone();
                         Box::pin(async move {
                             while let Ok(ping) = socket.read_u8().await {

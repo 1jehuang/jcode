@@ -62,7 +62,11 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
                         matches!(device.scope, DeviceScope::Owner)
                             || device.scope == DeviceScope::Chat("session_exec-demo".into())
                     );
-                    device.accept(&mut stream).await
+                    device.accept(&mut stream).await?;
+                    if device.uses_form_v1() {
+                        assert!(stream.nodelay()?);
+                    }
+                    Ok(())
                 })
             })),
             ..Default::default()
