@@ -590,6 +590,12 @@ connection is created for SESSION-ID (ADR-0004)."
            ;; Only a successful `create_session' reply marks this session
            ;; as created by this client; attach/fork must not set this.
            (setf (jcode-emacs--session-created-by-client session) t)
+           ;; Keep the connection's recorded directory in sync with the
+           ;; session it now serves, including /new and picker paths.
+           (let ((dir (jcode-emacs--session-working-dir session)))
+             (when (and (stringp dir) (not (string-empty-p dir)))
+               (setf (jcode-emacs--connection-working-dir conn)
+                     (file-name-as-directory (expand-file-name dir)))))
            (jcode-emacs-sessions-request-history session)
            (jcode-emacs-sessions-show session))))))
    15))

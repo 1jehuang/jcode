@@ -250,21 +250,34 @@ Nil or an empty string falls back to `default-directory'."
         directory
       default-directory))))
 
-(defun jcode-emacs--resolve-working-directory (&optional prompt)
+(defun jcode-emacs--resolve-working-directory ()
   "Resolve the working directory for a new client session.
-PROMPT asks with `read-directory-name' only when called interactively
-and not in batch.  The default value is
-`jcode-emacs-working-directory', or `default-directory' when nil."
+`C-u' or `jcode-emacs-prompt-working-directory' asks with
+`read-directory-name', but only when called interactively and not in
+batch.  The default value is `jcode-emacs-working-directory', or
+`default-directory' when nil.  Signals a readable `user-error' when the
+resolved path is missing or is not a directory."
   (let* ((interactive-entry (and (not noninteractive)
                                  (called-interactively-p 'interactive)))
          (ask (and interactive-entry
-                   (or prompt jcode-emacs-prompt-working-directory)))
+                   (or current-prefix-arg
+                       jcode-emacs-prompt-working-directory)))
          (default (or jcode-emacs-working-directory default-directory))
          (chosen (if ask
                      (read-directory-name "Working directory: "
                                           default nil t)
-                   default)))
-    (jcode-emacs--normalize-working-directory chosen)))
+                   default))
+         (dir (jcode-emacs--normalize-working-directory chosen)))
+    (unless (file-directory-p dir)
+      (user-error "Working directory does not exist or is not a directory: %s"
+                  dir))
+    dir))
+
+(defun jcode-emacs--connection-effective-working-dir (conn)
+  "Return CONN's current session directory, falling back to its launch dir."
+  (let ((session (jcode-emacs--connection-session conn)))
+    (or (and session (jcode-emacs--session-working-dir session))
+        (jcode-emacs--connection-working-dir conn))))
 
 (defun jcode-emacs--connect (owner-buffer &optional working-dir)
   "Create and start a connection owned by OWNER-BUFFER.
@@ -312,10 +325,7 @@ non-interactive calls never prompt."
   (let* ((interactive-entry (and (not noninteractive)
                                  (called-interactively-p 'interactive)))
          (working-dir
-          (jcode-emacs--resolve-working-directory
-           (and interactive-entry
-                (or current-prefix-arg
-                    jcode-emacs-prompt-working-directory))))
+          (jcode-emacs--resolve-working-directory))
          (existing jcode-emacs--connection)
          (conn
           (if (and existing
@@ -327,12 +337,16 @@ non-interactive calls never prompt."
                 (when (and interactive-entry
                            (eq (jcode-emacs--connection-status existing) 'ready)
                            (not (equal working-dir
-                                       (jcode-emacs--connection-working-dir
+                                       (jcode-emacs--connection-effective-working-dir
                                         existing))))
                   ;; Do not silently reuse a session rooted in another
                   ;; project: create a session in the requested directory.
+                  ;; Record the new directory first so repeated M-x calls
+                  ;; while the session is being created stay idempotent.
                   (message "jcode-emacs: starting a new session in %s"
                            working-dir)
+                  (setf (jcode-emacs--connection-working-dir existing)
+                        working-dir)
                   (jcode-emacs-new-session existing working-dir))
                 existing)
             (when (and (eq jcode-emacs-transport 'stdio)

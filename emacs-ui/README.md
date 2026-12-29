@@ -96,6 +96,8 @@ change the directory of the new session.
 - Paths are normalized with `expand-file-name` and
   `file-name-as-directory`, so `create_session` always receives an
   absolute directory with a trailing slash.
+- A missing path, or a path that names a file instead of a directory,
+  signals a readable `user-error` before any connection is started.
 
 The resolved directory is recorded on the connection and becomes the
 session's `working_dir`; the overview, header line, and commits window
@@ -104,8 +106,11 @@ again while a live ready connection exists compares the requested
 directory with the connection's recorded directory: the same directory
 just reports the connection status, while a different directory starts a
 new session in that directory instead of silently reusing the old one
-(the previous session stays open).  `M-x jcode-emacs-new-session` uses
-the same default directory rules and still accepts a `C-u` prompt.
+(the previous session stays open).  The connection record is updated when
+the session is created, so repeated `M-x jcode-emacs` calls in that
+directory do not create duplicate sessions.  `M-x
+jcode-emacs-new-session` uses the same default directory rules and still
+accepts a `C-u` prompt.
 
 ## Configuration
 
