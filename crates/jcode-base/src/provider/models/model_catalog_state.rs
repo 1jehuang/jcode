@@ -103,32 +103,59 @@ pub(super) fn current_anthropic_catalog_scope() -> String {
     }
 }
 
-/// Active Anthropic runtime's captured API-key catalog scope, when one has
-/// registered. The runtime hashes the transport snapshot captured at its
-/// construction (profile overrides, random-header candidates, rotation
-/// window), so a `random_header_files` edit mid-session changes the scope
-/// this process reads and writes. Without the override, base re-resolves the
-/// settings from config on every lookup and picks a different scope than the
-/// one the live transport refreshes into, hiding discovered models behind a
-/// stale-scope fallback (greptile k5O).
-static ACTIVE_ANTHROPIC_TRANSPORT_SCOPE: std::sync::LazyLock<std::sync::RwLock<Option<String>>> =
-    std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+/// Captured API-key catalog scopes of every live Anthropic runtime, kept in
+/// registration order (oldest first). The runtime hashes the transport
+/// snapshot captured at its construction (profile overrides, random-header
+/// candidates, rotation window), so a `random_header_files` edit mid-session
+/// changes the scope that runtime reads and writes. Base-side readers
+/// without a provider handle must never let one runtime's construction hide
+/// another runtime's discovered models (greptile KJSVQ), so readers union
+/// across these registrations instead of following the most recent one.
+static ACTIVE_ANTHROPIC_TRANSPORT_SCOPES: std::sync::LazyLock<std::sync::RwLock<Vec<String>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(Vec::new()));
 
-/// Register the active Anthropic runtime's captured API-key catalog scope so
-/// base-side readers and writers share the transport's identity. Re-register
-/// on every runtime construction: a profile switch (or a restart with edited
-/// files) installs the new identity atomically for both directions.
-pub fn set_active_anthropic_transport_catalog_scope(scope: Option<String>) {
-    *ACTIVE_ANTHROPIC_TRANSPORT_SCOPE
+/// Register a constructed Anthropic runtime's captured API-key catalog
+/// scope so base-side readers and writers share that transport's identity.
+/// Every runtime construction registers its own scope; re-registering the
+/// same identity (restart, fork) is a no-op, so a profile switch adds the
+/// new identity without disturbing the scopes other sessions still serve
+/// under. Callers that need a single-scope test fixture should use
+/// [`set_active_anthropic_transport_catalog_scope`].
+pub fn register_anthropic_transport_catalog_scope(scope: String) {
+    let mut scopes = ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = scope;
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !scopes.contains(&scope) {
+        scopes.push(scope);
+    }
+}
+
+/// Replace the whole registry with zero or one scope. Tests use this to
+/// pin or clear the process-shared state between cases; production code
+/// registers per provider instead.
+pub fn set_active_anthropic_transport_catalog_scope(scope: Option<String>) {
+    *ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = scope.into_iter().collect();
+}
+
+/// Every live transport's captured scope, most recently constructed first.
+pub fn active_anthropic_transport_catalog_scopes() -> Vec<String> {
+    ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .rev()
+        .cloned()
+        .collect()
 }
 
 fn active_anthropic_transport_catalog_scope() -> Option<String> {
-    ACTIVE_ANTHROPIC_TRANSPORT_SCOPE
+    ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+        .last()
+        .cloned()
 }
 
 /// Resolve a catalog scope for the credential route actually being used.

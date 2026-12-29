@@ -513,8 +513,26 @@ impl AnthropicProvider {
             jcode_provider_core::DualAuthProvider::Anthropic,
         );
         let direct_transport = DirectTransportConfig::from_env();
-        publish_active_anthropic_transport_catalog_scope(None);
-        let captured_scope = jcode_base::provider::anthropic_catalog_scope_for_route(false);
+        // Register (not replace) this runtime's captured scope: another
+        // session's live transport keeps serving under its own identity, so
+        // base-side lookups union both instead of redirecting to the newest
+        // construction (greptile KJSVQ). The scope comes from THIS
+        // transport's snapshot, not from `anthropic_catalog_scope_for_route`,
+        // which would return whichever scope registered before this one.
+        let captured_scope = {
+            let effective = direct_transport
+                .headers
+                .as_ref()
+                .ok()
+                .and_then(|headers| headers.get("x-api-key"))
+                .map(|value| value.as_bytes().to_vec())
+                .or_else(|| {
+                    load_anthropic_api_key()
+                        .ok()
+                        .map(|key| key.as_bytes().to_vec())
+                });
+            direct_transport.catalog_scope_digest(effective.as_deref().unwrap_or_default())
+        };
         publish_active_anthropic_transport_catalog_scope(Some(captured_scope));
         let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
             .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));

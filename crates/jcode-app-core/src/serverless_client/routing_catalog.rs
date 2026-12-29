@@ -482,9 +482,30 @@ pub(super) fn models_for_key(key: &str) -> Vec<String> {
                 .unwrap_or_else(|| provider::anthropic_catalog_scope_for_route(true));
             provider::known_anthropic_model_ids_for_scope(&scope)
         }
-        "anthropic-api" => provider::known_anthropic_model_ids_for_scope(
-            &provider::anthropic_catalog_scope_for_route(false),
-        ),
+        "anthropic-api" => {
+            // Union every live transport's captured scope: constructing
+            // provider B must not hide models provider A discovered under
+            // A's own captured scope (greptile KJSVQ).
+            let registered = provider::active_anthropic_transport_catalog_scopes();
+            if registered.is_empty() {
+                provider::known_anthropic_model_ids_for_scope(
+                    &provider::anthropic_catalog_scope_for_route(false),
+                )
+            } else {
+                let union: Vec<String> = registered
+                    .iter()
+                    .filter_map(|scope| provider::cached_anthropic_model_ids_for_scope(scope))
+                    .flatten()
+                    .collect();
+                if union.is_empty() {
+                    provider::known_anthropic_model_ids_for_scope(
+                        &provider::anthropic_catalog_scope_for_route(false),
+                    )
+                } else {
+                    union
+                }
+            }
+        }
         "openai" => {
             let scope = label
                 .map(str::to_owned)

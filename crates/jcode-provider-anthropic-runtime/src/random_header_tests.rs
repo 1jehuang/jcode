@@ -392,3 +392,62 @@ async fn file_edited_random_header_files_keep_discovered_models_visible() {
     jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(None);
     jcode_base::config::Config::invalidate_cache();
 }
+
+#[tokio::test]
+async fn constructing_a_second_provider_keeps_the_first_session_discovered_models_visible() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _api_key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-anthropic-api-key");
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "anthropic-api");
+
+    // Provider A captures its own transport identity.
+    let _random_a = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"anthropic-beta":["custom-beta-a"]}"#,
+    );
+    jcode_base::config::Config::invalidate_cache();
+    let provider_a = AnthropicProvider::new();
+    let scope_a = provider_a.catalog_scope_for_route(false);
+    // Arbitrary future model absent from every fallback array (repo policy).
+    jcode_base::provider::populate_anthropic_models_for_scope(
+        &scope_a,
+        vec!["claude-future-discovered-v77".to_string()],
+    );
+    assert!(
+        jcode_base::provider::known_anthropic_model_ids()
+            .contains(&"claude-future-discovered-v77".to_string()),
+        "A's discovered model must be visible right after discovery"
+    );
+
+    // Session B switches to a profile with different headers and builds its
+    // provider: the captured scope differs.
+    let _random_b = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"anthropic-beta":["custom-beta-b"]}"#,
+    );
+    jcode_base::config::Config::invalidate_cache();
+    let provider_b = AnthropicProvider::new();
+    let scope_b = provider_b.catalog_scope_for_route(false);
+    assert_ne!(
+        scope_a, scope_b,
+        "the two transports capture different scopes"
+    );
+
+    // Constructing B must not hide A's discovered model from the picker nor
+    // make set_model reject it (greptile KJSVQ). The base-side listing unions
+    // every live transport's captured scope, and API-key route availability
+    // accepts a model any live transport discovered.
+    assert!(
+        jcode_base::provider::known_anthropic_model_ids()
+            .contains(&"claude-future-discovered-v77".to_string()),
+        "B's construction must not hide A's discovered model from the picker"
+    );
+    provider_a
+        .set_model("claude-future-discovered-v77")
+        .expect("A must still accept the model it discovered after B is constructed");
+    assert_eq!(provider_a.model(), "claude-future-discovered-v77");
+
+    jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(None);
+    jcode_base::config::Config::invalidate_cache();
+}

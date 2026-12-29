@@ -35,8 +35,24 @@ pub(crate) fn anthropic_api_key_route_availability(model: &str) -> (bool, String
 }
 
 fn anthropic_catalog_allows_route(model: &str, oauth: bool) -> bool {
-    let scope = super::anthropic_catalog_scope_for_route(oauth);
-    super::known_anthropic_model_ids_for_scope(&scope)
-        .iter()
-        .any(|id| id == model)
+    if oauth {
+        let scope = super::anthropic_catalog_scope_for_route(true);
+        return super::known_anthropic_model_ids_for_scope(&scope)
+            .iter()
+            .any(|id| id == model);
+    }
+    // A model discovered under any live transport's captured scope is
+    // selectable: building provider B must not redirect provider A's checks
+    // to B's scope and reject A's discovered models (greptile KJSVQ).
+    let registered = super::active_anthropic_transport_catalog_scopes();
+    if registered.is_empty() {
+        let scope = super::anthropic_catalog_scope_for_route(false);
+        return super::known_anthropic_model_ids_for_scope(&scope)
+            .iter()
+            .any(|id| id == model);
+    }
+    registered.iter().any(|scope| {
+        super::cached_anthropic_model_ids_for_scope(scope)
+            .is_some_and(|ids| ids.iter().any(|id| id == model))
+    })
 }

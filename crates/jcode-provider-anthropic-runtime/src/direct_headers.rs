@@ -256,7 +256,17 @@ impl DirectTransportConfig {
 
 /// Base re-resolves the API-key catalog scope from config on every lookup, so
 /// an edited random-header file mid-session could split readers from the
-/// transport's captured identity (greptile k5O). Tenants never call this.
+/// transport's captured identity (greptile k5O). Each constructed runtime
+/// registers its own captured scope: base-side readers union across the
+/// registrations, so one provider's construction cannot redirect another
+/// session's catalog lookups (greptile KJSVQ). Tenants never call this.
 pub(crate) fn publish_active_anthropic_transport_catalog_scope(scope: Option<String>) {
-    jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(scope);
+    match scope {
+        Some(scope) => {
+            jcode_base::provider::models::register_anthropic_transport_catalog_scope(scope)
+        }
+        // The transient clear before re-capture keeps the old identity from
+        // answering lookups while the new one is being computed.
+        None => jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(None),
+    }
 }

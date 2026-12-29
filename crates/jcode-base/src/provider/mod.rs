@@ -254,6 +254,9 @@ pub use self::models::{
     should_refresh_anthropic_model_catalog_for_scope, should_refresh_openai_model_catalog,
 };
 pub use self::models::{
+    active_anthropic_transport_catalog_scopes, register_anthropic_transport_catalog_scope,
+};
+pub use self::models::{
     begin_openai_model_catalog_refresh_for_scope, cached_openai_model_ids_for_scope,
     cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
     clear_model_unavailable_for_scope, finish_openai_model_catalog_refresh_for_scope,

@@ -265,6 +265,9 @@ mod model_catalog_state;
 pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
 pub use model_catalog_state::{
+    active_anthropic_transport_catalog_scopes, register_anthropic_transport_catalog_scope,
+};
+pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
     cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
@@ -346,12 +349,26 @@ fn merge_model_ids(mut models: Vec<String>, dynamic_models: Vec<String>) -> Vec<
 }
 
 pub fn known_anthropic_model_ids() -> Vec<String> {
-    let api = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(false))
-        .or_else(|| {
-            super::anthropic::load_anthropic_api_key()
-                .is_ok()
-                .then(anthropic_static_model_ids)
-        });
+    // Union every live transport's captured API-key scope plus the OAuth
+    // route: constructing provider B must not hide models provider A
+    // discovered under A's own captured scope (greptile KJSVQ). With no
+    // registered transport, keep the legacy single-scope lookup.
+    let registered = active_anthropic_transport_catalog_scopes();
+    let api = if registered.is_empty() {
+        cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(false))
+    } else {
+        let union: Vec<String> = registered
+            .iter()
+            .filter_map(|scope| cached_anthropic_model_ids_for_scope(scope))
+            .flatten()
+            .collect();
+        (!union.is_empty()).then_some(union)
+    }
+    .or_else(|| {
+        super::anthropic::load_anthropic_api_key()
+            .is_ok()
+            .then(anthropic_static_model_ids)
+    });
     let oauth = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(true))
         .or_else(|| {
             auth::claude::load_credentials()
