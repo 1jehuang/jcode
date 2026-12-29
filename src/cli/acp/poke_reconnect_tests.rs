@@ -689,8 +689,11 @@ async fn bare_poke_queued_mid_stream_waits_for_turn_end() {
 /// could start a turn, so a queued bare `/poke` kept a later `/poke off` from
 /// reaching the daemon until the whole loop finished, spending tokens while
 /// the stop request waited (greptile PRRT_kwDOQz8JRs7KIats). The non-starting
-/// control is forwarded mid-stream past the bare poke, which stays queued for
-/// the end-of-turn drain.
+/// control is forwarded mid-stream past the bare poke. A forwarded stop also
+/// supersedes the older restart, so the drain never replays it: the fake
+/// daemon answers the real handler's shape (`started: true` plus a started
+/// turn) for a replayed restart, which the queue must never request
+/// (greptile PRRT_kwDOQz8JRs7KJKUa).
 #[tokio::test]
 async fn poke_off_behind_a_bare_poke_is_forwarded_mid_stream() {
     let mut harness = Harness::new();
@@ -721,19 +724,19 @@ async fn poke_off_behind_a_bare_poke_is_forwarded_mid_stream() {
         }))
         .await;
         conn.write(json!({"type": "done", "id": 1})).await;
-        // Only after the turn ends does the drain replay the bare /poke.
-        let Request::RuntimeCommand { id, .. } = conn.read().await else {
-            panic!("expected the drained bare poke runtime command");
-        };
-        conn.write(json!({
-            "type": "runtime_command_result", "id": id,
-            "command": "poke", "data": {"started": false},
-            "message": "poke is off",
-        }))
-        .await;
+        // The bare /poke was superseded by the forwarded stop: the drain
+        // must never send it. The daemon would run the real handler's shape
+        // (re-enable poke and start a turn), so any runtime command here is
+        // a replay the fix failed to prevent. Nothing else may arrive either.
+        let unexpected =
+            tokio::time::timeout(std::time::Duration::from_millis(300), conn.read()).await;
+        assert!(
+            unexpected.is_err(),
+            "the superseded bare /poke must not be replayed to the daemon"
+        );
         conn
     };
-    let (result, mut conn) = timed(async {
+    let (result, _conn) = timed(async {
         tokio::join!(
             harness
                 .runtime
@@ -744,8 +747,18 @@ async fn poke_off_behind_a_bare_poke_is_forwarded_mid_stream() {
     .await;
     result.expect("the streamed turn must complete");
 
-    // The /poke off settles mid-stream: notice plus its own response before
-    // the turn's terminal response.
+    // The superseded bare /poke settles first, while its stop is still
+    // being forwarded: a notice explaining why it was not sent, then its
+    // terminal response. The stream then relays the turn chunk, the stop's
+    // own notice, and its response before the turn's terminal response.
+    let bare_notice = timed(harness.next_output()).await;
+    assert_eq!(
+        bare_notice["params"]["update"]["content"]["text"],
+        "Superseded by a later poke stop: poke was not sent, poke stays off"
+    );
+    let bare = timed(harness.next_output()).await;
+    assert_eq!(bare["id"], 10);
+    assert_eq!(bare["result"]["stopReason"], "end_turn");
     let chunk = timed(harness.next_output()).await;
     assert_eq!(
         chunk["params"]["update"]["sessionUpdate"],
@@ -759,23 +772,12 @@ async fn poke_off_behind_a_bare_poke_is_forwarded_mid_stream() {
     let control = timed(harness.next_output()).await;
     assert_eq!(control["id"], 9);
     assert_eq!(control["result"]["stopReason"], "end_turn");
+    // The turn's own terminal response closes the stream.
     let response = timed(harness.next_output()).await;
     assert_eq!(response["id"], 1);
     assert_eq!(response["result"]["stopReason"], "end_turn");
-    // The bare /poke stays queued until the turn ends: the daemon saw the
-    // /poke off control before the bare poke runtime command, and the drain
-    // has now settled both (their replies arrived in that order).
     assert!(session.queued_poke_commands.lock().await.is_empty());
     assert!(!session.prompt_running.load(Ordering::SeqCst));
-    // The drained bare /poke reports its message, then its terminal response.
-    let bare_notice = timed(harness.next_output()).await;
-    assert_eq!(
-        bare_notice["params"]["update"]["content"],
-        json!({"type": "text", "text": "poke is off"})
-    );
-    let bare = timed(harness.next_output()).await;
-    assert_eq!(bare["id"], 10);
-    assert_eq!(bare["result"]["stopReason"], "end_turn");
 }
 
 /// The started=false early return is unchanged: a mid-exchange cancel

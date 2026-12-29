@@ -115,21 +115,15 @@ struct DaemonSession {
     next_request_id: AtomicU64,
     active_prompt_id: Mutex<Option<u64>>,
     prompt_running: AtomicBool,
-    /// Poke controls received while a prompt owns the reader; replayed when
-    /// the running turn finishes.
+    /// Poke controls queued while a prompt owns the reader; replayed later.
     queued_poke_commands: Mutex<VecDeque<(Value, Option<String>)>>,
-    /// Queued poke controls forwarded mid-stream, keyed by the daemon request
-    /// id used to send them. Their replies are routed by the streaming reader;
-    /// entries never return to the queue.
+    /// Mid-stream forwarded poke replies keyed by daemon request id.
     pending_poke_replies: Mutex<HashMap<u64, Value>>,
     /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
     cancel_requested: AtomicBool,
     ui_state: Mutex<SessionUiState>,
-    /// Workspace root reported by the ACP client, used to compose the
-    /// project-local skill overlay for slash-skill resolution.
+    /// Workspace root from the ACP client, for the project-local skill overlay.
     working_dir: Option<PathBuf>,
-    /// Sticky skill selection, resent with every prompt. The daemon treats a
-    /// missing `active_skill` as "clear the selection", mirroring the TUI.
     active_skill: Mutex<Option<String>>,
     /// Drains daemon events between requests and keeps cross-prompt state.
     idle: IdleDrain,
@@ -290,8 +284,7 @@ impl DaemonSession {
         }
     }
 
-    /// Effective skills for this session: global skills plus the workspace's
-    /// project-local overlay, loaded fresh so newly installed skills resolve.
+    /// Effective skills: global plus the workspace overlay, loaded fresh.
     fn skills(&self) -> crate::skill::SkillRegistry {
         crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
             .unwrap_or_default()
@@ -314,10 +307,6 @@ impl DaemonSession {
     }
 
     /// Send a prompt unless `session/cancel` already won the writer lock.
-    /// Serializing the check with sends and connection replacement means a
-    /// prompt cancelled while the session was reattaching never reaches the
-    /// restored daemon, and a later cancel always follows the prompt on the
-    /// same connection. Returns whether the prompt was sent.
     async fn send_prompt(&self, request: &Request) -> Result<bool> {
         let mut writer = self.writer.lock().await;
         if self.cancel_requested.load(Ordering::SeqCst) {
@@ -356,8 +345,7 @@ impl DaemonSession {
         Ok(super::commands::unwrap_turn_event(event))
     }
 
-    /// Swap in a fresh daemon connection while keeping the session's identity,
-    /// request ids and UI state. Events buffered on the dead socket go with it.
+    /// Swap in a fresh daemon connection, keeping ids and UI state.
     async fn replace_connection(&self, reader: ReadHalf, writer: WriteHalf) {
         let mut current_reader = self.reader.lock().await;
         let mut current_writer = self.writer.lock().await;
@@ -379,8 +367,7 @@ struct AcpRuntime {
     provider_profile: Option<String>,
     /// Optional capabilities the client advertised in `initialize`.
     client_capabilities: Arc<std::sync::Mutex<AcpClientCapabilities>>,
-    /// Dial this socket instead of the shared daemon, without spawning one.
-    /// Lets tests stand in a daemon that restarts.
+    /// Dial this socket instead of the shared daemon (for tests).
     socket_override: Option<PathBuf>,
 }
 
@@ -605,12 +592,9 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// While a turn owns the reader, poke controls cannot be exchanged
-    /// concurrently; queue them for replay when the turn finishes. The check
-    /// sits inside the queue lock: a drain that has already seen an empty
-    /// queue cannot leave a late enqueue behind. The queue is bounded and
-    /// duplicate controls coalesce to the newest rpc id. Returns true when
-    /// the control was queued.
+    /// While a turn owns the reader, queue poke controls for replay. The
+    /// check sits inside the queue lock so a drain that saw an empty queue
+    /// cannot leave a late enqueue behind; duplicates coalesce.
     async fn enqueue_poke_control(
         &self,
         session: &DaemonSession,
@@ -628,8 +612,8 @@ impl AcpRuntime {
             queue.push_back((id, arg));
             drop(queue);
             // Resolve superseded requests immediately instead of replaying
-            // them later: their intent is already covered by the newer
-            // control, and a late reply would hit a timed-out request.
+            // them later; their intent is covered by the newer control and a
+            // late reply would hit a timed-out request.
             self.write_error_value(
                 old_id,
                 JSONRPC_SERVER_ERROR,
@@ -740,9 +724,9 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         if let Some(session) = session {
-            // Only forward a cancel when an ACP prompt is in flight. An idle
-            // daemon cancel can emit a stray interrupt that the next prompt
-            // would otherwise misattribute to itself.
+            // Only forward a cancel when an ACP prompt is in flight; an idle
+            // daemon cancel can emit a stray interrupt the next prompt would
+            // misattribute to itself.
             if session.prompt_running.load(Ordering::SeqCst) {
                 let _ = session.cancel_prompt().await;
             }
@@ -825,9 +809,9 @@ impl AcpRuntime {
                     .await
                 {
                     Ok(session) => {
-                        // A fork must stay addressable by the id just returned. If the
-                        // daemon attached a different (for example transient) session,
-                        // the client would resume a conversation that never reached disk.
+                        // A fork must stay addressable by the id just returned;
+                        // another (transient) session would resume a
+                        // conversation that never reached disk.
                         if session.session_id != child_id {
                             self.write_error_value(
                                 id,
@@ -926,8 +910,8 @@ impl AcpRuntime {
         let _foreground = session.foreground().await;
 
         // Model and effort changes are idempotent, so a dead connection is
-        // reattached and the change retried. Any failure becomes a JSON-RPC
-        // error rather than ending the ACP process.
+        // reattached and the change retried; failures become JSON-RPC errors
+        // rather than ending the ACP process.
         let apply_result = self
             .with_reconnect(&session, || {
                 apply_config_option(&session, &config_id, &value)
@@ -964,9 +948,7 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Compatibility entry points used by ACP hosts that implemented the
-    /// pre-configOptions model and reasoning controls. Normalize them through
-    /// the standard config option path so both interfaces stay in sync.
+    /// Pre-configOptions ACP host entry points, normalized via config path.
     async fn handle_compat_config_option(
         &self,
         mut message: JsonRpcMessage,
@@ -1046,10 +1028,7 @@ impl AcpRuntime {
         Ok(stream.into_split())
     }
 
-    /// Reattach `session` after its daemon connection dropped, for example
-    /// because the shared daemon restarted. The daemon persists sessions
-    /// across restarts, so this resubscribes to the same session id on a new
-    /// socket, like a TUI client reconnect, and swaps the socket in place.
+    /// Reattach `session` after a daemon restart, swapping a new socket in.
     async fn reconnect_session(&self, session: &DaemonSession) -> Result<()> {
         let cwd = session
             .working_dir
@@ -1098,8 +1077,7 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Run a daemon request, reattaching and retrying once if the connection
-    /// turned out to be dead. Only for requests that are safe to repeat.
+    /// Run a daemon request, retrying once on a dead connection.
     async fn with_reconnect<T, F, Fut>(&self, session: &DaemonSession, mut op: F) -> Result<T>
     where
         F: FnMut() -> Fut,
@@ -1298,9 +1276,8 @@ impl AcpRuntime {
                 Err(err) => Err(err),
             };
             if let Err(err) = response {
-                // A failed command still exits the turn: release the claim
-                // taken for it, then settle queued poke controls, which were
-                // promised a reply once the turn finished.
+                // A failed command still exits the turn: release its claim,
+                // then settle queued poke controls.
                 self.write_error_value(rpc_id.clone(), JSONRPC_SERVER_ERROR, format!("{err:#}"))
                     .await?;
                 cleanup_prompt_state(&session).await;
@@ -1322,18 +1299,16 @@ impl AcpRuntime {
             .await?;
             self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                 .await?;
-            // The claim taken for this command must go back before the
-            // drain replays queued poke controls, or the session stays
-            // "already processing a prompt" for every later request.
+            // The claim must go back before the drain replays queued poke
+            // controls, or the session stays "already processing a prompt".
             cleanup_prompt_state(&session).await;
             let _ = Box::pin(self.drain_queued_poke_commands(&session)).await;
             return Ok(());
         }
 
         // Explicit client metadata wins. Otherwise resolve `/skill [prompt]`
-        // (or `$skill [prompt]`, as some ACP hosts serialize command names)
-        // against the session's registry. Unknown or path-like slash text is
-        // passed through to the model unchanged.
+        // (or `$skill [prompt]`) against the session's registry; unknown or
+        // path-like slash text passes through to the model unchanged.
         let mut text = text;
         let skills = session.skills();
         let selected_skill = match explicit_skill {
@@ -1424,9 +1399,8 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// The shared event loop behind a streamed turn: relays daemon events to
-    /// the ACP client until the turn completes, writing the terminal response
-    /// for cancel and error outcomes. Caller must set `active_prompt_id`.
+    /// The shared event loop behind a streamed turn: relay daemon events
+    /// until the turn completes and write the terminal response.
     async fn stream_turn_until_done(
         &self,
         session: &DaemonSession,
@@ -1439,24 +1413,20 @@ impl AcpRuntime {
         let mut turn_usage = TurnUsage::new(self.profile);
         loop {
             // Controls queued while this turn streams take effect between
-            // model turns: forward them now so their daemon reply routes back
-            // through this same reader instead of waiting for the whole
-            // continuation loop.
+            // model turns: forward them now so their reply routes back
+            // through this same reader.
             self.forward_queued_poke_controls_mid_stream(session).await;
             let event = match session.read_event().await {
                 Ok(event) => event,
                 Err(err) if is_daemon_disconnect(&err) => {
-                    // The daemon took the prompt, then went away. Whether the
-                    // turn ran or its user message was persisted is unknown,
-                    // so never resend it. Reattach so the session keeps
-                    // working, and let the client decide whether to resend.
+                    // The daemon took the prompt, then went away. The turn's
+                    // fate is unknown, so never resend it; reattach and let
+                    // the client decide.
                     let reattach = self.reconnect_session(session).await;
                     cleanup_prompt_state(session).await;
-                    // The queued poke controls were promised a reply once the
-                    // interrupted turn finished. It never will: settle them now
-                    // so they cannot replay after unrelated later work; after a
-                    // reattach they run against the fresh daemon, without one
-                    // the drain's dead-socket error still replies.
+                    // The interrupted turn will never settle the queued poke
+                    // controls: settle them now so they cannot replay after
+                    // unrelated later work.
                     self.log_poke_drain_failure(
                         Box::pin(self.drain_queued_poke_commands(session)).await,
                     );
@@ -1712,10 +1682,9 @@ impl AcpRuntime {
         }
     }
 
-    /// `/poke [on|off|status|continue|pause]`: forwards the runtime command
-    /// to the daemon, relays its reply, and, when the daemon launched a
-    /// follow-up turn (`data["started"]`), streams it to the ACP client under
-    /// the same request id instead of sending a new prompt.
+    /// `/poke [on|off|status|continue|pause]`: forward the runtime command,
+    /// relay its reply, stream a daemon-launched follow-up turn under the
+    /// same request id.
     async fn run_poke_command(
         &self,
         rpc_id: Value,
@@ -1756,9 +1725,7 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// The settle-drain in `stream_turn_until_done` runs on an error path:
-    /// its own failures (e.g. the daemon connection died again mid-drain) are
-    /// logged instead of propagating past the turn's original error.
+    /// The settle-drain runs on an error path; its failures are only logged.
     fn log_poke_drain_failure(&self, result: anyhow::Result<()>) {
         if let Err(err) = result {
             crate::logging::warn(&format!(
@@ -1767,11 +1734,9 @@ impl AcpRuntime {
         }
     }
 
-    /// Replays poke controls queued while a prompt owned the reader. Each
-    /// entry gets its daemon reply and an ACP response; a queued bare `/poke`
-    /// can start a turn, which is streamed like any other. `prompt_running`
-    /// is CAS-claimed per entry, released by its terminal path; a foreign
-    /// claim is never released here.
+    /// Replays poke controls queued while a prompt owned the reader; a
+    /// queued bare `/poke` can start a turn. `prompt_running` is CAS-claimed
+    /// per entry; a foreign claim is never released here.
     async fn drain_queued_poke_commands(&self, session: &DaemonSession) -> Result<()> {
         loop {
             let entry = {
@@ -1821,13 +1786,14 @@ impl AcpRuntime {
         }
     }
 
-    /// While a turn streams, queued controls must not wait for the whole
-    /// continuation loop: `/poke off`, `/pause`, and `/status` are cheap and
-    /// needed between model turns. Turn-starting controls (bare `/poke`,
-    /// `/poke continue`, `/poke resume`) stay queued for the end-of-turn drain,
-    /// the only route that can stream a daemon-started turn for them; one at
-    /// the front is skipped over, not a gate for the controls behind it
-    /// (greptile PRRT_kwDOQz8JRs7KIats).
+    /// While a turn streams, cheap controls (`off`, `pause`, `status`) are
+    /// forwarded between model turns; turn-starting controls stay queued for
+    /// the end-of-turn drain, the only route that can stream the turn they
+    /// start, and one at the front is skipped, not a gate
+    /// (greptile PRRT_kwDOQz8JRs7KIats). A stop supersedes the older
+    /// turn-starting entries queued before it: replaying them after `Done`
+    /// would undo the stop, so they are settled locally and removed
+    /// (greptile PRRT_kwDOQz8JRs7KJKUa).
     async fn forward_queued_poke_controls_mid_stream(&self, session: &DaemonSession) {
         loop {
             let mut queue = session.queued_poke_commands.lock().await;
@@ -1840,7 +1806,18 @@ impl AcpRuntime {
             let Some((rpc_id, arg)) = queue.remove(position) else {
                 return;
             };
+            // A stop supersedes older turn-starting entries queued before it.
+            let superseded = match poke::poke_arg_disables_loop(arg.as_deref()) {
+                true => queue.drain(..position).collect::<Vec<_>>(),
+                false => Vec::new(),
+            };
             drop(queue);
+            for (superseded_id, superseded_arg) in superseded {
+                let settled = self
+                    .settle_superseded_poke(session, superseded_id, superseded_arg)
+                    .await;
+                self.log_poke_drain_failure(settled);
+            }
             let args = arg.into_iter().collect::<Vec<_>>();
             let id = session.next_id();
             let request = Request::RuntimeCommand {
@@ -1865,8 +1842,7 @@ impl AcpRuntime {
         }
     }
 
-    /// Route a daemon reply for a poke control forwarded mid-stream. Returns
-    /// true when the event belonged to such a control.
+    /// Route a daemon reply for a mid-stream forwarded poke control.
     async fn settle_mid_stream_poke_reply(
         &self,
         session: &DaemonSession,
@@ -1889,6 +1865,30 @@ impl AcpRuntime {
             .await?;
         let _ = data;
         Ok(true)
+    }
+
+    /// Settle a poke control superseded by a just-forwarded stop: never sent
+    /// to the daemon, but its ACP request still gets a notification and
+    /// terminal response (greptile PRRT_kwDOQz8JRs7KJKUa).
+    async fn settle_superseded_poke(
+        &self,
+        session: &DaemonSession,
+        rpc_id: Value,
+        arg: Option<String>,
+    ) -> Result<()> {
+        let rendered = arg.map_or_else(|| "poke".to_string(), |arg| format!("poke {arg}"));
+        let message =
+            format!("Superseded by a later poke stop: {rendered} was not sent, poke stays off");
+        self.write_notification(
+            "session/update",
+            json!({
+                "sessionId": session.session_id,
+                "update": agent_message_chunk(message),
+            }),
+        )
+        .await?;
+        self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
+            .await
     }
 
     async fn write_config_option_update(&self, session: &DaemonSession) -> Result<()> {

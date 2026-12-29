@@ -67,14 +67,14 @@ pub(super) fn poke_arg_starts_turn(arg: Option<&str>) -> bool {
     matches!(arg, None | Some("continue") | Some("resume"))
 }
 
-/// True when the front queued control must wait for the end-of-turn drain
-/// because it can start a turn (see [`poke_arg_starts_turn`]).
-pub(super) fn front_starts_turn(
-    queue: &std::collections::VecDeque<(Value, Option<String>)>,
-) -> bool {
-    queue
-        .front()
-        .is_some_and(|(_, arg)| poke_arg_starts_turn(arg.as_deref()))
+/// True for a queued poke control that disables the loop, mirroring the
+/// daemon's `control`: `off` and `stop` turn poke off outright and `pause`
+/// suspends it. Forwarding such a control supersedes the older turn-starting
+/// entries queued before it: replaying them would undo the stop the user
+/// just made (greptile PRRT_kwDOQz8JRs7KJKUa). `status` is read-only and
+/// supersedes nothing.
+pub(super) fn poke_arg_disables_loop(arg: Option<&str>) -> bool {
+    matches!(arg, Some("off") | Some("stop") | Some("pause"))
 }
 
 impl AcpRuntime {
