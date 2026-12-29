@@ -98,6 +98,31 @@ Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
 A failed socket connect leaves the connection `disconnected` with a
 readable error instead of hanging in `connecting`.
 
+## Input command mode
+
+The input buffer recognizes local slash commands (the bridge does not
+interpret `/xxx` prompts).  `TAB` / `C-M-i` runs completion-at-point;
+candidates carry their descriptions, prefixes complete normally, and
+typos such as `/comapct` still offer `/compact`.
+
+| Command | Description |
+| --- | --- |
+| `/help` | Show the slash-command index (`*jcode-slash-help*`) |
+| `/clear` `/compact` | Clear the conversation / compact context |
+| `/model [id]` `/models` | Choose or set a model / show routes |
+| `/resume` `/sessions` `/fork` `/rename <title>` `/new [dir]` | Session management |
+| `/todos` `/overview` `/memory` `/commits` | Panels and info windows |
+| `/side` `/focus` | Toggle the side window / focus the input window |
+| `/cancel` `/interrupt <text>` | Cancel the turn / send a soft interrupt |
+| `/quit` | Close the current transcript window |
+
+Pressing `RET` on a complete registered command executes it locally,
+clears the input, and sends no prompt frame.  Arguments are parsed for
+`/model`, `/rename`, `/new` and `/interrupt`.  An unregistered slash
+token that shares a command prefix (for example `/foobar`) is still sent
+as ordinary text; gibberish with no matching command prefix (for example
+`/zzzz`) shows a did-you-mean hint and stays in the input buffer.
+
 ## Colors and icons
 
 All status markers are plain text glyphs carried by semantic faces; no
