@@ -3879,6 +3879,55 @@ fn named_provider_model_display_name_appears_in_available_models_display() {
 }
 
 #[test]
+fn named_provider_model_name_and_display_name_spellings_reach_the_picker_and_resolve_back() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    // Parse real TOML so the serde alias path is exercised, not struct
+    // literals: `name = "X"` and `display_name = "Y"` must both land in
+    // the one display-name field the runtime maps read.
+    let config_src = r#"
+        [providers.spelled]
+        base_url = "http://localhost:8080/v1"
+        auth = "none"
+
+        [[providers.spelled.models]]
+        id = "raw-model-id"
+        name = "Name Spelling"
+
+        [[providers.spelled.models]]
+        id = "other-model-id"
+        display_name = "Display Spelling"
+    "#;
+    let parsed: toml::Value = toml::from_str(config_src).expect("toml");
+    let profile: jcode_base::config::NamedProviderConfig =
+        serde_json::from_value(serde_json::to_value(&parsed["providers"]["spelled"]).unwrap())
+            .expect("profile");
+    let provider =
+        OpenRouterProvider::new_named_openai_compatible("spelled", &profile).expect("provider");
+
+    let display = provider.available_models_display();
+    assert!(
+        display.iter().any(|m| m == "Name Spelling"),
+        "`name = X` must reach available_models_display; got: {display:?}"
+    );
+    assert!(
+        display.iter().any(|m| m == "Display Spelling"),
+        "`display_name = Y` must reach available_models_display; got: {display:?}"
+    );
+
+    // The picker sends the alias back through `set_model`, which must
+    // resolve each spelling to its raw upstream id.
+    provider
+        .set_model("Name Spelling")
+        .expect("set by name spelling");
+    assert_eq!(provider.model(), "raw-model-id");
+    provider
+        .set_model("Display Spelling")
+        .expect("set by display_name spelling");
+    assert_eq!(provider.model(), "other-model-id");
+}
+
+#[test]
 fn named_provider_model_display_name_appears_in_model_routes() {
     let _lock = ENV_LOCK.lock();
     let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
