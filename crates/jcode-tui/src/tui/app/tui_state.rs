@@ -177,7 +177,8 @@ impl App {
                 .map(ToString::to_string)
                 .collect();
         }
-        if let Some(efforts) = crate::provider::configured_reasoning_efforts(
+        if let Some(efforts) = crate::provider::configured_reasoning_efforts_for_route(
+            self.remote_provider_route_key.as_deref(),
             provider_name.as_deref(),
             provider_model.as_deref(),
         ) {

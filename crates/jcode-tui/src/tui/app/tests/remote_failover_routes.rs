@@ -308,6 +308,7 @@ fn test_remote_failover_ignores_confirmation_before_request_is_sent() {
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
                 context_window: None,
+            provider_route_key: None,
             },
             &mut connection,
         );
@@ -435,6 +436,7 @@ fn test_remote_failover_resends_only_after_exact_confirmation() {
                     }),
                     reasoning_effort: None,
                     context_window: None,
+                provider_route_key: None,
                 },
                 &mut connection,
             );
@@ -839,6 +841,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
                 resolved_credential: None,
                 reasoning_effort: None,
                 context_window: None,
+            provider_route_key: None,
             },
             &mut remote,
         );
@@ -857,6 +860,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
                 resolved_credential: None,
                 reasoning_effort: None,
                 context_window: None,
+            provider_route_key: None,
             },
             &mut remote,
         );
@@ -1139,6 +1143,7 @@ fn test_remote_usage_limit_failover_collapses_into_one_line_with_account() {
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
                 context_window: None,
+            provider_route_key: None,
             },
             &mut remote,
         );

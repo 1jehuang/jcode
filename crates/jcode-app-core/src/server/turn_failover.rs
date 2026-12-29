@@ -272,6 +272,7 @@ pub(super) fn apply_failover_target(
         id: 0,
         model: agent.provider_model(),
         provider_name: Some(agent.provider_name()),
+        provider_route_key: agent.provider_route_key(),
         context_window: Some(agent.provider_context_window() as u64),
         error: None,
         resolved_credential: agent.active_resolved_credential(),

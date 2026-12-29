@@ -13,6 +13,7 @@ pub(super) fn apply_cycle_model(
                 id,
                 model: agent.provider_model(),
                 provider_name: None,
+                provider_route_key: None,
                 context_window: Some(agent.provider_context_window() as u64),
                 error: Some("Model switching is not available for this provider.".to_string()),
                 resolved_credential: None,

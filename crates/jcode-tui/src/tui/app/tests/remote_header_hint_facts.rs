@@ -397,6 +397,7 @@ fn serverless_identity_event(id: u64, label: Option<&str>) -> crate::protocol::S
         }),
         reasoning_effort: None,
         context_window: None,
+    provider_route_key: None,
     }
 }
 
@@ -885,6 +886,7 @@ fn resume_model_changed_over_provisional_facts_is_not_announced() {
             provider_oauth_account_label: None,
             resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
             reasoning_effort: Some("medium".to_string()),
+        provider_route_key: None,
         },
         &mut remote,
     );
@@ -918,6 +920,7 @@ fn model_changed_after_facts_are_confirmed_is_announced() {
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );

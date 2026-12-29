@@ -472,6 +472,11 @@ pub fn remote_model_is_server_copilot_only(model: &str) -> bool {
 /// The provider name is matched against both the profile key and the
 /// profile's user-configured `display_name`, because the server reports
 /// `display_name()` as the provider name for named profiles.
+///
+/// When the caller knows the selected route's stable key
+/// (`openai-compatible:<profile>` from `session.route_api_method`), prefer
+/// [`configured_reasoning_efforts_for_route`]: a display label two profiles
+/// share cannot identify the serving profile once both list the same model.
 pub fn configured_reasoning_efforts(
     provider_name: Option<&str>,
     model_name: Option<&str>,
@@ -481,6 +486,47 @@ pub fn configured_reasoning_efforts(
         model_name,
         &crate::config::config().providers,
     )
+}
+
+/// Route-key-first variant of [`configured_reasoning_efforts`]. `route_key`
+/// is the server-reported stable route identity (e.g.
+/// `openai-compatible:twin-b`); it names exactly one profile, so shared
+/// display labels cannot mix effort ladders. Falls back to the label-based
+/// lookup when the key is absent or names no configured profile, keeping
+/// older servers that omit the key working unchanged.
+pub fn configured_reasoning_efforts_for_route(
+    route_key: Option<&str>,
+    provider_name: Option<&str>,
+    model_name: Option<&str>,
+) -> Option<Vec<String>> {
+    configured_reasoning_efforts_for_route_in(
+        route_key,
+        provider_name,
+        model_name,
+        &crate::config::config().providers,
+    )
+}
+
+pub(super) fn configured_reasoning_efforts_for_route_in(
+    route_key: Option<&str>,
+    provider_name: Option<&str>,
+    model_name: Option<&str>,
+    providers: &std::collections::BTreeMap<String, crate::config::NamedProviderConfig>,
+) -> Option<Vec<String>> {
+    let model = model_name?.trim();
+    if model.is_empty() {
+        return None;
+    }
+    if let Some(key) = route_key.map(str::trim).filter(|key| !key.is_empty()) {
+        let profile_id = key.strip_prefix("openai-compatible:").unwrap_or(key);
+        if let Some(profile_config) = providers.get(profile_id) {
+            return profile_reasoning_efforts_for_model(
+                profile_config,
+                &model.to_ascii_lowercase(),
+            );
+        }
+    }
+    configured_reasoning_efforts_in(provider_name, model_name, providers)
 }
 
 pub(super) fn configured_reasoning_efforts_in(

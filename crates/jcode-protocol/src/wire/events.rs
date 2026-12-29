@@ -695,6 +695,11 @@ pub enum ServerEvent {
         /// Provider name (e.g. "anthropic", "openai")
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_name: Option<String>,
+        /// Stable route identity (e.g. "openai-compatible:deepseek"), immune
+        /// to two profiles sharing one display label. Optional so older
+        /// peers stay compatible; clients fall back to `provider_name`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_route_key: Option<String>,
         /// Model name (e.g. "claude-sonnet-4-20250514")
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_model: Option<String>,
@@ -866,6 +871,11 @@ pub enum ServerEvent {
         model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         provider_name: Option<String>,
+        /// Stable route identity (e.g. "openai-compatible:deepseek"). When two
+        /// profiles share a display label, this is what disambiguates them;
+        /// absent on older servers, so clients fall back to `provider_name`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_route_key: Option<String>,
         /// The server's resolved context window for the active route, in tokens.
         ///
         /// A remote client cannot derive this itself: its local provider is an

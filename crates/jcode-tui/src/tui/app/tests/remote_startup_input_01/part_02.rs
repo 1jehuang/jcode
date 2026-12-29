@@ -307,6 +307,7 @@ fn test_remote_auth_model_change_does_not_add_a_third_visible_line() {
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );

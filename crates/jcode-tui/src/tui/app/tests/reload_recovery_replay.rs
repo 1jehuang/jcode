@@ -49,6 +49,7 @@ fn reload_replay_history(
         activity: None,
         side_panel: Default::default(),
         applets: Default::default(),
+    provider_route_key: None,
     }
 }
 

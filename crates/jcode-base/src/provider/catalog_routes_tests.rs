@@ -961,3 +961,84 @@ fn shared_display_label_resolves_efforts_from_the_profile_listing_the_model() {
             .expect("the same-label profile listing the model must own the ladder");
     assert_eq!(efforts, Vec::<String>::new());
 }
+
+#[test]
+fn route_key_resolves_efforts_when_both_same_label_profiles_list_the_model() {
+    // Labels cannot disambiguate here: both twins list the model with
+    // different ladders, so the label-only lookup picks whichever profile
+    // comes first in map order. The route key (`session.route_api_method`,
+    // `openai-compatible:<profile>`) names exactly one profile and must win.
+    let model_with = |id: &str, rung: &str, effort: Option<&str>| {
+        let mut map = crate::config::ReasoningEffortMapConfig::default();
+        let rung_config = crate::config::ReasoningEffortRungConfig {
+            reasoning_effort: effort.map(ToString::to_string),
+            disabled: false,
+        };
+        match rung {
+            "high" => map.high = Some(rung_config),
+            "xhigh" => map.xhigh = Some(rung_config),
+            _ => panic!("unexpected rung key in test"),
+        }
+        crate::config::NamedProviderModelConfig {
+            id: id.to_string(),
+            reasoning_map: Some(map),
+            ..Default::default()
+        }
+    };
+    let first = crate::config::NamedProviderConfig {
+        base_url: "http://127.0.0.1:1/v1".to_string(),
+        display_name: Some("Twin Gateway".to_string()),
+        models: vec![model_with("shared-model", "high", Some("very_high"))],
+        ..Default::default()
+    };
+    let second = crate::config::NamedProviderConfig {
+        base_url: "http://127.0.0.1:2/v1".to_string(),
+        display_name: Some("Twin Gateway".to_string()),
+        // Different rung key and value: `high` here would collide with
+        // twin-a's rung key and hide the misroute.
+        models: vec![model_with("shared-model", "xhigh", Some("minimal"))],
+        ..Default::default()
+    };
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert("twin-a".to_string(), first);
+    providers.insert("twin-b".to_string(), second);
+
+    let by_route = configured_reasoning_efforts_for_route_in(
+        Some("openai-compatible:twin-b"),
+        Some("Twin Gateway"),
+        Some("shared-model"),
+        &providers,
+    )
+    .expect("the route key must name the serving profile even when the label is shared");
+    // Enabled rungs come first (ladder uses rung keys, not effort values),
+    // then the swarm sentinels.
+    assert_eq!(
+        by_route.first().map(String::as_str),
+        Some("xhigh"),
+        "twin-b's ladder must be offered, not twin-a's"
+    );
+    assert!(!by_route.iter().any(|e| e == "high"));
+    let by_route_a = configured_reasoning_efforts_for_route_in(
+        Some("openai-compatible:twin-a"),
+        Some("Twin Gateway"),
+        Some("shared-model"),
+        &providers,
+    )
+    .expect("the other route key must resolve its own profile");
+    assert_eq!(by_route_a.first().map(String::as_str), Some("high"));
+    assert!(!by_route_a.iter().any(|e| e == "xhigh"));
+    // No route key: fall back to the label lookup unchanged.
+    let by_label =
+        configured_reasoning_efforts_in(Some("Twin Gateway"), Some("shared-model"), &providers)
+            .expect("label fallback keeps working for older servers");
+    assert_eq!(by_label, by_route_a);
+    // An unknown route key must not break the label fallback either.
+    let unknown_key = configured_reasoning_efforts_for_route_in(
+        Some("openai-compatible:gone"),
+        Some("Twin Gateway"),
+        Some("shared-model"),
+        &providers,
+    )
+    .expect("unknown route key falls back to the label lookup");
+    assert_eq!(unknown_key, by_label);
+}

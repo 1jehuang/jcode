@@ -2238,6 +2238,7 @@ fn test_remote_model_changed_updates_resolved_credential() {
             provider_oauth_account_label: None,
             resolved_credential: Some(jcode_provider_core::ResolvedCredential::ApiKey),
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );
@@ -2267,6 +2268,7 @@ fn model_changed_event(
         provider_oauth_account_label: None,
         resolved_credential: None,
         reasoning_effort: reasoning_effort.map(str::to_string),
+    provider_route_key: None,
     }
 }
 
@@ -2333,6 +2335,7 @@ fn test_remote_model_changed_for_same_model_adopts_window_silently() {
             provider_oauth_email: None,
             provider_oauth_account_label: None,
             reasoning_effort,
+        provider_route_key: None,
         },
         &mut remote,
     );

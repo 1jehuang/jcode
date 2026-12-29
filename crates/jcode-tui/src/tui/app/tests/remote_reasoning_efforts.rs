@@ -190,3 +190,62 @@ id = "mock-model"
         assert!(efforts.is_empty());
     });
 }
+
+#[test]
+fn route_key_disambiguates_profiles_sharing_a_display_label() {
+    // Two profiles share "Twin Gateway" and both list the model with different
+    // ladders. The display label alone cannot say which profile serves the
+    // session; the server-reported route key (`openai-compatible:<profile>`)
+    // must drive `remote_available_efforts` (greptile "shared labels mix
+    // effort choices").
+    let config = r#"
+[providers.twin-a]
+base_url = "http://127.0.0.1:1/v1"
+display_name = "Twin Gateway"
+
+[[providers.twin-a.models]]
+id = "shared-model"
+
+[providers.twin-a.models.reasoning_map]
+[providers.twin-a.models.reasoning_map.high]
+reasoning_effort = "very_high"
+
+[providers.twin-b]
+base_url = "http://127.0.0.1:2/v1"
+display_name = "Twin Gateway"
+
+[[providers.twin-b.models]]
+id = "shared-model"
+
+[providers.twin-b.models.reasoning_map]
+[providers.twin-b.models.reasoning_map.xhigh]
+reasoning_effort = "minimal"
+"#;
+    with_mapped_profile_env(None, config, || {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("Twin Gateway".to_string());
+        app.remote_provider_model = Some("shared-model".to_string());
+        app.remote_provider_route_key = Some("openai-compatible:twin-b".to_string());
+
+        let efforts = app.remote_available_efforts();
+        assert_eq!(
+            efforts.first().map(String::as_str),
+            Some("xhigh"),
+            "twin-b's ladder must be offered, not twin-a's: {efforts:?}"
+        );
+        assert!(!efforts.iter().any(|e| e == "high"));
+
+        // Without the route key (older server), the label lookup applies.
+        app.remote_provider_route_key = None;
+        let by_label = app.remote_available_efforts();
+        assert_eq!(by_label.first().map(String::as_str), Some("high"));
+        assert!(!by_label.iter().any(|e| e == "xhigh"));
+
+        // Switching to the other twin changes only the route key.
+        app.remote_provider_route_key = Some("openai-compatible:twin-a".to_string());
+        let efforts = app.remote_available_efforts();
+        assert_eq!(efforts.first().map(String::as_str), Some("high"));
+        assert!(!efforts.iter().any(|e| e == "xhigh"));
+    });
+}

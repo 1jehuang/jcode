@@ -1014,6 +1014,7 @@ fn test_remote_model_switch_failure_shows_actionable_guidance() {
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );
@@ -1130,6 +1131,7 @@ fn test_remote_model_switch_failure_restores_deferred_prompt() {
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );
