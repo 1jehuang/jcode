@@ -359,6 +359,56 @@ async fn no_background_authority_after_a_relay_refusal() -> Result<()> {
 }
 
 #[tokio::test]
+async fn damaged_payload_cannot_run_or_strand_the_session() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    assert_eq!(f.enqueue(SECOND, "pause").send().await?.status(), 202);
+    timeout(Duration::from_secs(3), f.started.notified()).await?;
+    assert_eq!(f.enqueue(THIRD, "original").send().await?.status(), 202);
+    let next = uuid::Uuid::new_v4().to_string();
+    assert_eq!(f.enqueue(&next, "dependent").send().await?.status(), 202);
+    let payload = f
+        .tenant_root()
+        .join(format!("native-inbox/{ID}/{THIRD}.prompt"));
+    let different = String::from_utf8(fs::read(&payload)?)?.replace("original", "modified");
+    fs::write(&payload, different)?;
+    f.finish.notify_one();
+    f.receipt(SECOND, "committed").await?;
+    f.receipt(THIRD, "failed").await?;
+    f.receipt(&next, "blocked").await?;
+    assert!(!payload.exists());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    let fresh = uuid::Uuid::new_v4().to_string();
+    assert_eq!(f.enqueue(&fresh, "new input").send().await?.status(), 202);
+    f.receipt(&fresh, "committed").await?;
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_relay_is_rechecked_without_another_mobile_request() -> Result<()> {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let mut f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    f.handlers.inbox_check = Some(|_, _| {
+        ensure!(
+            CHECKS.fetch_add(1, Ordering::SeqCst) != 0,
+            "delivery pending"
+        );
+        Ok(true)
+    });
+    f.gateway = f.sibling().await?;
+    assert_eq!(f.enqueue(SECOND, "pause").send().await?.status(), 202);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    timeout(Duration::from_secs(4), f.started.notified()).await?;
+    assert!(CHECKS.load(Ordering::SeqCst) >= 2);
+    f.finish.notify_one();
+    f.receipt(SECOND, "committed").await?;
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn bounded_queue_keeps_the_original_ids_when_full() -> Result<()> {
     let f = Fixture::start().await?;
     let stream = f

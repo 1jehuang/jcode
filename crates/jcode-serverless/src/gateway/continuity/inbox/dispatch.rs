@@ -39,8 +39,20 @@ impl Runtime {
                 .unwrap_or_else(|e| e.into_inner())
                 .idle
                 .track(tenant.as_key(), &store.session, true);
-            if let Err(error) = self.run(tenant, store, owner, account, github).await {
-                oplog::log(format!("native inbox worker suspended: {error:#}"));
+            let state = match self
+                .run(tenant, &store, &owner.entry, account, github)
+                .await
+            {
+                Ok(state) => state,
+                Err(_) => {
+                    // Don't log the body, parse error or account. An unreadable
+                    // payload must not strand this FIFO or authorize a retry.
+                    oplog::log("native inbox worker could not confirm delivery");
+                    State::Failed
+                }
+            };
+            if retire(store, owner, state).await.is_err() {
+                oplog::log("native inbox receipt storage unavailable");
             }
         });
     }
@@ -98,12 +110,11 @@ impl Runtime {
     async fn run(
         &self,
         tenant: TenantId,
-        store: Store,
-        owner: Owner,
+        store: &Store,
+        item: &store::Entry,
         account: Option<Arc<SecretString>>,
         github: Option<github::Credentials>,
-    ) -> Result<()> {
-        let item = &owner.entry;
+    ) -> Result<State> {
         let session = &store.session;
         let turn = &item.turn;
         // A verified account can exchange for either hosted login. For this
@@ -139,11 +150,11 @@ impl Runtime {
                     waited = true;
                     sleep(Duration::from_millis(250)).await;
                 }
-                None => return Ok(()),
+                None => return Ok(State::Blocked),
             }
         }
-        let state = if let Some(state) = settled(&ctx, session, turn)? {
-            state
+        if let Some(state) = settled(&ctx, session, turn)? {
+            Ok(state)
         } else if let Some(checked) = checked.filter(|_| now_unix_s() < item.expires) {
             let mut workspace = MobileWorkspace::inbox(
                 &ctx,
@@ -157,14 +168,11 @@ impl Runtime {
             );
             let _git = github.map(|creds| creds.bind(&mut workspace));
             ctx.sandbox = Some(workspace);
-            self.execute(&ctx, &store, item, account.as_deref(), checked, waited)
-                .await?
+            self.execute(&ctx, store, item, account.as_deref(), checked, waited)
+                .await
         } else {
-            State::Blocked
-        };
-        // Only the head may retire. A following message can start solely if
-        // this exact ID became the committed parent; failure cannot rebase it.
-        tokio::task::spawn_blocking(move || store.finish(&owner.entry.turn, state)).await?
+            Ok(State::Blocked)
+        }
     }
 
     async fn execute(
@@ -177,7 +185,9 @@ impl Runtime {
         mut waited: bool,
     ) -> Result<State> {
         let session = &store.session;
-        let data = store.body(item)?;
+        let scoped = store.clone();
+        let entry = item.clone();
+        let data = tokio::task::spawn_blocking(move || scoped.body(&entry)).await??;
         let (id, mut req) = parse(&data, &item.provider).await?;
         ensure!(&id == session, "mismatched queued session");
         req.context
@@ -334,6 +344,33 @@ impl Runtime {
             "computer delivery pending"
         );
         Ok(true)
+    }
+}
+
+/// Even an input rejected before reaching the head cannot retire out of
+/// order. Only the committed parent, never a failed receipt, can unlock a
+/// successor. Retry receipt persistence only, never the turn or any tool.
+async fn retire(store: Store, owner: Owner, state: State) -> Result<()> {
+    let mut retries = 0;
+    loop {
+        let result = match store.position(&owner.entry.turn) {
+            Ok(None) => return Ok(()),
+            Ok(Some(0)) => {
+                let scoped = store.clone();
+                let turn = owner.entry.turn.clone();
+                tokio::task::spawn_blocking(move || scoped.finish(&turn, state)).await?
+            }
+            Ok(Some(_)) => {
+                sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_ok() || retries >= 3 {
+            return result;
+        }
+        retries += 1;
+        sleep(Duration::from_secs(retries)).await;
     }
 }
 

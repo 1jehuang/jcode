@@ -149,7 +149,10 @@ impl Store {
         let _guard = self.lock()?;
         let mut owners = Vec::new();
         for entry in self.read()?.queue {
-            let file = self.scoped.scoped_reader(self.payload(&entry.turn))?;
+            // A missing payload becomes an empty, locked file, never a
+            // reconstructed message. The digest check will fail this entry
+            // without stopping recovery of the entire session.
+            let file = self.scoped.scoped_lock_file(self.payload(&entry.turn))?;
             match file.try_lock() {
                 Ok(()) => owners.push(Owner { _lock: file, entry }),
                 Err(TryLockError::WouldBlock) => continue,
@@ -160,7 +163,12 @@ impl Store {
     }
 
     pub fn body(&self, item: &Entry) -> Result<Vec<u8>> {
-        let bytes = self.scoped.read_scoped(self.payload(&item.turn))?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        self.scoped
+            .scoped_reader(self.payload(&item.turn))?
+            .take(item.bytes as u64 + 1)
+            .read_to_end(&mut bytes)?;
         ensure!(
             bytes.len() == item.bytes && digest(&bytes) == item.digest,
             "invalid inbox payload"
