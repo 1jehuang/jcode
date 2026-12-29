@@ -19,6 +19,7 @@
 (require 'jcode-emacs-render)
 (require 'jcode-emacs-sessions)
 (require 'jcode-emacs-panels)
+(require 'jcode-emacs-side-window)
 
 (defun jcode-emacs-commands--error-p (frame)
   "Return non-nil when reply FRAME is an error event."
@@ -398,6 +399,10 @@ and places point at the end so the user can type and press RET."
     (define-key map (kbd "o") #'jcode-emacs-todos)
     (define-key map (kbd "I") #'jcode-emacs-insert-todos)
     (define-key map (kbd "e") #'jcode-emacs-focus-input)
+    (define-key map (kbd "S") #'jcode-emacs-side-window-toggle)
+    (define-key map (kbd "C") #'jcode-emacs-side-window-cycle-source)
+    (define-key map (kbd "+") #'jcode-emacs-side-window-resize)
+    (define-key map (kbd "T") #'jcode-emacs-side-window-treemacs)
     map)
   "Keymap bound to the `C-c j' prefix.")
 

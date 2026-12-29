@@ -46,6 +46,15 @@ bundled `lisp/` directory automatically.
 4. Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
    walks the send history. Transcript buffer: `TAB` folds/unfolds cards
    and reasoning blocks.
+5. Right side window: `C-c j S` toggles a side window showing the current
+   source (`side-panel` by default), `C-c j C` cycles sources
+   (`side-panel` → `todo` → `treemacs`), `C-c j +` widens it by 4 columns
+   (`C-u -4 C-c j +` narrows; initial width/side are
+   `jcode-emacs-side-window-width` / `jcode-emacs-side-window-side`), and
+   `C-c j T` opens the treemacs source directly (requires the optional
+   `treemacs` package; otherwise a readable error is shown). Incoming
+   `side_panel_state` updates still refresh the buffer but never pop the
+   side window back up after you hide it.
 
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.
@@ -65,6 +74,8 @@ the handshake; it does not create or display session buffers.
 | `jcode-emacs-reconnect-backoff-factor` | `2.0` | Backoff multiplier |
 | `jcode-emacs-archive-on-kill` | `nil` | Archive sessions created by `create_session` on `kill-buffer` |
 | `jcode-emacs-input-window-height` | `0.2` | Input window height: fraction of window height or integer lines (min `window-min-height`) |
+| `jcode-emacs-side-window-side` | `'right` | Side used by the side window (`right` or `left`) |
+| `jcode-emacs-side-window-width` | `36` | Side-window width in columns (adjustable with `C-c j +`) |
 
 Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
 `XDG_RUNTIME_DIR` → `TMPDIR` → `temporary-file-directory`

@@ -74,6 +74,8 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   models-current
   (pending-images nil)
   (created-by-client nil)
+  side-window-source
+  (side-window-hidden nil)
   last-error)
 
 (declare-function jcode-emacs-chat-mode--open-buffer "jcode-emacs-chat-mode" (session))
