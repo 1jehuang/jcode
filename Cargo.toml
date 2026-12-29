@@ -352,6 +352,25 @@ codegen-units = 256
 [profile.selfdev.package."jcode-serverless-tui"]
 opt-level = 2
 
+# `jcode-app-core` is the largest workspace crate. With the default 256 codegen
+# units one rustc invocation peaks above the free RAM of a 7 GB machine with a
+# desktop session running, and the kernel SIGKILLs it mid-link. Fewer units cost
+# a little incremental parallelism and keep the selfdev build reproducible on
+# small hosts.
+[profile.selfdev.package.jcode-app-core]
+codegen-units = 8
+
+[profile.selfdev.package.jcode-base]
+codegen-units = 4
+
+# Test builds link the same two large crates plus their test harness; use the
+# same reduced CGU count so `cargo test` also survives low-memory hosts.
+[profile.test.package.jcode-app-core]
+codegen-units = 2
+
+[profile.test.package.jcode-base]
+codegen-units = 2
+
 # Full LTO release for stable/distribution builds
 [profile.release-lto]
 inherits = "release"

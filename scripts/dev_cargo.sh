@@ -436,13 +436,12 @@ available_memory_kib() {
 selfdev_low_memory_default_needed() {
   [[ "$(uname -s)" == "Linux" ]] || return 1
   [[ -r /proc/meminfo ]] || return 1
-  command -v pgrep >/dev/null 2>&1 || return 1
-  pgrep -x earlyoom >/dev/null 2>&1 || return 1
 
-  local mem_total_kib mem_available_kib swap_total_kib
+  local mem_total_kib mem_available_kib swap_total_kib swap_free_kib
   mem_total_kib=$(meminfo_kib MemTotal)
   mem_available_kib=$(meminfo_kib MemAvailable)
   swap_total_kib=$(meminfo_kib SwapTotal)
+  swap_free_kib=$(meminfo_kib SwapFree)
   [[ -n "$mem_total_kib" && -n "$mem_available_kib" && -n "$swap_total_kib" ]] || return 1
 
   # On small no-swap machines, earlyoom can terminate the root jcode rustc
@@ -450,7 +449,22 @@ selfdev_low_memory_default_needed() {
   # Keep this adaptive so larger workstations, and currently-idle smaller
   # workstations with enough headroom, retain the faster inherited selfdev
   # profile by default.
-  (( swap_total_kib == 0 && mem_total_kib < 24576 * 1024 && mem_available_kib < 8192 * 1024 ))
+  if (( swap_total_kib == 0 && mem_total_kib < 24576 * 1024 && mem_available_kib < 8192 * 1024 )); then
+    return 0
+  fi
+
+  # Swap can be present but already exhausted. There is no spill headroom left,
+  # so the kernel OOM killer fires just like on a no-swap box. Treat low
+  # available RAM and full swap as the same low-memory condition even when
+  # earlyoom is not installed.
+  if (( mem_available_kib < 4096 * 1024 )); then
+    return 0
+  fi
+  if (( swap_total_kib > 0 && swap_free_kib < 512 * 1024 && mem_available_kib < 8192 * 1024 )); then
+    return 0
+  fi
+
+  return 1
 }
 
 cpu_count() {
@@ -613,15 +627,35 @@ maybe_configure_low_memory_selfdev() {
       ;;
   esac
 
-  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
-  export CARGO_PROFILE_SELFDEV_INCREMENTAL="${CARGO_PROFILE_SELFDEV_INCREMENTAL:-true}"
+  local mem_available_kib swap_free_kib no_headroom=0
+  mem_available_kib=$(meminfo_kib MemAvailable)
+  swap_free_kib=$(meminfo_kib SwapFree)
+  if [[ "$mem_available_kib" =~ ^[0-9]+$ ]] && (( mem_available_kib < 4096 * 1024 )); then
+    no_headroom=1
+  fi
+  if [[ "$swap_free_kib" =~ ^[0-9]+$ ]] && (( swap_free_kib < 512 * 1024 )); then
+    no_headroom=1
+  fi
+
+  if (( no_headroom )); then
+    # Incremental state adds a large in-memory working set on top of the CGU
+    # graph. With no reclaimable RAM and no usable swap, keeping it enabled
+    # turns the largest crates into guaranteed OOM kills. Correctness first:
+    # do a clean non-incremental compile instead.
+    export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+    export CARGO_PROFILE_SELFDEV_INCREMENTAL="${CARGO_PROFILE_SELFDEV_INCREMENTAL:-false}"
+    export JCODE_PARALLEL_FRONTEND="${JCODE_PARALLEL_FRONTEND:-0}"
+  else
+    export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-1}"
+    export CARGO_PROFILE_SELFDEV_INCREMENTAL="${CARGO_PROFILE_SELFDEV_INCREMENTAL:-true}"
+  fi
   export CARGO_PROFILE_SELFDEV_CODEGEN_UNITS="${CARGO_PROFILE_SELFDEV_CODEGEN_UNITS:-256}"
   # The low-memory profile deliberately keeps incremental compilation enabled
   # to avoid repeatedly rebuilding large root crates. sccache rejects Cargo
   # incremental builds, so default to direct rustc unless the caller opts out
   # of low-memory mode entirely.
   export SCCACHE_DISABLE="${SCCACHE_DISABLE:-1}"
-  selfdev_low_memory_status="enabled:incremental=${CARGO_PROFILE_SELFDEV_INCREMENTAL},codegen-units=${CARGO_PROFILE_SELFDEV_CODEGEN_UNITS}"
+  selfdev_low_memory_status="enabled:incremental=${CARGO_PROFILE_SELFDEV_INCREMENTAL},codegen-units=${CARGO_PROFILE_SELFDEV_CODEGEN_UNITS},no-headroom=${no_headroom}"
   log "using low-memory selfdev overrides (${selfdev_low_memory_status#enabled:})"
 }
 
