@@ -168,6 +168,7 @@ guest OS isolation, or arbitrary user code is claimed.
 | Login and grants | Validated `RemoteId` including serde. Hosted context derives identity from its private store and issues its grant from the same identity. | Correct account authority, signature security, expiry and operator authorization. |
 | Vault and provider | Scoped vault and OAuth keys, concurrent import, restart, rotation, BYOK and auth-proxy tests. | All external provider effects, temporary credentials, logging and cache behavior. |
 | Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
+| [Hosted session search](#hosted-session-search) | A native turn binds a tenant store and a session. Every scan checks the exact execution key. No ambient search fallback. | Correct login and store assignment, the filesystem assumptions above and the projection from stored turns to search results. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
 
 The [auth proxy test](../../crates/jcode-serverless/src/auth_proxy/credential_tests.rs)
@@ -205,6 +206,28 @@ public inputs. The SMT transition cannot establish this by itself. Closing it
 requires an inventory of effects, restricting ambient capabilities and verifying
 those adapters and their composition, including reload and async callbacks.
 Do not use passing CI as certification of the deployed service.
+
+### Hosted session search
+
+For a fixed query and unchanged account history, changing another account's
+history or the gateway's local files must not change the report, including
+counts, ordering and context. The boundary is the authenticated **account**.
+The current session identifies the caller, not the only chat it may search.
+
+* [Search.form](form/Search.form) proves that an allowed scope requires a
+  binding and both identities to match. A report over the owner's projected
+  row agrees with a solo run. The proof assumes the report reads only that
+  row. It does not prove the Rust implementation makes those reads.
+* [Reader tests](../../crates/jcode-serverless/src/gateway/session_search/tests.rs)
+  check execution keys, projection, limits and linked or replaced files.
+  [Runtime tests](../../crates/jcode-app-core/src/serverless_runtime/session_search_tests.rs)
+  compare complete nested tool receipts before and after foreign writes, and
+  require two simultaneous authenticated accounts using identical session IDs
+  to receive their own answer and surrounding prompt, never their peer's.
+* Run the [release canary](../../docs/SERVERLESS.md#verify-the-turn-not-just-the-listener)
+  on the exact binary before rollout. It requires a positive owner hit and
+  rejects foreign, host-local and external markers in the tool response.
+  A tool that always returns no results fails this check too.
 
 ### Vault insert refinement
 
