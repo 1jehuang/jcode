@@ -1,6 +1,6 @@
 //! No system manager, network, installed binary or real credential is involved.
 use super::super::{
-    Access, Awake, Frame, LOGIN_INTERVAL, Lease, SERVERLESS_URL_ENV, catalog, http,
+    Access, Awake, Frame, LOGIN_INTERVAL, Lease, SERVERLESS_URL_ENV, Wire, catalog, http,
 };
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
@@ -279,12 +279,14 @@ async fn owner_recovers_after_network_loss_and_drops_idle_worker_on_revocation()
             2 => Err(http::Failure::Retry),
             3 => Ok((
                 streams.next().unwrap(),
+                Wire::FormV1,
                 SystemTime::now() + Duration::from_secs(5),
             )),
             4 => {
                 signal.take().unwrap().send(()).unwrap();
                 Ok((
                     streams.next().unwrap(),
+                    Wire::Json,
                     SystemTime::now() + Duration::from_secs(60),
                 ))
             }

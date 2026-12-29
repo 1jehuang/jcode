@@ -1,15 +1,15 @@
 //! A connection owns one request table. Registration, cancellation, terminal
 //! delivery and disconnect all use the same lock. A stale reply can never be
 //! routed to the currently selected worker or to a different kind of RPC.
+#[cfg(test)]
+pub(super) use super::wire::read_frame;
 use super::*;
 use futures::FutureExt;
 use std::collections::HashSet;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-const MAX_FRAME: u64 = 128 * 1024 * 1024;
 // Retirement is best-effort, not a second I/O deadline. With 8 KiB reads a
 // full Tokio budget currently covers about 1 MiB. Allow enough cooperative
 // yields for a buffered 20 MiB image after base64 expansion and trailing
@@ -23,39 +23,36 @@ pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 const PROBE_IDLE: Duration = Duration::from_secs(5);
 const PROBE_LIMIT: Duration = Duration::from_secs(8);
 
-/// Do not interpret a valid JSON prefix from a dropped connection as a receipt.
-pub(super) async fn read_frame<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<Option<Frame>> {
-    let mut line = Vec::new();
-    let bytes = reader.take(MAX_FRAME).read_until(b'\n', &mut line).await?;
-    if bytes == 0 {
-        return Ok(None);
-    }
-    anyhow::ensure!(
-        line.last() == Some(&b'\n'),
-        "oversized or incomplete worker frame"
-    );
-    // Do not include raw tool data, provider input or grant values in diagnostics.
-    serde_json::from_slice(&line)
-        .map(Some)
-        .map_err(|_| anyhow::anyhow!("invalid worker frame"))
-}
-
 pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut outgoing: mpsc::UnboundedReceiver<Frame>,
+    mut wire: Wire,
 ) -> Result<()> {
+    let mut bytes = Vec::with_capacity(256);
     while let Some(frame) = outgoing.recv().await {
-        let mut bytes = serde_json::to_vec(&frame).context("serialize worker frame")?;
-        bytes.push(b'\n');
-        anyhow::ensure!(bytes.len() as u64 <= MAX_FRAME, "oversized worker frame");
+        wire.encode(&frame, &mut bytes)?;
+        // Only the first, unbound stdio probe can enqueue this ACK. It must
+        // be sent as JSON, ahead of any negotiated replies on this FIFO.
+        if matches!(
+            frame,
+            Frame::EnvInfo {
+                wire_form_v1_ack: true,
+                ..
+            }
+        ) {
+            wire = Wire::FormV1;
+        }
+        drop(frame);
         timeout(WRITE_LIMIT, async {
             writer.write_all(&bytes).await?;
             writer.flush().await
         })
         .await
         .context("worker frame write deadline")??;
+        // Keep a reusable buffer for the hot path, not the last large image.
+        if bytes.capacity() > 64 * 1024 {
+            bytes = Vec::new();
+        }
     }
     Ok(())
 }
@@ -215,6 +212,7 @@ impl Client {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             working_dir: None,
             health_only: true,
+            wire_form_v1: false,
         }) else {
             return false;
         };
@@ -522,11 +520,12 @@ impl Drop for Request {
 }
 
 pub(super) fn spawn_client_io<R, W>(
-    reader: R,
+    mut reader: BufReader<R>,
     writer: W,
     child: Option<tokio::process::Child>,
     announced_name: Option<String>,
     client_env: Option<String>,
+    wire: Wire,
 ) -> (Arc<Client>, oneshot::Receiver<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -551,9 +550,8 @@ where
     tokio::spawn(async move {
         let _child = child;
         let read = async {
-            let mut reader = BufReader::new(reader);
             let mut trailing = 0;
-            while let Some(frame) = read_frame(&mut reader).await? {
+            while let Some(frame) = wire.read(&mut reader).await? {
                 let Some(client) = weak.upgrade() else {
                     break;
                 };
@@ -572,7 +570,7 @@ where
         // the other half open. Never detach a stuck writer or a child process.
         let result = tokio::select! {
             result = &mut read => result,
-            result = write_frames(writer, outgoing) => {
+            result = write_frames(writer, outgoing, wire) => {
                 if result.is_err() && !released.is_cancelled()
                     && let Some(client) = weak.upgrade()
                 {

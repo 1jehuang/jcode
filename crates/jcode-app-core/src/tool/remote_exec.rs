@@ -3,7 +3,8 @@
 //! telemetry, context guard) stays where it is.
 //!
 //! The runtime sets `JCODE_EXEC_WORKER` to a shell command whose stdin/stdout
-//! speak the newline-delimited JSON protocol below. The command is the whole
+//! start with newline-delimited JSON. A managed sandbox can negotiate Form on
+//! its private probe, reverse workers on HTTP 101. The command is the whole
 //! transport contract, so the same runtime can target a local process
 //! (`jcode server exec-worker`), a container (`docker exec -i box jcode server
 //! exec-worker`), an SSH host, or a serverless sandbox behind a relay.
@@ -176,6 +177,9 @@ enum Frame {
         // Older probe-capable peers ignore this field and send normal EnvInfo.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         health_only: bool,
+        // Only a managed sandbox's first stdio probe makes this offer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wire_form_v1: bool,
     },
     EnvInfo {
         id: u64,
@@ -184,6 +188,8 @@ enum Frame {
         // startup probe may enable this extension on the gateway.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         status_v1: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wire_form_v1_ack: bool,
     },
     // Echoes contain no workspace data. Never time a filesystem operation
     // or a tool call as a network round trip.
@@ -357,7 +363,14 @@ where
     let name = announced
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let (client, disconnected) = spawn_client_io(reader, writer, None, announced, client_env);
+    let (client, disconnected) = spawn_client_io(
+        BufReader::new(reader),
+        writer,
+        None,
+        announced,
+        client_env,
+        Wire::negotiated(capabilities.form_v1),
+    );
     client.configure(capabilities);
     let config = SessionWorkerConfig {
         command: String::new(),
@@ -694,6 +707,8 @@ pub fn has_remote_worker(session_id: &str) -> bool {
 
 mod transport;
 use transport::{Client, spawn_client_io};
+mod wire;
+use wire::Wire;
 mod inference;
 pub(crate) use inference::{Callbacks, infer};
 mod video;
@@ -867,7 +882,14 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let (client, _) = spawn_client_io(stdout, stdin, Some(child), None, None);
+    let (client, _) = spawn_client_io(
+        BufReader::new(stdout),
+        stdin,
+        Some(child),
+        None,
+        None,
+        Wire::Json,
+    );
     pool.insert(pool_key.to_owned(), Arc::clone(&client));
     Ok((client, config.working_dir))
 }
@@ -1046,6 +1068,7 @@ pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: configured_dir.or(working_dir),
         health_only: false,
+        wire_form_v1: false,
     })?;
     let Frame::EnvInfo { info, .. } = request.recv(std::time::Duration::from_secs(15)).await?
     else {

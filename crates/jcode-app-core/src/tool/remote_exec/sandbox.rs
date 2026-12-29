@@ -313,8 +313,8 @@ pub(crate) struct Guest {
     pub github: Option<jcode_serverless::gateway::GitHubGuest>,
 }
 
-/// Probe privately before publishing the stream. EOF, timeout, and cancellation
-/// during startup all drop the only strong reference to the worker pump.
+/// Probe privately before publishing the stream. The startup exchange is the
+/// only RPC on the socket until we know which codec its I/O pump should use.
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
@@ -331,27 +331,51 @@ where
         "not a serverless workspace"
     );
     let guest_id = guest.id;
-    let (reader, writer) = tokio::io::split(stream);
-    let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
-    anyhow::ensure!(
-        client.guest.set(guest).is_ok(),
-        "sandbox worker already has a guest identity"
-    );
-    let mut probe = client.submit(Frame::ProbeEnv {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::new(reader);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let probe = Frame::ProbeEnv {
+        id,
         working_dir: Some(cwd.clone()),
         health_only: false,
-    })?;
-    let Frame::EnvInfo {
-        info, status_v1, ..
-    } = probe.recv(Duration::from_secs(15)).await?
+        wire_form_v1: true,
+    };
+    let response = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut bytes = Vec::new();
+        Wire::Json.encode(&probe, &mut bytes)?;
+        writer.write_all(&bytes).await?;
+        writer.flush().await?;
+        Wire::Json.read(&mut reader).await
+    })
+    .await
+    .context("sandbox worker probe deadline")??;
+    let Some(Frame::EnvInfo {
+        id: reply_id,
+        info,
+        status_v1,
+        wire_form_v1_ack,
+    }) = response
     else {
         anyhow::bail!("sandbox worker probe failed");
     };
     anyhow::ensure!(
-        info.working_dir.as_ref() == Some(&cwd) && info.os == "linux" && client.touch(),
+        id != 0 && reply_id == id && info.working_dir.as_ref() == Some(&cwd) && info.os == "linux",
         "sandbox worker is not ready"
     );
+    // Pass through the original buffer, including bytes following the ACK.
+    let (client, disconnected) = spawn_client_io(
+        reader,
+        writer,
+        None,
+        Some(NAME.into()),
+        None,
+        Wire::negotiated(wire_form_v1_ack),
+    );
+    anyhow::ensure!(
+        client.guest.set(guest).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
+    anyhow::ensure!(client.touch(), "sandbox worker disconnected");
     if status_v1 {
         client.enable_status();
     }

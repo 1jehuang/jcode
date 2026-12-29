@@ -97,8 +97,14 @@ impl Pool {
                 let device = &connection.device;
                 device.accept(&mut stream).await?;
                 let (reader, writer) = stream.into_split();
-                let (client, mut disconnected) =
-                    spawn_client_io(reader, writer, None, Some(device.name().to_owned()), None);
+                let (client, mut disconnected) = spawn_client_io(
+                    BufReader::new(reader),
+                    writer,
+                    None,
+                    Some(device.name().to_owned()),
+                    None,
+                    Wire::negotiated(device.uses_form_v1()),
+                );
                 let client = connection.client.get_or_init(|| client);
                 if device.supports_status() {
                     client.enable_status();

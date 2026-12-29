@@ -649,7 +649,7 @@ async fn admitted_turn(
             admission,
             executor,
             None,
-            stream_events,
+            stream_events.then_some(jcode_form_wire::Format::Sse),
             true,
             false,
             Default::default(),

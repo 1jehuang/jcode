@@ -191,7 +191,11 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
 
 fn start(device: Device) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<Result<()>>) {
     let (peer, worker) = tokio::io::duplex(8192);
-    let task = tokio::spawn(async move { device.serve(worker, Lease::Fixture(OWNER)).await });
+    let task = tokio::spawn(async move {
+        device
+            .serve(worker, Wire::Json, Lease::Fixture(OWNER))
+            .await
+    });
     (BufReader::new(peer), task)
 }
 
@@ -354,7 +358,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     let conflict = timeout(
         Duration::from_secs(1),
         device(home.root()).run(&login, async |_| {
-            Err::<(DuplexStream, SystemTime), _>(http::Failure::Conflict)
+            Err::<(DuplexStream, Wire, SystemTime), _>(http::Failure::Conflict)
         }),
     )
     .await?
@@ -369,6 +373,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
             match attempts.len() {
                 1 => Ok((
                     tokio::io::duplex(256).0,
+                    Wire::Json,
                     SystemTime::now() + Duration::from_secs(60),
                 )),
                 2 => Err(http::Failure::Conflict), // old slot not yet released

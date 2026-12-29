@@ -5,6 +5,58 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
+#[tokio::test]
+async fn worker_wire_requires_exact_101_ack_and_keeps_pipelined_bytes() -> Result<()> {
+    for (ack, wire) in [
+        ("", Some(Wire::Json)),
+        ("x-jcode-worker-wire: form.v1\r\n", Some(Wire::FormV1)),
+        ("X-Jcode-Worker-Wire: form.v10\r\n", None),
+        (
+            "X-Jcode-Worker-Wire: form.v1\r\nx-jcode-worker-wire: form.v1\r\n",
+            None,
+        ),
+    ] {
+        let (peer, worker) = tokio::io::duplex(8192);
+        let task = tokio::spawn(upgrade_and_serve_ready(
+            worker,
+            "fixture",
+            "session",
+            "fixture",
+            None,
+            uuid::Uuid::nil(),
+            WorkerLifecycle::default(),
+        ));
+        let mut peer = BufReader::new(peer);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(peer.read_line(&mut headers).await?, 0);
+        }
+        assert!(headers.contains(",wire.worker.v1"));
+        let mut response = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n{ack}\r\n").into_bytes();
+        let mut bytes = Vec::new();
+        wire.unwrap_or(Wire::Json)
+            .encode(&Frame::EnvPing { id: 27 }, &mut bytes)?;
+        response.extend_from_slice(&bytes);
+        peer.write_all(&response).await?;
+        if let Some(wire) = wire {
+            assert!(matches!(
+                timeout(Duration::from_secs(5), wire.read(&mut peer)).await??,
+                Some(Frame::EnvPong { id: 27 })
+            ));
+            // Completion does not let this socket reuse the request ID.
+            peer.write_all(&bytes).await?;
+        }
+        let err = timeout(Duration::from_secs(5), task).await??.unwrap_err();
+        assert!(err.to_string().contains(if wire.is_some() {
+            "duplicate"
+        } else {
+            "acknowledgement"
+        }));
+        assert_eq!(peer.read(&mut [0]).await?, 0);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
     Idle,

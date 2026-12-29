@@ -12,16 +12,22 @@ async fn attach(
     turn: Option<&str>,
     client: &str,
     dir: &str,
-) -> (u16, BufReader<TcpStream>) {
+    offer_form: bool,
+) -> (u16, BufReader<TcpStream>, bool) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let recovery = turn
         .map(|id| format!("{TURN_ID_HEADER}: {id}\r\n"))
         .unwrap_or_default();
+    let wire = if offer_form {
+        CAP_WORKER_WIRE_V1
+    } else {
+        "wire.worker.v10"
+    };
     let request = format!(
         "POST /v1/sessions/reconnect/worker HTTP/1.1\r\nHost: {addr}\r\n\
          {GRANT_HEADER}: {grant}\r\n{CLIENT_ENV_HEADER}: {client}\r\n\
          {ENV_NAME_HEADER}: device\r\n{WORKDIR_HEADER}: {dir}\r\n\
-         {CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_PROBE_ENV_V1}\r\n\
+         {CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_PROBE_ENV_V1},{wire}\r\n\
          {recovery}Upgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -29,11 +35,17 @@ async fn attach(
     let mut line = String::new();
     reader.read_line(&mut line).await.unwrap();
     let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let mut acknowledged = false;
     while line != "\r\n" {
         line.clear();
         assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+        if line.starts_with("X-Jcode-Worker-Wire:") {
+            assert!(!acknowledged && offer_form && status == 101);
+            assert_eq!(line, "X-Jcode-Worker-Wire: form.v1\r\n");
+            acknowledged = true;
+        }
     }
-    (status, reader)
+    (status, reader, acknowledged)
 }
 
 #[test]
@@ -54,6 +66,8 @@ fn legacy_binding_stays_recoverable_but_cannot_add_terminal_support() {
         r#"{"provider":"worker","workdir":null,"name":null,"client":null,"idle_close":true,"probe":true}"#
     );
     let original = offer.fingerprint();
+    offer.capabilities.form_v1 = true;
+    assert_eq!(offer.fingerprint(), original);
     offer.capabilities.bash_terminal = true;
     assert_ne!(offer.fingerprint(), original);
     offer.capabilities.bash_terminal = false;
@@ -91,7 +105,8 @@ async fn round(via_successor: bool) {
                         assert_eq!(name.as_deref(), Some("device"));
                         assert_eq!(id.as_deref(), Some(ENV));
                         assert!(caps.probe && !caps.bash_terminal);
-                        count.fetch_add(1, Ordering::SeqCst);
+                        let initial = count.fetch_add(1, Ordering::SeqCst) == 0;
+                        assert_eq!(caps.form_v1, initial == via_successor);
                         let closed = closed.clone();
                         Box::pin(async move {
                             while let Ok(ping) = socket.read_u8().await {
@@ -125,8 +140,17 @@ async fn round(via_successor: bool) {
     } else {
         owner.addr()
     };
-    let (status, mut worker) = attach(owner.addr(), initial.expose(), None, ENV, "/original").await;
+    let (status, mut worker, acknowledged) = attach(
+        owner.addr(),
+        initial.expose(),
+        None,
+        ENV,
+        "/original",
+        via_successor,
+    )
+    .await;
     assert_eq!(status, 101);
+    assert_eq!(acknowledged, via_successor);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let stream = client.post(format!("http://{}/v1/sessions/reconnect/turn", owner.addr()))
         .header(GRANT_HEADER, initial.expose()).header(TURN_ID_HEADER, TURN)
@@ -134,7 +158,7 @@ async fn round(via_successor: bool) {
         .json(&serde_json::json!({"provider":"openai", "prompt":"one", "context":{"submitting_client_env":ENV}}))
         .send().await.unwrap().error_for_status().unwrap();
     // Do not replace a live worker or route an arbitrary caller into this process.
-    let try_repair = |grant, id, env, cwd| attach(addr, grant, Some(id), env, cwd);
+    let try_repair = |grant, id, env, cwd| attach(addr, grant, Some(id), env, cwd, true);
     assert_eq!(try_repair(token, TURN, ENV, "/original").await.0, 503);
     worker.get_mut().write_u8(42).await.unwrap();
     assert_eq!(worker.read_u8().await.unwrap(), 43);
@@ -158,12 +182,14 @@ async fn round(via_successor: bool) {
         try_repair(token, TURN, ENV, "/original"),
         try_repair(token, TURN, ENV, "/original")
     );
-    let (mut reconnected, denied) = if a.0 == 101 {
-        (a.1, b.0)
+    let (mut reconnected, acknowledged, denied) = if a.0 == 101 {
+        (a.1, a.2, b.0)
     } else {
         assert_eq!(b.0, 101);
-        (b.1, a.0)
+        (b.1, b.2, a.0)
     };
+    // The local owner saw the new offer. A rolling handoff did not.
+    assert_eq!(acknowledged, !via_successor);
     assert_eq!(denied, 503);
     reconnected.get_mut().write_u8(62).await.unwrap();
     assert_eq!(reconnected.read_u8().await.unwrap(), 63);

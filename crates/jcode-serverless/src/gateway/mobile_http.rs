@@ -2,6 +2,7 @@
 //! explicit sandbox use during a live turn contacts the sandbox broker.
 use super::*;
 use crate::CredentialTransport;
+use jcode_form_wire::{ATTACH_CAP, ATTACH_MIME, encode_attach};
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
 use std::sync::Weak;
 
@@ -36,7 +37,7 @@ pub(super) struct Submission {
     pub(super) turn_id: Option<String>,
     pub(super) client_version: Option<String>,
     pub(super) client_os: Option<&'static str>,
-    pub(super) stream: bool,
+    pub(super) stream: Option<jcode_form_wire::Format>,
 }
 
 /// A non-serializable capability for one live request. The bearer belongs only
@@ -332,6 +333,90 @@ fn blank_chats_only_consider_eligible_mobile_defaults() {
     assert_eq!(initial_provider(snapshot, 200), None);
 }
 
+// A negotiated second reply must use the very same tenant, discovery,
+// selection preview and store checks as a standalone GetRuntimeInfo.
+async fn metadata(
+    ctx: &TenantContext,
+    provider: &str,
+    input: ApiRequest,
+    active: Arc<cancellation::TurnCancellations>,
+    models: fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>,
+    oauth: Option<MobileOAuth>,
+) -> Result<serde_json::Value> {
+    // The full runtime check runs on attach and after a selection. Read
+    // both metadata endpoints concurrently. Passive Info never calls either.
+    let (slots, routing) = match &input {
+        ApiRequest::GetRuntimeInfo { .. } if oauth.is_some() => {
+            let (slots, snapshot) =
+                tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
+            let routing = match snapshot {
+                Ok(data) => validated_routing(data),
+                Err(_) => None, // Discovery is optional. Never infer a login on failure.
+            };
+            (slots, routing)
+        }
+        ApiRequest::GetRuntimeInfo { .. }
+        | ApiRequest::SetModel { .. }
+        | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
+        _ => (Vec::new(), None),
+    };
+    // Save and report the same provider. Mobile exchanges a matching
+    // tenant grant before submission. Older proxies keep the old default.
+    let provider = if matches!(input, ApiRequest::CreateSession { .. })
+        && let Ok(snapshot) = vault_metadata(ctx, "routing").await
+    {
+        initial_provider(snapshot, now_unix_s().saturating_mul(1000))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| provider.to_owned());
+    let worker = ctx.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let routes = if slots.is_empty() {
+            vec![]
+        } else {
+            models(&slots)
+        };
+        mobile::request(&worker, &provider, input, &active, routes)
+    })
+    .await?;
+    let mut output = result.unwrap_or_else(|error| {
+        let (code, message) = if error.is::<mobile::UnknownSession>() {
+            (ErrorCode::UnknownSession, "Cloud session not found.")
+        } else {
+            (
+                ErrorCode::InvalidRequest,
+                "Cloud request unavailable for this session.",
+            )
+        };
+        serde_json::json!({"event": ApiEvent::Error { code, message: message.into() }})
+    });
+    // Only the saved provider in a successful reply identifies the route.
+    // The nested method is a selection, not the top-level serving receipt:
+    // never pin an account, fabricate a price or overwrite actual usage.
+    if let (Some(routing), Some(resolve)) = (routing, oauth)
+        && output.get("auth_method").is_none()
+        && let Some(provider) = output["provider"].as_str()
+        && let Ok(Some(preview)) = ctx
+            .store()
+            .with_account_health(false, || resolve(ctx.store(), &routing, provider))
+            .await
+    {
+        match preview {
+            MobileAccountPreview::ApiKey => output["event"]["auth_method"] = "api_key".into(),
+            MobileAccountPreview::OAuth(mask) => {
+                output["event"]["auth_method"] = "oauth".into();
+                if let Some(mask) = mask
+                    && jcode_provider_core::account_routing::valid_masked_email(&mask)
+                {
+                    output["selected_account_masked_email"] = mask.into();
+                }
+            }
+        }
+    }
+    Ok(output)
+}
+
 pub(super) async fn handle(
     stream: &mut TcpStream,
     ctx: &TenantContext,
@@ -339,6 +424,7 @@ pub(super) async fn handle(
     body: &[u8],
     handlers: GatewayHandlers,
     metrics: Arc<StdMutex<GatewayMetrics>>,
+    (caps, grant_expiry): (Option<&str>, u64),
     submission: Option<Submission>,
 ) -> Result<()> {
     let (Some(models), Some(verify), Some(executor)) = (
@@ -384,89 +470,60 @@ pub(super) async fn handle(
             )
             .await;
         };
-        // The full runtime check runs on attach and after a selection. Read
-        // both metadata endpoints concurrently. Passive Info never calls either.
-        let (slots, routing) = match &input {
-            ApiRequest::GetRuntimeInfo { .. } if handlers.mobile_oauth.is_some() => {
-                let (slots, snapshot) =
-                    tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
-                let routing = match snapshot {
-                    Ok(data) => validated_routing(data),
-                    Err(_) => None, // Discovery is optional. Never infer a login on failure.
-                };
-                (slots, routing)
-            }
-            ApiRequest::GetRuntimeInfo { .. }
-            | ApiRequest::SetModel { .. }
-            | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
-            _ => (Vec::new(), None),
-        };
         let active = metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .cancellations
             .clone();
-        // Save and report the same provider. Mobile exchanges a matching
-        // tenant grant before submission. Older proxies keep the old default.
-        let provider = if matches!(input, ApiRequest::CreateSession { .. })
-            && let Ok(snapshot) = vault_metadata(ctx, "routing").await
+        let request = |input| {
+            metadata(
+                ctx,
+                provider,
+                input,
+                active.clone(),
+                models,
+                handlers.mobile_oauth,
+            )
+        };
+        let bundle = matches!(
+            input,
+            ApiRequest::CreateSession { .. } | ApiRequest::AttachSession { .. }
+        ) && caps
+            .is_some_and(|raw| raw.split(',').any(|cap| cap.trim() == ATTACH_CAP));
+        // Mobile only uses observations younger than one second, including
+        // network time. Budget optional discovery, never the mutation itself.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        let output = request(input).await?;
+        let json = serde_json::to_vec(&output)?;
+        // Never retry a create. If the saved provider differs from the grant,
+        // the session is busy, or runtime discovery fails, return the ordinary
+        // first reply. The client will issue its normal authenticated read.
+        if bundle
+            && output["provider"] == provider
+            && output["event"]["session"]["status"] == "idle"
+            && output.get("active_turn_id").is_none()
+            && let Some(id) = output["event"]["session"]["session_id"].as_str()
+            && now_unix_s() < grant_expiry
+            && tokio::time::Instant::now() < deadline
+            && let Ok(Ok(runtime)) = tokio::time::timeout_at(
+                deadline,
+                request(ApiRequest::GetRuntimeInfo {
+                    session_id: id.to_owned(),
+                }),
+            )
+            .await
+            && runtime["provider"] == provider
+            && runtime["event"]["session_id"] == id
+            && active
+                .active_turn_id(ctx.tenant_id().as_key(), id)
+                .is_none()
+            && now_unix_s() < grant_expiry
+            && let Ok(bytes) = encode_attach(&json, &serde_json::to_vec(&runtime)?)
+            && bytes.len() <= MAX_BODY_BYTES
         {
-            initial_provider(snapshot, now_unix_s().saturating_mul(1000))
-        } else {
-            None
+            return respond(stream, "200 OK", ATTACH_MIME, &bytes).await;
         }
-        .unwrap_or_else(|| provider.to_owned());
-        let worker = ctx.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let routes = if slots.is_empty() {
-                vec![]
-            } else {
-                models(&slots)
-            };
-            mobile::request(&worker, &provider, input, &active, routes)
-        })
-        .await?;
-        let mut output = result.unwrap_or_else(|error| {
-            let (code, message) = if error.is::<mobile::UnknownSession>() {
-                (ErrorCode::UnknownSession, "Cloud session not found.")
-            } else {
-                (
-                    ErrorCode::InvalidRequest,
-                    "Cloud request unavailable for this session.",
-                )
-            };
-            serde_json::json!({"event": ApiEvent::Error { code, message: message.into() }})
-        });
-        // Only the saved provider in a successful reply identifies the route.
-        // The nested method is a selection, not the top-level serving receipt:
-        // never pin an account, fabricate a price or overwrite actual usage.
-        if let (Some(routing), Some(resolve)) = (routing, handlers.mobile_oauth)
-            && output.get("auth_method").is_none()
-            && let Some(provider) = output["provider"].as_str()
-            && let Ok(Some(preview)) = ctx
-                .store()
-                .with_account_health(false, || resolve(ctx.store(), &routing, provider))
-                .await
-        {
-            match preview {
-                MobileAccountPreview::ApiKey => output["event"]["auth_method"] = "api_key".into(),
-                MobileAccountPreview::OAuth(mask) => {
-                    output["event"]["auth_method"] = "oauth".into();
-                    if let Some(mask) = mask
-                        && jcode_provider_core::account_routing::valid_masked_email(&mask)
-                    {
-                        output["selected_account_masked_email"] = mask.into();
-                    }
-                }
-            }
-        }
-        return respond(
-            stream,
-            "200 OK",
-            "application/json",
-            &serde_json::to_vec(&output)?,
-        )
-        .await;
+        return respond(stream, "200 OK", "application/json", &json).await;
     };
     let Some(turn_id) = turn_id.filter(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
     else {

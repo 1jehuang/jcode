@@ -317,7 +317,9 @@ impl Target {
                     .await
             }
             Request::Worker(origin) => {
-                reconnect(stream, turn, current, origin, metrics.clone()).await
+                // A forwarded socket carries only the affinity fingerprint.
+                // Never infer a framing offer from the previous connection.
+                reconnect(stream, turn, current, origin, false, metrics.clone()).await
             }
         }
     }
