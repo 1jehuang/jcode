@@ -66,6 +66,20 @@ impl TurnUsage {
         self.call = Call::default();
     }
 
+    /// A new model call started, or the current message ended. MessageEnd can
+    /// precede both the last counters and the price, so the boundary has to be
+    /// recorded for the next begin_call to settle the observed request. Events
+    /// read before our prompt was acknowledged are stale leftovers.
+    pub(super) fn on_boundary(&mut self, event: &ServerEvent, acked: bool) {
+        if !acked {
+            return;
+        }
+        match event {
+            ServerEvent::MessageEnd { .. } => self.message_end(),
+            _ => self.begin_call(),
+        }
+    }
+
     pub(super) fn message_end(&mut self) {
         // MessageEnd can precede both the last counters and the price.
         self.call.ended = true;

@@ -1463,11 +1463,9 @@ impl AcpRuntime {
                         .await?;
                     return Ok(());
                 }
-                ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
-                    if outcome.acked {
-                        turn_usage.begin_call();
-                    }
-                }
+                event @ (ServerEvent::KvCacheRequest { .. }
+                | ServerEvent::RetryRollback { .. }
+                | ServerEvent::MessageEnd { .. }) => turn_usage.on_boundary(&event, outcome.acked),
                 event @ ServerEvent::TokenUsage {
                     effective_budget, ..
                 } => {
