@@ -155,7 +155,7 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
         402 => {
             "Hint: the provider reported a billing limit. Check your credit balance and spending limits in the provider dashboard, or switch models or providers with /model."
         }
-        429 => {
+        429 if is_local => {
             "Hint: the provider rate limited the request. Wait before trying again or switch models with /model."
         }
         // Local servers (Ollama, LM Studio) answer 404 for a model that is
@@ -1103,6 +1103,22 @@ mod tests {
         let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m", "");
         assert!(rate_hint.contains("rate limited"), "{rate_hint}");
         assert!(!rate_hint.contains("network connectivity"), "{rate_hint}");
+        // A hosted 429 explains where the reason lives; a local one keeps the
+        // short advice, since local servers have no provider rate-limit window.
+        assert!(rate_hint.contains("HTTP 429"), "{rate_hint}");
+        assert!(
+            rate_hint.contains("response headers and body"),
+            "{rate_hint}"
+        );
+        let local_rate_hint = http_status_hint(429, "http://localhost:11434/v1", "llama3.2", "");
+        assert!(
+            local_rate_hint.contains("rate limited"),
+            "{local_rate_hint}"
+        );
+        assert!(
+            local_rate_hint.contains("Wait before trying again"),
+            "{local_rate_hint}"
+        );
     }
 
     #[test]
