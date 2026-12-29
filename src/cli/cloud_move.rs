@@ -40,6 +40,13 @@ use crate::{session, storage};
 mod todo_state;
 use todo_state::{install_todo_state, stage_todo_state, todo_file};
 
+mod fold_state;
+use fold_state::{install_fold_state, stage_fold_state};
+
+#[cfg(test)]
+#[path = "cloud_move/fold_state_tests.rs"]
+mod fold_state_tests;
+
 mod transport;
 pub(crate) use transport::Target;
 use transport::retry_ssh;
@@ -529,6 +536,7 @@ pub(crate) fn run_move(
                 serde_json::to_vec_pretty(&manifest)?,
             )?;
             stage_todo_state(&session_id, stage)?;
+            stage_fold_state(&session_id, stage)?;
             // Last known account limits, so the cloud UI shows them instantly
             // instead of waiting on fresh usage probes.
             std::fs::write(
@@ -599,6 +607,7 @@ pub(crate) fn run_move(
                 "limits.json",
                 "repo.bundle",
                 "ignored.tar",
+                "folding",
             ],
         )
     })?;
@@ -1347,6 +1356,7 @@ fn export_return_archive(
             serde_json::to_vec_pretty(&manifest)?,
         )?;
         stage_todo_state(session_id, stage)?;
+        stage_fold_state(session_id, stage)?;
         if require_completion {
             std::fs::write(stage.join("return-completion-v1"), b"1")?;
         }
@@ -1361,6 +1371,7 @@ fn export_return_archive(
                 "todo-state",
                 "repo.bundle",
                 "return-completion-v1",
+                "folding",
             ],
         )?;
         let bytes = std::fs::read(&tarball)?;
@@ -2427,6 +2438,7 @@ fn install_session(sess: &session::Session, stage: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&journal);
     storage::write_json(&path, sess)?;
     install_todo_state(&sess.id, stage)?;
+    install_fold_state(stage)?;
     if let Ok(limits) = std::fs::read(stage.join("limits.json")) {
         crate::usage::import_limits_snapshot(&limits);
     }
@@ -2659,51 +2671,5 @@ fn handoff_command(handoff: crate::tui::CloudHandoff) -> Result<Command> {
 }
 
 #[cfg(test)]
-mod resume_handoff_tests {
-    use super::*;
-
-    #[test]
-    fn cloud_resume_handoff_does_not_continue_or_grant_local_resources() {
-        let command = handoff_command(crate::tui::CloudHandoff::RemoteResume {
-            session_id: "session_cloud_123".into(),
-            host: "dev-cloud".into(),
-            working_dir: Some("/workspace/project".into()),
-        })
-        .unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(args.windows(2).any(|pair| pair == ["--ssh", "dev-cloud"]));
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--resume", "session_cloud_123"])
-        );
-        for name in [
-            "JCODE_CLOUD_CONTINUE_MESSAGE",
-            "JCODE_CLOUD_ENV_SESSION",
-            "JCODE_SOCKET",
-        ] {
-            assert!(
-                command
-                    .get_envs()
-                    .any(|(key, value)| key == name && value.is_none())
-            );
-        }
-    }
-
-    #[test]
-    fn cloud_migration_handoff_still_continues_the_moved_task() {
-        let command = handoff_command(crate::tui::CloudHandoff::Remote {
-            session_id: "session_cloud_123".into(),
-            host: "dev-cloud".into(),
-            working_dir: None,
-        })
-        .unwrap();
-        assert!(
-            command
-                .get_envs()
-                .any(|(key, value)| key == "JCODE_CLOUD_CONTINUE_MESSAGE" && value.is_some())
-        );
-    }
-}
+#[path = "cloud_move/resume_handoff_tests.rs"]
+mod resume_handoff_tests;
