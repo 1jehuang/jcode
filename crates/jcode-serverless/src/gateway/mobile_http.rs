@@ -170,16 +170,21 @@ impl MobileWorkspace {
         matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
+    pub fn spoken_replies(&self) -> bool {
+        self.is_live()
+            && matches!(
+                self.origin,
+                WorkspaceOrigin::Mobile {
+                    spoken_replies: true,
+                    ..
+                }
+            )
+    }
+
     /// Only the submitting phone's live response can carry speech. No reverse
     /// worker, selected computer, checkpoint or history reader can acquire it.
     pub fn speech_sink(&self) -> Option<impl Fn(&str) -> bool + Send + Sync + use<>> {
-        if !matches!(
-            self.origin,
-            WorkspaceOrigin::Mobile {
-                spoken_replies: true,
-                ..
-            }
-        ) {
+        if !self.spoken_replies() {
             return None;
         }
         let owner = self.account.clone();
