@@ -118,39 +118,33 @@ impl Runtime {
             FIXED_PROXY_GRANT_TTL_SECS,
         )?;
         ctx.grant_provider = Some(item.provider.clone());
-        let mut cleared = item.cleared;
-        if let Some(account) = &account {
-            // The caller is free to disconnect while a computer command is
-            // pending or the API is unavailable. No network wait holds a lock
-            // needed for receipt reads, a subsequent enqueue or the turn.
-            let mut delay = 1;
-            while now_unix_s() < item.expires {
-                match self.check_route(&ctx, session, account).await {
-                    Ok(true) => {
-                        store.clear(turn)?;
-                        cleared = true;
-                        break;
-                    }
-                    Ok(false) => break,
-                    Err(_) => {
-                        sleep(Duration::from_secs(delay)).await;
-                        delay = (delay * 2).min(15);
-                    }
-                }
-            }
+        // The predecessor can finish during the network round trip itself.
+        let mut waited = store.position(turn)? != Some(0) || observe::other_owner(&ctx, session)?;
+        let mut checked = item.cleared_at;
+        if let Some(account) = &account
+            && self
+                .wait_for_route(&ctx, session, account, item.expires)
+                .await
+        {
+            let now = now_unix_s();
+            let scoped = store.clone();
+            let id = turn.clone();
+            tokio::task::spawn_blocking(move || scoped.record_clearance(&id, now)).await??;
+            checked = Some(now);
         }
         loop {
             match store.position(turn)? {
                 Some(0) => break,
-                Some(_) => sleep(Duration::from_millis(250)).await,
+                Some(_) => {
+                    waited = true;
+                    sleep(Duration::from_millis(250)).await;
+                }
                 None => return Ok(()),
             }
         }
         let state = if let Some(state) = settled(&ctx, session, turn)? {
             state
-        } else if !cleared || now_unix_s() >= item.expires {
-            State::Blocked
-        } else {
+        } else if let Some(checked) = checked.filter(|_| now_unix_s() < item.expires) {
             let mut workspace = MobileWorkspace::inbox(
                 &ctx,
                 session,
@@ -163,11 +157,14 @@ impl Runtime {
             );
             let _git = github.map(|creds| creds.bind(&mut workspace));
             ctx.sandbox = Some(workspace);
-            self.execute(&ctx, &store, item).await?
+            self.execute(&ctx, &store, item, account.as_deref(), checked, waited)
+                .await?
+        } else {
+            State::Blocked
         };
         // Only the head may retire. A following message can start solely if
         // this exact ID became the committed parent; failure cannot rebase it.
-        store.finish(turn, state)
+        tokio::task::spawn_blocking(move || store.finish(&owner.entry.turn, state)).await?
     }
 
     async fn execute(
@@ -175,6 +172,9 @@ impl Runtime {
         ctx: &TenantContext,
         store: &Store,
         item: &store::Entry,
+        account: Option<&SecretString>,
+        checked: u64,
+        mut waited: bool,
     ) -> Result<State> {
         let session = &store.session;
         let data = store.body(item)?;
@@ -200,8 +200,27 @@ impl Runtime {
                     .read_optional(format!("handoffs/{session}.json"))?
                     .is_some()
             {
+                waited = true;
                 sleep(Duration::from_millis(250)).await;
                 continue;
+            }
+            // A previously clear relay may now have another computer delivery.
+            // Never turn a long queue wait into permission to bypass it. A
+            // restarted gateway has no bearer to extend this short clearance.
+            let fresh = now_unix_s().checked_sub(checked).is_some_and(|age| age < 5);
+            if !fresh || waited && account.is_some() {
+                let Some(account) = account else {
+                    return Ok(State::Blocked);
+                };
+                if !self
+                    .wait_for_route(ctx, session, account, item.expires)
+                    .await
+                {
+                    return Ok(State::Blocked);
+                }
+            }
+            if now_unix_s() >= item.expires {
+                return Ok(State::Blocked);
             }
             let result = turns::handle_live_turn(
                 None,
@@ -223,6 +242,7 @@ impl Runtime {
             )
             .await;
             if result.as_ref().is_err_and(|e| e.is::<turns::Busy>()) {
+                waited = true;
                 sleep(Duration::from_millis(250)).await;
                 continue;
             }
@@ -230,6 +250,28 @@ impl Runtime {
             // infer success from the returned HTTP status or retry a tool.
             return Ok(settled(ctx, session, &item.turn)?.unwrap_or(State::Blocked));
         }
+    }
+
+    // The caller is free to disconnect while a computer command is pending
+    // or the API is unavailable. No retry ever issues a turn submission.
+    async fn wait_for_route(
+        &self,
+        ctx: &TenantContext,
+        session: &str,
+        account: &SecretString,
+        expires: u64,
+    ) -> bool {
+        let mut delay = 1;
+        while now_unix_s() < expires {
+            match self.check_route(ctx, session, account).await {
+                Ok(allowed) => return allowed,
+                Err(_) => {
+                    sleep(Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(15);
+                }
+            }
+        }
+        false
     }
 
     /// Replaces the phone's relay preflight. The computer is not a queue
@@ -272,7 +314,7 @@ impl Runtime {
             return Ok(false);
         }
         let access = mobile_http::bounded_json(access.error_for_status()?).await?;
-        let presence = mobile_http::bounded_json(presence.error_for_status()?).await?;
+        let presence = mobile_http::limited_json(presence.error_for_status()?, 1024 * 1024).await?;
         let slots = slots?;
         let row = &presence["session"];
         if access["enabled"] != true

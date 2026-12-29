@@ -26,7 +26,7 @@ pub(super) struct Entry {
     pub provider: String,
     pub expires: u64,
     pub inline_html: bool,
-    pub cleared: bool,
+    pub cleared_at: Option<u64>,
     bytes: usize,
     digest: String,
 }
@@ -239,7 +239,7 @@ impl Store {
             parent: parent.into(),
             expires,
             inline_html,
-            cleared: false,
+            cleared_at: None,
         };
         let payload = self.payload(&entry.turn);
         self.scoped.replace_scoped(&payload, body)?;
@@ -252,7 +252,7 @@ impl Store {
         Ok(Admission::New(Owner { _lock: file, entry }))
     }
 
-    pub fn clear(&self, turn: &str) -> Result<()> {
+    pub fn record_clearance(&self, turn: &str, checked: u64) -> Result<()> {
         let _guard = self.lock()?;
         let mut index = self.read()?;
         let entry = index
@@ -260,7 +260,7 @@ impl Store {
             .iter_mut()
             .find(|e| e.turn == turn)
             .context("inbox entry gone")?;
-        entry.cleared = true;
+        entry.cleared_at = Some(checked);
         self.write(&index)
     }
 

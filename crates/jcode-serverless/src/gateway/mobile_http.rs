@@ -215,11 +215,18 @@ impl MobileWorkspace {
     }
 }
 
-pub(super) async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
+pub(super) async fn bounded_json(response: reqwest::Response) -> Result<serde_json::Value> {
+    limited_json(response, 64 * 1024).await
+}
+
+pub(super) async fn limited_json(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         anyhow::ensure!(
-            chunk.len() <= 64 * 1024 - bytes.len(),
+            chunk.len() <= limit - bytes.len(),
             "oversize metadata reply"
         );
         bytes.extend_from_slice(&chunk);

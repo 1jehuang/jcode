@@ -242,7 +242,7 @@ fn restart_recovers_unclaimed_input_but_never_an_interrupted_attempt() -> Result
             .build()
             .unwrap()
     };
-    for started in [false, true] {
+    for (started, stale) in [(false, false), (false, true), (true, false)] {
         let mut f = runtime().block_on(async {
             let f = Fixture::start().await?;
             f.desktop(FIRST, "hello").send().await?.error_for_status()?;
@@ -260,7 +260,7 @@ fn restart_recovers_unclaimed_input_but_never_an_interrupted_attempt() -> Result
                     loop {
                         let value: Value =
                             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-                        if value["queue"][0]["cleared"] == true {
+                        if value["queue"][0]["cleared_at"].as_u64().is_some() {
                             break;
                         }
                         sleep(Duration::from_millis(5)).await;
@@ -271,19 +271,74 @@ fn restart_recovers_unclaimed_input_but_never_an_interrupted_attempt() -> Result
             assert_eq!(f.calls.load(Ordering::SeqCst), if started { 2 } else { 1 });
             Ok::<_, anyhow::Error>(f)
         })?;
+        if stale {
+            // Simulate a downtime beyond the freshness window. The old
+            // account bearer is never persisted for an unattended renewal.
+            let path = f.tenant_root().join(format!("native-inbox/{ID}.json"));
+            let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            manifest["queue"][0]["cleared_at"] = json!(1);
+            fs::write(path, serde_json::to_vec(&manifest)?)?;
+        }
         runtime().block_on(async {
             f.gateway = f.sibling().await?;
-            f.receipt(SECOND, if started { "failed" } else { "committed" })
-                .await?;
+            f.receipt(
+                SECOND,
+                if started {
+                    "failed"
+                } else if stale {
+                    "blocked"
+                } else {
+                    "committed"
+                },
+            )
+            .await?;
             let second_generation = f.sibling().await?;
-            assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(f.calls.load(Ordering::SeqCst), if stale { 1 } else { 2 });
             if !started {
-                assert_eq!(f.wait_for("ready").await?["revision"], SECOND);
+                assert_eq!(
+                    f.wait_for("ready").await?["revision"],
+                    if stale { FIRST } else { SECOND }
+                );
             }
             drop(second_generation);
             Ok::<_, anyhow::Error>(())
         })?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_clearance_does_not_survive_waiting_for_the_owner() -> Result<()> {
+    static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut f = Fixture::start().await?;
+    f.handlers.inbox_check = Some(|_, _| Ok(CHECKS.fetch_add(1, Ordering::SeqCst) == 0));
+    f.gateway = f.sibling().await?;
+    let stream = f
+        .desktop(FIRST, "pause")
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await?
+        .error_for_status()?;
+    timeout(Duration::from_secs(3), f.started.notified()).await?;
+    assert_eq!(f.enqueue(SECOND, "check again").send().await?.status(), 202);
+    let path = f.tenant_root().join(format!("native-inbox/{ID}.json"));
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            if value["queue"][0]["cleared_at"].as_u64().is_some() {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    f.receipt(SECOND, "queued").await?;
+    drop(stream);
+    f.finish.notify_one();
+    f.receipt(SECOND, "blocked").await?;
+    assert_eq!(CHECKS.load(Ordering::SeqCst), 2);
+    assert_eq!(f.wait_for("ready").await?["revision"], FIRST);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
 
@@ -324,5 +379,51 @@ async fn bounded_queue_keeps_the_original_ids_when_full() -> Result<()> {
     f.finish.notify_one();
     f.receipt(&ids[7], "committed").await?;
     assert_eq!(f.calls.load(Ordering::SeqCst), 9);
+    Ok(())
+}
+
+/// Run the real phone transport against this gateway. The process must exit
+/// before the previous reply finishes. Nothing can poll or submit for it.
+#[tokio::test]
+#[ignore = "requires JCODE_INBOX_CLIENT pointing to the jcode-mobile-core lib test binary"]
+async fn paired_mobile_process() -> Result<()> {
+    let f = Fixture::start().await?;
+    let stream = f
+        .desktop(FIRST, "pause")
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await?
+        .error_for_status()?;
+    timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let mut client = tokio::process::Command::new(std::env::var_os("JCODE_INBOX_CLIENT").unwrap());
+    client
+        .kill_on_drop(true)
+        .env_clear()
+        .env("HOME", f._root.path())
+        .env("JCODE_TEST_SESSION", "1")
+        .env("JCODE_INBOX_SESSION", ID)
+        .env("JCODE_INBOX_PORT", f.gateway.addr().port().to_string())
+        .args([
+            "--exact",
+            "execution::continuity::tests::http::inbox::paired_gateway",
+            "--ignored",
+            "--nocapture",
+        ]);
+    let output = timeout(Duration::from_secs(15), client.output()).await??;
+    assert!(output.status.success(), "{:?}", output);
+    let stdout = String::from_utf8(output.stdout)?;
+    let turns: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("ACCEPTED:"))
+        .collect();
+    assert_eq!(turns.len(), 2, "{stdout}");
+    assert_ne!(turns[0], turns[1]);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    drop(stream);
+    f.finish.notify_one();
+    f.receipt(turns[1], "committed").await?;
+    f.receipt(turns[0], "committed").await?;
+    assert_eq!(f.wait_for("ready").await?["revision"], turns[1]);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
