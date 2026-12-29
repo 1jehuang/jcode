@@ -107,6 +107,11 @@ pub struct LiveTurnProgress {
     #[doc(hidden)]
     #[serde(skip)]
     pub serving_updates: super::serving::ServingUpdates,
+    /// Drained once by the original mobile response writer, never a polling
+    /// snapshot, progress observer or reattachment. Not a display event.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pending_speech: Vec<String>,
     /// The selected reverse worker's display name. Empty clears a detached
     /// worker, absent means unchanged on a delta (or an older gateway).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +178,21 @@ pub struct LiveTurnProgress {
 }
 
 impl LiveTurnProgress {
+    pub(super) fn queue_speech(&mut self, text: &str) -> bool {
+        if self.delivery_lost
+            || self.pending_speech.len() >= 16
+            || text.len() > 4096
+            || text.chars().count() > 2000
+            || text.trim().is_empty()
+            || text.contains('\0')
+        {
+            return false;
+        }
+        self.pending_speech.push(text.to_owned());
+        self.seq += 1;
+        true
+    }
+
     /// For full snapshots only. A legacy owner may have sent just the display
     /// prefix, which is not evidence of the original length or changes.
     pub(in crate::gateway) fn tool_receipt(
@@ -770,6 +790,7 @@ impl TurnCancellations {
             served_model: None,
             session_api_cost: None,
             serving_updates: Default::default(),
+            pending_speech: Vec::new(),
             execution_machine: None,
             execution_environments: None,
             silent_video_preview: p.silent_video_preview,

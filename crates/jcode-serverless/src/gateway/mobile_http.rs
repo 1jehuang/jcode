@@ -60,7 +60,10 @@ pub struct MobileWorkspace {
 #[derive(Debug, Clone)]
 enum WorkspaceOrigin {
     Native,
-    Mobile { directory: Option<String> },
+    Mobile {
+        directory: Option<String>,
+        spoken_replies: bool,
+    },
     // Retain the native conversation identity, never the native device slot
     // or any direct Cloud computer share (including --all-chats).
     Continuation(continuity::Base),
@@ -167,10 +170,34 @@ impl MobileWorkspace {
         matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
+    /// Only the submitting phone's live response can carry speech. No reverse
+    /// worker, selected computer, checkpoint or history reader can acquire it.
+    pub fn speech_sink(&self) -> Option<impl Fn(&str) -> bool + Send + Sync + use<>> {
+        if !matches!(
+            self.origin,
+            WorkspaceOrigin::Mobile {
+                spoken_replies: true,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let owner = self.account.clone();
+        let progress = Arc::downgrade(&cancellation::current_progress()?);
+        Some(move |text: &str| {
+            let Some(progress) = progress.upgrade() else {
+                return false;
+            };
+            owner.strong_count() != 0 && progress.update(|p| p.queue_speech(text))
+        })
+    }
+
     pub fn directory(&self) -> &str {
         match &self.origin {
             WorkspaceOrigin::Native | WorkspaceOrigin::Continuation(_) => "/home/jcode",
-            WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
+            WorkspaceOrigin::Mobile { directory, .. } => {
+                directory.as_deref().unwrap_or("/home/jcode")
+            }
         }
     }
 
@@ -656,9 +683,24 @@ pub(super) async fn handle(
         };
         let prepare_ctx = ctx.clone();
         let provider = provider.to_owned();
+        let spoken_replies = stream_events.is_some()
+            && caps.is_some_and(|header| {
+                header
+                    .split(',')
+                    .any(|cap| cap.trim() == capabilities::CAP_MOBILE_VOICE_V1)
+            });
         tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
             .await?
-            .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { directory }))
+            .map(|(id, req, directory)| {
+                (
+                    id,
+                    req,
+                    WorkspaceOrigin::Mobile {
+                        directory,
+                        spoken_replies,
+                    },
+                )
+            })
     };
     let Ok((id, mut request, origin)) = prepared else {
         return respond(
