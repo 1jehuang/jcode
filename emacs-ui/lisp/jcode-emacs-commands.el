@@ -662,6 +662,8 @@ and places point at the end so the user can type and press RET."
       (define-key map (kbd "E") #'jcode-emacs-tools-expand-all-output))
     (when (fboundp 'jcode-emacs-tools-collapse-all-output)
       (define-key map (kbd "X") #'jcode-emacs-tools-collapse-all-output))
+    (when (fboundp 'jcode-emacs-scroll-to-bottom)
+      (define-key map (kbd "b") #'jcode-emacs-scroll-to-bottom))
     map)
   "Keymap bound to the `C-c j' prefix.")
 

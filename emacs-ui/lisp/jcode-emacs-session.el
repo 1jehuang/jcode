@@ -591,21 +591,28 @@ Signals an error when SESSION has no live connection."
   "Return the header-line string for SESSION."
   (if (null session)
       ""
-    (if (fboundp 'jcode-emacs-panels-header-line)
-        (jcode-emacs-panels-header-line session)
-      (let* ((status (or (jcode-emacs--session-status session) "idle"))
-             (phase (jcode-emacs--session-connection-phase session))
-             (turn (jcode-emacs--session-turn session))
-             (parts (list "jcode-emacs" status)))
-        (when phase
-          (setq parts (append parts (list phase))))
-        (when (plist-get turn :active)
-          (setq parts (append parts (list "turn active"))))
-        (when (fboundp 'jcode-emacs-tools-background-summary)
-          (let ((bg (jcode-emacs-tools-background-summary session)))
-            (when bg
-              (setq parts (append parts (list bg))))))
-        (mapconcat #'identity parts " · ")))))
+    (let ((line (if (fboundp 'jcode-emacs-panels-header-line)
+                    (jcode-emacs-panels-header-line session)
+                  (let* ((status (or (jcode-emacs--session-status session) "idle"))
+                         (phase (jcode-emacs--session-connection-phase session))
+                         (turn (jcode-emacs--session-turn session))
+                         (parts (list "jcode-emacs" status)))
+                    (when phase
+                      (setq parts (append parts (list phase))))
+                    (when (plist-get turn :active)
+                      (setq parts (append parts (list "turn active"))))
+                    (when (fboundp 'jcode-emacs-tools-background-summary)
+                      (let ((bg (jcode-emacs-tools-background-summary session)))
+                        (when bg
+                          (setq parts (append parts (list bg))))))
+                    (mapconcat #'identity parts " · ")))))
+      (if (and (fboundp 'jcode-emacs-render-follow-paused-p)
+               (jcode-emacs-render-follow-paused-p
+                (jcode-emacs--session-buffer session)))
+          (concat line
+                  (propertize "  ↓ 已暂停跟随（C-c j b 回到底部）"
+                              'face 'jcode-emacs-warning-face))
+        line))))
 
 (provide 'jcode-emacs-session)
 

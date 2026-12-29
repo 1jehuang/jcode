@@ -20,6 +20,10 @@
 (require 'jcode-emacs-faces)
 (require 'jcode-emacs-session)
 
+(defvar jcode-emacs-follow-output t
+  "Whether transcript windows at the bottom follow new output.
+This variable is `defcustom'-ed in `jcode-emacs.el'.")
+
 (defface jcode-emacs-user-face
   '((t :weight bold))
   "Face for user message blocks.")
@@ -52,13 +56,52 @@ Maps to TUI `error_color()'.")
 (defvar jcode-emacs-render--block-counter 0
   "Counter for generating anonymous assistant/reasoning block keys.")
 
+(defun jcode-emacs-render--window-at-bottom-p (window)
+  "Return non-nil when WINDOW shows its buffer's end."
+  (and (window-live-p window)
+       (= (window-point window) (point-max))
+       (or (pos-visible-in-window-p (point-max) window)
+           (let ((end (window-end window t)))
+             (and end (>= end (point-max)))))))
+
+(defun jcode-emacs-render--follow-targets ()
+  "Return windows that should follow output inserted in the current buffer."
+  (when (and (boundp 'jcode-emacs-follow-output)
+             jcode-emacs-follow-output
+             (not (bound-and-true-p isearch-mode))
+             (not (region-active-p)))
+    (cl-remove-if-not
+     (lambda (window)
+       (and (not (window-parameter window 'jcode-emacs-follow-paused))
+            (jcode-emacs-render--window-at-bottom-p window)))
+     (get-buffer-window-list (current-buffer) nil t))))
+
+(defun jcode-emacs-render--follow-windows (windows)
+  "Point WINDOWS at the end of the current buffer after insertion."
+  (when (and windows
+             (boundp 'jcode-emacs-follow-output)
+             jcode-emacs-follow-output
+             (not (bound-and-true-p isearch-mode))
+             (not (region-active-p)))
+    (dolist (window windows)
+      (when (and (window-live-p window)
+                 (eq (window-buffer window) (current-buffer)))
+        (set-window-point window (point-max))
+        (unless (pos-visible-in-window-p (point-max) window)
+          (with-selected-window window
+            (recenter -1)))))))
+
 (defmacro jcode-emacs--with-ui (&rest body)
   "Run BODY with transcript buffer edits silenced and read-only inhibited."
   (declare (indent 0) (debug t))
   `(let ((inhibit-read-only t))
-     (with-silent-modifications
-       (save-excursion
-         ,@body))))
+     (let ((jcode-emacs--follow-windows
+            (jcode-emacs-render--follow-targets)))
+       (let ((result (with-silent-modifications
+                       (save-excursion
+                         ,@body))))
+         (jcode-emacs-render--follow-windows jcode-emacs--follow-windows)
+         result))))
 
 (cl-defstruct (jcode-emacs--block (:constructor jcode-emacs--block-create))
   "Rendering record for one transcript block.
@@ -106,6 +149,68 @@ A trailing newline does not create an extra empty line."
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (force-mode-line-update)))))
+
+(defun jcode-emacs-render-follow-paused-p (&optional buffer)
+  "Return non-nil when a window showing BUFFER has paused auto-follow."
+  (let ((buffer (or buffer (current-buffer))))
+    (cl-some (lambda (window)
+               (window-parameter window 'jcode-emacs-follow-paused))
+             (get-buffer-window-list buffer nil t))))
+
+(defun jcode-emacs-render-follow-post-command ()
+  "Update per-window auto-follow state after a user command."
+  (unless (or (bound-and-true-p isearch-mode)
+              (region-active-p)
+              (not (bound-and-true-p jcode-emacs-follow-output)))
+    (let (changed)
+      (dolist (window (get-buffer-window-list (current-buffer) nil t))
+        (when (window-live-p window)
+          (let ((paused (not (jcode-emacs-render--window-at-bottom-p window))))
+            (unless (eq paused
+                        (and (window-parameter
+                              window 'jcode-emacs-follow-paused)
+                             t))
+              (set-window-parameter window 'jcode-emacs-follow-paused
+                                    (and paused t))
+              (setq changed t)))))
+      (when changed
+        (force-mode-line-update t)))))
+
+(defun jcode-emacs-scroll-to-bottom (&optional window)
+  "Move WINDOW (or the transcript window) to the newest output and resume follow."
+  (interactive)
+  (let* ((session (jcode-emacs-session-current))
+         (buffer (and session (jcode-emacs--session-buffer session)))
+         (window (cond
+                  ((and (window-live-p window)
+                        (eq (window-buffer window) buffer))
+                   window)
+                  ((and buffer (get-buffer-window buffer t)))
+                  ((eq (window-buffer (selected-window)) buffer)
+                   (selected-window))
+                  (t nil))))
+    (unless window
+      (user-error "jcode-emacs: no transcript window to scroll"))
+    (with-selected-window window
+      (goto-char (point-max))
+      (set-window-point window (point-max))
+      (recenter -1))
+    (set-window-parameter window 'jcode-emacs-follow-paused nil)
+    (force-mode-line-update t)
+    window))
+
+(defun jcode-emacs-toggle-follow ()
+  "Toggle automatic output following."
+  (interactive)
+  (setq jcode-emacs-follow-output (not jcode-emacs-follow-output))
+  (unless jcode-emacs-follow-output
+    (dolist (buffer (buffer-list))
+      (dolist (window (get-buffer-window-list buffer nil t))
+        (set-window-parameter window 'jcode-emacs-follow-paused nil))))
+  (force-mode-line-update t)
+  (message "jcode-emacs: auto-follow %s"
+           (if jcode-emacs-follow-output "enabled" "disabled"))
+  jcode-emacs-follow-output)
 
 ;;; Low-level insertion
 
