@@ -900,18 +900,37 @@ fn strip_repeated_notice_heading<'a>(message: &'a str, title: &str) -> &'a str {
 /// so the first backticked token is the task id and the dot-separated third
 /// segment is the terminal state. The state segment carries a display symbol
 /// (`✓ completed`, `↻ superseded`, `✗ failed`); hosts get the plain name.
+/// Only the completion header carries that state segment: progress, started,
+/// and stalled notices share the same background_task scope but describe a
+/// running task, and their parsed state would be a detail line (e.g. a
+/// percentage), not a terminal state. Those headers are matched explicitly
+/// and report `running` so a client never marks a live task finished.
 /// Unparseable messages return None and the notice ships without `_meta`.
 fn background_task_meta(message: &str) -> Option<Value> {
     let task_id = message.split('`').nth(1)?.trim();
     if task_id.is_empty() {
         return None;
     }
-    let state = message
-        .split('·')
-        .nth(2)
-        .map(str::trim)
-        .map(strip_display_state_symbol)
-        .unwrap_or("completed");
+    const RUNNING_HEADERS: [&str; 4] = [
+        "**Background task started**",
+        "**Background task progress**",
+        "**Background task stalled**",
+        "**Background task elapsed review**",
+    ];
+    let first_line = message.lines().next().unwrap_or(message);
+    let state = if RUNNING_HEADERS
+        .iter()
+        .any(|header| first_line.starts_with(header))
+    {
+        "running"
+    } else {
+        message
+            .split('·')
+            .nth(2)
+            .map(str::trim)
+            .map(strip_display_state_symbol)
+            .unwrap_or("completed")
+    };
     Some(json!({
         "com.jcode/backgroundTask": {
             "taskId": task_id,

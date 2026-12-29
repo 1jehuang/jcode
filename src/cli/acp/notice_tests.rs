@@ -56,6 +56,62 @@ fn background_task_notification_becomes_a_notice_without_repeating_its_title() {
     );
     assert!(description.contains("abc123"), "{description}");
     assert!(description.contains("completed · 754.2s · exit 0"));
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["taskId"],
+        "abc123"
+    );
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["state"], "completed",
+        "a completion notice keeps its terminal state"
+    );
+}
+
+#[test]
+fn progress_notice_meta_reports_a_running_task() {
+    let progress = "**Background task progress** `abc123` · `bash`\n\n[#####-------] 42% · Running tests (reported)";
+    let updates = notice_mapper().map_event(background_notification(progress));
+    assert_eq!(updates.len(), 1);
+    let notice = &updates[0];
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["taskId"],
+        "abc123"
+    );
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["state"], "running",
+        "a progress notice must not report a completion state"
+    );
+}
+
+#[test]
+fn started_and_stalled_notice_meta_report_a_running_task() {
+    let started =
+        "**Background task started** `abc123` · `bash`\n\nJcode is running this in the background.";
+    let stalled = "**Background task stalled** `abc123` · `bash` · no output or progress for 30s (running 120s total)";
+    for message in [started, stalled] {
+        let updates = notice_mapper().map_event(background_notification(message));
+        assert_eq!(updates.len(), 1, "notice for: {message}");
+        let notice = &updates[0];
+        assert_eq!(
+            notice["_meta"]["com.jcode/backgroundTask"]["taskId"],
+            "abc123"
+        );
+        assert_eq!(
+            notice["_meta"]["com.jcode/backgroundTask"]["state"], "running",
+            "a non-terminal notice must not look completed: {message}"
+        );
+    }
+}
+
+#[test]
+fn failed_completion_notice_meta_keeps_its_terminal_state() {
+    let failed = "**Background task** `abc123` · `bash` · ✗ failed · 12.0s · exit 1";
+    let updates = notice_mapper().map_event(background_notification(failed));
+    assert_eq!(updates.len(), 1);
+    let notice = &updates[0];
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["state"],
+        "failed"
+    );
 }
 
 #[test]
