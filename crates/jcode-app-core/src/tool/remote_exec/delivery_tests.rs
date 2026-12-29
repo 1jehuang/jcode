@@ -147,6 +147,52 @@ async fn bash_receipt_on_worker_timeout_cannot_complete_or_wake_the_gateway_task
 }
 
 #[tokio::test]
+async fn malformed_worker_wire_cannot_replay_or_complete_on_replacement() -> Result<()> {
+    let session = "transport::binary-lost";
+    let (local, peer) = duplex(8192);
+    let (r, w) = split(local);
+    let _closed = attach_gateway_worker_stream(
+        session,
+        None,
+        Some("submitter".into()),
+        r,
+        w,
+        None,
+        jcode_serverless::gateway::WorkerCapabilities {
+            form_v1: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (client, _) = client_for(session).await?;
+    let request = client.submit(bash_call(session, 1))?;
+    let mut original = BufReader::new(peer);
+    assert!(matches!(
+        timeout(LIMIT, Wire::FormV1.read(&mut original)).await??,
+        Some(Frame::Call { id: 1, .. })
+    ));
+    let (_, mut replacement) = attach(session).await;
+    // A valid JSON receipt on a binary socket is a protocol error, not an
+    // invitation to downgrade and accept it or to retry the submitted call.
+    original
+        .write_all(b"{\"type\":\"result\",\"id\":1,\"output\":\"not valid\"}\n")
+        .await?;
+    let error = timeout(LIMIT, receive_call(request, session))
+        .await?
+        .unwrap_err();
+    assert!(error.is::<UnknownToolOutcome>());
+    assert!(!client.online());
+    assert_eq!(client.pending_count(), 0);
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut replacement))
+            .await??
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     for bytes in [
         "not-json\n",
@@ -158,13 +204,14 @@ async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     ] {
         let (local, peer) = duplex(8192);
         let (r, w) = split(local);
-        let (client, closed) = spawn_client_io(r, w, None, None, None);
+        let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, Wire::Json);
         let mut peer = BufReader::new(peer);
         let mut probe = client
             .submit(Frame::ProbeEnv {
                 id: 1,
                 working_dir: None,
                 health_only: false,
+                wire_form_v1: false,
             })
             .unwrap();
         let mut second = client.submit(hook(2)).unwrap();
@@ -235,7 +282,7 @@ async fn hook_timeout_and_dropped_probe_cancel_only_their_own_requests() {
 async fn blocked_writer_is_not_an_infinite_rpc() {
     let (local, _peer) = duplex(8);
     let (r, w) = split(local);
-    let (client, closed) = spawn_client_io(r, w, None, None, None);
+    let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, Wire::Json);
     let mut request = client.submit(hook(1)).unwrap();
     assert!(
         timeout(Duration::from_secs(31), closed)
@@ -256,9 +303,9 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
 
     // The first two requests have crossed the wire. Make their replies readable
     // *during* the third write, so this race is independent of select! ordering.
-    // This one complete frame takes more than a cooperative budget of 8 KiB reads.
-    const DELTA_BYTES: usize = 2 * 1024 * 1024;
-    struct PeerWriter(DuplexStream, u64);
+    // One large frame exhausts the old four-poll drain before either receipt.
+    const DELTA_BYTES: usize = 5 * 1024 * 1024;
+    struct PeerWriter(tokio::io::WriteHalf<DuplexStream>, u64);
     impl AsyncWrite for PeerWriter {
         fn poll_write(
             mut self: Pin<&mut Self>,
@@ -299,6 +346,9 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
 
     let session = "transport::receipt-race";
     let (reader, replies) = duplex(DELTA_BYTES + 1024);
+    // Keep the input open after BrokenPipe. Do not wait for EOF or the
+    // missing newline of the last (unconfirmed) reply.
+    let (keep_open, replies) = split(replies);
     let closed = attach_named_session_worker_stream(
         session,
         None,
@@ -342,6 +392,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
     ));
     let unknown = call(3);
     assert!(timeout(LIMIT, closed).await.unwrap().is_err());
+    drop(keep_open);
     assert!(matches!(
         inference.recv(LIMIT).await.unwrap(),
         Frame::InferEvent { id: 1, event, .. }
@@ -562,7 +613,9 @@ async fn reverse_usage_round_trip_keeps_transport_layout_but_not_prices_across_r
 
         // Inspect the actual worker bytes, including fields the gateway might ignore.
         let mut bytes = Vec::new();
-        transport::write_frames(&mut bytes, rx).await.unwrap();
+        transport::write_frames(&mut bytes, rx, Wire::Json)
+            .await
+            .unwrap();
         peer.get_mut().write_all(&bytes).await.unwrap();
         let mut frames = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
         let mut events = finish_inference(&mut peer, id, stream).await.into_iter();

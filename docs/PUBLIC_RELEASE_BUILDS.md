@@ -60,11 +60,12 @@ SHA on `master` or `main`. Same-repository dispatches and historical `push`
 runs count, but PR runs and results for other commits do not. See the
 [five build and test jobs](../RELEASING.md#exact-sha-ci-evidence).
 
-For stable releases, the driver, `scripts/quick-release.sh` and the unpatched
-`release.yml` path check CI **without waiting**. CI results are advisory and
-do not block tagging or publication. A pushed tag must still match the
-triggering event SHA. Release builds, signing policy, signature checks and
-artifact verification are unchanged.
+For stable releases the driver waits up to three hours for the exact run and
+all required jobs to succeed. `scripts/quick-release.sh` rechecks the latest
+attempt and clean, pinned checkout immediately before tagging. The unpatched
+`release.yml` path independently requires green CI before publication. A pushed
+tag must match the triggering event SHA. Release builds, signing policy,
+signature checks and artifact verification are unchanged.
 
 All platform build commands use `--locked`; dependency metadata is checked
 before building and every platform checks that `Cargo.lock` remains unchanged.

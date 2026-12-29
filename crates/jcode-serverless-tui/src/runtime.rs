@@ -279,7 +279,11 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
                 {
                     displayed.notice = None;
                 } else if draft.edit(key) {
-                    let token = admin_token.clone().unwrap_or_default();
+                    let Some(token) = admin_token.clone().filter(|t| !t.trim().is_empty()) else {
+                        displayed.notice = Some("Admin token required".into());
+                        editor = Some(draft);
+                        continue;
+                    };
                     saving = Some(Job::spawn(&events.waker, move || draft.save(&token)));
                     displayed.notice = Some("Saving resolution…".into());
                 } else {

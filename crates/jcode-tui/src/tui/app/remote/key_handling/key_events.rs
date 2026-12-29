@@ -684,19 +684,18 @@ async fn handle_key_with_origin(
     if (code == KeyCode::Enter || input::is_alternate_enter(code, modifiers))
         && app.input.split_whitespace().next() == Some("/acknowledge-turn")
     {
-        let session = remote.session_id().unwrap_or_default().to_owned();
         if terminal_enter
             && code == KeyCode::Enter
             && modifiers.is_empty()
-            && crate::tui::app::remote::server_events::hosted_viewer(app, remote, &session)
+            && let Some(session) = remote.session_id()
+            && crate::tui::app::remote::server_events::hosted_viewer(app, remote, session)
             && app.pending_images.is_empty()
             && !app.submit_input_on_startup
-            && let Some(challenge) = crate::serverless_client::unknown_turn_code(&session)
+            && let Some(challenge) = crate::serverless_client::unknown_turn_code(session)
             && app.input.trim() == format!("/acknowledge-turn {challenge}")
         {
-            remote
-                .runtime_command("acknowledge_turn", vec![session, challenge])
-                .await?;
+            let args = vec![session.to_owned(), challenge];
+            remote.runtime_command("acknowledge_turn", args).await?;
             app.input.clear();
             app.cursor_pos = 0;
             app.set_status_notice("Checking the original serverless turn. Nothing was resent.");

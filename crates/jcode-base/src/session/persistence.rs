@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::journal::{PersistVectorMode, SessionJournalEntry, metadata_requires_snapshot};
+use super::render::preview::PreviewTracker;
 use super::storage_paths::{file_len_or_zero, session_journal_path_from_snapshot, session_path};
 use super::{MAX_SESSION_JOURNAL_BYTES, RemoteStartupSessionSnapshot, Session, SessionStartupStub};
 use crate::storage;
@@ -602,21 +603,34 @@ impl Session {
     }
 
     pub fn load_for_remote_startup(session_id: &str) -> Result<Self> {
+        Self::read_remote_startup(session_id, &mut PreviewTracker::default()).map(|(s, _)| s)
+    }
+
+    pub(super) fn read_remote_startup(
+        session_id: &str,
+        preview: &mut PreviewTracker,
+    ) -> Result<(Self, usize)> {
         let path = session_path(session_id)?;
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(&path);
         let snapshot_start = Instant::now();
         let snapshot = if let Some((mut snapshot, messages)) =
-            super::snapshot_reader::load::<RemoteStartupSessionSnapshot>(&path, snapshot_bytes)
-        {
+            super::snapshot_reader::load_with::<RemoteStartupSessionSnapshot>(
+                &path,
+                snapshot_bytes,
+                |messages| preview.observe(messages),
+            ) {
             snapshot.messages = messages;
             snapshot
         } else {
+            // A failed fast read can have visited some batches. None of that
+            // projection belongs to the ordinary loader's complete result.
+            *preview = PreviewTracker::default();
             serde_json::from_slice(&std::fs::read(&path)?)?
         };
         let snapshot_ms = snapshot_start.elapsed().as_millis();
         let mut session = Self::session_from_remote_startup_snapshot(snapshot);
-        let (mut dedupe, _) = JournalReplayDedupe::start(&mut session);
+        let (mut dedupe, snapshot_duplicates) = JournalReplayDedupe::start(&mut session);
         session.refresh_agent_model_overrides()?;
         let journal_path = session_journal_path_from_snapshot(&path);
         let journal_bytes = file_len_or_zero(&journal_path);
@@ -668,7 +682,7 @@ impl Session {
                 ("elapsed_ms", load_start.elapsed().as_millis().to_string()),
             ],
         );
-        Ok(session)
+        Ok((session, snapshot_duplicates))
     }
 
     pub fn save(&mut self) -> Result<()> {

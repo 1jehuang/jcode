@@ -3,11 +3,13 @@
 
 use super::{BoxFuture, DaemonSessions, LocalSessionActions, context};
 use crate::agent::Agent;
-use crate::mobile_runner::{LocalSessionAction, MAX_REPORTED_SESSIONS, local_commands_enabled};
+use crate::mobile_runner::{
+    FreshSession, LiveSession, LocalSessionAction, MAX_REPORTED_SESSIONS, local_commands_enabled,
+};
 use crate::server::{
     client_actions, get_shared_mcp_pool, headless, run_blocking_io, session_manager,
 };
-use crate::session::Session;
+use crate::session::{Session, SessionStatus, StoredDisplayRole};
 use crate::tool::Registry;
 use anyhow::{Context, Result, ensure};
 use std::path::PathBuf;
@@ -41,6 +43,66 @@ impl LocalSessionActions for DaemonSessions {
                     crate::logging::warn(&format!("Could not create phone session: {error:#}"));
                     anyhow::anyhow!("could not create a session on this computer")
                 })
+        })
+    }
+
+    fn fresh_session<'a>(
+        &'a self,
+        id: &'a str,
+        machine: &'a str,
+    ) -> BoxFuture<'a, Option<FreshSession>> {
+        Box::pin(async move {
+            // Probe only this newly published owner, never the source or the
+            // whole inventory. The ordinary bounded probe can fail or time out.
+            let owner = self.sessions.try_read().ok()?.get(id)?.clone();
+            let child = LiveSession {
+                session_id: id.to_owned(),
+                busy: false,
+            };
+            let context = context::collect(self, &[child], machine).await.remove(id)?;
+            run_blocking_io(|| {
+                let agent = owner.try_lock().ok()?;
+                let session = agent.session_for_split();
+                let cwd = agent.working_dir()?;
+                // persist_session_now precedes register_headless_session. Only
+                // the immutable, hidden startup context may be present. Do not
+                // reload, clone or project a transcript to check for a turn.
+                if session.id != id
+                    || !session.created_from_phone
+                    || session.is_debug
+                    || session.parent_id.is_some()
+                    || session.status != SessionStatus::Active
+                    || session.migration_epoch != 0
+                    || session.messages.len() != 1
+                    || session.messages[0].display_role != Some(StoredDisplayRole::System)
+                    || !session.has_session_context_message()
+                    || !agent.soft_interrupt_queue().try_lock().ok()?.is_empty()
+                    || agent.session_lease_blocked()
+                    || session_manager::another_daemon_owns_session(id)
+                    || !crate::session::session_path(id).ok()?.is_file()
+                {
+                    return None;
+                }
+                // The registry is a superset of the live report. If it grew
+                // beyond the cap during setup, defer to the next real claim
+                // instead of rescanning every agent and its lease here.
+                let agents = self.sessions.try_read().ok()?;
+                let members = self.swarm.members.try_read().ok()?;
+                let member = members.get(id)?;
+                if agents.len() > MAX_REPORTED_SESSIONS
+                    || !Arc::ptr_eq(agents.get(id)?, &owner)
+                    || member.session_id != id
+                    || !member.is_headless
+                    || member.status != "ready"
+                    || member.working_dir.as_deref()?.to_str()? != cwd
+                {
+                    return None;
+                }
+                Some(FreshSession {
+                    cwd: cwd.to_owned(),
+                    context,
+                })
+            })
         })
     }
 }

@@ -24,8 +24,12 @@ pub(super) struct Offer {
 impl Offer {
     // Only the fingerprint crosses the generation boundary. Never replace the
     // owner's workspace, capabilities or authority with the caller's values.
-    fn fingerprint(&self) -> [u8; 32] {
-        Sha256::digest(serde_json::to_vec(self).expect("strings and booleans")).into()
+    fn fingerprint(&self) -> Option<[u8; 32]> {
+        // An unencodable offer cannot establish affinity. Never hash a fallback.
+        let Ok(bytes) = serde_json::to_vec(self) else {
+            return None;
+        };
+        Some(Sha256::digest(bytes).into())
     }
 }
 
@@ -69,7 +73,7 @@ pub(super) fn pin(
         })
         .max_by_key(|(id, _)| *id)
     {
-        let _ = progress.worker.set(Arc::clone(binding));
+        progress.worker.get_or_init(|| Arc::clone(binding));
     }
 }
 
@@ -79,15 +83,18 @@ pub(super) async fn upgrade(
     turn: Option<&str>,
     metrics: Metrics,
 ) -> Result<()> {
+    let form_v1 = binding.offer.capabilities.form_v1;
     let Some(turn) = turn else {
-        return serve(stream, Arc::new(binding), None, metrics).await;
+        return serve(stream, Arc::new(binding), None, form_v1, metrics).await;
     };
-    let origin = binding.offer.fingerprint();
+    let Some(origin) = binding.offer.fingerprint() else {
+        return rejected(stream).await;
+    };
     if continuity::uuid(turn) && binding.offer.client.is_some() {
         let ctx = &binding.ctx;
         let session = &binding.session;
         if let Some(active) = live(&metrics, ctx, session, turn) {
-            return reconnect(stream, turn, active, origin, metrics).await;
+            return reconnect(stream, turn, active, origin, form_v1, metrics).await;
         }
         #[cfg(target_os = "linux")]
         if owner::transfer(&stream, ctx, session, turn, owner::Request::Worker(origin)).await {
@@ -125,19 +132,20 @@ async fn reconnect(
     turn: &str,
     active: Arc<LiveProgress>,
     origin: [u8; 32],
+    form_v1: bool,
     metrics: Metrics,
 ) -> Result<()> {
     let Some(binding) = active
         .worker
         .get()
-        .filter(|b| b.offer.fingerprint() == origin)
+        .filter(|b| b.offer.fingerprint() == Some(origin))
     else {
         return rejected(stream).await;
     };
     let binding = binding.clone();
     let expected = Arc::downgrade(&active);
     drop(active);
-    serve(stream, binding, Some((turn, expected)), metrics).await
+    serve(stream, binding, Some((turn, expected)), form_v1, metrics).await
 }
 
 struct Registration(Metrics, u64);
@@ -185,6 +193,7 @@ async fn serve(
     mut stream: TcpStream,
     binding: Arc<Binding>,
     recovery: Option<(&str, std::sync::Weak<LiveProgress>)>,
+    form_v1: bool,
     metrics: Metrics,
 ) -> Result<()> {
     let Some(_connection) = register(&metrics, &binding, recovery) else {
@@ -218,9 +227,11 @@ async fn serve(
     } else {
         None
     };
-    let switch_resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
-    );
+    // Don't hold a tiny call or cancel behind the 101 or a previous RPC.
+    if form_v1 {
+        let _ = stream.set_nodelay(true);
+    }
+    let switch_resp = WorkerCapabilities::upgrade_response(WORKER_UPGRADE_PROTOCOL, form_v1);
     stream.write_all(switch_resp.as_bytes()).await?;
     stream.flush().await?;
     let attached = (binding.attach)(
@@ -230,7 +241,10 @@ async fn serve(
         offer.workdir.clone(),
         offer.name.clone(),
         offer.client.clone(),
-        offer.capabilities,
+        WorkerCapabilities {
+            form_v1,
+            ..offer.capabilities
+        },
     );
     tokio::pin!(attached);
     if let (Some(idle), Some(socket)) = (idle, shutdown) {

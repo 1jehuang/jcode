@@ -25,6 +25,10 @@ mod continuity;
 mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
+mod github;
+use github::delivery as git_delivery;
+mod github_oauth;
+pub use github::{GitHubCommand, GitHubGuest};
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -34,8 +38,9 @@ mod metrics;
 mod mobile;
 mod mobile_device;
 mod mobile_http;
+mod workspace_access;
 pub use mobile_device::{
-    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
+    DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
     MobileDeviceHandler, valid_device_name, valid_mobile_id,
 };
 pub use mobile_http::MobileWorkspace;
@@ -44,13 +49,21 @@ pub mod oplog;
 pub use onboarding::{
     ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, submit_feedback,
 };
+mod server;
+pub use server::{
+    AccountVerifier, GatewayHandlers, ServerlessGateway, TurnAdmission, TurnExecutor,
+    WorkerAttachHandler, WorkerCapabilities,
+};
 mod response_usage;
 mod serving;
 mod session_cost;
 pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage, SESSION_API_COST_HEADER};
 pub use session_cost::live_api_cost_reporter;
 mod session_file;
+pub use session_file::valid_session_id;
 pub mod session_index;
+mod session_search;
+pub use session_search::{HostedSessionSearch, SearchTranscript};
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
@@ -60,16 +73,18 @@ pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
 pub use turns::VaultRouteError;
+mod upload;
 mod usage;
 mod vault_exchange;
+pub use vault_exchange::{AuthExchangeRequest, validate_byok_snapshot};
 mod vault_routes;
 mod worker;
 use admin_session::{admin_awaiting_admission, admin_session_path};
 pub use cancellation::{
-    InterleaveRequest, LiveInterleaves, LiveTurnEvent, LiveTurnProgress, LiveVaultSync,
-    live_event_reporter, live_execution_reporter, live_interleave_receiver, live_interleave_taker,
-    live_text_reporter, live_usage_reporter, live_video_preview_reporter, live_worker_reporter,
-    report_live_usage,
+    InterleaveRequest, LiveBashHandoff, LiveInterleaves, LiveTurnEvent, LiveTurnProgress,
+    LiveVaultSync, live_event_reporter, live_execution_reporter, live_interleave_receiver,
+    live_interleave_taker, live_text_reporter, live_usage_reporter, live_video_preview_reporter,
+    live_worker_reporter, report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -79,8 +94,8 @@ pub use metrics::{
 };
 use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
-pub use usage::meter as meter_worker;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
+pub use usage::{meter as meter_worker, park_for_todo_event};
 pub use vault_routes::{LiveVaultRoutes, account_oauth_mode};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
@@ -95,16 +110,34 @@ pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
-/// Minimum sustained upload rate a body must keep. A fixed 15 s deadline
+/// Baseline rate for the initial deadline. A fixed 15 s deadline
 /// rejected multi-MiB conversation bodies from phones on slow uplinks.
 const MIN_BODY_BYTES_PER_SEC: u64 = 64 * 1024;
 
 /// Body deadline scaled to its declared size: 15 s plus time at 64 KiB/s.
-/// Bounded by MAX_BODY_BYTES (about 8.5 minutes at the 32 MiB limit).
+/// Bounded by MAX_BODY_BYTES (527 seconds at the 32 MiB limit).
 fn body_read_timeout(content_length: usize) -> Duration {
     REQUEST_READ_TIMEOUT + Duration::from_secs(content_length as u64 / MIN_BODY_BYTES_PER_SEC)
 }
 const MAX_TURNS_PER_MINUTE: usize = 60;
+
+/// The model used by an unpinned, validated BYOK provider. Direct Cloud needs
+/// the same answer before the first prompt, without constructing an executor.
+pub fn byok_default_model(provider: &str) -> String {
+    let (key, fallback) = if provider == "openai" {
+        (
+            "JCODE_SERVERLESS_OPENAI_MODEL",
+            jcode_provider_core::DEFAULT_OPENAI_MODEL,
+        )
+    } else {
+        debug_assert_eq!(provider, "anthropic");
+        (
+            "JCODE_SERVERLESS_ANTHROPIC_MODEL",
+            jcode_provider_core::DEFAULT_CLAUDE_MODEL,
+        )
+    };
+    jcode_env::var(key).unwrap_or_else(|_| fallback.to_owned())
+}
 
 /// Saved transcripts are only written when a turn completes. Merge the turn
 /// checkpoint so sessions whose first (or latest) turn is still running, or
@@ -224,324 +257,61 @@ pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 
 mod capabilities;
 pub use capabilities::{
-    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
-    CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
+    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_ENV_STATUS_V1,
+    CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1,
-    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
-    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
+    CAP_SANDBOX_GITHUB_RELAY_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1,
+    CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1,
+    CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1,
+    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, CAP_WORKER_WIRE_V1, HOSTED_NO_REPLAY,
+    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
 pub use turn_types::{JarvisMode, ToolScope, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
-/// Acquire executor resources after session admission but before charging usage.
-/// The returned guard stays alive until execution completes or is cancelled.
-pub type TurnAdmission = Arc<
-    dyn Fn(
-            TenantContext,
-            String,
-        ) -> Pin<Box<dyn Future<Output = Result<Arc<dyn Send + Sync>>> + Send>>
-        + Send
-        + Sync,
->;
-
-pub type TurnExecutor = Arc<
-    dyn Fn(
-            TenantContext,
-            String,
-            TurnRequest,
-        ) -> Pin<Box<dyn Future<Output = Result<TurnResult>> + Send>>
-        + Send
-        + Sync,
->;
-
-/// Features offered on this specific upgraded connection. A turn's header,
-/// a version number or a previous binding is not sufficient.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub struct WorkerCapabilities {
-    pub probe: bool,
-    // Preserve the recovery fingerprint for older workers across a roll.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub bash_terminal: bool,
+/// Display preview, never a serving receipt or a credential selection input.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MobileAccountPreview {
+    OAuth(Option<String>),
+    ApiKey,
 }
 
-pub type WorkerAttachHandler = Arc<
-    dyn Fn(
-            TenantContext,
-            String,
-            TcpStream,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            WorkerCapabilities,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send>>
-        + Send
-        + Sync,
->;
-
-pub type AccountVerifier =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct AuthExchangeRequest {
-    pub account_token: String,
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    /// Optional BYOK provider credentials imported from the user's local/cloud auth
-    /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
-    #[serde(default)]
-    pub credentials: HashMap<String, String>,
-    /// Exact-slot OAuth refresh metadata, forwarded only to the isolated proxy.
-    /// Never persisted in the gateway or included in client-facing diagnostics.
-    #[serde(default)]
-    pub oauth_credentials: HashMap<String, serde_json::Value>,
-    #[serde(default)]
-    pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
-    /// Account email, used to label this tenant in the operator dashboard.
-    /// Never used for auth; purely cosmetic metadata stored in account.json.
-    #[serde(default)]
-    pub account_email: Option<String>,
-}
-
-/// Empty exchanges can reuse a stored vault or bootstrap sign-in. A nonempty
-/// snapshot replaces the vault, so it must contain a runnable primary slot.
-/// Reject before issuing a grant so interactive clients can boot locally.
-pub fn validate_byok_snapshot(credentials: &HashMap<String, String>) -> Result<()> {
-    anyhow::ensure!(
-        credentials.is_empty()
-            || ["anthropic", "openai"].iter().any(|slot| {
-                credentials
-                    .get(*slot)
-                    .is_some_and(|key| !key.trim().is_empty())
-            }),
-        "This vault has no Claude or OpenAI account. Update Jcode for worker-backed inference or run `jcode --no-serverless`."
-    );
-    Ok(())
-}
-
-impl AuthExchangeRequest {
-    fn vault_import_payload(&self) -> Result<String> {
-        match &self.routing {
-            Some(routing) => Ok(serde_json::to_string(&serde_json::json!({
-                "credentials": self.credentials,
-                "routing": routing,
-                "oauth_credentials": self.oauth_credentials,
-            }))?),
-            None => {
-                anyhow::ensure!(
-                    self.oauth_credentials.is_empty(),
-                    "OAuth metadata requires exact account routing"
-                );
-                Ok(serde_json::to_string(&self.credentials)?)
-            }
+impl MobileAccountPreview {
+    pub fn for_route(
+        route: &jcode_provider_core::VaultAccountRoute,
+        manifest: &jcode_provider_core::VaultRoutingManifest,
+    ) -> Result<Self> {
+        if !account_oauth_mode(&route.provider, &route.account_key)? {
+            return Ok(Self::ApiKey);
         }
+        // A second login can share this mask even if only one currently
+        // publishes limits. An ambiguous identity is still an OAuth route.
+        let mask = route.masked_email.as_ref().filter(|mask| {
+            jcode_provider_core::account_routing::valid_masked_email(mask)
+                && manifest
+                    .routes
+                    .iter()
+                    .filter(|other| {
+                        other.provider == route.provider && other.masked_email == route.masked_email
+                    })
+                    .count()
+                    == 1
+        });
+        Ok(Self::OAuth(mask.cloned()))
     }
 }
 
-#[derive(Clone, Default)]
-pub struct GatewayHandlers {
-    /// Discover provider-default models only for slots reported by this tenant's vault.
-    pub mobile_models: Option<fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>>,
-    pub turn_admission: Option<TurnAdmission>,
-    pub turn_executor: Option<TurnExecutor>,
-    pub worker_attach: Option<WorkerAttachHandler>,
-    /// Deliberate laptop shares, never regular session workers.
-    pub mobile_device: Option<MobileDeviceHandler>,
-    /// Verifies a Jcode account token for grant exchange and live sandbox access.
-    pub account_verifier: Option<AccountVerifier>,
-    /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
-    pub reload_handler: Option<ReloadHandler>,
-    /// When set, `GET /v1/admin/status` and `POST /v1/admin/reload` require `X-Jcode-Admin-Token` matching this secret.
-    pub admin_token: Option<SecretString>,
-    /// Optional override for per-tenant turns/minute rate limit (defaults to 60).
-    pub max_turns_per_minute: Option<usize>,
-}
+/// Called under the tenant's shared account-health lock. Neither the label
+/// nor the selected vault slot crosses this boundary.
+pub type MobileOAuth = fn(
+    &crate::TenantStore,
+    &jcode_provider_core::VaultRoutingManifest,
+    &str,
+) -> Result<Option<MobileAccountPreview>>;
 
 pub use inventory::scan_inflight_checkpoints;
-
-fn operator_setting(name: &str) -> Result<Option<String>> {
-    match jcode_env::var(name) {
-        Ok(value) => Ok(Some(value)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be Unicode"),
-    }
-}
-
-fn recovery_enabled(value: Option<&str>) -> bool {
-    !value.is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off"
-        )
-    })
-}
-
-#[test]
-fn rolling_recovery_requires_explicit_operator_opt_out() {
-    for value in [None, Some(""), Some("1"), Some("true"), Some("typo")] {
-        assert!(recovery_enabled(value));
-    }
-    for value in [Some("0"), Some("false"), Some(" off "), Some("FALSE")] {
-        assert!(!recovery_enabled(value));
-    }
-}
-
-pub struct ServerlessGateway {
-    addr: SocketAddr,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl ServerlessGateway {
-    pub async fn start(
-        bind_addr: SocketAddr,
-        storage_root: PathBuf,
-        proxy_endpoint: String,
-        signer: TenantGrantSigner,
-    ) -> Result<Self> {
-        Self::start_with_handlers(
-            bind_addr,
-            storage_root,
-            proxy_endpoint,
-            signer,
-            GatewayHandlers::default(),
-        )
-        .await
-    }
-
-    pub async fn start_with_handlers(
-        bind_addr: SocketAddr,
-        storage_root: PathBuf,
-        proxy_endpoint: String,
-        signer: TenantGrantSigner,
-        mut handlers: GatewayHandlers,
-    ) -> Result<Self> {
-        let listener = TcpListener::bind(bind_addr).await?;
-        let addr = listener.local_addr()?;
-        // A rolling replacement can share tenant storage while the previous
-        // generation still owns live turns. Recovery must then be explicitly
-        // disabled to avoid replaying those turns and their tool side effects.
-        // Only the operator's process environment controls this startup policy.
-        let recover = operator_setting("JCODE_SERVERLESS_RECOVER_INFLIGHT")?;
-        let recovered = if recovery_enabled(recover.as_deref()) {
-            scan_inflight_checkpoints(&storage_root)
-        } else {
-            Vec::new()
-        };
-        let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
-        #[cfg(target_os = "linux")]
-        if !recovery_enabled(recover.as_deref()) && addr.ip() == std::net::Ipv4Addr::LOCALHOST {
-            initial_metrics.phone_peers = continuity::phone::Peers::configured(
-                operator_setting("JCODE_SERVERLESS_PHONE_PEERS")?.as_deref(),
-                addr.port(),
-            )?;
-        }
-        let idle = idle::Policy::parse(operator_setting("JCODE_SERVERLESS_IDLE_CLOSE_SECS")?)?;
-        if !cfg!(test) {
-            initial_metrics.session_usage.start_release_refresh();
-        }
-        handlers.turn_executor = handlers.turn_executor.take().map(|executor| {
-            TenantContext::with_turn_grants(initial_metrics.hardware.wrap(executor), signer.clone())
-        });
-        initial_metrics.idle = idle.clone();
-        let metrics = Arc::new(StdMutex::new(initial_metrics));
-
-        // Only unclaimed queue records can be recovered. An interrupted agent
-        // may already have sent a tool request before reporting any progress.
-        if !recovered.is_empty()
-            && let Some(executor) = handlers.turn_executor.clone()
-        {
-            let storage_root_bg = storage_root.clone();
-            let proxy_endpoint_bg = proxy_endpoint.clone();
-            let signer_bg = signer.clone();
-            let recovery_metrics = metrics.clone();
-            let admission = handlers.turn_admission.clone();
-            tokio::spawn(async move {
-                for cp in recovered {
-                    // Never bootstrap a proxy grant from a request field. The
-                    // saved proof is checked again under the session lease.
-                    let Some(grant_provider) = cp.grant_provider.as_deref() else {
-                        continue;
-                    };
-                    let tid = match TenantId::remote(&cp.tenant_id) {
-                        Ok(tid) => tid,
-                        Err(error) => {
-                            crate::gateway::oplog::log(format!(
-                                "gateway checkpoint tenant invalid: {error:#}"
-                            ));
-                            continue;
-                        }
-                    };
-                    let ctx = match TenantContext::hosted(
-                        tid,
-                        &storage_root_bg,
-                        proxy_endpoint_bg.clone(),
-                        &signer_bg,
-                        grant_provider,
-                        FIXED_PROXY_GRANT_TTL_SECS,
-                    ) {
-                        Ok(ctx) => ctx,
-                        Err(error) => {
-                            crate::gateway::oplog::log(format!(
-                                "gateway checkpoint store unavailable: {error:#}"
-                            ));
-                            continue;
-                        }
-                    };
-                    let _turn = idle.track(ctx.tenant_id().as_key(), &cp.session_id, true);
-                    if let Err(error) = turns::resume_checkpoint(
-                        ctx,
-                        cp,
-                        &executor,
-                        admission.as_ref(),
-                        &recovery_metrics,
-                    )
-                    .await
-                    {
-                        crate::gateway::oplog::log(format!(
-                            "gateway checkpoint recovery failed: {error:#}"
-                        ));
-                    }
-                }
-            });
-        }
-        let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let storage_root = storage_root.clone();
-                let proxy_endpoint = proxy_endpoint.clone();
-                let signer = signer.clone();
-                let handlers = handlers.clone();
-                let metrics = Arc::clone(&metrics);
-                tokio::spawn(async move {
-                    if let Err(error) = handle_request(
-                        stream,
-                        storage_root,
-                        proxy_endpoint,
-                        signer,
-                        handlers,
-                        metrics,
-                    )
-                    .await
-                    {
-                        crate::gateway::oplog::log(format!("gateway request failed: {error:#}"));
-                    }
-                });
-            }
-        });
-        Ok(Self { addr, task })
-    }
-
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-}
-
-impl Drop for ServerlessGateway {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
 
 async fn respond(
     stream: &mut TcpStream,
@@ -557,11 +327,6 @@ async fn respond(
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
-}
-
-/// Session identifiers accepted by the gateway and safe as local store keys.
-pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
 }
 
 async fn handle_request(
@@ -586,8 +351,22 @@ async fn handle_request(
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
 
+    // This is not a tenant API. Only a currently executing sandbox command
+    // has a relay ticket. Never interpret it as a Jcode account or vault grant.
+    if let Some(route) = path.strip_prefix(github::PREFIX) {
+        let relay = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github
+            .clone();
+        return relay.serve(reader, method, route).await;
+    }
+
     let mut grant_token: Option<String> = None;
     let mut turn_account = None;
+    let github_auth = path.starts_with(github_oauth::PREFIX);
+    let mut github_length = None;
+    let mut mobile_command = None;
     let mut device_headers = mobile_device::Headers::default();
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
@@ -603,6 +382,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = None;
     let mut stream_turn = false;
+    let mut turn_wire = None;
     let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
     let mut viewer = continuity::Viewer::default();
@@ -639,6 +419,9 @@ async fn handle_request(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
+            if github_auth && !github_oauth::record_header(&mut github_length, &key, val) {
+                return github_oauth::bad_request(&mut stream).await;
+            }
             if path == MOBILE_DEVICE_PATH && !device_headers.record(&key, val) {
                 return respond(
                     &mut stream,
@@ -651,6 +434,8 @@ async fn handle_request(
             if key == "authorization" {
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
+                        || path == github_oauth::TOKEN
+                        || path == git_delivery::PATH
                         || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
@@ -678,7 +463,15 @@ async fn handle_request(
                     .await;
                 };
                 turn_account = Some(SecretString::new(value));
-            } else if key.starts_with("x-jcode-continuity-") || key == "x-jcode-phone-local" {
+            } else if key.starts_with("x-jcode-continuity-")
+                || matches!(
+                    key.as_str(),
+                    "x-jcode-phone-local"
+                        | "x-jcode-phone-tool-intents"
+                        | "x-jcode-phone-tool-metrics"
+                        | "x-jcode-phone-history-prefix"
+                )
+            {
                 if !viewer.record(&key, val) {
                     return respond(
                         &mut stream,
@@ -699,7 +492,28 @@ async fn handle_request(
             } else if key == WORKDIR_HEADER {
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
+                if capabilities_header.is_some()
+                    && (path == "/v1/mobile/cloud"
+                        || (path.starts_with("/v1/sessions/") && path.ends_with("/worker")))
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate capabilities",
+                    )
+                    .await;
+                }
+                if path == git_delivery::PATH && capabilities_header.is_some() {
+                    return github_oauth::bad_request(&mut stream).await;
+                }
                 capabilities_header = Some(val.to_string());
+            } else if key == git_delivery::HEADER {
+                let Some(id) = git_delivery::command_id(val).filter(|_| mobile_command.is_none())
+                else {
+                    return github_oauth::bad_request(&mut stream).await;
+                };
+                mobile_command = Some(id);
             } else if matches!(
                 key.as_str(),
                 CLIENT_VERSION_HEADER | CLIENT_OS_HEADER | CLIENT_ENV_HEADER
@@ -750,6 +564,19 @@ async fn handle_request(
                 supersede_stale_turn = Some(val.to_owned());
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
+            } else if key == jcode_form_wire::TURN_HEADER {
+                if turn_wire
+                    .replace(val == jcode_form_wire::TURN_OFFER)
+                    .is_some()
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate turn format",
+                    )
+                    .await;
+                }
             } else if key == PROGRESS_FROM_HEADER {
                 receipts.set_progress_read(val);
             } else if key == SERVING_MODEL_HEADER {
@@ -764,6 +591,20 @@ async fn handle_request(
                 content_length = val.parse().unwrap_or(0);
             }
         }
+    }
+    if (viewer.tool_intents || viewer.tool_metrics)
+        && !(viewer.mobile
+            && method == "GET"
+            && path.starts_with("/v1/sessions/")
+            && path.ends_with("/continuity"))
+    {
+        return respond(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid tool preview request",
+        )
+        .await;
     }
     if path.starts_with("/v1/client-view/") && content_length > client_view::MAX_BYTES {
         drop(reader);
@@ -785,14 +626,33 @@ async fn handle_request(
         )
         .await;
     }
+    let turn_route = path
+        .strip_prefix("/v1/sessions/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .filter(|(_, action)| {
+            matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
+        });
+    if mobile_command.is_some()
+        && !(method == "POST"
+            && migration.resume.is_none()
+            && turn_account.is_some()
+            && turn_route.is_some_and(|(session, action)| {
+                matches!(action, "turn" | "scoped-turn") && continuity::native_id(session)
+            }))
+    {
+        return github_oauth::bad_request(&mut stream).await;
+    }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        let Ok(Ok(_)) = tokio::time::timeout(
-            body_read_timeout(content_length),
-            reader.read_exact(&mut body),
-        )
-        .await
-        else {
+        // This local check grants upload time only. Verify again after reading
+        // the body, including expiry, before creating any tenant state.
+        let allow_grace = content_length > upload::PROGRESS_BYTES
+            && method == "POST"
+            && turn_route.is_some_and(|(session, _)| valid_session_id(session))
+            && grant_token
+                .as_deref()
+                .is_some_and(|token| signer.verify(token).is_ok());
+        if !upload::read_body(&mut reader, &mut body, allow_grace).await {
             drop(reader);
             return respond(
                 &mut stream,
@@ -801,9 +661,39 @@ async fn handle_request(
                 b"body read timeout",
             )
             .await;
-        };
+        }
     }
     drop(reader);
+
+    if path == git_delivery::PATH {
+        return git_delivery::serve(
+            &mut stream,
+            method,
+            capabilities_header.as_deref(),
+            body,
+            turn_account,
+            &handlers,
+            &metrics,
+        )
+        .await;
+    }
+    if github_auth {
+        let broker = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github_oauth
+            .clone();
+        return github_oauth::serve(
+            &mut stream,
+            method,
+            path,
+            body,
+            turn_account,
+            handlers.account_verifier,
+            broker,
+        )
+        .await;
+    }
 
     if method == "GET" && path == "/health" {
         let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
@@ -811,12 +701,15 @@ async fn handle_request(
             .iter()
             .filter(|&&cap| match cap {
                 CAP_ENV_SANDBOX_V1 => sandbox,
-                CAP_MOBILE_DEVICE_V1 => {
+                CAP_SANDBOX_GITHUB_RELAY_V1 => sandbox && handlers.mobile_models.is_some(),
+                CAP_TURN_BACKGROUND_V1 | CAP_ENV_STATUS_V1 => handlers.turn_executor.is_some(),
+                CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
-                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 => {
-                    sandbox && handlers.mobile_models.is_some()
-                }
+                CAP_MOBILE_CLOUD_V1
+                | CAP_NATIVE_CONTINUITY_V1
+                | CAP_SANDBOX_GITHUB_V1
+                | jcode_form_wire::ATTACH_CAP => sandbox && handlers.mobile_models.is_some(),
                 _ => true,
             })
             .collect::<Vec<_>>();
@@ -1405,6 +1298,7 @@ async fn handle_request(
         .await;
     };
     ctx.grant_provider = Some(grant_provider.clone());
+    let format = jcode_form_wire::Format::negotiate(stream_turn, turn_wire == Some(true));
 
     if method == "POST"
         && matches!(
@@ -1439,12 +1333,18 @@ async fn handle_request(
             &body,
             handlers,
             metrics,
+            (capabilities_header.as_deref(), grant_expires),
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
                 native,
+                grant_expires,
                 account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
+                github: capabilities_header.as_deref().is_some_and(|raw| {
+                    raw.split(',')
+                        .any(|cap| cap.trim() == CAP_SANDBOX_GITHUB_V1)
+                }),
                 turn_id: turn_id_header,
-                stream: stream_turn,
+                stream: format,
                 client_version: version_header,
                 client_os: os_header,
             }),
@@ -1476,8 +1376,8 @@ async fn handle_request(
         // Reserve marked turn requests before any desktop read or worker
         // routing. A malformed view must not claim the original /result or
         // fall through to an unfiltered progress response.
-        if viewer.mobile
-            && let Some((session, tail)) = rest.split_once("/turns/")
+        if let Some((session, tail)) = rest.split_once("/turns/")
+            && (viewer.mobile || tail.ends_with("/background"))
         {
             let Some(request) =
                 continuity::phone::Request::parse(session, tail, method, &body, &viewer)
@@ -1498,6 +1398,7 @@ async fn handle_request(
         #[cfg(target_os = "linux")]
         if method == "GET"
             && body.is_empty()
+            && !viewer.local_only
             && let Some((session, tail)) = rest.split_once("/turns/")
             && let Some((turn, endpoint)) = tail.split_once('/')
             && worker::owner::route_read(
@@ -1511,7 +1412,7 @@ async fn handle_request(
             return continuity::observe(
                 &mut stream,
                 &ctx,
-                &grant_provider,
+                (&grant_provider, &token),
                 method,
                 id,
                 viewer,
@@ -1655,15 +1556,15 @@ async fn handle_request(
                     capabilities: WorkerCapabilities {
                         probe: offers(CAP_PROBE_ENV_V1),
                         bash_terminal: offers(CAP_BASH_TERMINAL_V1),
+                        status: offers(CAP_ENV_STATUS_V1),
+                        form_v1: offers(CAP_WORKER_WIRE_V1),
                     },
                 },
                 attach,
             };
             return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
-        if let Some((session_id, action)) = rest.rsplit_once('/')
-            && matches!(action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
-        {
+        if let Some((session_id, action)) = turn_route {
             migration.requires_tool_scope = action.starts_with("scoped-");
             if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
                 || (migration.resume.is_some()
@@ -1767,6 +1668,7 @@ async fn handle_request(
                         account,
                         verify,
                         grant_provider: &grant_provider,
+                        mobile_command,
                     })
                 }
             };
@@ -1783,7 +1685,7 @@ async fn handle_request(
                 handlers.turn_admission,
                 handlers.turn_executor,
                 supersede_stale_turn.as_deref(),
-                stream_turn,
+                format,
                 capabilities_header.as_deref().is_some_and(|caps| {
                     check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()
                 }),

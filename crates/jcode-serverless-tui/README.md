@@ -10,7 +10,7 @@ The interactive dashboard accepts keys while the first status request is pending
 
 While **Loading session** is shown, `Esc` or moving the selection cancels opening the viewer. An in-flight read may still finish, but it will not open the cancelled session. `q` quits without waiting for the read. `--demo` needs no gateway or AWS access.
 
-The dashboard reuses connections for status, History and replay. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
+The dashboard reuses connections for status, History and replay. A large status snapshot can take up to 60 seconds to transfer as long as each network read makes progress within 8 seconds. The poller waits one second after each result before its next automatic request. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
 
 To measure frame and refresh costs offline with 500 workers, 5,000 historical sessions and 10,000 onboarding events, run:
 
@@ -33,6 +33,33 @@ In the compact Sessions column, **!** means open, **✓** resolved, **Stop** an
 explicit cancellation, **?** untracked (old gateway or unavailable resolution
 store). A dash means no recorded error. Select a row for the occurrence ID
 and, if resolved, the fix reference and when it was recorded.
+
+**Earlier** (compact **~**) means a later reply was saved in that session.
+The closed-session status returns to gray. The original error, any no-replay
+warning and its review status remain visible. A later reply does not prove
+that earlier work finished or that the bug is fixed. Older gateways may not
+report this signal. Only a new error replaces the previous occurrence.
+
+For hosted failures the preview names the cause before the repeated turn
+markers. A suffix `?` means the result is unknown, and `×` means the turn
+must not be replayed. For example, `worker?` means the connection was lost
+before the worker returned a result. Check the original workspace before
+continuing. Select the row or use `--errors` to read the recorded reason.
+
+Open errors are colored by **likely responsibility**, not severity. The Errors
+list also names the category when there is room:
+
+- **Red · Jcode**: investigate our handling first, for example a missing tool
+  receipt, a session storage failure or a vault routing mismatch.
+- **Amber · Unclear**: shared or insufficient evidence, including disconnects,
+  local limits, account cooldowns and unfamiliar errors.
+- **Green · External**: explicit provider usage limits, insufficient provider
+  funds or a provider's explicit credential or organization-policy rejection.
+
+A green **Open** error is still a failed request. Colors do not change counts,
+CLI filters, replay safety or resolution notes. A provider limit can surface
+as 409 or 502 after work has begun. A 429 alone is not proof of a provider
+limit, and an unknown tool outcome always takes precedence over limit text.
 
 After verifying a fix in production, select the occurrence in Errors, press
 **R**, enter a short commit or verification note and press **Ctrl+S**. Escape
@@ -77,7 +104,7 @@ The header's `Runtime` identifies the gateway answering the status request. The 
 
 `RUNTIME` shows `serverless` for gateway sessions, independently of where tools execute. The `EXEC ENV` column labels the last observed selected worker `[local]` when it belongs to the submitting client, or `[remote]` when it belongs to another environment. If locality is unknown, the dashboard shows just the worker name. `-` means no named worker was reported.
 
-Session status: working is green, idle is yellow, connected with unknown activity is cyan, closed is gray (red when its last turn failed or it accepted prompts but no turn ever completed), and offline with unknown close time is red.
+Session status: working is green, idle is yellow, connected with unknown activity is cyan, and offline with unknown close time is red. Closed is gray unless it has an open or untracked error (same color as `LAST ERROR`) or accepted prompts without any recorded reply or error (red).
 
 Usage is greener when higher: tokens are red under 100K input or 2K output, yellow under 1M / 20K, green above. API cost is red under $0.10, yellow under $1, green above. Dashboard colors: OpenAI, Anthropic, and Google routes are green, other login catalog providers are yellow, and custom endpoints are red. Hours left are red at or below 20%, yellow through 50%, and green above 50%. Free subscriptions are yellow, recognized paid tiers green, and other plan labels purple. The last prompt starts with its per-session submission number when known: `1>` through `9>` green, `10>` through `49>` yellow, and `50>` onward red. Older gateways still show the preview without a number. Missing values stay muted; prompt and error text remain readable without relying on color.
 

@@ -1,6 +1,8 @@
 //! Render the real plan generator's output through the terminal pipeline:
 //!   cargo run -p jcode-tui-mermaid --features renderer --example plan_graph_probe
+use anyhow::Context;
 use jcode_plan::{PlanItem, mermaid::swarm_plan_mermaid};
+use std::process::ExitCode;
 
 fn probe(name: &str, src: &str) -> bool {
     match jcode_tui_mermaid::render_mermaid_untracked(src, Some(100)) {
@@ -15,9 +17,8 @@ fn probe(name: &str, src: &str) -> bool {
     }
 }
 
-fn main() {
-    let mut ok = true;
-    ok &= probe("minimal", "flowchart TD\nA-->B\n");
+fn main() -> anyhow::Result<ExitCode> {
+    let minimal_ok = probe("minimal", "flowchart TD\nA-->B\n");
     let plan: Vec<PlanItem> = serde_json::from_str(
         r#"[
         {"id":"a-1", "content":"wire the bus tap", "priority":"normal", "status":"completed"},
@@ -27,7 +28,12 @@ fn main() {
          "blocked_by":["b-2"]}
     ]"#,
     )
-    .unwrap();
-    ok &= probe("plan-graph", &swarm_plan_mermaid(&plan).unwrap());
-    std::process::exit(if ok { 0 } else { 1 });
+    .context("invalid plan graph fixture")?;
+    let graph = swarm_plan_mermaid(&plan).context("fixture produced no plan graph")?;
+    let graph_ok = probe("plan-graph", &graph);
+    Ok(if minimal_ok && graph_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }

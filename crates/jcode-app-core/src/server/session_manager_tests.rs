@@ -91,8 +91,15 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     let foreign = agent(sid).await;
     let mut owner = handle.lock().await;
     owner.append_user_context_message("original", vec![])?;
+    let failure = |message: &str| {
+        FailureCategory::classify(
+            crate::protocol::TurnStopReason::Failure,
+            &anyhow::anyhow!(message.to_owned()),
+        )
+        .unwrap()
+    };
     let wrong_lease = foreign.lock().await.claim_server_turn()?;
-    manager.record_turn_failure(sid, &owner, &wrong_lease, FailureCategory::Failed);
+    manager.record_turn_failure(sid, &owner, &wrong_lease, failure("failed"));
     assert!(manager.last_turn_failure(sid, &owner).is_none());
 
     let lease = owner.claim_server_turn()?;
@@ -100,13 +107,13 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     assert!(!lease.was_interrupted(&signal));
     signal.fire();
     signal.reset(); // ActiveTurnGuard resets this before the producer reports.
-    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
+    manager.record_turn_failure(sid, &owner, &lease, failure("failed"));
     drop(lease);
     assert!(manager.last_turn_failure(sid, &owner).is_none());
 
     let lease = owner.claim_server_turn()?;
     let first = lease.identity().clone();
-    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
+    manager.record_turn_failure(sid, &owner, &lease, failure("failed"));
     assert!(
         manager.last_turn_failure(sid, &owner).is_none(),
         "still active"
@@ -123,7 +130,7 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     assert!(manager.last_turn_failure(sid, &owner).is_none());
 
     let lease = owner.claim_server_turn()?;
-    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Timeout);
+    manager.record_turn_failure(sid, &owner, &lease, failure("timeout"));
     drop(lease);
     manager.forget_turn_failure(sid, Some(&first)); // stale cancel
     assert_eq!(

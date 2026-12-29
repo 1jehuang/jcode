@@ -384,6 +384,47 @@ fn closed_sessions_turn_red_when_never_answered_or_failed() {
 }
 
 #[test]
+fn activity_keeps_runtime_and_client_patch_numbers_visible() {
+    let mut snap = demo_snapshot();
+    let usage = &mut snap.session_usage[0];
+    usage.runtime_version = Some("v1.11.393+rev".into());
+    usage.client_version = Some("1.11.553+release.abcdef0.au".into());
+    usage.stable_version_at_use = Some("1.11.553".into());
+    usage.last_error.as_mut().unwrap().at_unix_s = 100;
+    for width in [56, 93, 94, 100, 118, 133, 170, 240, 320] {
+        let rows = session_lines(&snap, width, 4, 1, false, 225);
+        let header = rows[0].to_string();
+        let row = &rows[1];
+        let text = row.to_string();
+        assert_eq!(row.width(), width, "{width}: {text}");
+        assert!(
+            header.contains("LAST ERROR") && text.contains("409"),
+            "{width}: {text}"
+        );
+        assert_eq!(
+            header.contains("RUNTIME/CLIENT"),
+            width >= 94,
+            "{width}: {header}"
+        );
+        if width >= 94 {
+            assert!(text.contains("1.11.393/1.11.553"), "{width}: {text}");
+            for (label, color) in [("1.11.393", WARN), ("1.11.553", GOOD)] {
+                assert!(
+                    row.spans
+                        .iter()
+                        .any(|s| s.content == label && s.style.fg == Some(color))
+                );
+            }
+        }
+    }
+
+    snap.session_usage[0].runtime_version = Some("1.11.393-dev".into());
+    snap.session_usage[0].client_version = Some("1.11.553-dev".into());
+    let rows = session_lines(&snap, 240, 4, 1, false, 225);
+    assert!(rows[1].to_string().contains("1.11.393-dev/1.11.553-dev"));
+}
+
+#[test]
 fn sessions_reserve_last_error_even_when_unselected_and_other_columns_appear() {
     use unicode_width::UnicodeWidthStr;
     let mut snap = demo_snapshot();

@@ -30,8 +30,8 @@ pub use usage::LiveAccountUsage;
 #[path = "mobile_runner_poll_tests.rs"]
 mod poll_tests;
 pub use local::{
-    LiveSession, LocalSessionAction, LocalSessionActions, LocalSessionHost, MAX_REPORTED_SESSIONS,
-    enabled as local_commands_enabled, run_local_once, spawn_local_runner,
+    FreshSession, LiveSession, LocalSessionAction, LocalSessionActions, LocalSessionHost,
+    MAX_REPORTED_SESSIONS, enabled as local_commands_enabled, run_local_once, spawn_local_runner,
 };
 #[path = "mobile_runner_process.rs"]
 mod process;
@@ -483,6 +483,8 @@ async fn claim(client: &reqwest::Client, base: &str, key: &str) -> Result<Option
 #[serde(untagged)]
 enum CompletionPayload<'a> {
     Done {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fresh_session: Option<local::FreshSessionReceipt<'a>>,
         session_id: &'a str,
         status: &'static str,
     },
@@ -544,6 +546,7 @@ fn completion_request(
     key: &str,
     id: &str,
     outcome: &Result<String>,
+    fresh: Option<(&str, &FreshSession)>,
 ) -> reqwest::RequestBuilder {
     let request = client
         .post(format!("{base}/mobile/commands/{id}/complete"))
@@ -552,6 +555,7 @@ fn completion_request(
     // borrowed payload nor the formatted error survives into the network await.
     let request = match outcome {
         Ok(session) => request.json(&CompletionPayload::Done {
+            fresh_session: fresh.and_then(|(machine, info)| info.receipt(session, machine)),
             session_id: session,
             status: "done",
         }),
@@ -569,8 +573,9 @@ async fn complete(
     key: &str,
     id: &str,
     outcome: &Result<String>,
+    fresh: Option<(&str, &FreshSession)>,
 ) -> Result<()> {
-    completion_request(client, base, key, id, outcome)
+    completion_request(client, base, key, id, outcome, fresh)
         .send()
         .await?
         .error_for_status()?;
@@ -659,7 +664,7 @@ pub async fn run_one(client: &reqwest::Client) -> Result<bool> {
     }
     timed_stage(
         "complete",
-        complete(client, &base, &key, &command.command_id, &outcome),
+        complete(client, &base, &key, &command.command_id, &outcome, None),
     )
     .await?;
     outcome.map(|_| true)
@@ -782,6 +787,7 @@ mod tests {
                 "dummy-key",
                 "command-123",
                 &outcome,
+                None,
             )
             .build()
             .unwrap();

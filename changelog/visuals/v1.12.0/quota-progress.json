@@ -1,0 +1,35 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Quota reached after work started",
+  "caption": "Jcode distinguishes a limit reached partway through a turn and asks you to check completed tools.",
+  "alt_before": "A 409 conflict says the hosted turn is not replayable.",
+  "alt_after": "The notice says the account ran out of quota after progress and the prompt was not resent.",
+  "size": [
+    68,
+    24
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Run the tests and list the failures."
+      },
+      {
+        "role": "error",
+        "content": "turn failed (409 Conflict): turn execution or persistence failed: hosted turn not replayable: selected serverless account has exhausted its usage quota"
+      }
+    ]
+  },
+  "ready": "Run the tests and list the failures",
+  "expect": {
+    "before": "hosted turn not replayable",
+    "after": "Check completed tools before continuing\\. Jcode did not resend\\s+the prompt\\."
+  },
+  "focus": {
+    "first": "✗",
+    "last": "its usage quota|the prompt\\."
+  }
+}

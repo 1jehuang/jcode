@@ -4,6 +4,8 @@ use tokio::time::advance;
 
 mod admission;
 mod bash;
+mod legacy_receipt;
+mod status;
 
 fn context(session: &str) -> ToolContext {
     ToolContext {
@@ -29,7 +31,7 @@ async fn capable(session: &str) -> (Arc<Client>, Peer) {
         Some("/device".into()),
         jcode_serverless::gateway::WorkerCapabilities {
             probe: true,
-            bash_terminal: false,
+            ..Default::default()
         },
     )
     .await;
@@ -41,6 +43,7 @@ async fn health_probe(peer: &mut Peer) -> u64 {
         id,
         health_only: true,
         working_dir: None,
+        wire_form_v1: false,
     } = read(peer).await
     else {
         panic!("expected a health probe before dispatch");
@@ -59,6 +62,8 @@ async fn env_info(peer: &mut Peer, id: u64, cwd: &str) {
         peer,
         Frame::EnvInfo {
             id,
+            status_v1: false,
+            wire_form_v1_ack: false,
             info: WorkerEnvInfo {
                 os: "linux".into(),
                 arch: "test".into(),

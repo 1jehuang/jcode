@@ -47,6 +47,9 @@ class RollTest(unittest.TestCase):
                                   {b'JCODE_SERVERLESS_RECOVER_INFLIGHT': self.recovery,
                                    b'JCODE_SERVERLESS_PHONE_PEERS': self.peers})
         r.request = self.request
+        (r.PROC / 'pressure').mkdir(parents=True)
+        (r.PROC / 'meminfo').write_text('MemAvailable: 1100000 kB\nSwapFree: 1500000 kB\n')
+        (r.PROC / 'pressure/memory').write_text('full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
 
     def peer(self, revision, process, port):
         r = self.r
@@ -126,6 +129,32 @@ class RollTest(unittest.TestCase):
 
     def roll(self):
         self.r.roll('abcdef123', '123456789')
+
+    def test_low_memory_blocks_overlap_without_disturbing_current(self):
+        for counters in ['MemAvailable: 210000 kB\nSwapFree: 212 kB\n',
+                         'MemAvailable: 380000 kB\nSwapFree: 2180000 kB\n',
+                         'MemAvailable: 900000 kB\nSwapFree: 40000 kB\n',
+                         'MemAvailable: 900000 kB\n', 'MemAvailable: 6 GB\n']:
+            with self.subTest(counters=counters):
+                (self.r.PROC / 'meminfo').write_text(counters)
+                with self.assertRaises(self.r.Refused):
+                    self.roll()
+                self.assertNotIn(('start', self.new), self.events)
+                self.assertEqual(self.active, 8803)
+                self.assertFalse(self.draining)
+
+    def test_pressure_during_candidate_probe_only_unstages_private_candidate(self):
+        def probe(*args, **kwargs):
+            if args[0] == 8804:
+                (self.r.PROC / 'pressure/memory').write_text('full avg10=1.00 avg60=0.00\n')
+            return self.request(*args, **kwargs)
+        self.r.request = probe
+        with self.assertRaisesRegex(self.r.Refused, 'stalls'):
+            self.roll()
+        self.assertIn(('stop', self.new), self.events)
+        self.assertNotIn(('stop', self.old), self.events)
+        self.assertEqual(self.active, 8803)
+        self.assertFalse(self.draining)
 
     def test_switch_and_next_template(self):
         self.roll()

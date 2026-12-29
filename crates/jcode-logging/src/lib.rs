@@ -167,7 +167,11 @@ fn evict_stale_task_contexts(contexts: &mut HashMap<String, TaskLogContext>) {
 fn with_task_context<T>(read: impl FnOnce(&LogContext) -> T) -> Option<T> {
     let task_id = current_task_id()?;
     let store = TASK_LOG_CONTEXTS.get()?;
-    let mut contexts = store.lock().ok()?;
+    let Ok(mut contexts) = store.lock() else {
+        // Match the writer's thread-local fallback. Logging a poisoned
+        // context lock here would recurse into the same lookup.
+        return None;
+    };
     let entry = contexts.get_mut(&task_id)?;
     entry.last_used = Instant::now();
     Some(read(&entry.context))

@@ -2,8 +2,8 @@
 //! and sandbox together. The fixture is bound to loopback and temporary roots.
 use super::*;
 use jcode_serverless::gateway::{
-    ENV_NAME_HEADER, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER,
-    WORKDIR_HEADER,
+    CAP_ENV_STATUS_V1, CAPABILITIES_HEADER, ENV_NAME_HEADER, MOBILE_DEVICE_PATH,
+    MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, WORKDIR_HEADER,
 };
 use std::net::SocketAddr;
 use tokio::net::TcpStream;
@@ -20,7 +20,13 @@ pub(super) async fn register(
 ) -> Result<(u16, TcpStream)> {
     let grant = signer.issue(&TenantId::remote(owner)?, "worker", ttl);
     let mut stream = TcpStream::connect(addr).await?;
-    stream.write_all(format!("POST {MOBILE_DEVICE_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\n{GRANT_HEADER}: {}\r\nAuthorization: Bearer account-{owner}\r\n{ENV_NAME_HEADER}: {name}\r\n{WORKDIR_HEADER}: {cwd}\r\n{MOBILE_SHARE_HEADER}: {scope}\r\n\r\n",grant.expose()).as_bytes()).await?;
+    stream.write_all(format!(
+        "POST {MOBILE_DEVICE_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n\
+         Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\n{GRANT_HEADER}: {}\r\nAuthorization: Bearer account-{owner}\r\n\
+         {CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}\r\n{ENV_NAME_HEADER}: {name}\r\n\
+         {WORKDIR_HEADER}: {cwd}\r\n{MOBILE_SHARE_HEADER}: {scope}\r\n\r\n",
+        grant.expose()
+    ).as_bytes()).await?;
     let mut reader = BufReader::new(stream);
     let mut headers = String::new();
     while !headers.ends_with("\r\n\r\n") {
@@ -177,6 +183,7 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
             })))
         };
     let list = || ("env", json!({"action":"list"}));
+    let status = |name: &str| ("env", json!({"action":"status","name":name}));
     let select = |name: &str| ("env", json!({"action":"switch","name":name}));
     let read = || ("read", json!({"file_path":"owner.txt"}));
     let device = share("alice", &alice, "desk").await?;
@@ -188,6 +195,23 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
             .0,
         409
     );
+    let (seen, rows) = turn(
+        "alice",
+        &alice,
+        vec![("env", json!({"action":"status"})), read()],
+    )
+    .await?;
+    assert!(
+        seen.contains("- desk: online")
+            && seen.contains("- only-alice: online")
+            && seen.contains("CPU:")
+            && seen.contains("No execution environment")
+            && !seen.contains("from-alice-device"),
+        "{seen}"
+    );
+    assert_eq!(rows, [json!([])], "checking status is not a visit");
+    assert!(pool.accounts.lock().unwrap().is_empty());
+    assert_eq!(guest.opens.load(Ordering::SeqCst), 0);
     // A live laptop does not enable cold tools, even inside a batch.
     let (seen, rows) = turn(
         "alice",
@@ -210,7 +234,16 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
     );
     assert!(!seen.contains("from-alice-device") && !seen.contains("alice-files"));
     assert_eq!(rows, [json!([])], "listing never marks a device as used");
-    let (denied, rows) = turn("alice", &other, vec![list(), select("desk"), read()]).await?;
+    let (denied, rows) = turn(
+        "alice",
+        &other,
+        vec![list(), status("desk"), select("desk"), read()],
+    )
+    .await?;
+    assert!(
+        denied.contains("not available") && !denied.contains("CPU:"),
+        "{denied}"
+    );
     assert!(
         !denied.contains("only-alice") && !denied.contains("from-alice-device"),
         "{denied}"
@@ -240,6 +273,7 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
                 json!({"action":"wait","name":"desk","timeout_seconds":1}),
             ),
             select("desk"),
+            status("only-alice"),
             read(),
             list(),
             sandbox(),
@@ -264,6 +298,7 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
     let binding = binding?;
     assert!(
         seen.contains("10001:/home/jcode")
+            && seen.contains("CPU:")
             && seen.contains("desk (active)")
             && seen.contains("from-alice-device")
             && !seen.contains("from-bob-device"),

@@ -10,7 +10,7 @@ const MAX_ENCODED: usize = 10 * 1024 * 1024;
 const JPEG: &str = "data:image/jpeg;base64,";
 const WAV: &str = "data:audio/wav;base64,";
 const RATE: u32 = 24_000;
-const NO_FRAMES: &str = "No frame in this interval. Try a wider interval.";
+const NO_FRAMES: super::PreviewUnavailable = super::PreviewUnavailable::NoFrames;
 
 pub(super) async fn sample(input: &Input, source: &Source, segment: Segment) -> Result<Value> {
     let start = segment.start_seconds;

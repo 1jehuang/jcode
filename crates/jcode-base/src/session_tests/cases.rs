@@ -4,62 +4,8 @@ use anyhow::{Result, anyhow};
 #[path = "initial_context.rs"]
 mod initial_context;
 
-#[test]
-fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist() {
-    let mut session = Session::create_with_id(
-        "session_token_usage_totals_test".to_string(),
-        None,
-        Some("Token totals".to_string()),
-    );
-    session.add_message_ext(
-        Role::Assistant,
-        vec![ContentBlock::Text {
-            text: "first".to_string(),
-            cache_control: None,
-        }],
-        None,
-        Some(StoredTokenUsage {
-            prompt_tokens: None,
-            input_tokens: 100,
-            output_tokens: 10,
-            cache_read_input_tokens: None,
-            cache_creation_input_tokens: None,
-            request_elapsed_ms: None,
-            partial: false,
-            response_only: false,
-            unpriced: false,
-            metered_cost_nanos: None,
-        }),
-    );
-    session.add_message_ext(
-        Role::Assistant,
-        vec![ContentBlock::Text {
-            text: "second".to_string(),
-            cache_control: None,
-        }],
-        None,
-        Some(StoredTokenUsage {
-            prompt_tokens: None,
-            input_tokens: 200,
-            output_tokens: 20,
-            cache_read_input_tokens: Some(150),
-            cache_creation_input_tokens: Some(25),
-            request_elapsed_ms: None,
-            partial: false,
-            response_only: false,
-            unpriced: false,
-            metered_cost_nanos: None,
-        }),
-    );
-
-    let totals = session.token_usage_totals();
-    assert_eq!(totals.messages_with_token_usage, 2);
-    assert_eq!(totals.input_tokens, 300);
-    assert_eq!(totals.output_tokens, 30);
-    assert_eq!(totals.cache_reported_input_tokens, 200);
-    assert_eq!(totals.cache_read_input_tokens, 150);
-    assert_eq!(totals.cache_creation_input_tokens, 25);
-}
+#[path = "usage_totals.rs"]
+mod usage_totals;
 
 #[test]
 fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> {
@@ -146,6 +92,17 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     let _home = EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
     let id = "session_windowed_roundtrip";
     let mut written = Session::create_with_id(id.into(), None, Some("before".into()));
+    let hint = 240;
+    written.compaction = Some(
+        StoredCompactionState {
+            summary_text: "earlier turns".into(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: hint,
+            original_turn_count: 256,
+            compacted_count: hint,
+        }
+        .into(),
+    );
     let payload = "x".repeat(64 * 1024);
     for i in 0..256 {
         written.add_message(Role::User, vec![text_block(&format!("{i} {payload}"))]);
@@ -182,6 +139,30 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
         }
     }
 
+    // A client may read the hint before a journal update clears compaction.
+    // In both cases the display must match a complete read, including the tail.
+    for clear_compaction in [false, true] {
+        if clear_compaction {
+            written.compaction = None;
+            written.save()?;
+        }
+        let preview = RemoteStartupPreview::load(id, hint)?;
+        let rows = preview.render().0;
+        let expected = render_messages(&written);
+        assert_eq!(rows.len(), expected.len());
+        // The first row changes from a synthetic marker to the first prompt.
+        assert_eq!(rows[0].stored_index, clear_compaction.then_some(0));
+        assert_eq!(rows.last().unwrap().content, "journal tail");
+        for (row, full) in rows.iter().zip(&expected) {
+            assert_eq!(row.stored_index, full.stored_index);
+            assert_eq!(row.content, full.content);
+        }
+        let (stub, usage) = preview.into_client_stub();
+        assert!(stub.messages.is_empty());
+        assert_eq!(stub.title, written.title);
+        assert_eq!(usage, written.token_usage_totals());
+    }
+
     // A truncated suffix must not turn already-decoded windows into a
     // successful read. Only the ordinary loader may repair from .bak.
     std::fs::copy(&path, path.with_extension("bak"))?;
@@ -192,6 +173,7 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     assert!(Session::load_for_relay_handoff(id).is_err());
     assert!(Session::load_startup_stub(id).is_err());
     assert!(Session::load_for_remote_startup(id).is_err());
+    assert!(RemoteStartupPreview::load(id, hint).is_err());
     assert_eq!(Session::load(id)?.messages.len(), 257);
     assert_eq!(std::fs::metadata(path)?.len(), bytes);
     Ok(())
@@ -2515,59 +2497,6 @@ fn rendered_image_history_boundary_is_backward_compatible() {
         serde_json::from_value::<RenderedImage>(encoded).unwrap(),
         image
     );
-}
-
-#[test]
-fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
-    let mut session = Session::create_with_id("cache_prompt_totals".into(), None, None);
-    for usage in [
-        // Inclusive OpenAI input: read and write are subsets.
-        StoredTokenUsage {
-            prompt_tokens: Some(10_000),
-            input_tokens: 10_000,
-            output_tokens: 100,
-            cache_read_input_tokens: Some(6_000),
-            cache_creation_input_tokens: Some(2_000),
-            request_elapsed_ms: Some(1_234),
-            partial: false,
-            response_only: false,
-            unpriced: false,
-            metered_cost_nanos: None,
-        },
-        // Anthropic uncached input: read and write are disjoint.
-        StoredTokenUsage {
-            prompt_tokens: Some(10_000),
-            input_tokens: 1_000,
-            output_tokens: 100,
-            cache_read_input_tokens: Some(7_000),
-            cache_creation_input_tokens: Some(2_000),
-            request_elapsed_ms: Some(1_234),
-            partial: false,
-            response_only: false,
-            unpriced: false,
-            metered_cost_nanos: None,
-        },
-    ] {
-        let json = serde_json::to_string(&usage).unwrap();
-        let restored: StoredTokenUsage = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.prompt_tokens, Some(10_000));
-        assert_eq!(restored.request_elapsed_ms, Some(1_234));
-        session.add_message_ext(Role::Assistant, vec![], None, Some(restored));
-    }
-    let totals = session.token_usage_totals();
-    assert_eq!(totals.cache_prompt_tokens, Some(20_000));
-    assert_eq!(totals.cache_reported_input_tokens, 11_000);
-    assert_eq!(totals.cache_read_input_tokens, 13_000);
-    assert_eq!(totals.cache_creation_input_tokens, 4_000);
-    let legacy: StoredTokenUsage = serde_json::from_str(r#"{"input_tokens":10000,"output_tokens":100,"cache_read_input_tokens":6000,"cache_creation_input_tokens":2000}"#).unwrap();
-    assert_eq!(legacy.prompt_tokens, None);
-    assert_eq!(legacy.request_elapsed_ms, None);
-    assert!(!legacy.partial);
-    assert!(!legacy.response_only);
-    assert_eq!(legacy.metered_cost_nanos, None);
-    session.add_message_ext(Role::Assistant, vec![], None, Some(legacy));
-    assert_eq!(session.token_usage_totals().cache_prompt_tokens, None);
-    assert_eq!(session.token_usage_totals().cache_read_input_tokens, 19_000);
 }
 
 #[test]

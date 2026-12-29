@@ -1309,15 +1309,15 @@ fn log_anthropic_canonical_input(
 }
 
 fn anthropic_canonical_payload(request: &ApiRequest) -> Value {
-    let messages_value = serde_json::to_value(&request.messages).unwrap_or(Value::Null);
-    let system_value = request
-        .system
-        .as_ref()
-        .and_then(|system| serde_json::to_value(system).ok());
-    let tools_value = request
-        .tools
-        .as_ref()
-        .and_then(|tools| serde_json::to_value(tools).ok());
+    // Fingerprinting is diagnostic only. Keep the field as null on failure
+    // without logging any part of the prompt, tools or serialization error.
+    fn canonical_field(value: &impl Serialize) -> Value {
+        serde_json::to_value(value).unwrap_or_else(|_| {
+            jcode_base::logging::debug("Could not serialize an Anthropic fingerprint field");
+            Value::Null
+        })
+    }
+
     let mut payload = json!({
         "model": &request.model,
         "max_tokens": request.max_tokens,
@@ -1329,69 +1329,14 @@ fn anthropic_canonical_payload(request: &ApiRequest) -> Value {
     let Value::Object(object) = &mut payload else {
         return Value::Null;
     };
-    object.insert("messages".into(), messages_value);
-    object.insert("system".into(), system_value.unwrap_or(Value::Null));
-    object.insert("tools".into(), tools_value.unwrap_or(Value::Null));
+    object.insert("messages".into(), canonical_field(&request.messages));
+    object.insert("system".into(), canonical_field(&request.system));
+    object.insert("tools".into(), canonical_field(&request.tools));
     payload
 }
 
 #[cfg(test)]
-mod canonical_input_tests {
-    use super::*;
-
-    #[test]
-    fn canonical_payload_preserves_schema_hash_and_nulls() {
-        for present in [false, true] {
-            let request = ApiRequest {
-                model: "fixture-model".into(),
-                max_tokens: 100,
-                system: present.then(|| jcode_provider_anthropic::ApiSystem::Blocks(vec![])),
-                messages: vec![ApiMessage {
-                    role: "user".into(),
-                    content: vec![ApiContentBlock::Text {
-                        text: "hello 雪".into(),
-                        cache_control: None,
-                    }],
-                }],
-                tools: present.then(Vec::new),
-                metadata: None,
-                thinking: None,
-                output_config: None,
-                temperature: Some(0.5),
-                service_tier: None,
-                stream: true,
-            };
-            let messages = serde_json::to_value(&request.messages).unwrap();
-            let system = request
-                .system
-                .as_ref()
-                .map(|v| serde_json::to_value(v).unwrap());
-            let tools = request
-                .tools
-                .as_ref()
-                .map(|v| serde_json::to_value(v).unwrap());
-            let legacy = json!({"model": request.model, "max_tokens": request.max_tokens,
-                "system": system, "messages": messages, "tools": tools,
-                "thinking": request.thinking, "output_config": request.output_config,
-                "temperature": request.temperature});
-            let payload = anthropic_canonical_payload(&request);
-            assert_eq!(payload, legacy);
-            assert_eq!(
-                serde_json::to_vec(&payload).unwrap(),
-                serde_json::to_vec(&legacy).unwrap()
-            );
-            assert_eq!(
-                jcode_provider_core::fingerprint::stable_hash_json(&payload),
-                jcode_provider_core::fingerprint::stable_hash_json(&legacy)
-            );
-            assert_eq!(payload["messages"].as_array().unwrap().len(), 1);
-            assert_eq!(payload["system"].is_null(), !present);
-            assert_eq!(payload["tools"].is_null(), !present);
-            assert_eq!(request.tools.as_ref().map(Vec::len), present.then_some(0));
-            assert_eq!(payload.as_object().unwrap().len(), 8);
-        }
-    }
-}
+mod canonical_input_tests;
 
 #[async_trait]
 impl Provider for AnthropicProvider {
@@ -1575,24 +1520,32 @@ impl Provider for AnthropicProvider {
         // Match get_oauth_access_token's five-minute refresh margin and
         // external source precedence. A global switch does not evict a live
         // cached bearer, and an imported token need not be a saved account.
-        let cached = self.credentials.try_read().ok()?;
+        let Ok(cached) = self.credentials.try_read() else {
+            // Never block an identity probe on a credential refresh.
+            return None;
+        };
         let loaded;
         let (access, refresh) = match cached.as_ref() {
             Some(creds) if creds.expires_at > chrono::Utc::now().timestamp_millis() + 300_000 => {
                 (&creds.access_token, &creds.refresh_token)
             }
             _ => {
-                loaded = self.load_oauth_credentials().ok()?;
+                loaded = match self.load_oauth_credentials() {
+                    Ok(creds) => creds,
+                    // No usable OAuth credentials means no implicit account.
+                    Err(_) => return None,
+                };
                 (&loaded.access_token, &loaded.refresh_token)
             }
         };
-        let mut matches = auth::claude::list_accounts()
-            .ok()?
-            .into_iter()
-            .filter(|account| {
-                (!access.is_empty() && *access == account.access)
-                    || (!refresh.is_empty() && *refresh == account.refresh)
-            });
+        let Ok(accounts) = auth::claude::list_accounts() else {
+            jcode_base::logging::debug("Cannot verify implicit Anthropic account identity");
+            return None;
+        };
+        let mut matches = accounts.into_iter().filter(|account| {
+            (!access.is_empty() && *access == account.access)
+                || (!refresh.is_empty() && *refresh == account.refresh)
+        });
         let first = matches.next()?;
         matches.next().is_none().then_some(first.label)
     }

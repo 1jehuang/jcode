@@ -22,6 +22,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod account_verifier;
+use account_verifier::account_verifier_with_storage;
+pub use account_verifier::jcode_account_verifier;
 mod byok_request;
 #[path = "serverless_runtime/conversation.rs"]
 mod conversation;
@@ -36,7 +39,7 @@ pub(crate) fn snapshot_contains_route(
     manifest: &jcode_provider_core::VaultRoutingManifest,
 ) -> bool {
     exact_route::ExactRoute::parse(provider, &route.model, route.api_method.as_deref())
-        .and_then(|exact| exact.account_with_health(provider, manifest, false))
+        .and_then(|exact| exact.account(provider, manifest))
         .is_ok()
 }
 
@@ -45,7 +48,10 @@ mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
 mod sandbox;
+#[cfg(test)]
+mod session_search_tests;
 pub(crate) mod swarm;
+pub(crate) mod todo_events;
 mod tool_scope;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
@@ -57,7 +63,7 @@ tokio::task_local! { static TURN_HUB: (Arc<swarm::Hub>,Option<String>); }
 /// No host credentials, transports or active tool futures are serialized.
 pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
     use jcode_serverless::gateway::handoff;
-    if !handoff::requested() {
+    if !handoff::requested() || todo_events::armed() {
         return false;
     }
     let session = agent.session_for_history();
@@ -116,61 +122,7 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
     tenant_id.session_key(session_id)
 }
 
-/// Verifies a user's Jcode account token against `https://api.jcode.sh/v1/me`
-/// (or `JCODE_API_BASE` if configured) and returns their canonical `TenantId`.
-/// Any valid Jcode account (including free tier) is accepted; inference uses
-/// the user's own BYOK credentials imported into `jcode-auth-proxy`.
-pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
-    account_verifier_with_storage(None)
-}
-
-fn account_verifier_with_storage(
-    storage_root: Option<PathBuf>,
-) -> jcode_serverless::gateway::AccountVerifier {
-    let client = reqwest::Client::new();
-    let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
-    Arc::new(move |account_token| {
-        let client = client.clone();
-        let api_base = api_base.clone();
-        let storage_root = storage_root.clone();
-        Box::pin(async move {
-            let me = crate::subscription_api::fetch_subscription_me_with(
-                &client,
-                &api_base,
-                &account_token,
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
-            let tenant = TenantId::remote(me.account_id)?;
-            if let Some(root) = storage_root {
-                let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
-                let limit = me.serverless.map(|allowance| allowance.limit_seconds);
-                tokio::task::spawn_blocking(move || {
-                    jcode_serverless::gateway::set_verified_account(
-                        &store,
-                        limit,
-                        &me.tier,
-                        me.status.eq_ignore_ascii_case("active"),
-                        me.account_created_at_unix_s,
-                    )
-                })
-                .await??;
-            }
-            Ok(tenant)
-        })
-    })
-}
-
-/// Host-privileged tools that must never be exposed to multi-tenant serverless sessions.
-pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "debug_socket"];
-
-/// Build a `Registry` safe for multi-tenant serverless execution (strips host-privileged
-/// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
-pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
-    tool_scope::registry(provider, None).await
-}
+pub use tool_scope::{SERVERLESS_BLOCKED_TOOLS, serverless_registry};
 
 /// Per-tenant BYOK provider that resolves the caller's own credential from the
 /// out-of-process `jcode-auth-proxy` on each turn and calls the upstream model
@@ -184,6 +136,10 @@ struct ByokTenantProvider {
     /// Never shared with other turns or the durable per-tenant health cache.
     fallbacks: native_transport::TurnFallbacks,
     routing_state: Arc<routing::Health>,
+    /// Scoped to this request and its forks, never a replacement vault policy.
+    turn_quota: std::sync::OnceLock<
+        std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
+    >,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
@@ -195,21 +151,26 @@ struct ByokTenantProvider {
     served_account: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Only account-specific quota/auth failures can benefit from rotating the
-/// same provider. Context-size and transport errors cannot.
-fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+/// Keep retry eligibility separate from account-wide health. Transport,
+/// context size and non-replayable errors never trigger account rotation.
+fn byok_failover(error: &anyhow::Error) -> jcode_provider_core::FailoverDecision {
+    use jcode_provider_core::FailoverDecision;
     let detail = format!("{error:#}");
     if native_transport::is_transport_error(error)
         || crate::network_retry::hosted_turn_stop(&detail).is_some()
     {
-        return false;
+        return FailoverDecision::None;
     }
     if let Some(status) = jcode_provider_core::transport::native_http_status(&detail)
         && !matches!(status, 401 | 402 | 403 | 429)
     {
-        return false;
+        return FailoverDecision::None;
     }
-    jcode_provider_core::classify_failover_error_message(&detail).should_mark_provider_unavailable()
+    jcode_provider_core::classify_failover_error_message(&detail)
+}
+
+fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+    byok_failover(error).should_try_another_account()
 }
 
 fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
@@ -217,14 +178,6 @@ fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
     // the provider supplied a more precise reset hint.
     jcode_provider_core::retry_after::retry_after_from_error(error)
         .unwrap_or(std::time::Duration::from_secs(5 * 60))
-}
-
-fn byok_failure_deadline(error: &anyhow::Error, observed_at: u64) -> u64 {
-    // The bounded retry hint controls transport backoff. It must not replace
-    // a plan reset that can legitimately be hours or days away.
-    jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error).unwrap_or_else(|| {
-        observed_at.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
-    })
 }
 
 fn require_supported_byok_provider(provider: &str) -> Result<()> {
@@ -292,11 +245,24 @@ impl ByokTenantProvider {
     async fn record_failure(
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
-        until: u64,
-        observed: u64,
+        error: &anyhow::Error,
     ) -> Result<routing::RoutingState> {
+        let observed = routing::now_unix_ms();
+        // Transport retry hints and account-wide plan resets are not
+        // interchangeable. Only the provider's structured denial establishes
+        // a quota reset, which can be hours or days away.
+        let reset = jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error);
+        let until = reset.unwrap_or_else(|| {
+            observed.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
+        });
         self.routing_state
-            .update(|state| state.mark_unavailable(route, until, observed))
+            .update(|state| {
+                if let Some(reset) = reset {
+                    state.mark_exhausted(route, reset, observed);
+                } else {
+                    state.mark_unavailable(route, until, observed);
+                }
+            })
             .await
     }
 
@@ -304,6 +270,7 @@ impl ByokTenantProvider {
         &self,
         snapshot: Option<&RoutingSnapshot>,
         exact: Option<exact_route::ExactRoute>,
+        automatic: bool,
         revision_pin: &mut Option<String>,
         request: &mut byok_request::Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
@@ -318,9 +285,6 @@ impl ByokTenantProvider {
         });
         let revision = snapshot.map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot.and_then(|snapshot| snapshot.routing.as_ref());
-        let automatic = self
-            .allow_account_failover
-            .load(std::sync::atomic::Ordering::Acquire);
         // Restoring the agent can set a concrete model even for a blank mobile
         // chat. A model alone pins neither the account nor the login method.
         let can_skip_renewal = automatic
@@ -335,15 +299,16 @@ impl ByokTenantProvider {
                     let manifest = manifest.ok_or_else(|| {
                         anyhow::anyhow!("automatic routes require a fresh vault routing manifest")
                     })?;
-                    exact
-                        .account_with_health(&self.provider_name, manifest, false)
-                        .cloned()
+                    exact.account(&self.provider_name, manifest).cloned()
                 })
                 .transpose()?
         } else {
             None
         };
-        let health = self.routing_state.read().await?;
+        let health = self
+            .routing_state
+            .reconcile(manifest, &self.provider_name)
+            .await?;
         let automatic_candidates = automatic_source.as_ref().and_then(|source| {
             manifest.and_then(|manifest| {
                 health
@@ -357,9 +322,9 @@ impl ByokTenantProvider {
             })
         });
         if let Some(exact) = exact.filter(|_| automatic_candidates.is_none()) {
-            let manifest = manifest.ok_or_else(|| {
-                anyhow::anyhow!("exact routes require a fresh vault routing manifest")
-            })?;
+            // Without a manifest we cannot prove an account is missing. Never
+            // ask a relay to repair and repost this turn or guess a primary.
+            let manifest = manifest.ok_or(VaultRouteError::ExactManifestMissing)?;
             let route = exact.account(&self.provider_name, manifest)?;
             anyhow::ensure!(
                 revision_pin
@@ -474,9 +439,13 @@ impl ByokTenantProvider {
                     return Err(byok_request::legacy_plan_offer(&route, request.messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let observed_at = routing::now_unix_ms();
-                    let until = byok_failure_deadline(&error, observed_at);
-                    let state = self.record_failure(&route, until, observed_at).await?;
+                    let state = if byok_failover(&error).should_mark_provider_unavailable() {
+                        self.record_failure(&route, &error).await?
+                    } else {
+                        // A model-only denial lives in this request's attempted
+                        // set. A sibling model can still use the same login.
+                        self.routing_state.read().await?
+                    };
                     // A changed manifest may have enrolled new billing identities.
                     // Do not undo the revision pin by rebuilding its pool on error.
                     if resuming {
@@ -577,20 +546,43 @@ impl Provider for ByokTenantProvider {
             system,
             rejected: None,
         };
+        // Only an explicit login or the unique API-key route survives a new
+        // manifest without reselecting the primary. A model alone is not a pin.
+        let pinned = exact
+            .as_ref()
+            .is_some_and(|route| route.label.is_some() || route.oauth == Some(false));
         let mut snapshot = self.fetch_routing().await?;
         let mut revision_pin = None;
         let mut revisions_left = 2;
         let mut waits = [250, 500, 1000, 2000, 4000, 8000].into_iter();
         loop {
+            let automatic = self
+                .allow_account_failover
+                .load(std::sync::atomic::Ordering::Acquire);
             let error = match self
                 .complete_on_snapshot(
                     snapshot.as_ref(),
                     exact.clone(),
+                    automatic,
                     &mut revision_pin,
                     &mut request,
                 )
                 .await
             {
+                // A draft retry re-enters complete with a fresh attempted set.
+                // Pool ranks can change or the first login may have rejected
+                // this model. Preserve the diagnostic, not retry permission.
+                Ok(stream) if self.provider_name == "openai" && (automatic || !pinned) => {
+                    use futures::TryStreamExt;
+                    use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+                    return Ok(Box::pin(stream.map_err(|error| {
+                        if error.is::<TenantOpenAIHttpsEof>() && error.chain().len() == 1 {
+                            anyhow::Error::msg(error.to_string())
+                        } else {
+                            error
+                        }
+                    })));
+                }
                 Ok(stream) => return Ok(stream),
                 Err(error) => error,
             };
@@ -676,26 +668,22 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|route| route.model.clone())
-            .unwrap_or_else(|| {
-                let (key, fallback) = if self.provider_name == "openai" {
-                    (
-                        "JCODE_SERVERLESS_OPENAI_MODEL",
-                        jcode_provider_core::DEFAULT_OPENAI_MODEL,
-                    )
-                } else {
-                    (
-                        "JCODE_SERVERLESS_ANTHROPIC_MODEL",
-                        jcode_provider_core::DEFAULT_CLAUDE_MODEL,
-                    )
-                };
-                jcode_env::var(key).unwrap_or_else(|_| fallback.to_string())
-            })
+            .unwrap_or_else(|| jcode_serverless::gateway::byok_default_model(&self.provider_name))
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
         let route = exact_route::ExactRoute::parse(&self.provider_name, model, None)?;
         *self.exact_route.lock().unwrap_or_else(|e| e.into_inner()) = Some(route);
         Ok(())
+    }
+
+    fn set_turn_quota(
+        &self,
+        quota: &std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
+    ) {
+        if self.provider_name == "openai" && !quota.is_empty() && quota.len() <= 256 {
+            self.turn_quota.get_or_init(|| quota.clone());
+        }
     }
 
     fn set_route_selection(&self, selection: &jcode_provider_core::RouteSelection) -> Result<()> {
@@ -789,6 +777,7 @@ impl Provider for ByokTenantProvider {
             native_endpoint: self.native_endpoint.clone(),
             fallbacks: Default::default(),
             routing_state: Arc::clone(&self.routing_state),
+            turn_quota: self.turn_quota.clone(),
             vault_sync: self.vault_sync.clone(),
             vault_routes: self.vault_routes.clone(),
             served_account: Arc::clone(&self.served_account),
@@ -830,6 +819,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             fallbacks: Default::default(),
             routing_state: Arc::new(routing::Health::Shared(ctx.store().clone())),
+            turn_quota: Default::default(),
             vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
             vault_routes: ctx.vault_routes().clone(),
             exact_route: std::sync::Mutex::new(None),
@@ -984,6 +974,12 @@ async fn start_gateway_with(
                     provider.set_model(&route.model)?;
                 }
             }
+            if req.provider == "openai"
+                && mobile.is_none()
+                && let Some(context) = &req.context
+            {
+                provider.set_turn_quota(&context.account_quota);
+            }
             provider.set_automatic_account_failover(
                 req.context
                     .as_ref()
@@ -1002,6 +998,9 @@ async fn start_gateway_with(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = tool_scope::for_turn(Arc::clone(&provider), &req).await?;
+            registry
+                .bind_hosted_session_search(&ctx, &session_id)
+                .await?;
             // A signed workspace capability is valid only for this live turn.
             // Registration and selection restoration never provision compute.
             let _sandbox_permit = sandboxes.install(&registry, &ctx, &session_id).await?;
@@ -1196,6 +1195,7 @@ async fn start_gateway_with(
         signer,
         GatewayHandlers {
             mobile_models: Some(crate::serverless_client::mobile_models),
+            mobile_oauth: Some(routing::mobile_oauth),
             turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),

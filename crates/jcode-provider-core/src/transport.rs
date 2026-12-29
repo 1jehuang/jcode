@@ -12,6 +12,19 @@ use std::time::Duration;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const RETRY_BASE_DELAY_MS: u64 = 1000;
 
+/// Only the tenant Responses transport can attest to a clean HTTP EOF
+/// during a draft. Its display text is diagnostic, never replay permission.
+#[derive(Debug)]
+pub struct TenantOpenAIHttpsEof;
+
+impl std::fmt::Display for TenantOpenAIHttpsEof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OpenAI HTTPS stream ended before message completion marker")
+    }
+}
+
+impl std::error::Error for TenantOpenAIHttpsEof {}
+
 /// Shared by the local Bedrock adapter and gateways serving older workers.
 pub const BEDROCK_CREDENTIALS_NOT_LOADED: &str = "AWS credentials were not found. Check the AWS profile or renew SSO on the device running Jcode. For a Bedrock API key, run /login bedrock.";
 

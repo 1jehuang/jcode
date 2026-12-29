@@ -88,13 +88,14 @@ pub(crate) fn copy_pane_drag_point(
     let clamped_col = column.clamp(area.x, area.x.saturating_add(area.width).saturating_sub(1));
 
     let last_visible_point = || {
-        let text = snapshot
+        // A missing line in a sparse snapshot has no selectable columns.
+        let column = snapshot
             .wrapped_plain_line(last_visible_line)
-            .unwrap_or_default();
+            .map_or(0, |text| line_display_width(&text));
         Some(crate::tui::CopySelectionPoint {
             pane,
             abs_line: last_visible_line,
-            column: line_display_width(&text),
+            column,
         })
     };
 

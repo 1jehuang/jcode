@@ -1426,6 +1426,17 @@ impl BodyAcc {
     }
 }
 
+// Full layouts are shrunk before caching. Don't double every parallel row
+// buffer on the first small append, or reallocate on each streaming update.
+fn extend_body_rows<T>(rows: &mut Vec<T>, tail: impl IntoIterator<Item = T>) {
+    let tail = tail.into_iter();
+    let additional = tail.size_hint().0;
+    if rows.len() >= 1024 && additional > rows.capacity() - rows.len() {
+        rows.reserve_exact(additional.max(rows.len() / 8));
+    }
+    rows.extend(tail);
+}
+
 pub(super) fn prepare_body_incremental(
     app: &dyn TuiState,
     width: u16,
@@ -1511,21 +1522,25 @@ pub(super) fn prepare_body_incremental(
     let prev_prompt_len = prepared.user_prompt_texts.len();
     let edit_index_base = prepared.edit_tool_ranges.len();
 
-    prepared.wrapped_lines.extend(new_wrapped.wrapped_lines);
-    Arc::make_mut(&mut prepared.wrapped_copy_offsets)
-        .extend(new_wrapped.wrapped_copy_offsets.iter().copied());
-    Arc::make_mut(&mut prepared.raw_plain_lines)
-        .extend(new_wrapped.raw_plain_lines.iter().cloned());
-
-    {
-        let wrapped_line_map = Arc::make_mut(&mut prepared.wrapped_line_map);
-        for map in new_wrapped.wrapped_line_map.iter().copied() {
-            wrapped_line_map.push(WrappedLineMap {
+    extend_body_rows(&mut prepared.wrapped_lines, new_wrapped.wrapped_lines);
+    extend_body_rows(
+        Arc::make_mut(&mut prepared.wrapped_copy_offsets),
+        new_wrapped.wrapped_copy_offsets.iter().copied(),
+    );
+    extend_body_rows(
+        Arc::make_mut(&mut prepared.raw_plain_lines),
+        Arc::unwrap_or_clone(new_wrapped.raw_plain_lines),
+    );
+    extend_body_rows(
+        Arc::make_mut(&mut prepared.wrapped_line_map),
+        new_wrapped
+            .wrapped_line_map
+            .iter()
+            .map(|map| WrappedLineMap {
                 raw_line: map.raw_line + prev_raw_len,
-                ..map
-            });
-        }
-    }
+                ..*map
+            }),
+    );
 
     prepared.wrapped_user_indices.extend(
         new_wrapped
@@ -1586,19 +1601,18 @@ pub(super) fn prepare_body_incremental(
                 ..target
             }),
     );
-    prepared
-        .message_boundaries
-        .extend(
-            new_wrapped
-                .message_boundaries
-                .into_iter()
-                .map(|b| MessageBoundary {
-                    msg_hash: b.msg_hash,
-                    wrapped_len: b.wrapped_len + prev_len,
-                    raw_len: b.raw_len + prev_raw_len,
-                    user_prompt_len: b.user_prompt_len + prev_prompt_len,
-                }),
-        );
+    extend_body_rows(
+        &mut prepared.message_boundaries,
+        new_wrapped
+            .message_boundaries
+            .into_iter()
+            .map(|b| MessageBoundary {
+                msg_hash: b.msg_hash,
+                wrapped_len: b.wrapped_len + prev_len,
+                raw_len: b.raw_len + prev_raw_len,
+                user_prompt_len: b.user_prompt_len + prev_prompt_len,
+            }),
+    );
 
     prev
 }

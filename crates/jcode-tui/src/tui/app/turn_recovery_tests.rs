@@ -181,6 +181,52 @@ fn rollback() -> StreamEvent {
 mod usage;
 
 #[tokio::test]
+async fn inline_provider_block_follows_partial_output_without_inventing_an_answer() -> Result<()> {
+    use jcode_core::provider_block::ProviderBlock;
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for text in ["", "First part"] {
+        let script = Script::new(
+            Mode::Raw,
+            vec![
+                StreamEvent::TextDelta(text.into()),
+                StreamEvent::MessageEnd {
+                    stop_reason: Some("content_filter".into()),
+                },
+            ],
+        );
+        let (app, result) = run(&script, 0, 1).await;
+        result?;
+        let (last, before) = app.display_messages.split_last().unwrap();
+        assert_eq!(last.role, "system");
+        assert_eq!(
+            last.title.as_deref(),
+            Some(ProviderBlock::SafetyFilter.detail())
+        );
+        assert!(last.content.contains("content_filter"));
+        assert_eq!(
+            before
+                .iter()
+                .any(|m| m.role == "assistant" && m.content == text),
+            !text.is_empty()
+        );
+        // The session also has a context reminder and a user prompt. The
+        // notice is display-only and must not become an assistant response.
+        let session = Session::load(&app.session.id)?;
+        assert_eq!(session.has_omitted_response_since(0), text.is_empty());
+        assert_eq!(
+            session
+                .messages
+                .iter()
+                .filter(|m| m.role == Role::Assistant)
+                .count(),
+            usize::from(!text.is_empty())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn inline_claude_keeps_signed_thinking_in_stream_order_after_rollback() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let events = vec![

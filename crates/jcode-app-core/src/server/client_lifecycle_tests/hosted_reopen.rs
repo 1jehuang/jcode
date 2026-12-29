@@ -4,6 +4,7 @@ use super::*;
 use crate::serverless_client::{
     HOSTED_BUSY, UNKNOWN_TOOL_OUTCOME, UNVERIFIED,
     continuity::{
+        notice::pending,
         seed_pending_for_test,
         tests::{FIRST, Fixture, SECOND, SID, blocked, snapshot},
     },
@@ -21,6 +22,7 @@ type Submission = (String, serde_json::Value);
 #[derive(Clone)]
 enum Hosted {
     ReadOnly,
+    FocusProbe(Arc<AtomicUsize>),
     Pending(mpsc::UnboundedSender<Submission>, Arc<tokio::sync::Notify>),
 }
 
@@ -37,6 +39,12 @@ impl Provider for Hosted {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(self.clone())
+    }
+    async fn prewarm(&self, tools: &[ToolDefinition], system: &str) {
+        if let Self::FocusProbe(calls) = self {
+            assert!(tools.is_empty() && system.is_empty());
+            calls.fetch_add(1, Ordering::SeqCst);
+        }
     }
     async fn complete(
         &self,
@@ -59,6 +67,66 @@ impl Provider for Hosted {
 }
 
 type Reader = BufReader<crate::transport::ReadHalf>;
+
+#[tokio::test]
+async fn hosted_composer_focus_only_prewarms_live_idle_serverless() -> Result<()> {
+    async fn focus(
+        reader: &mut Reader,
+        writer: &mut crate::transport::WriteHalf,
+        id: u64,
+        focused: bool,
+        hidden: bool,
+    ) {
+        let report = json!({"type":"client_focus", "id":id, "focused":focused, "hidden":hidden});
+        send(writer, report).await;
+        // A ping is an ordered barrier. Focus itself must not get a reply.
+        send(writer, json!({"type":"ping", "id":id + 1})).await;
+        loop {
+            match receive(reader).await {
+                ServerEvent::Pong { id: reply, .. } if reply == id + 1 => break,
+                ServerEvent::Ack { id: reply } if reply == id => panic!("focus was acked"),
+                event @ (ServerEvent::Error { .. } | ServerEvent::TurnStarted { .. }) => {
+                    panic!("unexpected {event:?}")
+                }
+                _ => (),
+            }
+        }
+    }
+
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let sessions = SessionAgents::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (task, mut reader, mut writer) = daemon_connections_with_state(
+        Hosted::FocusProbe(calls.clone()),
+        sessions.clone(),
+        Clients::default(),
+        Default::default(),
+    )();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":1, "working_dir":home._home.path()}),
+    )
+    .await;
+    while !matches!(receive(&mut reader).await, ServerEvent::Done { id: 1 }) {}
+    let id = sessions.read().await.keys().next().unwrap().clone();
+    let agent = sessions.read().await[&id].clone();
+    let baseline = calls.load(Ordering::SeqCst);
+    focus(&mut reader, &mut writer, 2, false, false).await;
+    focus(&mut reader, &mut writer, 4, true, true).await;
+    let turn = agent.lock().await.claim_server_turn()?;
+    focus(&mut reader, &mut writer, 6, true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), baseline);
+    drop(turn);
+    focus(&mut reader, &mut writer, 8, true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), baseline + 1);
+    assert!(sessions.remove_if_same(&id, &agent).await);
+    focus(&mut reader, &mut writer, 10, true, false).await;
+    assert_eq!(calls.load(Ordering::SeqCst), baseline + 1);
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    Ok(())
+}
 
 async fn history(reader: &mut Reader) -> Vec<String> {
     history_with_images(reader, &[]).await
@@ -260,6 +328,96 @@ async fn cancel_then_exact_failure_admits_only_fresh_input_on_the_same_socket() 
 }
 
 #[tokio::test]
+async fn cancel_then_stalled_receipt_rechecks_without_replaying_either_prompt() -> Result<()> {
+    let f = Fixture::new().await?;
+    let ((task, mut reader, mut writer), mut requests, first, _) =
+        pending_stream(Clients::default(), false).await?;
+    let check = async {
+        // A connection can stay open without ever delivering response headers.
+        let (_stalled, headers) = f.request().await?;
+        assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity HTTP/1.1")));
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+        f.respond(
+            "/continuity",
+            "200 OK",
+            &blocked("failed", Some(FIRST)).to_string(),
+        )
+        .await
+    };
+    let ((), second) = timeout(Duration::from_secs(9), async {
+        tokio::try_join!(
+            check,
+            submit(&mut reader, &mut writer, &mut requests, 4, FRESH, &[], None)
+        )
+    })
+    .await??;
+    assert_eq!(first.runtime_generation, second.runtime_generation);
+    assert!(second.turn_id > first.turn_id);
+    cancel(&mut reader, &mut writer, 5).await;
+    send(&mut writer, json!({"type":"get_history", "id":6})).await;
+    assert_eq!(history(&mut reader).await, [ORIGINAL, FRESH]);
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_checks_share_one_deadline_and_leave_the_draft_unsubmitted() -> Result<()> {
+    let f = Fixture::new().await?;
+    let ((task, mut reader, mut writer), mut requests, _, _) =
+        pending_stream(Clients::default(), false).await?;
+    send(
+        &mut writer,
+        json!({"type":"message", "id":4, "content":FRESH}),
+    )
+    .await;
+    // Advance only once the connection is open. Keep every peer silent until
+    // after the deadline so socket closure cannot trigger the retry instead.
+    let mut peers = Vec::new();
+    for seconds in [4, 4, 7] {
+        let (peer, headers) = timeout(Duration::from_secs(3), f.request()).await??;
+        assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity HTTP/1.1")));
+        peers.push(peer);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds) + Duration::from_millis(10)).await;
+        tokio::time::resume();
+    }
+    assert_eq!(
+        timeout(Duration::from_secs(2), rejected(&mut reader, 4)).await?,
+        pending::TIMEOUT
+    );
+    assert!(requests.is_empty());
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    send(&mut writer, json!({"type":"get_history", "id":5})).await;
+    assert_eq!(history(&mut reader).await, [ORIGINAL]);
+
+    // A later deliberate Enter can recover in the same chat, without using
+    // the one-shot Stop hint or automatically draining the held draft.
+    let failed = blocked("failed", Some(FIRST)).to_string();
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(
+            f.respond("/continuity", "200 OK", &failed),
+            submit(
+                &mut reader,
+                &mut writer,
+                &mut requests,
+                6,
+                FRESH,
+                &[],
+                Some(FIRST)
+            )
+        )
+    })
+    .await??;
+    cancel(&mut reader, &mut writer, 7).await;
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_then_exact_failure_admits_image_only_input_once_on_the_same_socket() -> Result<()> {
     exact_failure_admits(false, IMAGE_ONLY, png()).await
 }
@@ -442,10 +600,11 @@ async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_his
     advanced["reason"] = "unknown_outcome".into();
     advanced["failed_turn_id"] = FIRST.into();
     for (body, expected) in [
-        (active, HOSTED_BUSY),
-        (advanced, UNVERIFIED),
-        (blocked("failed", Some(SECOND)), UNVERIFIED),
-        (snapshot("ready", &[(FIRST, false)]), UNVERIFIED),
+        (active, pending::ACTIVE),
+        (advanced, pending::MISMATCH),
+        (blocked("failed", Some(SECOND)), pending::MISMATCH),
+        (blocked("interrupted", None), pending::INTERRUPTED),
+        (snapshot("ready", &[(FIRST, false)]), pending::REPLY),
     ] {
         send(
             &mut writer,
@@ -530,7 +689,7 @@ async fn immediate_receipt_read_survives_the_deferred_history_save() -> Result<(
         served = f.respond("/continuity", "200 OK", &body) => served?,
         early = rejected(&mut reader, 3) => panic!("idle checkpoint prevented receipt read: {early}"),
     }
-    assert_eq!(rejected(&mut reader, 3).await, HOSTED_BUSY);
+    assert_eq!(rejected(&mut reader, 3).await, pending::ACTIVE);
     assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
 
     // An exact failure must not admit input if the owner retired during the GET.
@@ -589,7 +748,7 @@ async fn reopened_watcher_can_check_a_fresh_followup_before_its_next_poll() -> R
         served = f.respond("/continuity", "200 OK", &body) => served?,
         early = rejected(&mut reader, 3) => panic!("watcher blocked a witnessed read: {early}"),
     }
-    assert_eq!(rejected(&mut reader, 3).await, HOSTED_BUSY);
+    assert_eq!(rejected(&mut reader, 3).await, pending::ACTIVE);
     assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
     assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
     assert!(requests.is_empty());
@@ -623,6 +782,33 @@ async fn reopened_watcher_can_check_a_fresh_followup_before_its_next_poll() -> R
     Ok(())
 }
 
+async fn verified_refresh(reader: &mut Reader) -> String {
+    loop {
+        match turn_payload(receive(reader).await) {
+            ServerEvent::Notification {
+                notification_type:
+                    crate::protocol::NotificationType::Message {
+                        channel: Some(channel),
+                        ..
+                    },
+                ..
+            } if channel.starts_with("hosted-history/") => {
+                let witness = channel
+                    .strip_prefix(&format!("hosted-history/{SID}/"))
+                    .unwrap();
+                assert!(verified_history_refresh(SID, witness));
+                return channel;
+            }
+            event @ (ServerEvent::Error { .. }
+            | ServerEvent::TurnStarted { .. }
+            | ServerEvent::PeerUserMessage { .. }
+            | ServerEvent::SoftInterruptInjected { .. }
+            | ServerEvent::History { .. }) => panic!("unexpected {event:?}"),
+            _ => (),
+        }
+    }
+}
+
 #[tokio::test]
 async fn cold_attach_then_delayed_terminal_issues_a_verified_refresh_not_a_second_turn()
 -> Result<()> {
@@ -636,28 +822,7 @@ async fn cold_attach_then_delayed_terminal_issues_a_verified_refresh_not_a_secon
         f.respond("/continuity", "200 OK", &ready),
     )
     .await??;
-    loop {
-        match receive(&mut reader).await {
-            ServerEvent::Notification {
-                notification_type:
-                    crate::protocol::NotificationType::Message {
-                        channel: Some(channel),
-                        ..
-                    },
-                ..
-            } if channel.starts_with("hosted-history/") => {
-                let witness = channel
-                    .strip_prefix(&format!("hosted-history/{SID}/"))
-                    .unwrap();
-                assert!(verified_history_refresh(SID, witness));
-                break;
-            }
-            event @ (ServerEvent::Error { .. }
-            | ServerEvent::TurnStarted { .. }
-            | ServerEvent::History { .. }) => panic!("unexpected {event:?}"),
-            _ => (),
-        }
-    }
+    verified_refresh(&mut reader).await;
     for id in 2..=3 {
         send(&mut writer, json!({"type":"get_history", "id":id})).await;
         assert_eq!(
@@ -673,6 +838,173 @@ async fn cold_attach_then_delayed_terminal_issues_a_verified_refresh_not_a_secon
     drop((reader, writer));
     timeout(Duration::from_secs(10), task).await???;
     assert_eq!(Session::load(SID)?.messages.len(), 4);
+    Ok(())
+}
+
+// A failed bootstrap leaves the witnessed input intact but no running reader.
+async fn unwatched(f: &Fixture, connection: TestConnection) -> Result<TestConnection> {
+    f.pending()?;
+    let (task, mut reader, mut writer) = connection;
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":1, "target_session_id":SID}),
+    )
+    .await;
+    timeout(
+        Duration::from_secs(5),
+        f.respond("/continuity", "403 Forbidden", "{}"),
+    )
+    .await??;
+    assert_eq!(history(&mut reader).await, ["private desktop input"]);
+    Ok((task, reader, writer))
+}
+
+#[tokio::test]
+async fn active_followup_watches_once_and_refreshes_both_viewers_without_sending() -> Result<()> {
+    let f = Fixture::new().await?;
+    let sessions = SessionAgents::default();
+    let (tx, requests) = mpsc::unbounded_channel();
+    let connect = daemon_connections_with_state(
+        Hosted::Pending(tx, Default::default()),
+        sessions.clone(),
+        Clients::default(),
+        Default::default(),
+    );
+    let (task, mut reader, mut writer) = unwatched(&f, connect()).await?;
+    let agent = sessions.read().await[SID].clone();
+    assert!(agent.lock().await.hosted_watch.upgrade().is_none());
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let body = active.to_string();
+    for id in [2, 3] {
+        send(
+            &mut writer,
+            json!({"type":"message", "id":id, "content":FRESH, "reconcile_turn":FIRST}),
+        )
+        .await;
+        timeout(
+            Duration::from_secs(5),
+            f.respond("/continuity", "200 OK", &body),
+        )
+        .await??;
+        assert_eq!(rejected(&mut reader, id).await, pending::ACTIVE);
+        assert_eq!(agent.lock().await.hosted_watch.strong_count(), 1);
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+        assert!(requests.is_empty());
+    }
+    // A new viewer must join the same observer, not bootstrap a second GET.
+    let (viewer, mut rx, mut tx) = connect();
+    send(
+        &mut tx,
+        json!({"type":"subscribe", "id":1, "target_session_id":SID, "require_live":true}),
+    )
+    .await;
+    tokio::select! {
+        _ = f.request() => panic!("unexpected bootstrap request"),
+        rows = history(&mut rx) => assert_eq!(rows, ["private desktop input"]),
+    }
+    assert_eq!(agent.lock().await.hosted_watch.strong_count(), 1);
+    let ready = snapshot("ready", &[(FIRST, false)]).to_string();
+    timeout(
+        Duration::from_secs(8),
+        f.respond("/continuity", "200 OK", &ready),
+    )
+    .await??;
+    assert_eq!(
+        verified_refresh(&mut reader).await,
+        verified_refresh(&mut rx).await
+    );
+    for (reader, writer) in [(&mut reader, &mut writer), (&mut rx, &mut tx)] {
+        send(writer, json!({"type":"get_history", "id":4})).await;
+        assert_eq!(
+            history(reader).await,
+            ["private desktop input", "same reply"]
+        );
+    }
+    assert!(pending_turn_id(SID).is_none());
+    assert!(agent.lock().await.hosted_watch.upgrade().is_none());
+    assert!(
+        timeout(Duration::from_millis(100), f.request())
+            .await
+            .is_err()
+    );
+    drop((rx, tx));
+    timeout(Duration::from_secs(10), viewer).await???;
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
+    assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_followup_does_not_install_a_watcher_on_a_retired_runtime() -> Result<()> {
+    let f = Fixture::new().await?;
+    let sessions = SessionAgents::default();
+    let connect = daemon_connections_with_state(
+        Hosted::ReadOnly,
+        sessions.clone(),
+        Clients::default(),
+        Default::default(),
+    );
+    let (task, mut reader, mut writer) = unwatched(&f, connect()).await?;
+    let agent = sessions.read().await[SID].clone();
+    send(
+        &mut writer,
+        json!({"type":"message", "id":2, "content":FRESH, "reconcile_turn":FIRST}),
+    )
+    .await;
+    let (peer, headers) = timeout(Duration::from_secs(5), f.request()).await??;
+    assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity ")));
+    assert!(sessions.remove_if_same(SID, &agent).await);
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    Fixture::reply(peer, "200 OK", &active.to_string()).await?;
+    assert_eq!(rejected(&mut reader, 2).await, pending::ACTIVE);
+    assert!(agent.lock().await.hosted_watch.upgrade().is_none());
+    let key = crate::serverless_client::HostedTurnKey::for_session(SID);
+    drop(
+        key.reserve_local_resume()
+            .expect("retired runtime retained reader"),
+    );
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reply_followup_requires_a_fresh_read_and_never_sends_held_input() -> Result<()> {
+    let f = Fixture::new().await?;
+    let ((task, mut reader, mut writer), requests, _, _) =
+        pending_stream(Clients::default(), true).await?;
+    send(
+        &mut writer,
+        json!({"type":"message", "id":4, "content":FRESH, "reconcile_turn":FIRST}),
+    )
+    .await;
+    let ready = snapshot("ready", &[(FIRST, false)]).to_string();
+    timeout(
+        Duration::from_secs(5),
+        f.respond("/continuity", "200 OK", &ready),
+    )
+    .await??;
+    assert_eq!(rejected(&mut reader, 4).await, pending::REPLY);
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    send(&mut writer, json!({"type":"get_history", "id":5})).await;
+    assert_eq!(history(&mut reader).await, [ORIGINAL]);
+    timeout(
+        Duration::from_secs(8),
+        f.respond("/continuity", "200 OK", &ready),
+    )
+    .await??;
+    verified_refresh(&mut reader).await;
+    send(&mut writer, json!({"type":"get_history", "id":6})).await;
+    assert_eq!(history(&mut reader).await, [ORIGINAL, "same reply"]);
+    assert!(pending_turn_id(SID).is_none());
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
     Ok(())
 }
 

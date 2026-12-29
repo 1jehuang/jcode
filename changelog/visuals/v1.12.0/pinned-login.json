@@ -1,0 +1,75 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "When a pinned login runs out",
+  "caption": "Jcode explains how to keep the model and allow an approved login, or select a different login yourself.",
+  "alt_before": "The notice identifies an unavailable login and starts an HTTP 429 error.",
+  "alt_after": "The notice identifies the pinned login and offers /model auto-account or manual selection with /model.",
+  "size": [
+    80,
+    24
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Review the schema migration."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the rollback steps."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "error",
+          "id": 0,
+          "message": "[jcode-provider-failover]{\"from_provider\":\"serverless\",\"from_label\":\"openai-oauth@primary\",\"to_provider\":\"serverless\",\"to_label\":\"another login\",\"target_route\":null,\"reason\":\"turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota\",\"estimated_input_chars\":17,\"estimated_input_tokens\":5}\nopenai-oauth@primary is unavailable; switching to another login would resend about 5 input tokens (~17 chars)."
+        }
+      }
+    },
+    {
+      "keys": "Check the indexes"
+    },
+    {
+      "wait": "Check the indexes"
+    },
+    {
+      "keys": " too"
+    },
+    {
+      "wait": "Check the indexes too"
+    }
+  ],
+  "ready": "Review the schema migration",
+  "expect": {
+    "before": "openai-oauth@primary unavailable: turn failed \\(429",
+    "after": "The login pinned to this chat is out of quota[.] Use /model\\s+auto-account"
+  },
+  "focus": {
+    "first": "openai-oauth@primary unavailable:|✗ The login pinned",
+    "last": "openai-oauth@primary unavailable:|choose one with /model"
+  }
+}

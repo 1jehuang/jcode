@@ -25,6 +25,25 @@ private Firefox process, not necessarily your account or extension session.
    submit **yourself** on the merchant's site. The store and its payment
    provider process the order, not Jcode. The agent cannot see the private
    checkout screen or obtain a receipt through this channel.
+5. **Return (optional):** On the original site, tap **Return to agent**.
+   Inspect the exact message, then choose **Send and return**. The phone
+   sends a normal message to the same chat using only the original public
+   target and fixed instructions. The agent continues in its ordinary browser.
+   The private session stays connected to the phone, not the agent. **Done**
+   closes it without sending a message.
+
+While the private tab is held, its browser is still running. No new frames
+are requested. Tap the original suggestion or a resume link in the same chat,
+then use Face ID or Touch ID to return to the same Firefox window. A suggested
+scroll is a proposal: the app checks the original HTTPS host and displayed
+frame and requires your confirmation. This also needs evidence of page focus
+from an already enabled vault menu, card or identity option. It never uses
+the shortcut. Leave shortcuts off if you prefer and scroll manually.
+There are no step links for typing, clicking, filling, paying, or reading the
+page. No authenticated cookies, screenshots, form contents, redirect URLs or
+receipts are returned. Switching chats, backgrounding, capture or loss of
+the original connection can end the session. Returning does not reset the
+2-minute idle or 15-minute total limit.
 
 ### Give a shopping agent the public handoff
 

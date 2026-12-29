@@ -62,7 +62,8 @@ pub fn subscription_label(key: &str) -> Option<String> {
 /// A conservative routing preference, not a statement about plan prices or
 /// credit balances. Explicit overrides always win over these defaults.
 fn subscription_priority(key: &str, plan: Option<&str>) -> u32 {
-    if key.ends_with("-api")
+    let provider = key.split_once(':').map_or(key, |(provider, _)| provider);
+    if provider.ends_with("-api")
         || (!key.contains(':')
             && key != JCODE_SUBSCRIPTION_KEY
             && crate::provider_catalog::login_providers()
@@ -72,13 +73,19 @@ fn subscription_priority(key: &str, plan: Option<&str>) -> u32 {
                         && login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
                 }))
     {
-        return 2;
+        return 4;
     }
     let plan = plan.unwrap_or("").trim().to_ascii_lowercase();
-    match (key.split(':').next().unwrap_or(key), plan.as_str()) {
-        ("claude", "max" | "max_5x" | "max_20x")
-        | ("openai", "pro" | "promax" | "enterprise" | "edu") => 0,
+    // Claude credentials can contain the raw organization type instead of a short plan name.
+    let plan = match provider {
+        "claude" => plan.strip_prefix("claude_").unwrap_or(&plan),
+        _ => plan.as_str(),
+    };
+    match (provider, plan) {
+        ("claude", "max" | "max_5x" | "max_20x") | ("openai", "pro" | "promax") => 0,
         (_, "free") => 2,
+        ("openai" | "claude", "team" | "business" | "enterprise" | "edu")
+        | ("claude", "education") => 3,
         _ => 1,
     }
 }
@@ -324,6 +331,33 @@ pub fn default_member(key: &str, api_key: bool) -> bool {
     key != "antigravity" && (key == JCODE_SUBSCRIPTION_KEY || !api_key)
 }
 
+/// Pool key and default membership, independent of availability: a cooling
+/// source still needs its own consent. Unknown billing methods stay manual.
+pub fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+    let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
+    let api_key = if key.ends_with("-api") {
+        true
+    } else if key.contains(':') || key == JCODE_SUBSCRIPTION_KEY {
+        false
+    } else {
+        crate::provider_catalog::login_providers()
+            .iter()
+            .find(|login| login.id == key)
+            .is_none_or(|login| {
+                login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
+            })
+    };
+    let default = default_member(&key, api_key);
+    Some((key, default))
+}
+
+/// A native provider name, saved account method or routed model spec can
+/// identify the same family even when the billing accounts differ.
+pub fn failover_provider_family(route: &str) -> Option<jcode_provider_core::DualAuthProvider> {
+    let prefix = route.split(['@', ':']).next()?;
+    jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
+}
+
 fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
 }
@@ -468,16 +502,19 @@ impl AccountPool {
 /// cannot compensate for a full one. A rounded 100% is not a hard denial:
 /// the account stays eligible but loses the healthy tie-break.
 pub fn has_known_headroom(kind: crate::usage::MultiAccountProviderKind, label: &str) -> bool {
+    use jcode_provider_core::AccountQuota;
+    if kind == crate::usage::MultiAccountProviderKind::OpenAI {
+        return crate::usage::openai_routing_quota(label).0 == AccountQuota::Headroom;
+    }
     let Some(usage) = crate::usage::cached_account_usage_snapshot(kind, label) else {
         return false;
     };
-    let windows = [usage.five_hour_ratio, usage.seven_day_ratio];
-    !usage.exhausted
-        && windows.iter().any(Option::is_some)
-        && windows
-            .into_iter()
-            .flatten()
-            .all(|r| (0.0..0.99).contains(&r))
+    AccountQuota::from_windows(
+        usage.exhausted,
+        None,
+        usage.five_hour_ratio,
+        usage.seven_day_ratio,
+    ) == AccountQuota::Headroom
 }
 
 impl AccountPool {
@@ -489,6 +526,21 @@ impl AccountPool {
             _ => false,
         };
         account_routing_rank(self.priority(key), healthy)
+    }
+
+    /// Unlike `ordered_members`, include default-enrolled accounts in the
+    /// catalog so they compete with explicit members on priority and health.
+    pub fn ordered_route_members(&self, routes: &[jcode_provider_core::ModelRoute]) -> Vec<String> {
+        let accounts: Vec<_> = routes
+            .iter()
+            .filter(|route| route.available)
+            .filter_map(|route| fallback_pool_identity(&route.api_method, &route.provider))
+            .collect();
+        self.partition(&accounts)
+            .0
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Explicit pool members in effective priority and quota-health order.
@@ -509,17 +561,32 @@ mod tests {
         for plan in ["pro", "promax", " Pro "] {
             assert_eq!(subscription_priority("openai:a", Some(plan)), 0);
         }
-        assert_eq!(subscription_priority("claude:a", Some("max")), 0);
-        for plan in [None, Some("plus"), Some("team"), Some("future-plan")] {
-            assert_eq!(subscription_priority("openai:a", plan), 1);
+        for plan in ["max", "max_5x", "max_20x"] {
+            assert_eq!(subscription_priority("claude:a", Some(plan)), 0);
         }
-        assert_eq!(subscription_priority("openai:a", Some("free")), 2);
-        assert_eq!(subscription_priority("openai-api", Some("pro")), 2);
+        assert_eq!(subscription_priority("openai:work-api", Some("plus")), 1);
+        assert_eq!(subscription_priority("claude:work-api", Some("pro")), 1);
+        for key in ["openai:personal", "claude:personal"] {
+            for plan in [None, Some("future-plan"), Some("team-preview")] {
+                assert_eq!(subscription_priority(key, plan), 1);
+            }
+            assert_eq!(subscription_priority(key, Some("free")), 2);
+            for plan in ["team", "business", " Enterprise ", "edu"] {
+                assert_eq!(subscription_priority(key, Some(plan)), 3, "{key}: {plan}");
+            }
+        }
+        for plan in ["claude_team", "claude_enterprise", "claude_education"] {
+            assert_eq!(subscription_priority("claude:a", Some(plan)), 3);
+        }
+        for key in ["openai-api", "anthropic-api", "openrouter"] {
+            assert_eq!(subscription_priority(key, Some("pro")), 4);
+        }
         let mut pool = AccountPool::default();
         pool.set_priority("openai-api", 0);
         assert_eq!(pool.priority("openai-api"), 0);
         pool.clear_priority("openai-api");
-        assert_eq!(pool.priority("openai-api"), 2);
+        assert_eq!(pool.priority("openai-api"), 4);
+        assert!(!pool.is_member("openai-api", false));
         assert!(!default_member("antigravity", false));
     }
 

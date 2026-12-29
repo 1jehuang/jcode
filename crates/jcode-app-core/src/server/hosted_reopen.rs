@@ -7,7 +7,7 @@ use crate::serverless_client::HOSTED_BUSY;
 use crate::serverless_client::continuity::{
     Check, Outcome, RECEIPT_BUDGET, Recovery, RecoverySlot, StoppedSubmission,
     UNKNOWN_TOOL_OUTCOME, UNVERIFIED, Warning,
-    notice::{CHECKING, IDLE, VERIFY, describe},
+    notice::{CHECKING, IDLE, VERIFY, describe, pending},
 };
 use anyhow::Context;
 
@@ -136,6 +136,7 @@ impl PendingCheck {
         session: &str,
         agent: &Arc<Mutex<Agent>>,
         sessions: &SessionAgents,
+        swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     ) -> Result<Option<Box<Self>>, &'static str> {
         let (requested, content, images) = match request {
             Request::Message {
@@ -172,14 +173,34 @@ impl PendingCheck {
         let idle = IdleWindow::capture(sessions, session)?;
         let reader = idle.reader(sessions, session, agent).await?;
         let recovery = reader.as_ref().ok_or(UNVERIFIED)?;
-        let check =
+        let checked =
             tokio::time::timeout_at(idle.deadline, recovery.confirm_pending(requested, stopped))
                 .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(UNVERIFIED)?
-                .ok_or(HOSTED_BUSY)?;
-        Ok(Some(Box::new(Self(reader, check, idle))))
+                .unwrap_or(Err(pending::TIMEOUT));
+        let reason = match checked {
+            Ok(check) => return Ok(Some(Box::new(Self(reader, check, idle)))),
+            Err(reason) => reason,
+        };
+        // Only fixed notices, never the grant, URL, payload or HTTP error chain.
+        crate::logging::warn(&format!(
+            "Hosted follow-up refused before admission request_id={}: {reason}",
+            request.id()
+        ));
+        // The view already has History. Hand only its authenticated reader to
+        // the normal delayed poller, never the refused input. A borrowed reader
+        // is already being watched and must not start another polling loop.
+        if matches!(reason, pending::ACTIVE | pending::REPLY)
+            && let Ok(mut owner) = idle.owner(sessions, session, agent).await
+            && let Ok(_lease) = owner.claim_runtime_mutation()
+            && owner.provider_handle().name() == "serverless"
+            && recovery.observes(session)
+            && !Reopen::watching(&owner)
+        {
+            let watch = ReaderLease::mutex(&reader);
+            owner.hosted_watch = Arc::downgrade(watch);
+            Reopen::spawn_watch(Arc::clone(watch), session, agent, sessions, swarm_members);
+        }
+        Err(reason)
     }
 
     /// Called under the same agent lock as claim_server_turn. Only the exact
@@ -198,7 +219,7 @@ impl PendingCheck {
         let recovery = reader.as_mut().context(UNVERIFIED)?;
         let outcome =
             super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
-                .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+                .map_err(|_| anyhow::anyhow!(pending::LOCAL))?;
         // Only a verified terminal check reaches here. Retire the poller
         // while still holding the agent, before claim_server_turn runs.
         reader.take();
@@ -233,11 +254,9 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
         .await
         .map_err(|_| anyhow::anyhow!(DENIED))?;
     let recovery = reader.as_mut().context(DENIED)?;
-    let check = tokio::time::timeout_at(idle.deadline, recovery.check())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| anyhow::anyhow!(DENIED))?;
+    let Ok(Ok(check)) = tokio::time::timeout_at(idle.deadline, recovery.check()).await else {
+        anyhow::bail!(DENIED);
+    };
     let owner = idle
         .owner(sessions, session, agent)
         .await
@@ -291,6 +310,22 @@ pub(in crate::server) fn recovery_notice(
 }
 
 impl Reopen {
+    fn watching(owner: &Agent) -> bool {
+        owner.hosted_watch.upgrade().is_some_and(|watch| {
+            watch.try_lock().map_or(true, |slot| {
+                slot.as_ref()
+                    .is_some_and(|r| r.observes(owner.session_id()))
+            })
+        })
+    }
+
+    fn unverified() -> Self {
+        Self {
+            watch: None,
+            notice: Some(VERIFY),
+        }
+    }
+
     pub(super) async fn start(agent: &Arc<Mutex<Agent>>, interrupted: bool) -> Self {
         let (watch, mut reader) = {
             let Ok(mut owner) = agent.try_lock() else {
@@ -302,12 +337,7 @@ impl Reopen {
             let Ok(_lease) = owner.claim_runtime_mutation() else {
                 return Self::default();
             };
-            if let Some(watch) = owner.hosted_watch.upgrade()
-                && watch.try_lock().map_or(true, |slot| {
-                    slot.as_ref()
-                        .is_some_and(|r| r.observes(owner.session_id()))
-                })
-            {
+            if Self::watching(&owner) {
                 return Self {
                     watch: None,
                     notice: Some(CHECKING),
@@ -323,19 +353,18 @@ impl Reopen {
                         notice: interrupted.then_some(VERIFY),
                     };
                 }
-                Err(_) => {
-                    return Self {
-                        watch: None,
-                        notice: Some(VERIFY),
-                    };
-                }
+                Err(_) => return Self::unverified(),
             };
             let watch = Arc::new(RecoverySlot::new(Some(recovery)));
-            let reader = watch.clone().try_lock_owned().expect("new receipt reader");
+            let Ok(reader) = Arc::clone(&watch).try_lock_owned() else {
+                return Self::unverified();
+            };
             owner.hosted_watch = Arc::downgrade(&watch);
             (watch, reader)
         };
-        let recovery = reader.as_mut().expect("new receipt reader");
+        let Some(recovery) = reader.as_mut() else {
+            return Self::unverified();
+        };
         // Bound bootstrap latency. Slow reads get a second chance after History
         // without holding the agent, registry or connection lock across a GET.
         let checked = tokio::time::timeout(Duration::from_secs(2), recovery.check()).await;
@@ -349,12 +378,7 @@ impl Reopen {
                 };
                 super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
             }
-            Ok(Err(ref error)) if !Recovery::transient(error) => {
-                return Self {
-                    watch: None,
-                    notice: Some(VERIFY),
-                };
-            }
+            Ok(Err(ref error)) if !Recovery::transient(error) => return Self::unverified(),
             _ => {
                 return Self {
                     watch: Some(watch),
@@ -367,10 +391,7 @@ impl Reopen {
                 watch: outcome.active.then_some(watch),
                 notice: describe(&outcome),
             },
-            Err(_) => Self {
-                watch: None,
-                notice: Some(VERIFY),
-            },
+            Err(_) => Self::unverified(),
         }
     }
 
@@ -382,12 +403,26 @@ impl Reopen {
         swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
         sender: &mpsc::UnboundedSender<ServerEvent>,
     ) {
-        if let Some(text) = self.notice {
-            let _ = sender.send(notice(text, Some(format!("hosted-status/{session}"))));
+        if let Some(text) = self.notice
+            && sender
+                .send(notice(text, Some(format!("hosted-status/{session}"))))
+                .is_err()
+        {
+            // Other viewers may still need the shared watcher below.
+            crate::logging::debug("Client disconnected before hosted recovery notice");
         }
-        let Some(watch) = self.watch else {
-            return;
-        };
+        if let Some(watch) = self.watch {
+            Self::spawn_watch(watch, session, agent, sessions, swarm_members);
+        }
+    }
+
+    fn spawn_watch(
+        watch: Arc<RecoverySlot>,
+        session: &str,
+        agent: &Arc<Mutex<Agent>>,
+        sessions: &SessionAgents,
+        swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    ) {
         let session = session.to_owned();
         let agent = Arc::downgrade(agent);
         let sessions = Arc::downgrade(sessions);

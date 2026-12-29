@@ -138,6 +138,15 @@ pub fn validate_catalog_invariants(
     }
 }
 
+fn local_route_requires_selection(route: &ModelRoute) -> bool {
+    let profile_id = crate::provider::MultiProvider::openai_compatible_profile_id_from_route(
+        &route.api_method,
+        &route.provider,
+    )
+    .unwrap_or(&route.api_method);
+    crate::provider_catalog::local_model_requires_selection(profile_id, &route.model)
+}
+
 pub fn provider_model_to_select_after_auth(
     activation: &AuthActivationResult,
     selected_model: Option<&str>,
@@ -147,16 +156,17 @@ pub fn provider_model_to_select_after_auth(
         .iter()
         .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
-    if matching_routes.is_empty() {
-        return None;
-    }
-
     let selected_model = selected_model
         .map(str::trim)
         .filter(|model| !model.is_empty());
     if let Some(selected) = selected_model
-        && matching_routes.iter().any(|route| route.model == selected)
+        && let Some(current) = matching_routes.iter().find(|route| route.model == selected)
     {
+        // Keep an explicit choice, but a same-named model on another
+        // provider is not permission to switch to Ollama Cloud.
+        if local_route_requires_selection(current) {
+            return None;
+        }
         let same_model_wrong_route_exists = routes.iter().any(|route| {
             selectable_route(route)
                 && route.model == selected
@@ -165,6 +175,12 @@ pub fn provider_model_to_select_after_auth(
         if same_model_wrong_route_exists {
             return Some(selected.to_string());
         }
+        return None;
+    }
+
+    // This must also cover the activation hint and catalog-order fallback.
+    matching_routes.retain(|route| !local_route_requires_selection(route));
+    if matching_routes.is_empty() {
         return None;
     }
 
@@ -249,6 +265,14 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     // never matches and silently falls through to the flagship-first
     // fallback below.
     let configured_bare = configured_model.map(|model| {
+        // Keep tags on bare local IDs and strip only this profile's prefix.
+        // A pin for a different transport must not authorize a cloud route.
+        if let Some(profile @ ("ollama" | "lmstudio")) = activation.provider_id.as_deref() {
+            return model
+                .split_once(':')
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(profile))
+                .map_or(model, |(_, id)| id);
+        }
         jcode_provider_core::selection::explicit_model_provider_prefix(model)
             .map(|(_, _, bare)| bare)
             .unwrap_or(model)
@@ -436,7 +460,10 @@ pub fn globally_preferred_default_route(routes: &[ModelRoute]) -> Option<ModelRo
     let mut logins = std::collections::HashMap::<&str, Vec<(usize, &ModelRoute)>>::new();
     let region = std::cell::OnceCell::new();
     for (index, route) in routes.iter().enumerate() {
-        if !selectable_route(route) || !crate::provider::is_listable_model_name(&route.model) {
+        if !selectable_route(route)
+            || !crate::provider::is_listable_model_name(&route.model)
+            || local_route_requires_selection(route)
+        {
             continue;
         }
         match route.api_method_kind() {

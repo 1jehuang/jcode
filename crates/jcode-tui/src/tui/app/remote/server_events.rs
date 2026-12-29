@@ -24,6 +24,7 @@ use crate::tui::app::remote::input_dispatch::restore_pending_startup_prompt_echo
 use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
+use jcode_core::provider_block::ProviderBlock;
 
 #[path = "release_comparison.rs"]
 mod release_comparison;
@@ -59,146 +60,32 @@ mod history_dedup_tests;
 #[path = "server_events/hosted_reopen_tests.rs"]
 mod hosted_reopen_tests;
 
-// A scoped terminal still owns the active turn until dispatch returns. It
-// needs the same session checks as an idle viewer, not the idle checks.
-fn synced_hosted_session<'a>(app: &App, remote: &'a impl RemoteEventState) -> Option<&'a str> {
-    let session = remote.connected_session_id()?;
-    (app.is_remote
-        && !app.is_replay
-        && !crate::tui::is_ssh_remote()
-        && app.is_serverless_session()
-        && !app.remote_session_facts_provisional
-        && remote.has_loaded_history()
-        && app.remote_session_id.as_deref() == Some(session))
-    .then_some(session)
-}
+mod hosted;
+pub(super) use hosted::{hold_for_hosted_receipt, hosted_viewer, take_hosted_refresh};
+use hosted::{hold_unknown_hosted_send, hosted_notice, show_unknown_turn, synced_hosted_session};
 
-pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: &str) -> bool {
-    synced_hosted_session(app, remote) == Some(session)
-        && !app.is_processing
-        && app.current_message_id.is_none()
-        && app.remote_turn_fence.active.is_none()
-        && !app.pending_turn
-}
-
-// An idle History only describes the daemon's stream. A receipt watcher can
-// still own the previous request. Guard both automatic drains before either
-// can echo a local prompt, and never disturb a real, currently running turn.
-pub(super) fn hold_for_hosted_receipt(app: &mut App, remote: &impl RemoteEventState) -> bool {
-    if !app.has_automatic_input()
-        || !remote
-            .connected_session_id()
-            .is_some_and(|id| hosted_viewer(app, remote, id))
+// A continuation shares the user turn's clock, not the previous response's
+// finalization step. A provider may not send a connection phase until it has
+// output, so leave that step as soon as the next request is known.
+fn begin_followup_wait(app: &mut App) -> bool {
+    if !app.is_processing || !app.stream_message_ended {
+        return false;
+    }
+    app.stream_message_ended = false;
+    if app
+        .status_detail
+        .as_deref()
+        .and_then(crate::protocol::parse_turn_step_detail)
+        .is_some()
     {
+        app.status_detail = None;
+    }
+    if !matches!(app.status, ProcessingStatus::Streaming) {
         return false;
     }
-    // A local reload directive can predate the provider identity. Neither
-    // drain may deliver it, even if the watcher already cleared pending.
-    if app.reload_recovery_blocks_queue() {
-        app.hold_hosted_reload_input();
-        return true;
-    }
-    let Some(notice) = app.hosted_input_block() else {
-        return false;
-    };
-    app.push_display_message(DisplayMessage::system(notice));
-    app.hold_hosted_followups();
+    app.connection_phase_started = Some(Instant::now());
+    app.status = ProcessingStatus::Connecting(crate::message::ConnectionPhase::WaitingForResponse);
     true
-}
-
-pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> bool {
-    let Some((session, witness)) = app.idle_hibernation.hosted_refresh.take() else {
-        return false;
-    };
-    if !hosted_viewer(app, remote, &session)
-        || !crate::serverless_client::verified_history_refresh(&session, &witness)
-    {
-        return false;
-    }
-    app.idle_hibernation.last_hosted_refresh = Some(witness);
-    true
-}
-
-fn show_unknown_turn(app: &mut App, session: &str) -> bool {
-    // Read the current local receipt, never a code in an event or saved chat.
-    let Some(warning) = crate::serverless_client::unknown_turn_warning(session) else {
-        return false;
-    };
-    app.expire_local_resume_offer();
-    const TITLE: &str = "Hosted turn";
-    if !app.display_messages().last().is_some_and(|row| {
-        row.role == "system" && row.title.as_deref() == Some(TITLE) && row.content == warning
-    }) {
-        app.push_display_message(DisplayMessage::system(warning).with_title(TITLE));
-    }
-    true
-}
-
-// A daemon admission error can be unscoped while another window owns the
-// active stream. In either case, an unknown result is not a busy rejection.
-fn hold_unknown_hosted_send(
-    app: &mut App,
-    stop: Option<crate::network_retry::HostedTurnStop>,
-) -> bool {
-    if !matches!(stop, Some(crate::network_retry::HostedTurnStop::Unknown))
-        || !app.hosted_input_guard()
-    {
-        return false;
-    }
-    app.hold_hosted_followups();
-    true
-}
-
-fn hosted_notice(
-    app: &mut App,
-    remote: &impl RemoteEventState,
-    event: &ServerEvent,
-) -> Option<bool> {
-    let ServerEvent::Notification {
-        from_session,
-        from_name,
-        message,
-        notification_type:
-            crate::protocol::NotificationType::Message {
-                scope,
-                channel: Some(channel),
-                ..
-            },
-    } = event
-    else {
-        return None;
-    };
-    let (kind, target) = channel.split_once('/')?;
-    if !matches!(kind, "hosted-history" | "hosted-status") {
-        return None;
-    }
-    if from_session != "jcode"
-        || from_name.as_deref() != Some("Serverless")
-        || scope.as_deref() != Some("background_activity")
-    {
-        return Some(false);
-    }
-    if kind == "hosted-status" {
-        if !hosted_viewer(app, remote, target) {
-            return Some(false);
-        }
-        let Some(status) = crate::serverless_client::known_reopen_status(message) else {
-            return Some(false);
-        };
-        app.set_status_notice(status);
-        return Some(true);
-    }
-    let Some((session, witness)) = target.split_once('/') else {
-        return Some(false);
-    };
-    if !hosted_viewer(app, remote, session)
-        || app.idle_hibernation.last_hosted_refresh.as_deref() == Some(witness)
-        || !crate::serverless_client::verified_history_refresh(session, witness)
-    {
-        return Some(false);
-    }
-    app.idle_hibernation.hosted_refresh = Some((session.to_owned(), witness.to_owned()));
-    Some(true)
 }
 
 fn handle_server_event_inner(
@@ -595,7 +482,7 @@ fn handle_server_event_inner(
                 ephemeral_chars,
                 ephemeral_message_count,
             });
-            false
+            begin_followup_wait(app)
         }
         ServerEvent::ConnectionType { connection, cache } => {
             app.note_cache_connection(&connection, cache);
@@ -856,6 +743,21 @@ fn handle_server_event_inner(
             }
             auto_poked
         }
+        ServerEvent::TurnStopped {
+            reason:
+                crate::protocol::TurnStopReason::ProviderGuardrail
+                | crate::protocol::TurnStopReason::Failure,
+            provider_stop_reason,
+            message,
+        } if let Some(block) =
+            ProviderBlock::from_stop(provider_stop_reason.as_deref(), &message) =>
+        {
+            // This is a projection, not a new failure or reroute. The following
+            // Error/Done still owns the turn's state and recovery decisions.
+            app.commit_pending_streaming_assistant_message();
+            app.push_provider_guardrail(block, &message);
+            true
+        }
         ServerEvent::ProviderGuardrail {
             stop_reason,
             message,
@@ -864,18 +766,20 @@ fn handle_server_event_inner(
                 "PROVIDER_GUARDRAIL_EVENT session={:?} stop_reason={:?}",
                 app.remote_session_id, stop_reason
             ));
-            let label = stop_reason
-                .as_deref()
-                .filter(|r| !r.trim().is_empty())
-                .unwrap_or("guardrail");
-            // Mark the turn so the Done handler can count consecutive
-            // guardrail stops and stop auto-poke/overnight loops that would
-            // otherwise re-send the refused request forever.
+            // Keep the existing loop breaker for *all* guardrail events. A
+            // server can also use this event for an empty stream, which must
+            // not get a content warning or a refusal-specific reroute offer.
             app.turn_guardrail_stopped = true;
-            // Plain text prefix: U+1F6E1 shield renders poorly in some
-            // terminals (kitty shows a narrow monochrome glyph).
-            app.push_display_message(DisplayMessage::system(format!("[guardrail] {}", message)));
-            app.set_status_notice(format!("Provider guardrail: {}", label));
+            let Some(block) = ProviderBlock::from_stop(stop_reason.as_deref(), &message) else {
+                app.push_display_message(DisplayMessage::system(message));
+                app.set_status_notice("Provider response stopped");
+                return true;
+            };
+            // Done still owns turn cleanup. Commit any partial answer first
+            // so it doesn't appear below the notice when Done arrives.
+            app.commit_pending_streaming_assistant_message();
+            app.push_provider_guardrail(block, &message);
+            app.set_status_notice(ProviderBlock::TITLE);
             // Guardrail refusals are model-side policy stops: retrying the
             // same model usually refuses again, but a stronger model often
             // handles the same legitimate request. Offer a one-keypress
@@ -1247,11 +1151,16 @@ fn handle_server_event_inner(
             if hosted_stop.is_some() || missing_login {
                 hold_unknown_hosted_send(app, hosted_stop);
                 app.stop_hosted_resend(hosted_stop, &message, unknown_explained);
-                return false;
+                // The spinner is idle now. Without an F2 offer or more input,
+                // nothing else may repaint the notice and restored draft.
+                return true;
             }
             if policy_stop {
                 app.stop_turn_resend();
-                app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
+                app.set_status_notice(format!(
+                    "{}: auto-poke stopped for this turn",
+                    ProviderBlock::TITLE
+                ));
                 return false;
             }
             if request_rejection.is_some() {
@@ -1278,7 +1187,7 @@ fn handle_server_event_inner(
             // resending to the spent account can never succeed.
             if !is_failover_prompt
                 && jcode_provider_core::classify_failover_error_message(&message)
-                    .should_mark_provider_unavailable()
+                    .should_try_another_account()
                 && !crate::tui::app::commands::is_auto_poke_connectivity_error(&message)
                 && app.offer_fallback_after_error_with_payload(
                     &message,
@@ -3194,6 +3103,7 @@ fn handle_server_event_inner(
             // The daemon emits one progress notification per dispatched
             // follow-up, not a Done/TurnStarted pair. A skipped poke, worker
             // message or sync-wait notice is not a turn boundary.
+            let mut redraw = false;
             if from_session == "runtime"
                 && from_name.as_deref() == Some("daemon continuation")
                 && matches!(&notification_type, crate::protocol::NotificationType::Message {
@@ -3201,6 +3111,7 @@ fn handle_server_event_inner(
                 } if scope == "runtime")
             {
                 app.note_daemon_poke();
+                redraw = begin_followup_wait(app);
             }
             let sender = from_name
                 .clone()
@@ -3403,7 +3314,7 @@ fn handle_server_event_inner(
                 &presentation.message,
             );
             app.set_status_notice(presentation.status_notice);
-            false
+            redraw
         }
         ServerEvent::Transcript { text, mode } => {
             apply_transcript_event(app, text, mode);

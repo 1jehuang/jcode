@@ -1,5 +1,80 @@
 use super::*;
 
+/// A local Ollama login is not consent to use its remote `:cloud` or
+/// `:<size>-cloud` routes. They remain selectable explicitly in the picker.
+pub(crate) fn local_model_requires_selection(profile_id: &str, model: &str) -> bool {
+    let ollama = profile_id.trim().eq_ignore_ascii_case(OLLAMA_PROFILE.id);
+    if !ollama && !profile_id.trim().eq_ignore_ascii_case(LMSTUDIO_PROFILE.id) {
+        return false;
+    }
+    model.chars().any(char::is_control)
+        || (ollama
+            && model
+                .trim()
+                .rsplit_once([':', '-'])
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("cloud")))
+}
+
+pub(super) fn newest_released_model_for_resolved_openai_compatible_profile(
+    profile_id: &str,
+    resolved: &ResolvedOpenAiCompatibleProfile,
+    candidates: Option<&[&str]>,
+) -> Option<String> {
+    let mut cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    if cache
+        .source_api_base
+        .as_deref()
+        .and_then(normalize_api_base)
+        != normalize_api_base(&resolved.api_base)
+    {
+        return None;
+    }
+    if let Some(candidates) = candidates {
+        let eligible: HashSet<_> = candidates.iter().copied().collect();
+        cache
+            .models
+            .retain(|model| eligible.contains(model.id.trim()));
+    }
+    // Ranking is a pure function of the profile, its API base, and the cached
+    // catalog, but costs ~8ms for OpenRouter's catalog. Every provider fork
+    // (each client reconnect) resolves it, so remember the answer for this
+    // exact catalog content. The key hashes the ranked inputs (ids and release
+    // times), so two different catalogs never share an entry even if written
+    // within the same second; the hash is ~100x cheaper than the ranking.
+    type Key = (String, String, Option<String>, u64);
+    static MEMO: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let content_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for model in &cache.models {
+            model.id.hash(&mut hasher);
+            model.created.hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let key: Key = (
+        profile_id.to_string(),
+        resolved.api_base.clone(),
+        cache.source_api_base.clone(),
+        content_hash,
+    );
+    if let Some(hit) = MEMO
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return hit.clone();
+    }
+    let ranked = preferred_profile_catalog_model(profile_id, &cache.models);
+    let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if memo.len() > 64 {
+        memo.clear();
+    }
+    memo.insert(key, ranked.clone());
+    ranked
+}
+
 /// Rank the models returned by this exact built-in profile. Both fresh HTTP
 /// responses and source-checked disk snapshots use this policy.
 pub fn preferred_profile_catalog_model(
@@ -16,9 +91,17 @@ pub fn preferred_profile_catalog_model(
     // `mistralai/mistral-large-4-0` over `anthropic/claude-opus-5.5`.
     let chat: Vec<_> = models
         .iter()
+        .filter(|model| !local_model_requires_selection(profile_id, &model.id))
         .map(|model| (model.id.trim(), model.created))
         .filter(|(id, _)| !id.is_empty() && crate::provider::is_listable_model_name(id))
         .collect();
+    // Local servers can omit every release date and have no bundled model
+    // to anchor a version comparison. Never guess among multiple undated IDs.
+    if matches!(profile_id, "ollama" | "lmstudio")
+        && let [(id, None)] = chat.as_slice()
+    {
+        return Some((*id).to_owned());
+    }
     let chat_ids: Vec<_> = chat.iter().map(|&(id, _)| id).collect();
     if let Some(flagship) =
         crate::auth::lifecycle::ranked_flagship_for_provider(profile_id, &chat_ids)
@@ -69,10 +152,17 @@ fn newest_numbered_sibling<'a>(
         if prefix.is_empty() || prefix.len() == id.len() {
             return None;
         }
-        let mut version = id[prefix.len()..]
-            .split('.')
-            .map(|part| (part.len() <= 3).then(|| part.parse().ok()).flatten())
-            .collect::<Option<Vec<_>>>()?;
+        let mut version = Vec::new();
+        for part in id[prefix.len()..].split('.') {
+            if part.len() > 3 {
+                return None;
+            }
+            // A malformed component disqualifies the entire release, not just that part.
+            let Ok(number) = part.parse::<u32>() else {
+                return None;
+            };
+            version.push(number);
+        }
         while version.last() == Some(&0) {
             version.pop();
         }

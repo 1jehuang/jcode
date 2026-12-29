@@ -11,10 +11,16 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "jcode-sl-";
-const CURRENT: &[u8] = b"jcode-interactive-relay-v3";
+// The relay, not the launching CLI, owns the reverse worker. A fresh launch
+// needs env.status.v1 even for worker inference. Leave existing windows alone.
+const CURRENT: &[u8] = b"jcode-interactive-relay-v5";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
-    "desktop.reconcile-turn.v2",
+    // A v2 relay can spend the full deadline on one stalled receipt read.
+    // Let existing windows drain without routing a new launch back to it.
+    "desktop.reconcile-turn.v3",
+    // Long-lived older relays cannot send updated quota on a new turn.
+    "desktop.account-quota.v1",
     // Old relays promote long commands into a worker-local task. A new
     // client must not silently reuse one and lose its terminal receipt.
     jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
@@ -84,8 +90,6 @@ fn select_path(provider: &str, path: PathBuf) -> Result<()> {
 // the same account, a quota update, a different --model nor a different cwd
 // changes the identity. Slot order matters for implicit OAuth selection.
 fn pool_path(provider: &str) -> Result<PathBuf> {
-    // The first reconcile-turn relay competes with its own reopen observer.
-    // Let its existing windows drain without routing new clients to it.
     // This identifies the local relay, not the gateway's live capabilities.
     pool_path_for_relay(provider, CURRENT, NATIVE_PROTOCOLS)
 }
@@ -289,6 +293,22 @@ mod tests {
     }
 
     #[test]
+    fn new_launches_leave_pre_status_relays_to_drain() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for provider in ["anthropic", "openai", "worker"] {
+            let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
+            let fresh = pool_path("auto")?;
+            for generation in [b"jcode-interactive-relay-v3", b"jcode-interactive-relay-v4"] {
+                let old = pool_path_for_relay("auto", generation, NATIVE_PROTOCOLS)?;
+                assert_ne!(old, fresh);
+                assert!(is_pool_path(&old));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn compatible_launches_share_across_renewals_but_not_authority_or_tool_changes() -> Result<()> {
         let home = AuthTestSandbox::new()?;
         let _env = context(home.root());
@@ -386,6 +406,16 @@ mod tests {
                     &[continuity, "desktop.stop-check.v2"],
                     &[continuity, "desktop.reconcile-turn.v1"],
                     &[continuity, "desktop.reconcile-turn.v2"],
+                    &[
+                        continuity,
+                        "desktop.reconcile-turn.v2",
+                        jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
+                    ],
+                    &[
+                        continuity,
+                        "desktop.reconcile-turn.v3",
+                        jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
+                    ],
                 ] {
                     for generation in [PREVIOUS, CURRENT] {
                         let old = pool_path_for_relay("auto", generation, protocols)?;

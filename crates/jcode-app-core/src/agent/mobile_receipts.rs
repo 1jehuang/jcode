@@ -118,13 +118,17 @@ impl MobileReceipts {
             .model
             .as_ref()
             .filter(|m| m.provider == provider && m.selected == selected);
-        let cost = receipts
-            .subtotal
-            .and_then(|n| u64::try_from(n).ok())
-            .map(|nanos| SessionApiCost {
+        // An overflowing subtotal must be omitted, not capped or reported as free.
+        let cost = if let Some(subtotal) = receipts.subtotal
+            && let Ok(nanos) = u64::try_from(subtotal)
+        {
+            Some(SessionApiCost {
                 nanos,
                 partial: receipts.partial,
-            });
+            })
+        } else {
+            None
+        };
         Some(Snapshot {
             model: route.map(|m| m.served.clone()),
             auth: route.and_then(|m| m.auth),

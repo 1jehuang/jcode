@@ -4,7 +4,8 @@ use crate::mobile_sync::{self, MobileSyncState};
 use crate::serverless_client::{
     ServerlessGatewayProvider as Hosted,
     continuity::tests::{
-        FIRST, Fixture as Gateway, GRANT, SECOND, SID, add_tool_round, blocked, snapshot,
+        FIRST, Fixture as Gateway, GRANT, SECOND, SID, add_tool_round, blocked,
+        bound_mobile_command, snapshot,
     },
     unknown_turn_code, verified_history_refresh,
 };
@@ -14,6 +15,65 @@ use jcode_serverless::gateway::{CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1, TU
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FRESH: &str = "new message from phone";
+const COMMAND: &str = "3d39d64e-8db0-474b-8883-2c563d09624d";
+
+#[tokio::test]
+async fn idle_phone_receipt_reaches_first_serverless_input_but_not_custom_origin() -> Result<()> {
+    // Observe the same input as the real provider just before its HTTP spawn.
+    // The loopback gateway itself must never see the receipt.
+    struct Probe {
+        hosted: Hosted,
+        observed: StdMutex<Vec<Option<uuid::Uuid>>>,
+    }
+    #[async_trait]
+    impl Provider for Probe {
+        async fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[ToolDefinition],
+            system: &str,
+            resume: Option<&str>,
+        ) -> Result<EventStream> {
+            self.observed
+                .lock()
+                .unwrap()
+                .push(bound_mobile_command(SID));
+            self.hosted.complete(messages, tools, system, resume).await
+        }
+        fn set_session_id(&self, session: &str) {
+            self.hosted.set_session_id(session);
+        }
+        fn name(&self) -> &str {
+            self.hosted.name()
+        }
+        fn owns_agent_loop(&self) -> bool {
+            self.hosted.owns_agent_loop()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            self.hosted.fork()
+        }
+    }
+
+    let gateway = Gateway::new().await?;
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let provider = Arc::new(Probe {
+        hosted: Hosted::from_env()?,
+        observed: StdMutex::default(),
+    });
+    let agent = Agent::new_with_session(provider.clone(), Registry::empty(), session, None);
+    let mut f = fixture_for_agent(provider, Arc::new(Mutex::new(agent))).await;
+    f.host
+        .deliver_claimed_prompt(SID, FRESH, vec![], false, COMMAND)
+        .await?;
+    finish_fresh_turn(&gateway, &mut f).await?;
+    assert_eq!(
+        *f.provider.observed.lock().unwrap(),
+        [Some(uuid::Uuid::try_parse(COMMAND)?)]
+    );
+    assert!(!serde_json::to_string(&Session::load(SID)?.messages)?.contains(COMMAND));
+    Ok(())
+}
 
 async fn setup() -> Result<(Gateway, Fixture<Hosted>)> {
     let gateway = Gateway::new().await?;
@@ -79,10 +139,17 @@ async fn fresh_turn(gateway: &Gateway) -> Result<String> {
     };
     assert_eq!(header(GRANT_HEADER), GRANT);
     assert!(!headers.to_ascii_lowercase().contains("x-jcode-resume:"));
+    assert!(
+        !headers
+            .to_ascii_lowercase()
+            .contains("x-jcode-mobile-command:")
+    );
+    assert!(!headers.contains(COMMAND));
     let id = header(TURN_ID_HEADER);
     assert_ne!(id, FIRST);
     let mut body = vec![0; header("content-length").parse()?];
     socket.read_exact(&mut body).await?;
+    assert!(!std::str::from_utf8(&body)?.contains(COMMAND));
     let turn: serde_json::Value = serde_json::from_slice(&body)?;
     assert_eq!(turn["prompt"], FRESH);
     let reply = r#"{"response":"phone answer"}"#;
@@ -305,7 +372,7 @@ async fn only_a_confirmed_failure_of_the_pending_turn_allows_fresh_phone_input()
     finish_fresh_turn(&gateway, &mut f).await
 }
 
-async fn finish_fresh_turn(gateway: &Gateway, f: &mut Fixture<Hosted>) -> Result<()> {
+async fn finish_fresh_turn<P>(gateway: &Gateway, f: &mut Fixture<P>) -> Result<()> {
     let id = timeout(Duration::from_secs(5), fresh_turn(gateway)).await??;
     let events = until_done(&mut f.events).await;
     assert_eq!(

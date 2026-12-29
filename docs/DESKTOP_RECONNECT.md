@@ -12,9 +12,19 @@ check its receipt in place. Jcode sends the new message only if the gateway
 confirms that exact attempt failed, the local transcript still matches and
 no newer reply needs review. This does not undo earlier tool effects.
 
+If the connection stalls, Jcode retries the **status check**, not either
+message. The checks share a 15-second deadline. **Not sent** refers to the
+new message only. If the check times out, restore your connection, then use
+**Ctrl+S** in the empty composer to review the held message. You can stay in
+this chat. Press **Enter** only when you want to submit the draft: Jcode
+checks any still-pending turn first.
+
 An active turn, a missing result or a newer reply keeps your input on hold.
-Reopen the original chat to check for replies. A confirmed unknown tool
-outcome requires [manual review](#acknowledging-a-tool-with-an-unknown-outcome).
+If the gateway confirms the original turn is running or has saved a reply,
+keep this window open. Jcode checks again in the background and shows the
+verified reply here. The held draft is **not** sent when that happens.
+If checks stop or the result is still missing, reopen the original chat.
+A confirmed unknown tool outcome requires [manual review](#acknowledging-a-tool-with-an-unknown-outcome).
 The check never resends the earlier message or acknowledges a tool effect.
 Queued input, automatic retries and key repeats cannot request this check
 after a lost stream.
@@ -34,11 +44,24 @@ original window open while it checks for a reply.
 | What you see | What to do |
 | --- | --- |
 | Still running | Wait. The desktop checks the original turn, not a second submission. |
+| The gateway saved a reply | Read the restored reply before submitting the held message. If it does not appear, reopen the original chat. |
+| Could not authenticate the check | Sign in with the original Jcode account and reopen the chat. |
+| The gateway’s record did not match | Reopen the original chat to sync its history. Do not repeat the earlier request. |
 | Restored replies | Read the recovered answer and any newer phone messages in the same chat. Review your draft before sending anything new. |
 | Session revision changed | The gateway refused the stale submission. Reopen to sync first. Jcode keeps the local input and does not resend it. |
 | Failed | Check the workspace for any partial effects before deciding what to do next. Failure does not mean that no tools ran. |
 | Last turn unverified, interrupted or cannot confirm | Restore connectivity, check the account and close competing windows, then reopen the original chat. A missing receipt is not evidence that a command never ran. |
 | Tool outcome unknown | Follow the manual check below. |
+
+### When the gateway stopped before saving a result
+
+If a gateway exits abruptly, a chat can have saved tool results but no final
+answer. A missing answer alone never unlocks the chat. For an identified
+unfinished request with no current owner, queued dispatch or handoff, the
+desktop can now show **Tool outcome unknown** instead of repeatedly asking
+you to reopen. Review the original workspace as described below. This check
+neither restarts the old request nor discards the receipts you already have.
+Older or conflicting records can remain unverified.
 
 ## Reviewing held input
 

@@ -1,8 +1,13 @@
 //! Legacy session upload/download is byte-preserving, not a receipt channel.
-use super::{TcpStream, TenantContext, respond, valid_session_id};
+use super::{TcpStream, TenantContext, respond};
 use anyhow::Result;
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+
+/// Use the same component allowlist for gateway routes and transcript discovery.
+pub fn valid_session_id(id: &str) -> bool {
+    crate::isolation::valid_component(id.as_bytes())
+}
 
 const RECEIPTS: [&str; 3] = [
     "last_response_usage",
@@ -19,9 +24,13 @@ pub(super) fn remove_receipts(object: &mut serde_json::Map<String, serde_json::V
 // Inspect only top-level names, not the contents of user-supplied messages.
 // Mark the field before visiting its value so null, malformed or duplicate
 // fields (including escaped names) cannot bypass the upload check.
-struct ReceiptProbe<'a>(&'a mut bool);
+#[derive(Default)]
+struct SessionFields {
+    receipt: bool,
+    history: bool,
+}
 
-impl<'de> Visitor<'de> for ReceiptProbe<'_> {
+impl<'de> Visitor<'de> for &mut SessionFields {
     type Value = ();
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -31,11 +40,13 @@ impl<'de> Visitor<'de> for ReceiptProbe<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let mut seen = [false; RECEIPTS.len()];
         while let Some(key) = map.next_key::<String>()? {
+            self.history |= matches!(key.as_str(), "turns" | "context" | "relay_history")
+                || key.starts_with("last_");
             if let Some(index) = RECEIPTS.iter().position(|name| *name == key) {
                 if std::mem::replace(&mut seen[index], true) {
                     return Err(serde::de::Error::duplicate_field(RECEIPTS[index]));
                 }
-                *self.0 = true;
+                self.receipt = true;
             }
             map.next_value::<IgnoredAny>()?;
         }
@@ -44,14 +55,36 @@ impl<'de> Visitor<'de> for ReceiptProbe<'_> {
 }
 
 fn has_receipt(bytes: &[u8]) -> Result<bool> {
-    let mut found = false;
-    let probe =
-        serde_json::Deserializer::from_slice(bytes).deserialize_map(ReceiptProbe(&mut found));
-    if found {
+    let mut fields = SessionFields::default();
+    let probe = serde_json::Deserializer::from_slice(bytes).deserialize_map(&mut fields);
+    if fields.receipt {
         probe?;
     }
     // Arbitrary opaque, non-JSON sessions remain valid legacy uploads.
-    Ok(found)
+    Ok(fields.receipt)
+}
+
+fn checkpoint_absent(ctx: &TenantContext, session_id: &str) -> bool {
+    ctx.store()
+        .scoped_reader(format!("sessions/{session_id}.checkpoint.json"))
+        .is_err_and(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+}
+
+/// Only classify a complete, unmanaged object with no hosted turn history.
+/// A damaged transcript, receipt or unreadable checkpoint is not a client error.
+pub(super) fn is_unmanaged_document(ctx: &TenantContext, session_id: &str, bytes: &[u8]) -> bool {
+    let mut fields = SessionFields::default();
+    let mut json = serde_json::Deserializer::from_slice(bytes);
+    // Forked mobile conversations can have managed history before a checkpoint.
+    !super::valid_mobile_id(session_id)
+        && json.deserialize_map(&mut fields).is_ok()
+        && json.end().is_ok()
+        && !fields.history
+        && !fields.receipt
+        && checkpoint_absent(ctx, session_id)
 }
 
 fn export(bytes: Vec<u8>) -> Result<Vec<u8>> {
@@ -119,25 +152,14 @@ pub(super) async fn handle(
         let Some(lease) = super::handoff::Lease::acquire(ctx, session_id)? else {
             return respond(stream, "409 Conflict", "text/plain", b"session is busy").await;
         };
-        match ctx
-            .store()
-            .scoped_reader(format!("sessions/{session_id}.checkpoint.json"))
-        {
-            Err(e)
-                if e.downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                ()
-            }
-            _ => {
-                return respond(
-                    stream,
-                    "409 Conflict",
-                    "text/plain",
-                    b"hosted session is managed by the gateway",
-                )
-                .await;
-            }
+        if !checkpoint_absent(ctx, session_id) {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"hosted session is managed by the gateway",
+            )
+            .await;
         }
         Some(lease)
     } else {

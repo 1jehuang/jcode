@@ -32,13 +32,42 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 mod actions;
 #[path = "mobile_context.rs"]
 mod context;
+#[path = "mobile_views.rs"]
+mod views;
 pub(super) use context::mobile_session_info;
+pub(super) use views::Views;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.
 const IDLE_START_WAIT: Duration = Duration::from_secs(4);
 const IDLE_START_RETRY: Duration = Duration::from_millis(100);
 const SESSION_CHANGED: &str = "Not sent. The session changed. Check this chat on your computer.";
+
+// Legacy command IDs still receive the same delivery and completion. Never
+// reinterpret a different spelling or arbitrary queue metadata as a receipt.
+fn mobile_command_id(value: &str) -> Option<uuid::Uuid> {
+    let id = uuid::Uuid::try_parse(value).ok()?;
+    (id.get_variant() == uuid::Variant::RFC4122
+        && id.get_version() == Some(uuid::Version::Random)
+        && id.to_string() == value)
+        .then_some(id)
+}
+
+#[test]
+fn only_exact_lowercase_v4_mobile_command_ids_are_receipts() {
+    let id = "3d39d64e-8db0-474b-8883-2c563d09624d";
+    assert_eq!(mobile_command_id(id).unwrap().to_string(), id);
+    for invalid in [
+        "cmd-1",
+        "3D39D64E-8DB0-474B-8883-2C563D09624D",
+        "3d39d64e8db0474b88832c563d09624d",
+        "3d39d64e-8db0-574b-8883-2c563d09624d",
+        "3d39d64e-8db0-474b-0883-2c563d09624d",
+        "3d39d64e-8db0-474b-8883-2c563d09624d\r\n",
+    ] {
+        assert!(mobile_command_id(invalid).is_none());
+    }
+}
 
 fn can_control_idle_session(member: &SwarmMember, session_id: &str) -> bool {
     member.session_id == session_id
@@ -127,11 +156,10 @@ impl DaemonSessions {
             .map_err(|_| SESSION_CHANGED)?;
         let mut reader = idle_recovery(&agent, session).map_err(|_| CHECK)?;
         let recovery = reader.as_mut().ok_or(CHECK)?;
-        let check = tokio::time::timeout(Duration::from_secs(3), recovery.check())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(CHECK)?;
+        let Ok(Ok(check)) = tokio::time::timeout(Duration::from_secs(3), recovery.check()).await
+        else {
+            return Err(CHECK);
+        };
         let mut owner = agent
             .clone()
             .try_lock_owned()
@@ -185,6 +213,7 @@ impl DaemonSessions {
         text: &str,
         images: Vec<(String, String)>,
         inline_html: bool,
+        mobile_command: Option<uuid::Uuid>,
     ) -> Result<()> {
         if text.trim() == "/model auto-account" {
             ensure!(images.is_empty(), "send this command without attachments");
@@ -210,6 +239,7 @@ impl DaemonSessions {
                     message: text.to_string(),
                     images: images.clone(),
                     inline_html,
+                    mobile_command,
                     system_reminder: None,
                     display_role: None,
                     status_detail: None,
@@ -288,6 +318,14 @@ impl DaemonSessions {
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl LocalSessionHost for DaemonSessions {
+    fn close_tokens(&self, sessions: &[LiveSession]) -> HashMap<String, String> {
+        self.view_generations(sessions)
+    }
+
+    fn close_views(&self, session: &str, token: &str, expires_at_ms: u64) -> Result<()> {
+        self.request_view_close(session, token, expires_at_ms)
+    }
+
     fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
         Some(self)
     }
@@ -309,7 +347,7 @@ impl LocalSessionHost for DaemonSessions {
     }
 
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, Vec::new(), false))
+        Box::pin(self.deliver_message(session_id, text, Vec::new(), false, None))
     }
 
     fn deliver_prompt<'a>(
@@ -319,7 +357,24 @@ impl LocalSessionHost for DaemonSessions {
         images: Vec<(String, String)>,
         inline_html: bool,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, images, inline_html))
+        Box::pin(self.deliver_message(session_id, text, images, inline_html, None))
+    }
+
+    fn deliver_claimed_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+        command_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.deliver_message(
+            session_id,
+            text,
+            images,
+            inline_html,
+            mobile_command_id(command_id),
+        ))
     }
 
     fn deliver_images<'a>(
@@ -328,7 +383,7 @@ impl LocalSessionHost for DaemonSessions {
         text: &'a str,
         images: Vec<(String, String)>,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, images, false))
+        Box::pin(self.deliver_message(session_id, text, images, false, None))
     }
 }
 

@@ -39,6 +39,7 @@ pub(super) use last_turn_failure::FailureCategory;
 #[derive(Default)]
 pub(crate) struct SessionManager {
     agents: RwLock<AgentMap>,
+    pub(super) mobile_views: super::mobile_local::Views,
     headless_sink: StdMutex<Option<mpsc::WeakUnboundedSender<crate::protocol::ServerEvent>>>,
     reservations: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
     // Removal hides a runtime, but must not grant a second writer while an old
@@ -257,6 +258,7 @@ impl SessionManager {
             .collect();
         Self {
             agents: RwLock::new(agents),
+            mobile_views: Default::default(),
             headless_sink: StdMutex::default(),
             reservations: StdMutex::default(),
             owners: StdMutex::new(owners),
@@ -321,14 +323,15 @@ impl SessionReservation<'_> {
             digest == expected && session.is_canary == selfdev,
             UNVERIFIED
         );
-        tokio::time::timeout(
+        let Ok(Ok(_)) = tokio::time::timeout(
             std::time::Duration::from_secs(12),
             reader.authenticate_reload(&session),
         )
         .await
-        .ok()
-        .and_then(Result::ok)
-        .context(UNVERIFIED)?;
+        else {
+            // Neither a timeout nor a failed challenge authorizes restoration.
+            anyhow::bail!(UNVERIFIED);
+        };
         let previous =
             super::run_blocking_io(|| owner.restore_relay_snapshot(session, &mut reader))?;
         Ok((Arc::new(Mutex::new(owner)), previous, selfdev, lease))

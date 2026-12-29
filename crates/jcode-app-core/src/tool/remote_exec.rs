@@ -3,7 +3,8 @@
 //! telemetry, context guard) stays where it is.
 //!
 //! The runtime sets `JCODE_EXEC_WORKER` to a shell command whose stdin/stdout
-//! speak the newline-delimited JSON protocol below. The command is the whole
+//! start with newline-delimited JSON. A managed sandbox can negotiate Form on
+//! its private probe, reverse workers on HTTP 101. The command is the whole
 //! transport contract, so the same runtime can target a local process
 //! (`jcode server exec-worker`), a container (`docker exec -i box jcode server
 //! exec-worker`), an SSH host, or a serverless sandbox behind a relay.
@@ -14,8 +15,8 @@
 //! the registry.
 //!
 //! There is no interactive stdin forwarding. Hosted Bash keeps its receipt
-//! on the issuing connection. Legacy workers can still promote internally
-//! after ten minutes, which the gateway must treat as an unknown outcome.
+//! on the issuing connection. A legacy promotion is not a receipt. Only a
+//! verified terminal result from that same device can resolve it.
 use super::{Registry, Tool, ToolContext, ToolExecutionMode, ToolImage, ToolOutput};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(test)]
+pub(crate) mod benchmark;
 mod receipt_images;
 pub(crate) use receipt_images::ReceiptImages;
 
@@ -73,8 +76,7 @@ pub struct RemoteHookOutcome {
 /// adopts it, and `bg` must look in that manager, not in the worker's.
 const ROUTED: &[&str] = &["bash", "read", "write", "edit", "apply_patch", "agentgrep"];
 
-/// Longest foreground command the worker runs before `bash` promotes it into
-/// the worker's own background manager, where the runtime cannot follow.
+/// Longest foreground command before a legacy worker promotes it locally.
 const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = super::bash::MAX_FOREGROUND_TIMEOUT_MS;
 const BASH_WIRE_BUDGET: std::time::Duration = transport::WRITE_LIMIT.saturating_mul(2);
 /// The clock starts before the outbound write, not when the shell starts.
@@ -177,10 +179,35 @@ enum Frame {
         // Older probe-capable peers ignore this field and send normal EnvInfo.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         health_only: bool,
+        // Only a managed sandbox's first stdio probe makes this offer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wire_form_v1: bool,
     },
     EnvInfo {
         id: u64,
         info: WorkerEnvInfo,
+        // Managed stdio workers have no HTTP handshake. Only their private
+        // startup probe may enable this extension on the gateway.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        status_v1: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wire_form_v1_ack: bool,
+    },
+    // Echoes contain no workspace data. Never time a filesystem operation
+    // or a tool call as a network round trip.
+    EnvPing {
+        id: u64,
+    },
+    EnvPong {
+        id: u64,
+    },
+    EnvResources {
+        id: u64,
+        session_id: String,
+    },
+    EnvResourcesInfo {
+        id: u64,
+        resources: resources::Resources,
     },
     RunHook {
         id: u64,
@@ -338,7 +365,14 @@ where
     let name = announced
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let (client, disconnected) = spawn_client_io(reader, writer, None, announced, client_env);
+    let (client, disconnected) = spawn_client_io(
+        BufReader::new(reader),
+        writer,
+        None,
+        announced,
+        client_env,
+        Wire::negotiated(capabilities.form_v1),
+    );
     client.configure(capabilities);
     let config = SessionWorkerConfig {
         command: String::new(),
@@ -427,6 +461,17 @@ struct SwarmTarget {
 }
 
 impl SessionEnvs {
+    /// A shared device is a turn-local override. Keep the ordinary native
+    /// preference underneath, but never use or display it as the current
+    /// route while a share is selected, lost, or awaiting admission.
+    fn active_slot(&self) -> Option<&str> {
+        if self.shared.is_some() {
+            None
+        } else {
+            self.active.as_deref()
+        }
+    }
+
     // A pinned slot is not permission to use a warm native sandbox once
     // the parent has lost authorization. Never follow its mutable selection.
     fn swarm_slot(&self, parent: &str, name: &str) -> Option<&EnvSlot> {
@@ -474,7 +519,7 @@ pub(crate) fn bind_swarm_child(
     let name = envs
         .get(parent)
         .and_then(|entry| {
-            let name = entry.active.as_ref()?;
+            let name = entry.active_slot()?;
             entry.swarm_slot(parent, name).map(|_| name)
         })
         .context(
@@ -502,20 +547,23 @@ pub(crate) fn bind_swarm_child(
         child.to_owned(),
         Arc::new(SwarmTarget {
             parent: parent.to_owned(),
-            name: name.clone(),
+            name: name.to_owned(),
         }),
     );
     let activity = jcode_serverless::gateway::EnvironmentActivity::worker_lifetime(parent);
     Ok((SwarmBinding(child.to_owned()), activity))
 }
 
-fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
+fn bound_swarm_target(child: &str) -> Option<Arc<SwarmTarget>> {
     SWARM_TARGETS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(child)
         .cloned()
-        .context("swarm child has no attached worker binding")
+}
+
+fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
+    bound_swarm_target(child).context("swarm child has no attached worker binding")
 }
 
 fn swarm_worker(target: &SwarmTarget) -> Option<(Arc<Client>, Option<PathBuf>)> {
@@ -580,11 +628,14 @@ pub(crate) fn refresh_activity(session: &str) {
 #[path = "remote_exec/environments.rs"]
 mod environments;
 pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_for_env};
+mod resources;
+mod status;
+pub(crate) use status::environment_status;
 
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 fn env_hint(session_id: &str) -> String {
-    if sandbox::managed(session_id) {
+    if mobile_device::routed(session_id) {
         return " Verify the previous outcome before retrying. Use env action=list to check the current device or sandbox.".into();
     }
     if sandbox::selected(session_id) {
@@ -639,7 +690,9 @@ pub(crate) mod sandbox;
 pub(crate) use policy::scoped as reserved_worker_scope;
 
 mod dispatch;
+mod legacy_bash;
 use dispatch::{Target, session_worker_config};
+pub(super) use legacy_bash::receipt_hint;
 
 /// Whether this tool call should leave the runtime for `session_id`.
 pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
@@ -656,6 +709,8 @@ pub fn has_remote_worker(session_id: &str) -> bool {
 
 mod transport;
 use transport::{Client, spawn_client_io};
+mod wire;
+use wire::Wire;
 mod inference;
 pub(crate) use inference::{Callbacks, infer};
 mod video;
@@ -698,14 +753,19 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let client = if sandbox::managed(session_id) {
-        mobile_device::current(session_id)
-            .ok()
-            .map(|(client, _)| client)
-    } else if dispatch::native(session_id) {
-        dispatch::native_client(session_id)
-            .ok()
-            .map(|(client, _)| client)
+    let private = mobile_device::routed(session_id);
+    let client = if private || dispatch::native(session_id) {
+        let selected = if private {
+            mobile_device::current(session_id)
+        } else {
+            dispatch::native_client(session_id)
+        };
+        // A turn may not have a live selection. Leave usage unattributed
+        // rather than sampling a different client from the pool.
+        let Ok((client, _)) = selected else {
+            return (None, None);
+        };
+        Some(client)
     } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
             Ok(target) => swarm_worker(&target),
@@ -726,6 +786,11 @@ pub(crate) async fn selected_worker_usage(
     let Some(client) = client else {
         return (None, None);
     };
+    // Even if a native worker and a share announce identical hostnames, a
+    // share can never be the submitting worker for callbacks or handoff.
+    if private && dispatch::native(session_id) {
+        return (client.announced_name.clone(), Some(false));
+    }
     let local = submitting_env
         .filter(|id| !id.is_empty())
         .zip(client.client_env.as_deref().filter(|id| !id.is_empty()))
@@ -819,191 +884,28 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let (client, _) = spawn_client_io(stdout, stdin, Some(child), None, None);
+    let (client, _) = spawn_client_io(
+        BufReader::new(stdout),
+        stdin,
+        Some(child),
+        None,
+        None,
+        Wire::Json,
+    );
     pool.insert(pool_key.to_owned(), Arc::clone(&client));
     Ok((client, config.working_dir))
 }
 
-/// Run one routed tool call in the execution environment.
-pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    let start_by = if name == "bash" {
-        // Never make malformed input executable by overwriting its timeout.
-        let requested = input.get("timeout").filter(|t| !t.is_null());
-        anyhow::ensure!(requested.is_none_or(Value::is_u64), "invalid Bash timeout");
-        let background = input.get("run_in_background").filter(|v| !v.is_null());
-        anyhow::ensure!(
-            background.is_none_or(Value::is_boolean),
-            "invalid Bash background flag"
-        );
-        if background.and_then(Value::as_bool) == Some(true) {
-            return execute_background(input, ctx, None, None).await;
-        }
-        let timeout_ms = super::bash::foreground_timeout_ms(requested.and_then(Value::as_u64));
-        // Both frame writes are outside the worker's own foreground timer.
-        let start_by = super::codemode::bash_start_deadline(
-            std::time::Duration::from_millis(timeout_ms) + BASH_WIRE_BUDGET,
-        )?;
-        // A script's admission deadline still applies, but the gateway can
-        // own its receipt after the soft wait. Shared devices have hard stops.
-        if reserved_worker_scope(&ctx.session_id)
-            && !sandbox::managed(&ctx.session_id)
-            && input.is_object()
-        {
-            return execute_background(input, ctx, Some(timeout_ms), start_by).await;
-        }
-        start_by
-    } else {
-        None
-    };
-    call(name, input, ctx, start_by).await
-}
+mod tool_call;
+pub(crate) use tool_call::LIVE_BASH_HANDOFF;
+#[cfg(test)]
+pub(crate) use tool_call::execute;
+pub(super) use tool_call::execute_registered;
 
 fn worker_foreground(input: &mut Value) {
     if let Some(fields) = input.as_object_mut() {
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
-    }
-}
-
-/// Keep Bash in the foreground on the worker. Only the gateway can hand its
-/// receipt to a task that this session can actually inspect, wait on or cancel.
-async fn execute_background(
-    mut input: Value,
-    ctx: &ToolContext,
-    foreground_ms: Option<u64>,
-    start_by: Option<tokio::time::Instant>,
-) -> Result<ToolOutput> {
-    let flag =
-        |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
-    let wake = flag("wake", false);
-    let notify = flag("notify", true) || wake;
-    let text = |key: &str| {
-        input
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let display_name =
-        crate::util::truncate_str(text("intent").or(text("command")).unwrap_or("bash"), 28)
-            .to_string();
-    // A foreground timeout is a soft wait. An explicit background timeout
-    // is a runtime limit. Only a worker offering terminal receipts can use
-    // the latter without silently handing the job to its own manager.
-    let terminal_ms = (!sandbox::managed(&ctx.session_id)).then(|| {
-        let max = super::bash::MAX_TERMINAL_TIMEOUT_MS;
-        match foreground_ms {
-            Some(_) => max,
-            None => input
-                .get("timeout")
-                .and_then(Value::as_u64)
-                .unwrap_or(max)
-                .clamp(1, max),
-        }
-    });
-    // Keep the original hard limit until the accepting socket can check it.
-    let scoped = reserved_worker_scope(&ctx.session_id);
-    if !scoped || terminal_ms.is_none() {
-        worker_foreground(&mut input);
-    }
-    let mut legacy = false;
-    let handle = if scoped {
-        // Never report a background task, or let it follow a later binding,
-        // if there was no worker when the model actually requested Bash.
-        let request = admit(
-            submit_with_budget("bash", input, ctx, terminal_ms),
-            start_by,
-        )
-        .await?;
-        legacy = terminal_ms.is_some() && request.terminal_ms.is_none();
-        if foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS) && request.terminal_ms.is_none() {
-            // No extra time is available on this worker. Wait out the wire
-            // reserve for a real result, not a task with no remaining budget.
-            return receive_call(request, &ctx.session_id).await;
-        }
-        let session = ctx.session_id.clone();
-        // Keep ownership until the foreground budget expires. Moving this
-        // *same* future preserves both the issuing socket and the original
-        // reply deadline. Dropping it before adoption still sends Cancel.
-        let mut receipt = Box::pin(async move { receive_call(request, &session).await });
-        if let Some(ms) = foreground_ms
-            && let Ok(result) =
-                tokio::time::timeout(std::time::Duration::from_millis(ms), &mut receipt).await
-        {
-            return result;
-        }
-        tokio::spawn(receipt)
-    } else {
-        let task_ctx = ctx.clone();
-        tokio::spawn(async move { call("bash", input, &task_ctx, None).await })
-    };
-    let info = crate::background::global()
-        .adopt_with_options(
-            "bash",
-            Some(display_name.clone()),
-            &ctx.session_id,
-            notify,
-            wake,
-            handle,
-        )
-        .await;
-    if start_by.is_some() {
-        // Report the trusted manager ID, not text supplied by JS or a worker.
-        super::codemode::record_bash_handoff(&info.task_id);
-    }
-    let delivery = if wake {
-        "The agent will be woken when the task completes."
-    } else if notify {
-        "You will be notified when the task completes."
-    } else {
-        "Notifications disabled."
-    };
-    let reason = match foreground_ms {
-        Some(ms) => format!(
-            "Foreground wait ended after {ms}ms. The original command's result is pending in background. Wait for this task; do not rerun the command."
-        ),
-        None if legacy => format!(
-            "Command started in background as requested. This worker may lose the final result after {BACKGROUND_COMMAND_TIMEOUT_MS} ms. Wait for this task and do not rerun the command. For longer jobs, update and reconnect the worker first."
-        ),
-        None => "Command started in background as requested.".into(),
-    };
-    Ok(ToolOutput::new(format!(
-        "{reason}\n\nTask ID: {}\nName: {display_name}\n\n{delivery}\n\n{}",
-        info.task_id,
-        super::BACKGROUND_WAIT_GUIDANCE
-    ))
-    .with_metadata(serde_json::json!({
-        "background": true,
-        "task_id": info.task_id,
-        "display_name": display_name,
-        "timeout_promoted": foreground_ms.is_some(),
-        "foreground_timeout_ms": foreground_ms,
-    })))
-}
-
-async fn call(
-    name: &str,
-    input: Value,
-    ctx: &ToolContext,
-    start_by: Option<tokio::time::Instant>,
-) -> Result<ToolOutput> {
-    let request = admit(submit_call(name, input, ctx), start_by).await?;
-    receive_call(request, &ctx.session_id).await
-}
-
-// Admission can await a probe or reconnect. There is no await after enqueue
-// in submit_with_budget. Never race an already submitted call's receipt.
-async fn admit(
-    submit: impl Future<Output = Result<transport::Request>>,
-    start_by: Option<tokio::time::Instant>,
-) -> Result<transport::Request> {
-    let Some(deadline) = start_by else {
-        return submit.await;
-    };
-    tokio::select! {
-        biased;
-        _ = tokio::time::sleep_until(deadline) => anyhow::bail!(super::codemode::BASH_NOT_RUN),
-        result = submit => result,
     }
 }
 
@@ -1027,17 +929,15 @@ async fn submit_with_budget(
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
     };
-    let (client, mut request) = if dispatch::native(&ctx.session_id) {
+    let (client, mut request) = if mobile_device::routed(&ctx.session_id) {
+        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+        mobile_device::submit(&ctx.session_id, call)?
+    } else if dispatch::native(&ctx.session_id) {
         dispatch::submit_native(&ctx.session_id, call).await?
     } else if ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
         dispatch::submit_swarm(&ctx.session_id, call).await?
     } else {
-        let (client, configured_dir) = if sandbox::managed(&ctx.session_id) {
-            anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
-            mobile_device::current(&ctx.session_id)?
-        } else {
-            client_for(&ctx.session_id).await?
-        };
+        let (client, configured_dir) = client_for(&ctx.session_id).await?;
         let request = client.submit(call(configured_dir))?;
         (client, request)
     };
@@ -1045,7 +945,15 @@ async fn submit_with_budget(
     Ok(request)
 }
 
-async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
+async fn receive_call(request: transport::Request, session_id: &str) -> Result<ToolOutput> {
+    receive_watched(request, session_id, None).await
+}
+
+async fn receive_watched(
+    mut request: transport::Request,
+    session_id: &str,
+    watch: Option<legacy_bash::Watch>,
+) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let limit = if request.bash {
@@ -1074,9 +982,6 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     else {
         return Err(UnknownToolOutcome::new("wrong tool result kind").into());
     };
-    if let Some(error) = error {
-        return Err(anyhow::Error::msg(error));
-    }
     let receipt = ToolOutput {
         output,
         title,
@@ -1090,14 +995,54 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
             })
             .collect(),
     };
+    // Check for device handoffs before returning any errors or partial results.
+    // Even a worker that promised terminal receipts could send a private task
+    // ID, paths and wait instructions instead of actual command output.
+    if request.bash
+        && receipt
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m["timeout_promoted"] == true)
+    {
+        if error.is_none()
+            && request.terminal_ms.is_none()
+            && let Some(watch) = watch
+        {
+            return watch
+                .finish(&request, session_id, &receipt)
+                .await
+                .map_err(|missing| missing.unknown().into());
+        }
+        return Err(legacy_bash::Missing::Promotion.unknown().into());
+    }
+    // Older Alt+B acknowledgements have no metadata or title, unlike Bash
+    // output (always titled). Never interpret arbitrary command stdout as
+    // an exit code or a completed handoff.
+    if request.bash
+        && (receipt.metadata.as_ref().is_some_and(|m| {
+            m["background"] == true
+                || ["task_id", "status_file", "output_file"]
+                    .iter()
+                    .any(|k| m.get(*k).is_some())
+        }) || (receipt.title.is_none()
+            && receipt.metadata.is_none()
+            && receipt
+                .output
+                .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
+    {
+        return Err(UnknownToolOutcome::new(
+            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
+        ).into());
+    }
+    if let Some(error) = error {
+        return Err(anyhow::Error::msg(error));
+    }
     if let Some(ms) = request.terminal_ms {
         // A negotiated successful RPC must provide a terminal receipt. Never
-        // infer a zero exit from text, an empty legacy reply or a device task.
+        // infer a zero exit from text or an empty legacy reply.
         let valid = receipt.metadata.as_ref().is_some_and(|m| {
             let code = m.get("exit_code");
-            m["background"] != true
-                && m["timeout_promoted"] != true
-                && m["bash_outcome_unknown"] != true
+            m["bash_outcome_unknown"] != true
                 && match m.get("timed_out") {
                     Some(Value::Bool(true)) => m["timeout_ms"] == ms && code == Some(&Value::Null),
                     Some(Value::Bool(false)) | None => code.is_some_and(|c| {
@@ -1112,37 +1057,6 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
             ).with_partial(receipt).into());
         }
     }
-    // Older workers promote even gateway-owned background Bash to their own
-    // background manager on timeout. The gateway cannot follow that ID. It
-    // is neither an exit nor permission to continue or dispatch again.
-    if request.bash
-        && receipt
-            .metadata
-            .as_ref()
-            .is_some_and(|m| m["timeout_promoted"] == true)
-    {
-        return Err(UnknownToolOutcome::new(
-            "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
-        ).with_partial(receipt).into());
-    }
-    // Older Alt+B acknowledgements have no metadata or title, unlike Bash
-    // output (always titled). Never interpret arbitrary command stdout as
-    // an exit code or a completed handoff.
-    if request.bash
-        && (receipt
-            .metadata
-            .as_ref()
-            .is_some_and(|m| m["background"] == true)
-            || (receipt.title.is_none()
-                && receipt.metadata.is_none()
-                && receipt
-                    .output
-                    .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
-    {
-        return Err(UnknownToolOutcome::new(
-            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
-        ).with_partial(receipt).into());
-    }
     Ok(receipt)
 }
 
@@ -1156,6 +1070,7 @@ pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: configured_dir.or(working_dir),
         health_only: false,
+        wire_form_v1: false,
     })?;
     let Frame::EnvInfo { info, .. } = request.recv(std::time::Duration::from_secs(15)).await?
     else {
@@ -1218,11 +1133,13 @@ mod worker;
 mod worker_callbacks;
 #[cfg(unix)]
 pub(super) use worker::RequestGroup;
+#[cfg(target_os = "linux")]
+pub use worker::laptop;
 #[cfg(test)]
 pub(crate) use worker::serve_test_share;
 #[cfg(test)]
 use worker::*;
-pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
+pub(crate) use worker::{WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
     share_mobile_device,
@@ -1255,99 +1172,4 @@ mod delivery_tests;
 mod tests;
 
 #[cfg(test)]
-mod swarm_binding_tests {
-    use super::*;
-
-    fn child_id() -> String {
-        format!("gateway-swarm:::{}", uuid::Uuid::new_v4())
-    }
-
-    async fn attach(
-        parent: &str,
-        name: &str,
-        dir: &str,
-    ) -> (tokio::io::DuplexStream, oneshot::Receiver<()>) {
-        let (stream, peer) = tokio::io::duplex(256);
-        let (reader, writer) = tokio::io::split(stream);
-        let disconnected = attach_named_session_worker_stream(
-            parent,
-            Some(name.into()),
-            None,
-            reader,
-            writer,
-            Some(dir.into()),
-        )
-        .await;
-        (peer, disconnected)
-    }
-
-    #[tokio::test]
-    async fn reserved_children_require_a_live_attached_parent() {
-        let parent = "tenant-sw-test::command";
-        let child = child_id();
-        assert!(routes("bash", &child));
-        assert!(has_remote_worker(&child));
-        assert!(client_for(&child).await.is_err());
-        assert!(bind_swarm_child(parent, &child).is_err());
-        register_session_worker(parent, "false", None);
-        assert!(bind_swarm_child(parent, &child).is_err());
-        let _peer = attach(parent, "device", "/workspace").await;
-        for invalid in [parent, "gateway-swarm:::bad", "tenant::gateway-swarm:::bad"] {
-            assert!(bind_swarm_child(parent, invalid).is_err());
-        }
-        let guard = bind_swarm_child(parent, &child).unwrap();
-        assert!(bind_swarm_child(parent, &child).is_err());
-        assert!(bind_swarm_child(&child, &child_id()).is_err());
-        drop(guard);
-        assert!(routes("read", &child));
-        assert!(client_for(&child).await.is_err());
-        assert!(client_for(parent).await.is_ok());
-        unregister_session_worker(parent).await;
-    }
-
-    #[tokio::test]
-    async fn child_follows_only_the_bound_slot_across_reconnect() {
-        let parent = "tenant-sw-a::shared";
-        let other = "tenant-sw-b::shared";
-        let child = child_id();
-        let (peer, disconnected) = attach(parent, "device", "/first").await;
-        let _other = attach(other, "device", "/other").await;
-        let guard = bind_swarm_child(parent, &child).unwrap();
-        let (original, _) = client_for(parent).await.unwrap();
-        let _second = attach(parent, "second", "/second").await;
-        switch_env(parent, "second").await.unwrap();
-        let (selected, dir) = client_for(&child).await.unwrap();
-        assert!(Arc::ptr_eq(&original, &selected));
-        assert_eq!(dir, Some(PathBuf::from("/first")));
-        drop(peer);
-        let _ = disconnected.await;
-        let waiting = client_for(&child);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        let (replacement, disconnected) = attach(parent, "device", "/new").await;
-        let (selected, dir) = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(dir, Some(PathBuf::from("/new")));
-        assert!(!Arc::ptr_eq(&original, &selected));
-        assert_eq!(
-            selected_worker_usage(&child, None).await.0.as_deref(),
-            Some("device")
-        );
-        drop(replacement);
-        let _ = disconnected.await;
-        let waiting = client_for(&child);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        drop(guard);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-                .await
-                .unwrap()
-                .is_err()
-        );
-        unregister_session_worker(parent).await;
-        unregister_session_worker(other).await;
-    }
-}
+mod swarm_binding_tests;

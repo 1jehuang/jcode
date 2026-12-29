@@ -212,6 +212,9 @@ fn test_release_prompts_require_green_metadata_ci_before_tagging_or_staging() {
         assert!(scene < metadata && metadata < gate);
         assert!(helper < verified && verified < gallery);
         assert!(prompt.contains("four bullets require four distinct PNGs"));
+        assert!(prompt.contains("whole terminal (at least 64x24)"));
+        assert!(prompt.contains("--before-focus") && prompt.contains("--after-focus"));
+        assert!(!prompt.contains("crop out unrelated"));
         assert!(prompt.contains("against the published binaries"));
         assert!(prompt.contains("verify their live links on desktop and mobile"));
     }

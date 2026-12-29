@@ -12,8 +12,9 @@ impl App {
         restored: RestoredReloadInput,
     ) {
         let legacy = restored.hosted_drafts.is_none();
-        self.hosted_drafts
-            .extend(restored.hosted_drafts.unwrap_or_default());
+        if let Some(drafts) = restored.hosted_drafts {
+            self.hosted_drafts.extend(drafts);
+        }
         self.input = restored.input;
         self.cursor_pos = restored.cursor;
         self.pending_images = restored.pending_images;

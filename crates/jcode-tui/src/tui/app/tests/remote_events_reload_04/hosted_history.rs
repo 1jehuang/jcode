@@ -37,6 +37,40 @@ fn restore(rows: &[(&str, &str)]) -> App {
 }
 
 #[test]
+fn hosted_video_failure_explains_no_resend_once_live_and_restored() {
+    let video = concat!(
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: ",
+        "hosted turn not replayable: The submitting client could not decode this video. ",
+        "Check the file and install FFmpeg 6 or newer on that device."
+    );
+    let mut live = create_test_app();
+    live.input = "unsent draft".into();
+    let before = live.display_messages().len();
+    live.handle_turn_error(video);
+    assert_eq!(live.input, "unsent draft");
+    assert_eq!(live.display_messages().len(), before + 1);
+    let notice = &live.display_messages()[before].content;
+    assert!(notice.contains("video") && notice.contains("MP4"));
+    assert!(notice.contains("did not resend") && !notice.contains("502"));
+
+    let padded = format!("{video}\n");
+    let quoted = format!("tool failed: {video}");
+    let unfamiliar = video.replace("decode this video", "read device E731");
+    let rows = [
+        ("error", video),
+        ("assistant", video),
+        ("error", padded.as_str()),
+        ("error", quoted.as_str()),
+        ("error", unfamiliar.as_str()),
+    ];
+    let saved = restore(&rows);
+    assert_eq!(&saved.display_messages()[0].content, notice);
+    for (message, (_, content)) in saved.display_messages().iter().zip(rows).skip(1) {
+        assert_eq!(message.content, content);
+    }
+}
+
+#[test]
 fn restored_hosted_quota_errors_explain_next_steps_without_replay() {
     for cause in [QUOTA, COMMITTED] {
         let app = restore(&[("user", "original prompt"), ("error", cause)]);

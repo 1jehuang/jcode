@@ -4,6 +4,107 @@ use crate::provider::{NativeToolResult, NativeToolResultSender};
 use crate::tool::remote_exec::UnknownToolOutcome;
 use jcode_tool_types::recovery::{TurnStop, turn_stop};
 
+#[cfg(unix)]
+#[tokio::test]
+async fn asap_keeps_explicit_background_bash_receipt() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (mut agent, provider, _) = setup().await;
+    agent.registry = Registry::new(agent.provider.clone()).await;
+    let queue = agent.soft_interrupt_queue();
+    let (events, mut rx) = tokio_mpsc::unbounded_channel();
+    let input = json!({
+        "command": "echo receipt-probe; exit 23",
+        "run_in_background": true,
+        "notify": false,
+    });
+    for event in [
+        StreamEvent::ToolUseStart {
+            id: "shell".into(),
+            name: "bash".into(),
+        },
+        delta("shell", &input.to_string()),
+        end("shell"),
+    ] {
+        provider.try_send(Ok(event)).unwrap();
+    }
+    let interleave = async {
+        // ToolExec closes the arguments. Withhold MessageEnd so ASAP is queued
+        // before the agent can spawn Bash, without racing the shell process.
+        while !matches!(next_tool_event(&mut rx).await, ServerEvent::ToolExec { .. }) {}
+        queue.lock().unwrap().push(SoftInterruptMessage {
+            content: "respond now".into(),
+            images: vec![],
+            urgent: false,
+            source: SoftInterruptSource::User,
+            client_id: None,
+        });
+        provider.try_send(Ok(finish())).unwrap();
+        drop(provider);
+    };
+    let timeout = Duration::from_secs(10);
+    let (turn, ()) = tokio::time::timeout(timeout, async {
+        tokio::join!(agent.run_turn_streaming_mpsc(events), interleave)
+    })
+    .await
+    .unwrap();
+    turn.unwrap();
+
+    let mut receipt = String::new();
+    let mut injected = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            ServerEvent::ToolDone { id, output, .. } if id == "shell" => receipt = output,
+            ServerEvent::SoftInterruptInjected { content, .. } if content == "respond now" => {
+                injected = true;
+            }
+            _ => {}
+        }
+    }
+    let id = receipt
+        .lines()
+        .find_map(|line| line.strip_prefix("Task ID: "))
+        .or_else(|| Some(receipt.split_once("task_id: ")?.1.split_once(')')?.0))
+        .unwrap_or_else(|| panic!("missing Bash task id: {receipt}"));
+    // Run the original same-session wait, including its lost-receipt guard.
+    let wait = agent
+        .registry
+        .execute(
+            "bg",
+            json!({"action":"wait", "intent":"Check command", "task_id":id,
+            "max_wait_seconds":10, "include_output_preview":true}),
+            ToolContext {
+                session_id: agent.session_id().into(),
+                message_id: "follow-up".into(),
+                tool_call_id: "wait".into(),
+                working_dir: None,
+                stdin_request_tx: None,
+                graceful_shutdown_signal: None,
+                execution_mode: ToolExecutionMode::AgentTurn,
+            },
+        )
+        .await;
+    // A regression also leaves a nested command. Reap both before asserting.
+    let bg = crate::background::global();
+    let owned = bg.list_owned(agent.session_id()).await;
+    for row in &owned {
+        if row.task_id != id {
+            bg.wait(&row.task_id, timeout, false).await.unwrap();
+        }
+        std::fs::remove_file(bg.output_path_for(&row.task_id)).unwrap();
+        std::fs::remove_file(bg.status_path_for(&row.task_id)).unwrap();
+    }
+    assert!(injected);
+    let wait = wait.unwrap();
+    let metadata = wait.metadata.unwrap();
+    let task = &metadata["task"];
+    assert_eq!(task["exit_code"], 23, "{receipt}\n{}", wait.output);
+    assert_eq!(task["status"], "failed");
+    assert_eq!(task["outcome_unknown"], false);
+    assert!(wait.output.lines().any(|line| line == "receipt-probe"));
+    assert_eq!(owned.len(), 1);
+    assert_eq!(owned[0].task_id, id);
+}
+
 #[tokio::test]
 async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
     check_lost_receipt(Loss::Worker).await;

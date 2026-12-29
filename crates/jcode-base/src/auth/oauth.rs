@@ -544,6 +544,9 @@ impl ClaudeProfileResponse {
             .organization
             .get("organization_type")
             .and_then(serde_json::Value::as_str)?
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
         {
             "claude_max" => Some(
                 match self
@@ -559,6 +562,10 @@ impl ClaudeProfileResponse {
             ),
             "claude_pro" => Some("pro".to_owned()),
             "claude_free" => Some("free".to_owned()),
+            "claude_team" | "team" => Some("team".to_owned()),
+            "claude_business" | "business" => Some("business".to_owned()),
+            "claude_enterprise" | "enterprise" => Some("enterprise".to_owned()),
+            "claude_edu" | "claude_education" | "edu" | "education" => Some("edu".to_owned()),
             _ => None,
         }
     }

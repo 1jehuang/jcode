@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "1.11.8"
+version = "1.12.0"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -32,6 +32,7 @@ members = [
     "crates/jcode-command-risk",
     "crates/jcode-core",
     "crates/jcode-env",
+    "crates/jcode-form-wire",
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",

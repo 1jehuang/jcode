@@ -1,6 +1,9 @@
 //! Reconnect only while the native turn is still local. No turn ID, submission,
 //! handoff, or provider retry belongs in this loop.
-use super::{NativeTurn, Progress, conversation, credential_lifecycle::sandbox::Enrollment};
+use super::{
+    NativeTurn, Progress, conversation, credential_lifecycle::sandbox::Enrollment,
+    prewarm::TurnClient,
+};
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkChanges, SERVERLESS_RECONNECT_EXHAUSTED};
 use crate::turn_cancel_registry;
@@ -14,6 +17,10 @@ use tokio_util::sync::CancellationToken;
 const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
+// The worker writes from a spawned task and has more to initialize than
+// /health. Starting both in the same poll often costs a second full RTT.
+// Limit the head start to a fraction of a typical RTT, never a fixed sleep.
+const WORKER_LEAD: Duration = Duration::from_millis(8);
 
 pub(super) fn transient_http(error: &reqwest::Error) -> bool {
     if let Some(status) = error.status() {
@@ -48,6 +55,7 @@ fn transient(error: &anyhow::Error) -> bool {
 }
 
 pub(super) struct Prepared {
+    pub client: TurnClient,
     pub grant: String,
     pub progress: conversation::ProgressMode,
     pub continuity: bool,
@@ -117,61 +125,131 @@ impl NativeTurn<'_> {
             );
             Ok(())
         };
-        let health = || {
-            conversation::require_context_support(
-                gateway,
-                request.context.as_ref(),
-                request.provider == "worker",
-            )
-        };
         let connect = async |retry: bool| -> Result<Prepared> {
             check_binding()?;
-            // Keep the healthy path at one capability check. On recovery gate
-            // both grant renewal and worker rotation on the *actual* gateway,
-            // not a public internet probe that can succeed during an outage.
-            let recovered = if retry { Some(health().await?) } else { None };
+            let start = std::time::Instant::now();
+            let candidate =
+                gateway == super::DEFAULT_SERVERLESS_URL && self.grant_lifecycle.is_some();
+            let health = async |transport: Option<TurnClient>| -> Result<_> {
+                let probe = std::time::Instant::now();
+                let client = match transport {
+                    Some(client) => client,
+                    None => TurnClient::new(gateway)?,
+                };
+                let support = conversation::check_gateway(
+                    &client.http,
+                    gateway,
+                    request.context.as_ref(),
+                    request.provider == "worker",
+                )
+                .await?;
+                check_binding()?;
+                Ok((client, support, probe.elapsed(), start.elapsed()))
+            };
+            // A route-change hint isn't proof of recovery. As before, gate
+            // both renewal and replacement on a successful probe on retries.
+            let recovered = if retry {
+                Some(health(None).await?)
+            } else {
+                None
+            };
+            let renewal = std::time::Instant::now();
             let grant = match self.grant_lifecycle {
                 Some(lifecycle) => lifecycle.grant(&request.provider).await?,
                 None => fallback_grant.to_owned(),
             };
+            let grant_time = renewal.elapsed();
             check_binding()?;
-            let candidate =
-                gateway == super::DEFAULT_SERVERLESS_URL && self.grant_lifecycle.is_some();
-            let mut offline = device_error(
-                self.execution.ensure_ready_for_turn(gateway, &grant).await,
-                session,
-                request,
-                candidate,
-            )?;
-            check_binding()?;
-            let support = if let Some(support) = recovered {
-                support
+            // Allow dials to finish during renewal. A retry always goes to a
+            // fresh endpoint, not a socket from the network we just lost.
+            let warm = if retry {
+                Default::default()
             } else {
-                let support = health().await?;
-                // A slow capability probe may have outlived the first worker.
-                check_binding()?;
-                if offline.is_none() {
-                    offline = device_error(
-                        self.execution.ensure_ready(gateway, &grant).await,
-                        session,
-                        request,
-                        candidate && support.sandbox,
-                    )?;
-                }
-                support
+                self.execution.warmup.take(gateway)
             };
+            let warm_worker = warm.worker.is_some();
+            let warm_http = warm.http_ready;
+            let priming_http = warm.priming.is_some();
+            let routed = gateway == super::DEFAULT_SERVERLESS_URL || warm.request_routed;
+            let worker = async {
+                let dial = std::time::Instant::now();
+                let mut ready = self
+                    .execution
+                    .attach_for_turn(gateway, &grant, warm.worker)
+                    .await;
+                check_binding()?;
+                // A stale idle socket is not evidence that this device is
+                // offline. Try the ordinary fresh upgrade before allowing
+                // device-less chat. Never redial an explicit refusal.
+                if warm_worker && ready.as_ref().is_err_and(transient) {
+                    ready = self.execution.ensure_ready_for_turn(gateway, &grant).await;
+                    check_binding()?;
+                }
+                Ok::<_, anyhow::Error>((
+                    device_error(ready, session, request, candidate)?,
+                    dial.elapsed(),
+                    start.elapsed(),
+                ))
+            };
+            let (
+                (mut offline, worker_time, attached),
+                (mut client, mut support, mut health_time, checked),
+            ) = if let Some(recovered) = recovered {
+                (worker.await?, recovered)
+            } else if routed {
+                // Poll the same upgrade throughout. A quick success or refusal
+                // ends the lead immediately. Never delay a cold HTTP dial for
+                // an already warm worker, or relax the recheck below.
+                tokio::pin!(worker);
+                if warm_worker == warm_http
+                    && let Ok(ready) = tokio::time::timeout(WORKER_LEAD, &mut worker).await
+                {
+                    (ready?, health(warm.turn).await?)
+                } else {
+                    tokio::try_join!(biased; worker, health(warm.turn))?
+                }
+            } else {
+                // A custom origin may pin the upstream at TCP accept.
+                (worker.await?, health(None).await?)
+            };
+            // The live GET has its own result. Cancel any slower idle probe.
+            drop(warm.priming);
+            // A quick health reply must not authorize a turn after a slower
+            // upgrade to a different generation. The edge chooses the active
+            // upstream for each request, even on this same TLS connection.
+            let recheck = !retry && checked < attached;
+            if recheck {
+                let (next, current, elapsed, _) = health(Some(client)).await?;
+                client = next;
+                support = current;
+                health_time += elapsed;
+            }
             check_binding()?;
+            let enrollment = std::time::Instant::now();
             let sandbox = if support.sandbox
+                && candidate
                 && let Some(lifecycle) = self.grant_lifecycle
             {
-                let enrollment = lifecycle
+                let value = lifecycle
                     .sandbox_enrollment(gateway, session, &grant, request)
                     .await;
                 check_binding()?;
-                enrollment
+                value
             } else {
                 None
             };
+            let enrollment_time = enrollment.elapsed();
+            // A slow capability or enrollment probe may have outlived the
+            // first worker. Recheck even when we won the speculative dial.
+            if offline.is_none() {
+                offline = device_error(
+                    self.execution.ensure_ready(gateway, &grant).await,
+                    session,
+                    request,
+                    candidate && support.sandbox,
+                )?;
+                check_binding()?;
+            }
             // If the gateway or account did not opt in, retain the original
             // reconnect behavior. Never turn an upgrade error into a launch.
             let device_offline = offline.is_some();
@@ -180,7 +258,24 @@ impl NativeTurn<'_> {
             {
                 return Err(error);
             }
+            crate::logging::event_info(
+                "HOSTED_PREFLIGHT",
+                [
+                    ("session", session.to_owned()),
+                    ("warm_worker", warm_worker.to_string()),
+                    ("warm_http", warm_http.to_string()),
+                    ("priming_http", priming_http.to_string()),
+                    ("retry", retry.to_string()),
+                    ("grant_ms", grant_time.as_millis().to_string()),
+                    ("worker_ms", worker_time.as_millis().to_string()),
+                    ("recheck", recheck.to_string()),
+                    ("health_ms", health_time.as_millis().to_string()),
+                    ("enrollment_ms", enrollment_time.as_millis().to_string()),
+                    ("elapsed_ms", start.elapsed().as_millis().to_string()),
+                ],
+            );
             Ok(Prepared {
+                client,
                 grant,
                 progress: support.progress,
                 continuity: support.continuity,

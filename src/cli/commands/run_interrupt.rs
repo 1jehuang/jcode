@@ -1,9 +1,20 @@
 //! Explicit Ctrl+C for a one-shot serverless run. Neither a stream failure
 //! nor dropping the run is evidence that the user pressed Stop.
-use crate::agent::InterruptSignal;
+use crate::agent::{Agent, InterruptSignal};
 use crate::network_retry::HostedTurnStop;
 use crate::turn_cancel_registry::remote;
 use std::io;
+
+// This agent runs in-process. There is no daemon left to deliver Stop
+// after Ctrl+C tears down the one-shot client's Tokio runtime.
+pub(super) fn hosted_context(agent: &Agent, provider: &str) -> Option<(String, InterruptSignal)> {
+    (provider == "serverless").then(|| {
+        (
+            agent.session_id().to_owned(),
+            agent.graceful_shutdown_signal(),
+        )
+    })
+}
 
 pub(super) enum Exit {
     Finished(anyhow::Result<()>),
@@ -45,14 +56,18 @@ pub(super) fn exit(session: &str, ndjson: bool, accepted: bool) -> ! {
             HostedTurnStop::Unknown.marker()
         )
     };
-    if ndjson {
-        let _ = super::write_json_line(
+    if ndjson
+        && super::write_json_line(
             &mut io::stdout().lock(),
             &serde_json::json!({
                 "type": "interrupted", "session_id": session, "message": message,
                 "stop_accepted": accepted,
             }),
-        );
+        )
+        .is_err()
+    {
+        // A closed output pipe must not replace the interrupt exit status.
+        crate::logging::debug("Could not write the NDJSON interrupt notice");
     }
     eprintln!("{message}");
     std::process::exit(130)

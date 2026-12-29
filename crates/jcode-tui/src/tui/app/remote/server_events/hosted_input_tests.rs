@@ -67,6 +67,7 @@ fn unknown_error(id: u64, message: &str) -> ServerEvent {
 fn only_exact_hosted_admission_collisions_say_not_sent_and_keep_the_draft() {
     const OLD_BUSY: &str =
         "hosted turn outcome unknown: session already has an active turn in another window";
+    const BUSY_NOTICE: &str = "Not sent. The previous turn is still running or being checked.";
     isolated(async {
         for (message, busy, overlapping) in [
             (OLD_BUSY.to_owned(), true, false),
@@ -83,8 +84,8 @@ fn only_exact_hosted_admission_collisions_say_not_sent_and_keep_the_draft() {
                 DisplayMessage::user(message.clone()),
             ]);
             assert_eq!(
-                app.display_messages()[0].content.starts_with("Not sent."),
-                busy
+                app.display_messages()[0].content,
+                if busy { BUSY_NOTICE } else { &message }
             );
             assert_eq!(app.display_messages()[1].content, message);
             assert!(!app.has_hosted_draft());
@@ -111,7 +112,11 @@ fn only_exact_hosted_admission_collisions_say_not_sent_and_keep_the_draft() {
             assert_eq!(has("Not sent."), busy, "{message}");
             assert_eq!(has("The action may still"), !busy, "{message}");
             if busy {
-                assert!(has("still running or being checked"));
+                assert!(
+                    notices
+                        .iter()
+                        .any(|row| row.role == "error" && row.content == BUSY_NOTICE)
+                );
                 assert!(!has("outcome unknown") && !has("another window"));
                 assert_eq!(notices.len(), 2);
             }
@@ -141,6 +146,81 @@ fn write_pending() {
         "pending": {"turn_id": TURN, "message_id": "old-input"}
     });
     crate::storage::write_json_secret(&path, &cursor).unwrap();
+}
+
+#[test]
+fn pending_check_timeout_explains_the_refusal_and_holds_the_followup_for_review() {
+    const WIRE: &str = "hosted turn outcome unknown: Not sent. The gateway did not confirm the previous turn within 15 seconds. Check your connection. Submitting your draft again will recheck that turn first.";
+    isolated(async {
+        let notice = WIRE.strip_prefix("hosted turn outcome unknown: ").unwrap();
+        let mut app = fixture();
+        let mut remote = RemoteConnection::dummy();
+        remote.set_session_id(SID.into());
+        let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+        handle_server_event(&mut app, history(), &mut remote);
+        let wrapped = format!("Stream error: {WIRE}");
+        let twice = format!("Stream error: {wrapped}");
+        let extended = format!("{WIRE} transport failed");
+        app.replace_display_messages(vec![
+            DisplayMessage::error(wrapped),
+            DisplayMessage::error(twice.clone()),
+            DisplayMessage::error(extended.clone()),
+            DisplayMessage::user(WIRE),
+        ]);
+        let rows = app.display_messages();
+        assert_eq!(rows[0].content, notice);
+        assert_eq!(rows[1].content, twice);
+        assert_eq!(rows[2].content, extended);
+        assert_eq!(rows[3].content, WIRE);
+        assert!(!app.has_hosted_draft());
+
+        write_pending();
+        app.set_input_for_test("keep going [image 1]");
+        app.pending_images = image("original");
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        handle_remote_key_event(&mut app, enter, &mut remote)
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Request::Message {
+            id, reconcile_turn, ..
+        } = serde_json::from_str(&line).unwrap()
+        else {
+            panic!("expected the manual follow-up");
+        };
+        assert_eq!(reconcile_turn.as_deref(), Some(TURN));
+        let before = app.display_messages().len();
+        handle_server_event(&mut app, unknown_error(id, WIRE), &mut remote);
+        let notices = &app.display_messages()[before..];
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].role, "error");
+        assert_eq!(notices[0].content, notice);
+        assert!(notices[1].content.starts_with("Ctrl+S"));
+        assert!(app.has_hosted_draft() && app.local_resume.is_none());
+        no_resend(&app);
+
+        // Even after the watcher succeeds, only a fresh Enter may send the draft.
+        write_witness(Some(WITNESS), false);
+        remote::process_remote_followups(&mut app, &mut remote).await;
+        assert!(!remote::dispatch_due_remote_retry(&mut app, &mut remote).await);
+        let recall = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        handle_remote_key_event(&mut app, recall, &mut remote)
+            .await
+            .unwrap();
+        assert_eq!(app.input, "keep going [image 1]");
+        assert_eq!(app.pending_images, image("original"));
+        assert!(!app.has_hosted_draft());
+        no_resend(&app);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), lines.next_line())
+                .await
+                .is_err()
+        );
+    });
 }
 
 #[test]
@@ -609,155 +689,8 @@ fn unverified_image_only_followup_is_reviewable_but_never_resent() {
     });
 }
 
-#[test]
-fn scoped_unknown_terminal_shows_only_the_current_local_challenge_in_full() {
-    isolated(async {
-        let mut app = fixture();
-        let mut remote = RemoteConnection::dummy();
-        remote.set_session_id(SID.into());
-        handle_server_event(&mut app, history(), &mut remote);
-        app.current_message_id = Some(10);
-        app.rate_limit_pending_message = Some(pending(false, true));
-        let identity = crate::protocol::TurnIdentity {
-            runtime_generation: "daemon".into(),
-            turn_id: 5,
-        };
-        let start = ServerEvent::TurnStarted {
-            identity: identity.clone(),
-        };
-        handle_server_event(&mut app, start, &mut remote);
-        write_witness(None, true);
-        let before = app.display_messages().len();
-        let terminal = ServerEvent::TurnEvent {
-            identity,
-            event: Box::new(unknown_error(10, UNKNOWN_TOOL_OUTCOME)),
-        };
-        handle_server_event(&mut app, terminal.clone(), &mut remote);
-        handle_server_event(&mut app, terminal, &mut remote); // stale duplicate
-        let notices = &app.display_messages()[before..];
-        assert_eq!(notices.len(), 2);
-        let expected = crate::serverless_client::unknown_turn_warning(SID).unwrap();
-        let warning = notices.iter().find(|m| m.content == expected).unwrap();
-        let rendered = crate::tui::ui::render_system_message(warning, 40, Default::default());
-        let text = rendered
-            .iter()
-            .map(|line| line.to_string().trim().to_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            text.contains(&format!("/acknowledge-turn {CODE}")),
-            "{text}"
-        );
-        assert!(app.has_hosted_draft());
-        assert_eq!(app.input, "unsubmitted draft");
-        assert!(app.local_resume.is_none());
-        no_resend(&app);
-    });
-}
-
-#[test]
-fn unknown_terminal_never_trusts_event_codes_or_an_unsynced_cursor() {
-    isolated(async {
-        let mut app = fixture();
-        let mut remote = RemoteConnection::dummy();
-        let forged = format!("{UNKNOWN_TOOL_OUTCOME} /acknowledge-turn ffffffffffff");
-        let rejected = |app: &mut App, remote: &mut RemoteConnection| {
-            app.push_display_message(DisplayMessage::assistant("/acknowledge-turn 111111111111"));
-            let before = app.display_messages().len();
-            handle_server_event(app, unknown_error(1, &forged), remote);
-            let notices = &app.display_messages()[before..];
-            assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].role, "error");
-            assert!(!notices[0].content.contains("/acknowledge-turn"));
-        };
-        write_witness(None, true);
-        remote.set_session_id(SID.into());
-        rejected(&mut app, &mut remote);
-        remote.mark_history_loaded();
-        remote.set_session_id(OTHER.into());
-        rejected(&mut app, &mut remote);
-        remote.set_session_id(SID.into());
-        app.remote_session_id = Some(OTHER.into());
-        rejected(&mut app, &mut remote);
-        app.remote_session_id = Some(SID.into());
-        app.remote_provider_name = Some("openai".into());
-        rejected(&mut app, &mut remote);
-        app.remote_provider_name = Some("serverless".into());
-        app.remote_session_facts_provisional = true;
-        rejected(&mut app, &mut remote);
-        app.remote_session_facts_provisional = false;
-        app.is_replay = true;
-        rejected(&mut app, &mut remote);
-        app.is_replay = false;
-        {
-            let _ssh = crate::env::EnvVarGuard::set("JCODE_SSH_REMOTE", "other");
-            rejected(&mut app, &mut remote);
-        }
-        handle_server_event(&mut app, unknown_error(1, &forged), &mut remote);
-        let warning = &app.display_messages().last().unwrap().content;
-        assert!(warning.contains(CODE) && !warning.contains("ffffffffffff"));
-        write_witness(None, false);
-        rejected(&mut app, &mut remote);
-    });
-}
-
-#[test]
-fn unknown_receipt_suppresses_local_resume_but_an_ordinary_terminal_error_does_not() {
-    isolated(async {
-        let mut remote = RemoteConnection::dummy();
-        remote.set_session_id(SID.into());
-        remote.mark_history_loaded();
-        for unknown in [true, false] {
-            let mut app = fixture();
-            app.current_message_id = Some(10);
-            app.rate_limit_pending_message = Some(pending(false, false));
-            app.is_processing = true;
-            let message = if unknown {
-                "tool outcome unknown: missing receipt"
-            } else {
-                "hosted turn not replayable: invalid request"
-            };
-            handle_server_event(
-                &mut app,
-                ServerEvent::Error {
-                    id: 10,
-                    message: message.into(),
-                    retry_after_secs: None,
-                },
-                &mut remote,
-            );
-            assert_eq!(app.local_resume.is_some(), !unknown);
-            assert_eq!(
-                app.display_messages()
-                    .iter()
-                    .any(|row| row.content.contains("Press F2")),
-                !unknown
-            );
-            if !unknown {
-                // A late receipt must also stop a previously valid offer at
-                // the key boundary, before an attach or a continuation.
-                write_witness(None, true);
-                let f2 = KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE);
-                handle_remote_key_event(&mut app, f2, &mut remote)
-                    .await
-                    .unwrap();
-                assert!(
-                    app.display_messages()
-                        .last()
-                        .unwrap()
-                        .content
-                        .contains("outcome is unknown")
-                );
-                assert!(app.restart_local_requested.is_none());
-                assert!(!app.should_quit);
-                let mut fresh = RemoteConnection::dummy();
-                fresh.set_session_id(SID.into());
-                handle_server_event(&mut app, history(), &mut fresh);
-                assert!(app.local_resume.is_none());
-            }
-        }
-    });
-}
+include!("hosted_unknown_turn_tests.rs");
+include!("hosted_upload_tests.rs");
 
 #[test]
 fn missing_startup_stub_keeps_legacy_input_on_the_requested_hosted_chat() {

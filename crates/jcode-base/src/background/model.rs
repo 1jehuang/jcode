@@ -276,6 +276,8 @@ pub(super) struct RunningTask {
     pub(super) started_at_rfc3339: String,
     pub(super) delivery_flags: watch::Sender<(bool, bool)>,
     pub(super) handle: JoinHandle<Result<TaskResult>>,
+    /// Present when the task can pass its command to the next process image.
+    pub(super) handoff: Option<super::handoff::HandoffHandle>,
 }
 
 /// Result from a background task execution
@@ -308,13 +310,13 @@ impl TaskResult {
             // Legacy workers supplied no numeric exit. Do not invent one.
             return Self::completed(None);
         };
-        match status.as_i64().and_then(|n| i32::try_from(n).ok()) {
-            Some(0) => Self::completed(Some(0)),
-            Some(code) => Self::failed(Some(code), format!("Command exited with code {code}")),
+        match status.as_i64().map(i32::try_from) {
+            Some(Ok(0)) => Self::completed(Some(0)),
+            Some(Ok(code)) => Self::failed(Some(code), format!("Command exited with code {code}")),
             None if status.is_null() => {
                 Self::failed(None, "Command terminated without an exit code")
             }
-            None => Self::failed(
+            None | Some(Err(_)) => Self::failed(
                 None,
                 jcode_tool_types::UnknownToolOutcome::new("Invalid Bash completion receipt.")
                     .to_string(),

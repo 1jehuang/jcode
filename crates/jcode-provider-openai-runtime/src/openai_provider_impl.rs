@@ -34,6 +34,8 @@ impl Provider for OpenAIProvider {
         if *current != session_id {
             *current = session_id.to_owned();
             drop(current);
+            self.auto_compaction_suspended
+                .store(false, AtomicOrdering::Relaxed);
             self.prewarm.clear();
             self.clear_persistent_ws_try("OpenAI session changed");
         }
@@ -1139,6 +1141,7 @@ impl Provider for OpenAIProvider {
     fn uses_jcode_compaction(&self) -> bool {
         is_chatgpt_web_model(&self.model())
             || self.native_compaction_mode != OpenAINativeCompactionMode::Auto
+            || self.auto_compaction_suspended.load(AtomicOrdering::Relaxed)
     }
 
     async fn native_compact(
@@ -1162,6 +1165,12 @@ impl Provider for OpenAIProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
+        // Settings are snapshots, not shared locks like the transport state.
+        fn fork_setting<T: Clone>(source: &StdRwLock<T>) -> StdRwLock<T> {
+            let value = source.read().unwrap_or_else(|p| p.into_inner());
+            StdRwLock::new(value.clone())
+        }
+
         let model = self.model();
         let mode = self.credential_mode_snapshot();
         let credentials = match self.credentials.try_read() {
@@ -1192,43 +1201,19 @@ impl Provider for OpenAIProvider {
             model: Arc::new(RwLock::new(model)),
             catalog_default: self.catalog_default.clone(),
             prompt_cache_key: self.prompt_cache_key.clone(),
-            cache_session_id: StdRwLock::new(
-                self.cache_session_id
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-            ),
+            cache_session_id: fork_setting(&self.cache_session_id),
             prompt_cache_retention: self.prompt_cache_retention.clone(),
             max_output_tokens: self.max_output_tokens,
             // Copy the raw stored effort (not the surfaced effective value) so
             // a fork that later switches models does not inherit another
             // model's default as if the user had chosen it.
-            reasoning_effort: Arc::new(StdRwLock::new(
-                self.reasoning_effort
-                    .read()
-                    .map(|guard| guard.clone())
-                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone()),
-            )),
-            model_reasoning_efforts: Arc::new(StdRwLock::new(
-                self.model_reasoning_efforts
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-            )),
-            model_service_tiers: Arc::new(StdRwLock::new(
-                self.model_service_tiers
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-            )),
-            service_tier: Arc::new(StdRwLock::new(
-                self.service_tier
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-            )),
+            reasoning_effort: Arc::new(fork_setting(&self.reasoning_effort)),
+            model_reasoning_efforts: Arc::new(fork_setting(&self.model_reasoning_efforts)),
+            model_service_tiers: Arc::new(fork_setting(&self.model_service_tiers)),
+            service_tier: Arc::new(fork_setting(&self.service_tier)),
             native_compaction_mode: self.native_compaction_mode,
             native_compaction_threshold_tokens: self.native_compaction_threshold_tokens,
+            auto_compaction_suspended: AtomicBool::new(false),
             transport_mode: Arc::clone(&self.transport_mode),
             websocket_cooldowns: Arc::clone(&self.websocket_cooldowns),
             websocket_failure_streaks: Arc::clone(&self.websocket_failure_streaks),

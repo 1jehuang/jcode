@@ -2,11 +2,15 @@
 //! probes inside the execution environment.
 
 use super::*;
+use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant};
+use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
 #[path = "worker/share.rs"]
 mod share;
+#[cfg(target_os = "linux")]
+pub use share::laptop;
 #[cfg(test)]
 pub(crate) use share::serve_test_share;
 pub use share::share_mobile_device;
@@ -18,6 +22,7 @@ pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
     pub(crate) images: Option<Arc<ReceiptImages>>,
+    pub(crate) prepared: Option<WorkerTransport>,
     /// Only a verified replacement targets an active turn. Do not admit RPCs
     /// until the local owner accepts this socket after the upgrade.
     pub(crate) recovery: Option<(String, oneshot::Receiver<()>)>,
@@ -130,7 +135,7 @@ where
     if set_global_worker_mode {
         WORKER_MODE.store(true, Ordering::Relaxed);
     }
-    serve_worker(reader, writer, binding, lifecycle, None).await
+    serve_worker(reader, writer, binding, lifecycle, None, Wire::Json).await
 }
 
 async fn serve_worker<R, W>(
@@ -139,6 +144,7 @@ async fn serve_worker<R, W>(
     binding: Option<(String, Option<PathBuf>)>,
     lifecycle: WorkerLifecycle,
     device: Option<share::Access<'_>>,
+    mut wire: Wire,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -147,8 +153,9 @@ where
     let registry = Registry::new(Arc::new(NoModel)).await;
     let (results, outgoing) = mpsc::unbounded_channel::<Frame>();
     let mut write_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-        transport::write_frames(writer, outgoing),
+        transport::write_frames(writer, outgoing, wire),
     ));
+    let mut stdio_startup = binding.is_none() && device.is_none();
     let mut tasks = tokio::task::JoinSet::<u64>::new();
     let mut seen = std::collections::HashSet::new();
     let callbacks = worker_callbacks::ReturnPaths::default();
@@ -164,12 +171,11 @@ where
     let mut reader = BufReader::new(reader);
     let mut draining = false;
     let mut terminal_flush: Option<Instant> = None;
-    let mut expired_callbacks = HashMap::new();
     let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
     let flush_by = 'serve: loop {
         // Pin across task completions. Recreating a partially read frame here
         // could discard its prefix or accidentally accept a different request.
-        let mut next = std::pin::pin!(transport::read_frame(&mut reader));
+        let mut next = std::pin::pin!(wire.read(&mut reader));
         let frame = loop {
             if draining && tasks.is_empty() {
                 let limit = deadline.deadline();
@@ -192,9 +198,9 @@ where
                     };
                     // Close callback waiters through their normal InferEnd
                     // error path. Nothing else inherits the Bash extension.
-                    expired_callbacks = callbacks.expire();
+                    let expired_callbacks = callbacks.expire();
                     for (id, (task, terminal)) in &running {
-                        if terminal.is_none() && !expired_callbacks.contains_key(id) {
+                        if terminal.is_none() && !expired_callbacks.contains(id) {
                             task.abort();
                         }
                     }
@@ -235,6 +241,7 @@ where
         };
         // Check the *original* frame before binding substitutions, callbacks,
         // probes or task creation. New RPC kinds are denied by default.
+        let can_upgrade = std::mem::take(&mut stdio_startup);
         if let Some(access) = &device {
             access.admit(&frame)?;
         }
@@ -285,7 +292,7 @@ where
                 let shared = device.is_some();
                 let terminal = bash_terminal_v1
                     .filter(|ms| {
-                        cfg!(unix)
+                        crate::tool::bash::TERMINAL_SUPPORTED
                             && binding.is_some()
                             && !shared
                             && name == "bash"
@@ -443,6 +450,27 @@ where
                 if let Some((task, _)) = running.remove(&id) {
                     task.abort();
                 }
+                callbacks.cancel(id);
+            }
+            Frame::EnvPing { id } => {
+                if results.send(Frame::EnvPong { id }).is_err() {
+                    anyhow::bail!("execution worker writer disconnected");
+                }
+            }
+            Frame::EnvResources { id, .. } => {
+                // The caller cannot supply paths or commands. Use only the
+                // binding chosen locally at startup, including on a share.
+                let dir = device
+                    .as_ref()
+                    .map(share::Access::directory)
+                    .or_else(|| binding.as_ref().and_then(|(_, dir)| dir.clone()));
+                let results = results.clone();
+                let task = tasks.spawn(async move {
+                    let resources = resources::snapshot(dir).await;
+                    let _ = results.send(Frame::EnvResourcesInfo { id, resources });
+                    id
+                });
+                running.insert(id, (task, None));
             }
             Frame::ProbeEnv {
                 id,
@@ -458,9 +486,38 @@ where
                     working_dir: None,
                     git_branch: None,
                 };
-                if results.send(Frame::EnvInfo { id, info }).is_err() {
+                if results
+                    .send(Frame::EnvInfo {
+                        id,
+                        info,
+                        status_v1: false,
+                        wire_form_v1_ack: false,
+                    })
+                    .is_err()
+                {
                     anyhow::bail!("execution worker writer disconnected");
                 }
+            }
+            Frame::ProbeEnv {
+                id,
+                working_dir,
+                wire_form_v1: true,
+                health_only: false,
+            } if can_upgrade => {
+                // Serialize this one startup exchange. The ID is already in
+                // `seen`, and no other response can get ahead of the JSON ACK.
+                let info =
+                    tokio::time::timeout(Duration::from_secs(15), collect_worker_env(working_dir))
+                        .await?;
+                results
+                    .send(Frame::EnvInfo {
+                        id,
+                        info,
+                        status_v1: true,
+                        wire_form_v1_ack: true,
+                    })
+                    .map_err(|_| anyhow::anyhow!("execution worker writer disconnected"))?;
+                wire = Wire::FormV1;
             }
             Frame::ProbeEnv {
                 id, working_dir, ..
@@ -472,7 +529,15 @@ where
                     .unwrap_or(working_dir);
                 let task = tasks.spawn(async move {
                     let info = collect_worker_env(working_dir).await;
-                    if results.send(Frame::EnvInfo { id, info }).is_err() {
+                    if results
+                        .send(Frame::EnvInfo {
+                            id,
+                            info,
+                            status_v1: true,
+                            wire_form_v1_ack: false,
+                        })
+                        .is_err()
+                    {
                         crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                     id
@@ -507,13 +572,7 @@ where
                 content,
                 is_error,
             } => {
-                // A receipt can cross the drain timeout on the wire. Consume
-                // only that exact outstanding ID pair, and only once.
-                if let Some(expected) = expired_callbacks.remove(&id) {
-                    anyhow::ensure!(expected == request_id, "mismatched native tool receipt");
-                } else {
-                    callbacks.deliver(id, request_id, content, is_error)?;
-                }
+                callbacks.deliver(id, request_id, content, is_error)?;
             }
             _ => anyhow::bail!("unexpected reply on worker request channel"),
         }
@@ -601,7 +660,11 @@ impl Drop for RequestGroup {
                 && error.raw_os_error() != Some(libc::ESRCH)
             {
                 crate::logging::warn("Could not terminate remote process group");
-                let _ = child.start_kill();
+                if let Err(error) = child.start_kill()
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn("Could not terminate remote process leader");
+                }
             }
             // Aborting the request drops its future. Keep an explicit waiter:
             // Tokio orphan cleanup need not run while a peer hook stays live.
@@ -751,8 +814,11 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     grant: &str,
     working_dir: Option<&std::path::Path>,
     client_env: uuid::Uuid,
-    lifecycle: WorkerLifecycle,
+    mut lifecycle: WorkerLifecycle,
 ) -> Result<()> {
+    use futures::FutureExt;
+    use tokio::io::AsyncReadExt;
+
     if session_id.is_empty()
         || !session_id
             .bytes()
@@ -769,72 +835,93 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     {
         anyhow::bail!("invalid execution worker upgrade header");
     }
-    let (tls, rest) = if let Some(rest) = gateway_addr.strip_prefix("https://") {
-        (true, rest)
+    // An idle gateway owes us no application bytes before the upgrade. A
+    // ready read (data, EOF or error) disqualifies the socket without waiting.
+    let transport = if let Some(mut prepared) = lifecycle.prepared.take()
+        && lifecycle.recovery.is_none()
+        && prepared.gateway == gateway_addr
+        && prepared.stream.read(&mut [0]).now_or_never().is_none()
+    {
+        prepared
     } else {
-        (
-            false,
-            gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr),
-        )
+        WorkerTransport::connect(gateway_addr).await?
     };
-    let host_port = rest.split('/').next().unwrap_or(rest).trim_end_matches('/');
-    let (host, addr) = match host_port.rsplit_once(':') {
-        Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), host_port.to_string()),
-        _ => (
-            host_port.to_string(),
-            format!("{host_port}:{}", if tls { 443 } else { 80 }),
-        ),
-    };
-    let tcp = tokio::net::TcpStream::connect(&addr)
-        .await
-        .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
-    if let Err(error) = tcp.set_nodelay(true) {
-        crate::logging::warn(&format!("serverless worker: TCP_NODELAY failed: {error}"));
-    }
-    // Keep NAT and proxies from silently dropping an idle worker link.
-    let sock = socket2::SockRef::from(&tcp);
-    let keepalive = socket2::TcpKeepalive::new()
-        .with_time(std::time::Duration::from_secs(30))
-        .with_interval(std::time::Duration::from_secs(10));
-    if let Err(error) = sock.set_tcp_keepalive(&keepalive) {
-        crate::logging::debug(&format!("worker keepalive not set: {error}"));
-    }
-    if tls {
-        let mut roots = tokio_rustls::rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut config = tokio_rustls::rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        // HTTP Upgrade only exists in HTTP/1.1.
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())
-            .context("invalid gateway host name")?;
-        let stream = connector
-            .connect(name, tcp)
+    upgrade_and_serve_ready(
+        transport.stream,
+        &transport.host_header,
+        session_id,
+        grant,
+        working_dir,
+        client_env,
+        lifecycle,
+    )
+    .await
+}
+
+/// Only TCP and, for HTTPS, verified TLS. No worker registration or authority
+/// is sent until the caller claims this connection for an upgrade.
+pub(crate) struct WorkerTransport {
+    gateway: String,
+    host_header: String,
+    stream: Either<TcpStream, Box<tokio_rustls::client::TlsStream<TcpStream>>>,
+}
+
+impl WorkerTransport {
+    pub(crate) async fn connect(gateway_addr: &str) -> Result<Self> {
+        let (tls, rest) = if let Some(rest) = gateway_addr.strip_prefix("https://") {
+            (true, rest)
+        } else {
+            (
+                false,
+                gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr),
+            )
+        };
+        let host_port = rest.split('/').next().unwrap_or(rest).trim_end_matches('/');
+        let (host, addr) = match host_port.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), host_port.to_string()),
+            _ => (
+                host_port.to_string(),
+                format!("{host_port}:{}", if tls { 443 } else { 80 }),
+            ),
+        };
+        let tcp = TcpStream::connect(&addr)
             .await
-            .with_context(|| format!("TLS handshake with {host} failed"))?;
-        upgrade_and_serve_ready(
+            .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
+        if let Err(error) = tcp.set_nodelay(true) {
+            crate::logging::warn(&format!("serverless worker: TCP_NODELAY failed: {error}"));
+        }
+        // Keep NAT and proxies from silently dropping an idle worker link.
+        let sock = socket2::SockRef::from(&tcp);
+        let keepalive = socket2::TcpKeepalive::new()
+            .with_time(std::time::Duration::from_secs(30))
+            .with_interval(std::time::Duration::from_secs(10));
+        if let Err(error) = sock.set_tcp_keepalive(&keepalive) {
+            crate::logging::debug(&format!("worker keepalive not set: {error}"));
+        }
+        let (host_header, stream) = if tls {
+            let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut config = tokio_rustls::rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            // HTTP Upgrade only exists in HTTP/1.1.
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())
+                .context("invalid gateway host name")?;
+            let stream = connector
+                .connect(name, tcp)
+                .await
+                .with_context(|| format!("TLS handshake with {host} failed"))?;
+            (host, Either::Right(Box::new(stream)))
+        } else {
+            (addr, Either::Left(tcp))
+        };
+        Ok(Self {
+            gateway: gateway_addr.to_owned(),
+            host_header,
             stream,
-            &host,
-            session_id,
-            grant,
-            working_dir,
-            client_env,
-            lifecycle,
-        )
-        .await
-    } else {
-        upgrade_and_serve_ready(
-            tcp,
-            &addr,
-            session_id,
-            grant,
-            working_dir,
-            client_env,
-            lifecycle,
-        )
-        .await
+        })
     }
 }
 
@@ -859,19 +946,21 @@ where
         String::new()
     };
     // Only offer group cancellation on platforms where we can enforce it.
-    let terminal = if cfg!(unix) {
+    let terminal = if crate::tool::bash::TERMINAL_SUPPORTED {
         format!(",{}", jcode_serverless::gateway::CAP_BASH_TERMINAL_V1)
     } else {
         String::new()
     };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
         jcode_serverless::gateway::CAP_OUTPUT_CHUNK_V1,
         jcode_serverless::gateway::CAP_PROBE_ENV_V1,
         jcode_serverless::gateway::CAP_RUN_HOOK_V1,
+        jcode_serverless::gateway::CAP_ENV_STATUS_V1,
+        jcode_serverless::gateway::CAP_WORKER_WIRE_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
     req.push_str(&format!(
@@ -927,6 +1016,7 @@ where
         }
         anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
     }
+    let mut wire = Wire::Json;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await?;
@@ -940,18 +1030,24 @@ where
         if line == "\r\n" || line == "\n" {
             break;
         }
+        if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case(jcode_serverless::gateway::WorkerCapabilities::WIRE_HEADER)
+        {
+            wire.acknowledge(value.trim_ascii().as_bytes())?;
+        }
     }
     // Preserve protocol bytes that arrived in the same packet as the headers.
     let (read_half, write_half) = tokio::io::split(reader);
-    run_worker_bound(
+    serve_worker(
         read_half,
         write_half,
-        false,
         Some((
             session_id.to_string(),
             working_dir.map(std::path::Path::to_path_buf),
         )),
         lifecycle,
+        None,
+        wire,
     )
     .await
 }
@@ -979,6 +1075,10 @@ pub async fn run_worker_stdio() -> Result<()> {
 #[cfg(all(test, unix))]
 #[path = "worker/terminal_tests.rs"]
 mod terminal_tests;
+
+#[cfg(test)]
+#[path = "worker/transport_tests.rs"]
+mod transport_tests;
 
 #[cfg(test)]
 mod tests {

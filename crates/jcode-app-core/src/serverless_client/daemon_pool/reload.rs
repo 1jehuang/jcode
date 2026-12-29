@@ -3,7 +3,8 @@
 use super::*;
 use crate::protocol::{Request, ServerEvent};
 use crate::serverless_client::{
-    UNVERIFIED, continuity::Recovery, credential_lifecycle, pending_turn_id,
+    UNVERIFIED, continuity::Recovery, credential_lifecycle, optional_serverless_env,
+    pending_turn_id,
 };
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::time::Duration;
@@ -44,12 +45,10 @@ fn predecessor(socket: &Path) -> Option<(String, &'static Predecessor)> {
     if !inherited_reload(socket) {
         return None;
     }
-    let provider = jcode_env::var(PROVIDER_ENV)
-        .ok()
-        .filter(|s| !s.is_empty())?;
-    let native = jcode_env::var(SERVERLESS_PROVIDER_ENV).ok()?;
-    let tenant = jcode_env::var(SERVERLESS_TENANT_ENV).ok()?;
-    let grant = jcode_env::var(SERVERLESS_GRANT_ENV).ok()?;
+    let provider = optional_serverless_env(PROVIDER_ENV).filter(|s| !s.is_empty())?;
+    let native = optional_serverless_env(SERVERLESS_PROVIDER_ENV)?;
+    let tenant = optional_serverless_env(SERVERLESS_TENANT_ENV)?;
+    let grant = optional_serverless_env(SERVERLESS_GRANT_ENV)?;
     if !matches!(native.as_str(), "anthropic" | "openai")
         || !grant
             .rsplit_once('.')
@@ -59,15 +58,17 @@ fn predecessor(socket: &Path) -> Option<(String, &'static Predecessor)> {
         return None;
     }
     for build in &PREDECESSORS {
-        let key = pool_path_for_relay(
+        let Ok(key) = pool_path_for_relay(
             &provider,
             PREVIOUS,
             &[
                 jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
                 build.protocol,
             ],
-        )
-        .ok()?;
+        ) else {
+            // An incomplete launch context cannot establish a predecessor.
+            return None;
+        };
         if key.as_os_str() == socket.as_os_str() {
             return Some((provider, build));
         }
@@ -215,16 +216,18 @@ pub async fn select_for_reload(
     if session.is_canary != selfdev {
         return Ok(None);
     }
-    let grant = tokio::time::timeout(
+    let Ok(Ok(grant)) = tokio::time::timeout(
         Duration::from_secs(12),
         reader.authenticate_reload(&session),
     )
     .await
-    .ok()
-    .and_then(Result::ok)
-    .context(UNVERIFIED)?;
+    else {
+        // Neither authentication errors nor timeouts authorize a fallback.
+        // Do not expose the grant exchange or checkpoint in this error.
+        anyhow::bail!(UNVERIFIED);
+    };
     ensure!(
-        idle().await.ok().and_then(Result::ok).as_ref() == Some(&identity),
+        matches!(idle().await, Ok(Ok(current)) if current == identity),
         UNVERIFIED
     );
     crate::soft_interrupt_store::passive_snapshot(sid)?;

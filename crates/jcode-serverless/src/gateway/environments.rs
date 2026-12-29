@@ -223,7 +223,8 @@ impl EnvironmentActivity {
             let mut history = activity.history.lock().unwrap_or_else(|e| e.into_inner());
             if history.mobile.is_none() {
                 for (key, usage) in &mut history.rows {
-                    usage.online = Some(live.get(key).cloned().unwrap_or_default());
+                    // None means unobserved. A missing live binding is known offline.
+                    usage.online = Some(live.get(key).map_or_else(Weak::new, Weak::clone));
                 }
                 history.publish();
             }

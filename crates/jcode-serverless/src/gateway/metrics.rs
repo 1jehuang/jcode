@@ -77,6 +77,9 @@ pub struct TurnCheckpoint {
     pub in_flight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_turn_id: Option<String>,
+    // Display only. Retain the identity across seals that clear pending_turn_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_clock: Option<(String, u64)>,
     /// A random queue identity, cleared durably before handing control to an
     /// executor. Legacy in-flight records cannot prove tools haven't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +100,11 @@ pub struct TurnCheckpoint {
 }
 
 impl TurnCheckpoint {
+    pub(super) fn started_at_ms(&self, token: &str) -> Option<u64> {
+        let (id, start) = self.turn_clock.as_ref()?;
+        (!token.is_empty() && id == token && *start > 0).then_some(*start)
+    }
+
     pub(super) fn can_dispatch(&self) -> bool {
         self.in_flight
             && self.provider != "worker"
@@ -341,6 +349,9 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) github: github::Relay,
+    pub(super) github_deliveries: Arc<github::delivery::Deliveries>,
+    pub(super) github_oauth: Option<Arc<github_oauth::Broker>>,
     #[cfg(target_os = "linux")]
     pub(super) phone_peers: continuity::phone::Peers,
     pub(super) hardware: super::hardware::Hardware,
@@ -375,6 +386,9 @@ impl GatewayMetrics {
         let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
         session_usage.backfill(&storage_root, &stored);
         Self {
+            github: Default::default(),
+            github_deliveries: Default::default(),
+            github_oauth: github_oauth::Broker::from_host(),
             #[cfg(target_os = "linux")]
             phone_peers: Default::default(),
             hardware: Default::default(),

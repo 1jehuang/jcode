@@ -62,6 +62,9 @@ impl FinishedTurn {
 pub(super) enum TurnOutcome {
     Finished(FinishedTurn),
     Handoff(String),
+    // Only the original HTTP response can produce this, never JSON, SSE,
+    // a result lookup, a provider error or a failed continuation.
+    UploadRefused,
 }
 
 impl TurnOutcome {
@@ -168,8 +171,7 @@ pub(super) async fn submit(
         );
         input.validate(session_id, gateway_url, grant)?;
     }
-    // Only initial setup is repeatable. Neither /turn nor a handoff /resume
-    // can be reached from the reconnect loop.
+    // The preflight reconnect loop itself never issues a turn POST.
     let prepared;
     let (grant, progress_mode, mut initial) = if let Some(native) = native {
         prepared = native
@@ -194,10 +196,8 @@ pub(super) async fn submit(
         input.validate(session_id, gateway_url, grant)?;
         input.require_revision_support(revision_supported)?;
     }
-    // Stop always targets the same turn, even while the worker is reattaching.
-    // Keep its connection pool separate from the retiring gateway's sockets.
+    // Register Stop now. Its separate HTTP pool is only needed if it fires.
     let cancel = cancellation::register(
-        &build_client(gateway_url, None)?,
         gateway_url,
         session_id,
         grant,
@@ -221,6 +221,7 @@ pub(super) async fn submit(
         supersede_stale: recorded.as_ref().and_then(|(_, previous)| *previous),
     };
     let mut resume: Option<String> = None;
+    let mut upload_retry = None;
     let mut tokens = std::collections::HashSet::new();
     loop {
         let result = turn.attempt(resume.as_deref(), initial.take()).await;
@@ -232,6 +233,17 @@ pub(super) async fn submit(
             result?
         };
         match outcome {
+            TurnOutcome::UploadRefused => {
+                // Nothing was admitted. Keep the reservation, Stop hook, ID and
+                // immutable request. Never retry a second refusal or a handoff.
+                anyhow::ensure!(resume.is_none(), continuity::UNVERIFIED);
+                anyhow::ensure!(
+                    upload_retry.is_none(),
+                    crate::network_retry::SERVERLESS_UPLOAD_EXHAUSTED
+                );
+                upload_retry = Some(turn.prepare_upload_retry().await?);
+                initial = upload_retry.as_ref();
+            }
             TurnOutcome::Finished(result) => {
                 if let Some(input) = local
                     && let Some((guard, _)) = recorded
@@ -308,12 +320,15 @@ fn turn_post(
     session: &str,
     kind: PostKind,
     scoped: bool,
+    transport: Option<&prewarm::TurnClient>,
+    input: Option<&continuity::LocalInput>,
     authorization: impl FnOnce() -> Option<reqwest::header::HeaderValue>,
 ) -> Result<(reqwest::Client, reqwest::RequestBuilder, String)> {
     use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, valid_session_id};
     const BASE: &str = "turns.v1,turns.recovery.v1";
-    // Health is a separate connection. During a rollback an older executor
-    // would accept /turn or /resume and ignore the unknown tool_scope field.
+    // Even on the same TLS connection the edge can route to a different
+    // executor. Never trust a legacy route to enforce a tool restriction.
+    let transport = transport.filter(|_| kind != PostKind::Resume);
     let path = match (kind == PostKind::Resume, scoped) {
         (false, false) => "turn",
         (true, false) => "resume",
@@ -328,19 +343,37 @@ fn turn_post(
         && gateway == DEFAULT_SERVERLESS_URL
         && valid_session_id(session)
         && let Some(bearer) = authorization()
-        && let Ok(client) = sandbox::direct_client()
+        && let Some(client) = transport
+            .and_then(prewarm::TurnClient::for_account)
+            .or_else(|| match sandbox::direct_client() {
+                Ok(client) => Some(client),
+                Err(_) => {
+                    // Never send the bearer via a proxy-capable fallback. Only
+                    // a turn with a device can proceed without the sandbox.
+                    crate::logging::debug("Sandbox direct client unavailable, withholding bearer");
+                    None
+                }
+            })
     {
-        let post = client
+        let mut post = client
             .post(&url)
             .header(CAPABILITIES_HEADER, format!("{BASE},{CAP_ENV_SANDBOX_V1}"))
             .header(reqwest::header::AUTHORIZATION, bearer);
+        // Correlate only this authenticated native submission. Never put the
+        // receipt on the shared client, in the turn body, or on a resume.
+        if let Some(command) = input.and_then(|input| input.mobile_command(session)) {
+            post = post.header("x-jcode-mobile-command", command.to_string());
+        }
         return Ok((client, post, url));
     }
     anyhow::ensure!(
         kind != PostKind::WithoutDevice,
         "Device unavailable and sandbox authorization changed before submission. No turn was sent."
     );
-    let client = build_client(gateway, None)?;
+    let client = match transport {
+        Some(transport) => transport.http.clone(),
+        None => build_client(gateway, None)?,
+    };
     let post = client.post(&url).header(CAPABILITIES_HEADER, BASE);
     Ok((client, post, url))
 }
@@ -360,7 +393,10 @@ fn body_refusal_headers(
         let mut values = headers.get_all(name).iter();
         values.next().is_some_and(|v| v == value) && values.next().is_none()
     };
-    gateway == DEFAULT_SERVERLESS_URL
+    let canonical = gateway == DEFAULT_SERVERLESS_URL;
+    #[cfg(test)]
+    let canonical = canonical || tests::upload::is_fixture(gateway);
+    canonical
         && kind == PostKind::Initial
         && status == StatusCode::REQUEST_TIMEOUT
         && exact(CONTENT_TYPE, "text/plain")
@@ -528,6 +564,50 @@ fn only_explicit_pre_work_refusals_can_retire_the_pending_identity() {
 }
 
 impl Submission<'_> {
+    async fn prepare_upload_retry(&self) -> Result<preflight::Prepared> {
+        use crate::message::ConnectionPhase;
+        use crate::network_retry::{NetworkChanges, SERVERLESS_UPLOAD_EXHAUSTED};
+        let native = self.native.context(continuity::UNVERIFIED)?;
+        let input = native.local_input.context(continuity::UNVERIFIED)?;
+        // A separately dispatched interleave has its own delivery contract.
+        anyhow::ensure!(
+            native.interleaves.is_none_or(|fwd| fwd
+                .sent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()),
+            continuity::UNVERIFIED
+        );
+        let reconnect = async {
+            native
+                .progress
+                .send(Progress::Connection(
+                    ConnectionPhase::Connecting,
+                    "Upload timed out before work started. Reconnecting for one retry…",
+                ))
+                .await?;
+            NetworkChanges::new().wait(Duration::from_secs(2)).await;
+            self.check_cancelled()?;
+            input.validate(self.session_id, self.gateway_url, self.grant)?;
+            let ready = native
+                .prepare(self.gateway_url, self.session_id, self.grant, &self.request)
+                .await?;
+            anyhow::ensure!(
+                ready.continuity
+                    && ready.grant == self.grant
+                    && !ready.device_offline
+                    && ready.progress == self.progress_mode,
+                SERVERLESS_UPLOAD_EXHAUSTED
+            );
+            Ok(ready)
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.stopped() => anyhow::bail!(jcode_provider_core::recovery::CANCELLED),
+            result = reconnect => result,
+        }
+    }
+
     fn check_cancelled(&self) -> Result<()> {
         anyhow::ensure!(
             !self.cancel.cancelled()
@@ -597,15 +677,22 @@ impl Submission<'_> {
         } else {
             PostKind::Initial
         };
-        let (client, post, url) =
-            turn_post(self.gateway_url, self.session_id, kind, scoped, || {
-                enrollment?.authorization(initial?.grant_lifecycle?)
-            })?;
+        let input = initial.and_then(|native| native.local_input);
+        let (client, post, url) = turn_post(
+            self.gateway_url,
+            self.session_id,
+            kind,
+            scoped,
+            prepared.map(|p| &p.client),
+            input,
+            || enrollment?.authorization(initial?.grant_lifecycle?),
+        )?;
         let mut post = post
             .header(jcode_serverless::gateway::TURN_ID_HEADER, self.turn_id)
             .header("x-jcode-client-os", std::env::consts::OS)
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
+            .header(jcode_form_wire::TURN_HEADER, jcode_form_wire::TURN_OFFER)
             .header(SERVING_MODEL_HEADER, "1")
             .header(RESPONSE_USAGE_HEADER, "1")
             .header(SESSION_API_COST_HEADER, "1")
@@ -629,7 +716,9 @@ impl Submission<'_> {
             "execution workspace changed before turn submission"
         );
         let _pending_body;
-        if let Some(input) = initial.and_then(|native| native.local_input) {
+        if let Some(input) = input {
+            // Worker attachment can outlive a session or cursor change.
+            input.validate(self.session_id, self.gateway_url, self.grant)?;
             (post, _pending_body) = input.submit(post, self.turn_id, &self.request)?;
         } else {
             post = post.json(&self.request);
@@ -667,6 +756,7 @@ impl Submission<'_> {
         // A receipt is issued only after a completed tool round. Its work
         // predates this leg's progress frames and must not be replayed.
         let mut observed = resumed;
+        let sent = std::time::Instant::now();
         let send = post.send();
         tokio::pin!(send);
         // Streaming gateways send headers before executing the turn. Don't
@@ -715,19 +805,41 @@ impl Submission<'_> {
             }
         };
         let status = resp.status();
+        crate::logging::event_info(
+            "HOSTED_TURN_HEADERS",
+            [
+                ("session", self.session_id.to_owned()),
+                ("resume", resumed.to_string()),
+                ("status", status.as_u16().to_string()),
+                ("elapsed_ms", sent.elapsed().as_millis().to_string()),
+            ],
+        );
         let body_refusal = self.revision_supported
             && local.is_some()
             && jcode_serverless::gateway::valid_session_id(self.session_id)
             && resp.url().as_str() == url
             && body_refusal_headers(self.gateway_url, kind, status, resp.headers());
-        let streamed = status == StatusCode::OK
-            && resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
-        let (status, body) = if streamed {
+        let format = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|mime| jcode_form_wire::Format::response(mime, true))
+            .filter(|_| status == StatusCode::OK);
+        let (status, body) = if let Some(format) = format {
+            // A follow-up can arrive as soon as the final frame is shown.
+            // Prepare only the next independent transports during this body.
+            // These headers say nothing about the outcome of the current turn.
+            if !resumed
+                && resp.url().as_str() == url
+                && let Some(native) = self.native
+                && native.generation == native.execution.generation()
+            {
+                native.execution.warmup.replenish(
+                    self.gateway_url,
+                    native.grant_lifecycle,
+                    &self.request.provider,
+                );
+            }
             let can_lookup = resp
                 .headers()
                 .get("x-jcode-turn-result")
@@ -744,8 +856,9 @@ impl Submission<'_> {
                 &mut offset,
                 self.sync_missing_route(),
                 can_lookup,
+                format,
             );
-            // The SSE is authoritative. Dropping the watcher also cancels
+            // The stream is authoritative. Dropping the watcher also cancels
             // any in-progress check or upgrade before a handoff or lookup.
             let result = if let Some(watcher) = &mut repair {
                 let watch = watcher.watch(self, client);
@@ -784,17 +897,14 @@ impl Submission<'_> {
             if confirmed_body_refusal(body_refusal, observed, body)
                 && let Some(input) = local
             {
+                // Even a concurrent Stop must not leave a proven refusal pending.
+                anyhow::ensure!(input.rejected(self.turn_id, false), continuity::UNVERIFIED);
                 self.check_cancelled()?;
-                // rejected rechecks the scoped, exact pending cursor before restoring it.
-                input.rejected(self.turn_id, false);
-                anyhow::bail!(
-                    "{} 408 Request Timeout: body read timeout. Your message did not fully reach the gateway, likely because the network connection dropped. It was not resent, so send it again once you are back online.",
-                    jcode_provider_core::recovery::HOSTED_NO_REPLAY
-                );
+                return Ok(TurnOutcome::UploadRefused);
             }
             (status, body.to_owned())
         };
-        let native_vault = streamed
+        let native_vault = format.is_some()
             && self.revision_supported
             && kind == PostKind::Initial
             && local.is_some()

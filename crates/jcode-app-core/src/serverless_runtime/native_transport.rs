@@ -208,9 +208,10 @@ pub(super) fn sanitized_error(
     error: anyhow::Error,
     redact: &impl Fn(&str) -> String,
 ) -> anyhow::Error {
-    // This unit error contains no upstream detail or credentials. Preserve
-    // its type so a quoted SSE error can never become a model-switch offer.
-    if error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+    // Only bare, fixed unit errors contain no upstream detail or credentials.
+    // Never infer model-switch or draft rollback permission from quoted text.
+    if (error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+        || error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>())
         && error.chain().len() == 1
     {
         return error;
@@ -441,6 +442,24 @@ mod tests {
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );
         assert!(stream.next().await.is_none());
+    }
+
+    #[test]
+    fn tenant_https_eof_survives_redaction_only_when_bare() {
+        use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+        let redact = |message: &str| message.replace("tenant-token", "[REDACTED]");
+        let error = sanitized_error(TenantOpenAIHttpsEof.into(), &redact);
+        let error = sanitized_error(error, &redact);
+        assert!(error.is::<TenantOpenAIHttpsEof>());
+        assert_eq!(error.chain().len(), 1);
+        for error in [
+            error.context("hosted turn not replayable: tenant-token"),
+            anyhow::Error::msg(TenantOpenAIHttpsEof.to_string()),
+        ] {
+            let error = sanitized_error(error, &redact);
+            assert!(!error.is::<TenantOpenAIHttpsEof>());
+            assert!(!format!("{error:#?}").contains("tenant-token"));
+        }
     }
 
     #[test]

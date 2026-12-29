@@ -114,16 +114,20 @@ impl App {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (base_tx, base_rx) = std::sync::mpsc::channel();
                 let id = session_id.clone();
+                let compacted = app
+                    .session
+                    .compaction
+                    .as_ref()
+                    .map_or(0, |c| c.compacted_count);
                 let spawned = std::thread::Builder::new()
                     .name("jcode-startup-transcript".to_string())
                     .spawn(move || {
                         let start = Instant::now();
-                        let Ok(session) = Session::load_for_remote_startup(&id) else {
+                        let Ok(preview) = crate::session::RemoteStartupPreview::load(&id, compacted) else {
                             return;
                         };
-                        let (rendered, images) =
-                            crate::session::render_messages_and_images(&session);
-                        drop(session);
+                        let (rendered, images) = preview.render();
+                        drop(preview);
                         // Same shape as server History messages, so the
                         // server can verify this prefix and send only the
                         // tail (delta History).

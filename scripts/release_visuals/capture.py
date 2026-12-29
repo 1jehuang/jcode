@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
 """One disposable Kitty screen, one real TUI. Launched inside an offline namespace."""
 import errno
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import pty
 import re
 import select
@@ -16,6 +14,8 @@ import subprocess
 import sys
 import termios
 import time
+from itertools import groupby
+from pathlib import Path
 
 from PIL import Image
 
@@ -24,7 +24,7 @@ SESSION = 'session_wren_001'
 
 
 class Terminal:
-    def __init__(self, root, cols, rows, master):
+    def __init__(self, root, cols, rows, master, full=False):
         sys.path.insert(0, str(root))
         from kitty import fast_data_types as native
         from kitty.config import load_config
@@ -34,8 +34,10 @@ class Terminal:
 
         if Path(native.__file__).resolve().parent != root / 'kitty' or not hasattr(native, 'headless_cell_size'):
             raise RuntimeError('Build the pinned offscreen fork with build-kitty.sh first')
+        # Use a high-contrast ANSI red on the dark terminal background.
+        palette = ('color1 #ff8395', 'color9 #ff8395') if full else ()
         opts = load_config(overrides=(
-            'font_family Noto Sans Mono', 'font_size 12', 'background #11151c',
+            *palette, 'font_family Noto Sans Mono', 'font_size 12', 'background #11151c',
             'foreground #e4e9ef', 'color8 #9baabe', 'dim_opacity 0.85',
             'text_fg_override_threshold 6.5 ratio', 'cursor_blink_interval 0', 'enable_audio_bell no',
         ))
@@ -97,17 +99,19 @@ class Session:
         kind = req['type']
         self.requests.append(kind)
         if kind == 'ping':
-            self.send({'type': 'pong', 'id': req['id']}, conn)
+            self.send({'type': 'pong', 'id': req['id']}, conn=conn)
         elif kind == 'subscribe':
-            self.send({'type': 'session', 'session_id': SESSION}, conn)
+            self.send({'type': 'session', 'session_id': SESSION}, conn=conn)
         elif kind == 'get_history':
             self.client = conn
             self.send({'provider_name': 'openai', 'provider_model': 'gpt-5.4',
                        'server_name': 'atlas', 'messages': [], 'client_count': 1,
                        **self.scene['history'], 'type': 'history', 'session_id': SESSION, 'id': req['id']})
 
-    def send(self, event, conn=None):
-        (conn or self.client).sendall(json.dumps(event).encode() + b'\n')
+    def send(self, *events, conn=None):
+        # Keep an already-complete receipt in one JSONL write. A scheduler
+        # yield between ToolExec and ToolDone invents client-side latency.
+        (conn or self.client).sendall(b''.join(json.dumps(e).encode() + b'\n' for e in events))
 
     def pump(self, timeout):
         ready, _, _ = select.select([self.term.master, self.listener, *self.clients], [], [], timeout)
@@ -154,17 +158,22 @@ class Session:
 
     def play(self, side):
         self.wait(self.scene['ready'])
-        for step in self.scene.get('steps', []):
-            match step:
-                case {'keys': text}:
-                    self.term.write(text.encode())
-                case {'wait': pattern}:
-                    self.wait(pattern)
-                case {'event': event}:
-                    self.send(event)
-                case _:
-                    raise ValueError(f'Unknown scene step: {step}')
+        for server, group in groupby(self.scene.get('steps', []), key=lambda step: 'event' in step):
+            if server:
+                self.send(*(step['event'] for step in group))
+                continue
+            for step in group:
+                match step:
+                    case {'keys': text}:
+                        self.term.write(text.encode())
+                    case {'wait': pattern}:
+                        self.wait(pattern)
+                    case _:
+                        raise ValueError(f'Unknown scene step: {step}')
         self.wait(self.scene['expect'][side], 0.25)
+        if 'capture_when' in self.scene:
+            # Synchronize to a real animation phase; never repaint or mask it.
+            self.wait(self.scene['capture_when'], settle=0)
 
 
 def controlling_terminal():
@@ -195,8 +204,20 @@ def capture(kitty_root, binary, scene, side, dest):
     with open(binary, 'rb') as f:
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
     version = subprocess.check_output([binary, '--version'], env=env, timeout=5, text=True).strip()
-    if not re.fullmatch(r'jcode ' + re.escape(scene[side]) + r'(?: \([a-f0-9]+\))?', version):
+    match = re.fullmatch(r'jcode ' + re.escape(scene[side]) + r'(?: \(([a-f0-9]+)\))?', version)
+    if not match:
         raise ValueError(f'Expected {scene[side]} for {side}, got {version!r}')
+    project = work / 'project'
+    if 'focus' in scene:
+        # Keep the performance badge independent of the host's current load.
+        env['JCODE_PERF_TIER'] = 'full'
+        # Give both TUIs a real, empty ~/atlas under their disposable HOME.
+        project = work / 'home/atlas'
+        project.mkdir()
+        # A returning user has already seen this build's unrelated Updates.
+        if match[1]:
+            (work / 'home/.jcode').mkdir(exist_ok=True)
+            (work / 'home/.jcode/last_seen_changelog').write_text(match[1])
     cols, rows = scene['size']
     if not (20 <= cols <= 240 and 6 <= rows <= 120):
         raise ValueError('Invalid scene geometry')
@@ -205,12 +226,14 @@ def capture(kitty_root, binary, scene, side, dest):
         listener.listen()
         master, slave = pty.openpty()
         try:
-            term = Terminal(kitty_root, cols, rows, master)
+            term = Terminal(kitty_root, cols, rows, master, full='focus' in scene)
             px, py = term.cell
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, cols*px, rows*py))
             args = [binary, '--no-update', '--no-selfdev', '--no-serverless', '--socket', sock]
-            proc = subprocess.Popen(args, cwd=work / 'project', env=env, stdin=slave, stdout=slave,
-                                    stderr=slave, preexec_fn=controlling_terminal)
+            # This standalone capture process is single-threaded. The child
+            # must own the PTY before exec so Jcode can open /dev/tty.
+            proc = subprocess.Popen(args, cwd=project, env=env, stdin=slave, stdout=slave,
+                                    stderr=slave, preexec_fn=controlling_terminal)  # noqa: PLW1509
         finally:
             os.close(slave)
         session = Session(term, listener, scene)

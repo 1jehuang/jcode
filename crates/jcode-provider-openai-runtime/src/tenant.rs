@@ -282,7 +282,10 @@ impl Provider for TenantOpenAIProvider {
                 else {
                     break result;
                 };
-                let rejected_model = tried.last().cloned().unwrap_or_default();
+                let Some(rejected_model) = tried.last() else {
+                    // Never attempt a plan fallback without a known rejected model.
+                    break result;
+                };
                 let detail = format!(
                     "{rejected_model} is not available on this ChatGPT plan, trying {next}"
                 );

@@ -67,6 +67,50 @@ impl Provider for CompactionCacheProvider {
 }
 
 #[tokio::test]
+async fn compaction_poll_applies_a_finished_task_with_its_new_tail() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = Arc::new(CompactionCacheProvider {
+        calls: Default::default(),
+        compaction_after_usage: false,
+        discard_compaction: false,
+    });
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    agent.session.use_external_store();
+    for _ in 0..96 {
+        agent.add_message(Role::User, Message::user("history").content);
+    }
+    let compaction = agent.registry.compaction();
+    {
+        let mut manager = compaction.try_write().unwrap();
+        manager.set_budget(10_000);
+        manager.update_observed_input_tokens(9_000);
+        manager
+            .force_compact_with(agent.session.provider_messages(), provider)
+            .unwrap();
+    }
+    agent.add_message(Role::User, Message::user("after cutoff").content);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(event) = agent.poll_compaction_completion_event() {
+                break event;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        event.active_messages,
+        Some(crate::compaction::RECENT_TURNS_TO_KEEP + 1)
+    );
+    assert_eq!(
+        agent.session.compaction.as_ref().unwrap().summary_text,
+        "answer"
+    );
+    assert!(agent.poll_compaction_completion_event().is_none());
+}
+
+#[tokio::test]
 async fn native_compaction_cache_refresh_is_classified_before_compaction_is_announced() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for (compaction_after_usage, discard_compaction) in

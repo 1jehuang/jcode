@@ -385,7 +385,12 @@ pub(super) fn mermaid_block_lines(
     max_width: Option<usize>,
     stream_sequence: Option<u64>,
 ) -> Option<Vec<Line<'static>>> {
-    let terminal_width = max_width.and_then(|width| u16::try_from(width).ok());
+    let terminal_width = match max_width.map(u16::try_from) {
+        Some(Ok(width)) => Some(width),
+        // An unbounded layout width is not a terminal size. Let the renderer
+        // choose its usual dimensions instead of truncating the hint.
+        Some(Err(_)) | None => None,
+    };
     let result = if let Some(sequence) = stream_sequence {
         mermaid::render_mermaid_deferred_with_stream_scope(code, terminal_width, sequence)
     } else if deferred_mermaid_render_context_enabled() {

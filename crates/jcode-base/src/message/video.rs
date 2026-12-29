@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::Path, sync::Arc};
 
 mod decoder;
+pub use jcode_provider_core::recovery::PreviewUnavailable;
 
 /// Media decoding belongs to the submitting client, never the shared gateway.
 /// The request holds only the reader for this turn, not a process-wide cache.
@@ -67,6 +68,8 @@ pub fn valid_metadata(value: &Value) -> bool {
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// A display notice, not an assistant message. Also used to label model input.
 pub const PREVIEW: &str = "Codex video preview: sampled frames only, without audio";
+/// Keep omission independent: another clip in the same request may have worked.
+pub const PREVIEW_OMITTED: &str = "Jcode couldn't decode an optional video preview. Continuing without it. For visual review, share still frames or an H.264 MP4.";
 const OVERSIZE: &str = "Video exceeds 16 MiB. Trim or compress it before attaching.";
 
 /// The native Responses model family with client-executed video reads.

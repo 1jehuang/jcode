@@ -204,6 +204,7 @@ impl App {
             let mut request_start = Instant::now();
             let mut stream = open_stream();
             let mut text_content = String::new();
+            let mut provider_block = None;
             let mut tool_calls: Vec<ToolCall> = Vec::new();
             let mut pending_tools = PendingStreamingTools::default();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
@@ -579,6 +580,10 @@ impl App {
                             StreamEvent::TextDone => {}
                             StreamEvent::MessageEnd { stop_reason } => {
                                 self.streaming.response_output.finish(stop_reason.as_deref());
+                                provider_block = stop_reason.and_then(|reason| {
+                                    jcode_core::provider_block::ProviderBlock::from_stop_reason(&reason)
+                                        .map(|block| (block, reason))
+                                });
                                 self.pause_streaming_tps(true);
                                 self.stream_message_ended = true;
                                 if eager_stream_redraw {
@@ -617,6 +622,7 @@ impl App {
                                     tool_calls.len(),
                                 ));
                                 text_content.clear();
+                                provider_block = None;
                                 tool_calls.clear();
                                 pending_tools.clear();
                                 generated_image_contexts.clear();
@@ -1062,6 +1068,16 @@ impl App {
                         tool_data: None,
                     });
                     self.push_turn_footer(duration);
+                }
+                // Inline mode has no daemon to send ProviderGuardrail. Only
+                // surface the accepted attempt, after any partial answer.
+                if let Some((block, reason)) = provider_block {
+                    self.push_provider_guardrail(
+                        block,
+                        &format!(
+                            "Provider guardrail stopped the response (stop_reason: {reason})."
+                        ),
+                    );
                 }
             } else {
                 // Had tool calls - only display text that came AFTER the last tool

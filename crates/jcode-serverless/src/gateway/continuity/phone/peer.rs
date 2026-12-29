@@ -2,7 +2,7 @@
 //! deployment pins each private listener, not a port supplied by a tenant
 //! or a path read out of the checkpoint. Even a valid pin is usable only
 //! by the process currently holding the authenticated session's lease.
-use super::{InterleaveRequest, Reply, receipts};
+use super::{Reply, Write, receipts};
 use crate::TenantContext;
 use crate::gateway::{GRANT_HEADER, MAX_BODY_BYTES};
 use anyhow::{Context, Result, ensure};
@@ -76,20 +76,26 @@ impl Peers {
         let peers = self.clone();
         let store = ctx.store().clone();
         let path = format!("handoffs/{session}.lock");
-        tokio::task::spawn_blocking(move || {
-            let file = store.scoped_reader(path).ok()?;
-            let lease = file.metadata().ok()?;
+        let lookup = tokio::task::spawn_blocking(move || -> Result<Option<Peer>> {
+            let file = store.scoped_reader(path)?;
+            let lease = file.metadata()?;
             let mut candidates = peers
                 .0
                 .iter()
                 .copied()
                 .filter(|p| p.current() && p.holds(&lease));
-            let peer = candidates.next()?;
-            (candidates.next().is_none() && peer.current()).then_some(peer)
+            let Some(peer) = candidates.next() else {
+                return Ok(None);
+            };
+            Ok((candidates.next().is_none() && peer.current()).then_some(peer))
         })
-        .await
-        .ok()
-        .flatten()
+        .await;
+        // A failed probe is never proof of ownership. Do not connect or send
+        // a grant unless we identified one current lease holder.
+        match lookup {
+            Ok(Ok(peer)) => peer,
+            _ => None,
+        }
     }
 
     async fn connect_owner(&self, ctx: &TenantContext, session: &str) -> Result<Option<TcpStream>> {
@@ -100,6 +106,50 @@ impl Peers {
         // A retired listener's port may already have been reused. Don't
         // even send a header until we have revalidated after connecting.
         Ok((self.owner(ctx, session).await == Some(peer)).then_some(stream))
+    }
+
+    /// Private, passive read of the exact owner's timeline. The marked phone
+    /// /progress route is receipt-only. Never give the phone this connection,
+    /// a raw response or a /result lookup (which would suppress handoff).
+    pub(in crate::gateway::continuity) async fn display(
+        &self,
+        ctx: &TenantContext,
+        session: &str,
+        turn: &str,
+        grant: &str,
+    ) -> Result<Option<crate::gateway::LiveTurnProgress>> {
+        let read = async {
+            let Some(mut stream) = self.connect_owner(ctx, session).await? else {
+                return Ok(None);
+            };
+            ensure!(
+                super::native_id(session)
+                    && super::valid_id(turn)
+                    && grant.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid viewer"
+            );
+            let header = format!(
+                "GET /v1/sessions/{session}/turns/{turn}/progress HTTP/1.1\r\n\
+                Host: 127.0.0.1\r\n{GRANT_HEADER}: {grant}\r\nX-Jcode-Phone-Local: 1\r\n\
+                Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(header.as_bytes()).await?;
+            let mut bytes = Vec::new();
+            stream
+                .take((MAX_BODY_BYTES + 4097) as u64)
+                .read_to_end(&mut bytes)
+                .await?;
+            tokio::task::spawn_blocking(move || {
+                let (status, kind, body) = response_parts("GET", &bytes, MAX_BODY_BYTES)?;
+                ensure!(
+                    status == "HTTP/1.1 200 OK" && kind == Some("Content-Type: application/json"),
+                    "turn transitioning"
+                );
+                Ok(Some(serde_json::from_slice(body)?))
+            })
+            .await?
+        };
+        tokio::time::timeout(Duration::from_secs(4), read).await?
     }
 
     /// Rolling compatibility with an owner that predates the Stop descriptor.
@@ -145,7 +195,7 @@ impl Peers {
         session: &str,
         turn: &str,
         grant: &str,
-        message: Option<InterleaveRequest>,
+        message: Option<Write>,
     ) -> Reply {
         let attempt = async {
             let Some(mut stream) = self.connect_owner(ctx, session).await? else {
@@ -173,11 +223,11 @@ fn exclusive(info: &str, pid: u32, inode: u64) -> bool {
         fields.next() == Some("FLOCK")
             && fields.next() == Some("ADVISORY")
             && fields.next() == Some("WRITE")
-            && fields.next().and_then(|p| p.parse().ok()) == Some(pid)
+            && fields.next().is_some_and(|p| p.parse::<u32>() == Ok(pid))
             && fields
                 .next()
-                .and_then(|s| s.rsplit(':').next()?.parse().ok())
-                == Some(inode)
+                .and_then(|s| s.rsplit(':').next())
+                .is_some_and(|n| n.parse::<u64>() == Ok(inode))
             && fields.eq(["0", "EOF"])
     })
 }
@@ -221,7 +271,7 @@ impl Peer {
         let start = stat
             .rsplit_once(')')
             .and_then(|(_, s)| s.split_whitespace().nth(19));
-        start.and_then(|s| s.parse().ok()) == Some(self.started)
+        start.is_some_and(|s| s.parse::<u64>() == Ok(self.started))
             && fs::read_link(format!("{path}/fd/{}", self.fd)).is_ok_and(|p| {
                 p.as_os_str() == std::ffi::OsStr::new(&format!("socket:[{}]", self.inode))
             })
@@ -233,10 +283,11 @@ async fn exchange(
     session: &str,
     turn: &str,
     grant: &str,
-    message: Option<InterleaveRequest>,
+    message: Option<Write>,
 ) -> Result<Reply> {
-    let (method, action, body) = match message {
-        Some(message) => ("POST", "interleave", serde_json::to_vec(&message)?),
+    let (method, action, body) = match &message {
+        Some(Write::Interleave(message)) => ("POST", "interleave", serde_json::to_vec(message)?),
+        Some(Write::Background(command)) => ("POST", "background", serde_json::to_vec(command)?),
         None => ("GET", "progress", Vec::new()),
     };
     ensure!(
@@ -246,10 +297,15 @@ async fn exchange(
     // Rebuild a one-hop request, never forward the account bearer, cookies,
     // arbitrary headers or redirects. Old owners ignore both view headers
     // and use their local registry. New owners return only user receipts.
+    let view = if super::valid_mobile_id(session) {
+        ""
+    } else {
+        "X-Jcode-Continuity-View: mobile\r\n"
+    };
     let header = format!(
         "{method} /v1/sessions/{session}/turns/{turn}/{action} HTTP/1.1\r\n\
         Host: 127.0.0.1\r\n{GRANT_HEADER}: {grant}\r\nContent-Type: application/json\r\n\
-        X-Jcode-Continuity-View: mobile\r\nX-Jcode-Phone-Local: 1\r\n\
+        {view}X-Jcode-Phone-Local: 1\r\n\
         Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
@@ -265,25 +321,29 @@ async fn exchange(
         .take((limit + 4097) as u64)
         .read_to_end(&mut bytes)
         .await?;
+    if let Some(Write::Background(command)) = message {
+        let (status, kind, body) = response_parts(method, &bytes, limit)?;
+        return Ok(match status {
+            "HTTP/1.1 200 OK"
+                if kind == Some("Content-Type: application/json")
+                    && body == command.moved().as_bytes() =>
+            {
+                Reply::Moved(command)
+            }
+            "HTTP/1.1 409 Conflict" | "HTTP/1.1 404 Not Found" => Reply::Missing,
+            _ => Reply::Unavailable,
+        });
+    }
     response(method, &bytes, limit)
 }
 
 // Only the gateway's small, fixed Connection: close response format. Don't
 // pipe private progress, untrusted bodies or arbitrary HTTP back to Mobile.
-fn response(method: &str, bytes: &[u8], limit: usize) -> Result<Reply> {
-    #[derive(serde::Deserialize)]
-    struct Progress {
-        seq: u64,
-        #[serde(default)]
-        events: Vec<Event>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Event {
-        kind: String,
-        display_role: Option<String>,
-        #[serde(default)]
-        client_ids: Vec<String>,
-    }
+fn response_parts<'a>(
+    method: &str,
+    bytes: &'a [u8],
+    limit: usize,
+) -> Result<(&'a str, Option<&'a str>, &'a [u8])> {
     let end = bytes
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -303,6 +363,24 @@ fn response(method: &str, bytes: &[u8], limit: usize) -> Result<Reply> {
             && lines.next().is_none(),
         "invalid owner reply"
     );
+    Ok((status, kind, body))
+}
+
+fn response(method: &str, bytes: &[u8], limit: usize) -> Result<Reply> {
+    #[derive(serde::Deserialize)]
+    struct Progress {
+        seq: u64,
+        #[serde(default)]
+        events: Vec<Event>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Event {
+        kind: String,
+        display_role: Option<String>,
+        #[serde(default)]
+        client_ids: Vec<String>,
+    }
+    let (status, kind, body) = response_parts(method, bytes, limit)?;
     match (method, status) {
         ("GET", "HTTP/1.1 404 Not Found") | ("POST", "HTTP/1.1 409 Conflict") => Ok(Reply::Missing),
         ("POST", "HTTP/1.1 400 Bad Request") => Ok(Reply::Rejected),

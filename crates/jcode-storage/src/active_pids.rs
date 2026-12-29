@@ -64,6 +64,15 @@ pub fn register_active_pid(session_id: &str, pid: u32) {
     }
 }
 
+/// The other live process that owns `session_id`, if there is one. Servers
+/// share session and swarm files, so check this before starting a session
+/// that nobody asked for by name.
+pub fn session_owned_elsewhere(session_id: &str) -> Option<u32> {
+    let raw = std::fs::read_to_string(active_pids_dir()?.join(session_id)).ok()?;
+    let owner = raw.trim().parse::<u32>().ok()?;
+    (owner != std::process::id() && process_is_running(owner)).then_some(owner)
+}
+
 /// Remove the active-PID record for `session_id`, if present.
 pub fn unregister_active_pid(session_id: &str) {
     if let Some(dir) = active_pids_dir() {

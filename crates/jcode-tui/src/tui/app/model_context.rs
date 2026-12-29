@@ -5,6 +5,7 @@ pub(super) use model_commands::*;
 mod fallback_recovery;
 
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
 
 /// Reroute target offered after a provider guardrail/refusal stop. Guardrail
 /// refusals are model-side policy stops, so retrying the same model rarely
@@ -376,10 +377,14 @@ impl App {
         if self.is_processing {
             return false;
         }
-        if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
+        let config = crate::config::Config::load().provider;
+        if config.cross_provider_failover != crate::config::CrossProviderFailoverMode::Countdown
+            || (!config.same_provider_account_failover
+                && pending
+                    .prompt
+                    .target_route
+                    .as_deref()
+                    .is_some_and(|target| self.same_provider_failover_target(target)))
         {
             self.cancel_pending_provider_failover("Auto-switch disabled");
             return true;
@@ -615,26 +620,6 @@ impl App {
             None
         };
         self.offer_fallback_after_error_with_payload(error, remote_resend)
-    }
-
-    /// The pool identity is independent of model availability. A failed source
-    /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
-        let api_key = if key.ends_with("-api") {
-            true
-        } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
-            false
-        } else {
-            crate::provider_catalog::login_providers()
-                .iter()
-                .find(|login| login.id == key)
-                .map(|login| {
-                    login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
-                })
-                .unwrap_or(true)
-        };
-        Some((key, api_key))
     }
 
     pub(super) fn clear_pending_fallback_offer(&mut self) {
@@ -1198,10 +1183,41 @@ impl App {
         }
     }
 
+    /// Keep the diagnostic in the existing message for Copy. The title holds
+    /// the redacted summary, just like a restored notice from another client.
+    pub(super) fn push_provider_guardrail(&mut self, block: ProviderBlock, message: &str) {
+        let mut notice = DisplayMessage::system(format!("[guardrail] {message}"));
+        notice.title = Some(block.detail().into());
+        self.push_display_message(notice);
+    }
+
     /// Attach router chrome to the originating notice only, not to every
     /// subsequent retry/fallback message that mentions the same failure.
     pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
-        if (crate::provider::error_looks_like_credential_failure(cause)
+        // TurnStopped can be followed by Error with the same diagnostic but
+        // no stop reason. Don't echo it as an unredacted second error.
+        if notice.role == "error"
+            && self.display_messages().last().is_some_and(|last| {
+                last.role == "system"
+                    && last.content.strip_prefix("[guardrail] ") == Some(cause)
+                    && last
+                        .title
+                        .as_deref()
+                        .and_then(ProviderBlock::from_detail)
+                        .is_some()
+            })
+        {
+            return;
+        }
+        // Compaction can discard the only evidence of a content block, e.g.
+        // the JSON code beside an opaque message. Retain the original for
+        // explicit Copy, not an abbreviated diagnostic with /fix appended.
+        if notice.role == "error"
+            && let Some(block) = ProviderBlock::from_error(cause)
+        {
+            notice.content = cause.to_owned();
+            notice.title = Some(block.detail().into());
+        } else if (crate::provider::error_looks_like_credential_failure(cause)
             || jcode_provider_core::is_definitive_usage_exhaustion(cause)
             || cause.contains("selected account is missing from the cloud vault")
             || cause.to_ascii_lowercase().contains("rate limit"))

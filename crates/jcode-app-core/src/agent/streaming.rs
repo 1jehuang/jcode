@@ -224,10 +224,14 @@ impl Agent {
             {
                 let images =
                     super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
-                let _ = tx.send(ServerEvent::SidePaneImages {
+                let event = ServerEvent::SidePaneImages {
                     session_id: self.session.id.clone(),
                     images,
-                });
+                };
+                if tx.send(event).is_err() {
+                    // A lost viewer must not prevent checkpointing remote effects.
+                    crate::logging::debug("Client disconnected before tool image delivery");
+                }
             }
         });
         if let Some((assistant, user)) = round {
@@ -277,16 +281,22 @@ impl Agent {
         }
         item
     }
-}
 
-pub(super) fn stream_interruption(error: &anyhow::Error) -> Option<String> {
-    if error
-        .downcast_ref::<StreamError>()
-        .is_some_and(|e| e.retry_after_secs.is_some())
-    {
-        return None;
+    pub(super) fn stream_interruption(&self, error: &anyhow::Error) -> Option<String> {
+        // Only the in-process tenant transport can attest to a draft EOF.
+        // Any context, including prepare_stream_item's execution fence, wins.
+        if error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>() {
+            return (error.chain().len() == 1 && !self.provider.relays_remote_agent_activity())
+                .then(|| error.to_string());
+        }
+        if error
+            .downcast_ref::<StreamError>()
+            .is_some_and(|e| e.retry_after_secs.is_some())
+        {
+            return None;
+        }
+        crate::network_retry::classify_network_interruption(error.as_ref())
     }
-    crate::network_retry::classify_network_interruption(error.as_ref())
 }
 
 fn stream_keepalive_interval() -> Duration {

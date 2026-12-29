@@ -1,0 +1,147 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Stale cache reads cleared",
+  "caption": "A corrected response that withdraws an earlier cache read no longer leaves those tokens in /cache.",
+  "alt_before": "The cache total still includes 2,048 tokens.",
+  "alt_after": "The cache total no longer includes the withdrawn read.",
+  "size": [
+    80,
+    24
+  ],
+  "history": {
+    "provider_name": "openai",
+    "server_name": "atlas",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Check the parser."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ],
+    "provider_model": "gpt-5.4"
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "kv_cache_request",
+          "system_static_hash": 1,
+          "tools_hash": 2,
+          "messages_hash": 3,
+          "message_hashes": [
+            11
+          ],
+          "message_count": 1,
+          "tool_count": 1,
+          "system_static_chars": 10,
+          "tools_json_chars": 20,
+          "messages_json_chars": 30
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "tokens",
+          "input": 2720,
+          "prompt_tokens": 2720,
+          "output": 159,
+          "cache_read_input": 2048
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "tokens",
+          "input": 2720,
+          "prompt_tokens": 2720,
+          "output": 159
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "message_end"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "done",
+          "id": 0
+        }
+      }
+    },
+    {
+      "wait": "partial usage|API rates"
+    },
+    {
+      "keys": "/cache\r"
+    },
+    {
+      "wait": "Cache stats"
+    },
+    {
+      "keys": "\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~"
+    },
+    {
+      "wait": "KV cache stats"
+    },
+    {
+      "keys": "\u001b[6~\u001b[6~\u001b[6~\u001b[6~\u001b[6~"
+    }
+  ],
+  "ready": "Check the parser",
+  "expect": {
+    "before": "total_cache_read_tokens: 2.05k \\(2,048\\)",
+    "after": "total_cache_read_tokens: 0"
+  },
+  "focus": {
+    "first": "total_cache_read_tokens:",
+    "last": "total_cache_read_tokens:"
+  }
+}

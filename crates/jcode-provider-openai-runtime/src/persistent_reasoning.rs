@@ -152,6 +152,7 @@ pub(super) enum Fallback {
         sources: Vec<BudgetSource>,
         clock: Option<(usize, Value)>,
         local_clock_calls: Vec<usize>,
+        suspended_compaction: Option<Value>,
     },
 }
 
@@ -197,6 +198,17 @@ pub(super) fn finish_request(
             codex.then_some(Fallback::Codex)
         }
         _ if enabled(&request) => Some(Fallback::Native {
+            // The API treats context_management as abridged tool history even
+            // below its threshold. A switch (including stateless replay) adds
+            // the clock in input, so only that form must suspend auto-compaction.
+            // Fresh Persistent requests put both reasoning and clock up front.
+            suspended_compaction: if request.get("reasoning").is_none() {
+                request
+                    .as_object_mut()
+                    .and_then(|r| r.remove("context_management"))
+            } else {
+                None
+            },
             sources: budget_sources(messages).collect(),
             local_clock_calls: alias_local_clock_calls(&mut request),
             clock: api_tools.iter().enumerate().find_map(|(index, tool)| {
@@ -284,6 +296,7 @@ impl Fallback {
     pub(super) fn rejection(&self, body: &str) -> Option<&'static str> {
         const SWITCH: &str =
             "Use a configuration_update to switch to persistent reasoning after the first request.";
+        const TOOL_HISTORY: &str = "Tool updates require the full tool history.";
         let body = body.trim();
         let parsed = serde_json::from_str::<Value>(body);
         let message = if let Ok(error) = &parsed {
@@ -298,15 +311,18 @@ impl Fallback {
                 match key.as_str() {
                     "message" | "detail" if message.is_none() => message = Some(value.as_str()?),
                     "type" | "code" if value.is_null() || value == "invalid_request_error" => {}
-                    // The API reports this particular switch as invalid_value.
                     // Never treat a generic parameter error as a retry signal.
                     "code"
-                        if value == "invalid_value"
-                            && fields.get("type").and_then(Value::as_str)
-                                == Some("invalid_request_error")
-                            && fields.get("param").and_then(Value::as_str)
-                                == Some("reasoning.experimental.persistent")
-                            && fields.get("message").and_then(Value::as_str) == Some(SWITCH) => {}
+                        if fields.get("type")?.as_str()? == "invalid_request_error"
+                            && matches!(
+                                (
+                                    value.as_str()?,
+                                    fields.get("param")?.as_str()?,
+                                    fields.get("message")?.as_str()?
+                                ),
+                                ("invalid_value", "reasoning.experimental.persistent", SWITCH)
+                                    | ("unsupported_value", "input", TOOL_HISTORY)
+                            ) => {}
                     "param" if value.is_null() || value.is_string() => {}
                     _ => return None,
                 }
@@ -319,8 +335,7 @@ impl Fallback {
             SWITCH => Some("OpenAI rejected the Persistent reasoning switch"),
             // The clock configuration_update needs unabridged tool history.
             // Replay at Max with the function clock and client budgets.
-            "Tool updates require the full tool history."
-            | "Tool updates require the full tool history"
+            TOOL_HISTORY | "Tool updates require the full tool history"
                 if matches!(self, Self::Native { .. }) =>
             {
                 Some("OpenAI rejected the clock tool update")
@@ -341,11 +356,15 @@ impl Fallback {
             sources,
             clock,
             local_clock_calls,
+            suspended_compaction,
         } = self
         else {
             // Codex already has the local tools and exact client budgets.
             return;
         };
+        if let Some(compaction) = suspended_compaction {
+            request["context_management"] = compaction;
+        }
         if let Some(tools) = request["tools"].as_array_mut() {
             tools.retain(|tool| tool["type"] != "clock");
             if let Some((index, clock)) = clock {

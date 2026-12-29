@@ -305,7 +305,32 @@ impl Drop for Reservation {
     }
 }
 
-/// Covers the entire executor future, including tools and cancellation by dropping it.
+// Only the coordinator at a completed response boundary yields a listener.
+// Keep the executor (including its grant and session lease) pinned but unpolled
+// until we hold a new reservation. No detached task can resume a cancelled turn.
+type TodoListener = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+tokio::task_local! {
+    static TODO_IDLE: tokio::sync::mpsc::UnboundedSender<TodoListener>;
+}
+
+/// Await a passive todo signal, never a model or tool call. This is not a
+/// general-purpose sleep: normal `bg wait` and tool execution stay metered.
+pub async fn park_for_todo_event<T: Send + 'static>(
+    listener: impl std::future::Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    let Ok(sender) = TODO_IDLE.try_with(Clone::clone) else {
+        return listener.await;
+    };
+    let (done, result) = tokio::sync::oneshot::channel();
+    sender
+        .send(Box::pin(async move {
+            let _ = done.send(listener.await);
+        }))
+        .map_err(|_| anyhow::anyhow!("todo listener lost its turn"))?;
+    result.await.context("todo listener was dropped")?
+}
+
+/// Covers active execution, including tools and cancellation by dropping it.
 /// No accounting files or timers are created for local execution.
 pub async fn meter<T>(
     ctx: &TenantContext,
@@ -315,6 +340,8 @@ pub async fn meter<T>(
         return future.await;
     }
     let mut reservation = Reservation::acquire(ctx)?;
+    let (sender, mut idle) = tokio::sync::mpsc::unbounded_channel();
+    let future = TODO_IDLE.scope(sender, future);
     tokio::pin!(future);
     loop {
         let deadline = tokio::time::Instant::from_std(
@@ -322,6 +349,11 @@ pub async fn meter<T>(
         );
         tokio::select! {
             biased;
+            Some(listener) = idle.recv() => {
+                drop(reservation);
+                listener.await;
+                reservation = Reservation::acquire(ctx)?;
+            }
             _ = tokio::time::sleep_until(deadline) => {
                 drop(reservation);
                 reservation = Reservation::acquire(ctx)?;

@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "github/delivery/http_tests.rs"]
+mod github_relay;
+
 const TURN: &str = "/v1/sessions/room/turn";
 const BODY: &str = r#"{"prompt":"hello","provider":"openai"}"#;
 const CAPS: &str = "X-Jcode-Capabilities: turns.v1, env.sandbox.v1, turns.stream.v1\r\n";
@@ -177,6 +180,8 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
         let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
         assert_eq!(health.contains(CAP_ENV_SANDBOX_V1), verify && execute);
         assert!(!health.contains(CAP_MOBILE_CLOUD_V1));
+        assert!(!health.contains(jcode_form_wire::ATTACH_CAP));
+        assert!(!health.contains(CAP_SANDBOX_GITHUB_RELAY_V1));
         if !verify || !execute {
             let reply = f
                 .post(TURN, "openai", &format!("{CAPS}{AUTH}{ID}"), BODY)
@@ -299,6 +304,194 @@ async fn mobile_keeps_its_private_scope_and_directory() {
 }
 
 #[tokio::test]
+async fn mobile_slow_optional_discovery_returns_the_original_create_as_json() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let vault = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fixture::with_proxy(
+        TenantGrantSigner::new(SecretString::new("slow-attach")),
+        format!("http://{}", vault.local_addr().unwrap()),
+        |handlers| handlers.mobile_models = Some(|_| vec![]),
+    )
+    .await;
+    let proxy = async {
+        let (mut routing, _) = vault.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut routing)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert!(line.starts_with("GET /v1/vault/routing "));
+        routing
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        let (mut stalled, _) = vault.accept().await.unwrap();
+        line.clear();
+        BufReader::new(&mut stalled)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert!(line.starts_with("GET /v1/vault/providers "));
+        stalled // Hold open until the gateway has responded.
+    };
+    let caps = format!("X-Jcode-Capabilities: {}\r\n", jcode_form_wire::ATTACH_CAP);
+    let create = f.post(
+        "/v1/mobile/cloud",
+        "anthropic",
+        &caps,
+        r#"{"req":"create_session"}"#,
+    );
+    let (response, _stalled) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(create, proxy)
+    })
+    .await
+    .expect("waiting for optional discovery must not cost the 5 s vault timeout");
+    assert!(response.starts_with("HTTP/1.1 200") && response.contains("application/json"));
+    let attached: serde_json::Value =
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(attached["event"]["ev"], "attached");
+    assert!(attached["event"]["session"]["session_id"].is_string());
+}
+
+#[tokio::test]
+async fn mobile_attach_wire_matches_the_authorized_runtime_only_for_idle_same_provider() {
+    use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
+    use jcode_form_wire::{ATTACH_CAP, ATTACH_MIME, decode_attach};
+    use serde_json::{Value, json};
+
+    let signer = TenantGrantSigner::new(SecretString::new("mobile-attach"));
+    let proxy = AuthProxyServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        "127.0.0.1:1".parse().unwrap(),
+        signer.clone(),
+        TenantSecretVault::new(),
+    )
+    .await
+    .unwrap();
+    let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
+        handlers.mobile_models = Some(|slots| {
+            assert_eq!(slots, ["anthropic"]);
+            vec![jcode_harness_api::ModelRouteInfo {
+                api_method: "serverless:anthropic".into(),
+                model: "test-model".into(),
+                available: true,
+                provider: "Test".into(),
+                detail: String::new(),
+                usage: None,
+            }]
+        });
+        handlers.mobile_oauth = Some(|_, manifest, provider| {
+            assert_eq!(provider, "anthropic");
+            MobileAccountPreview::for_route(&manifest.routes[0], manifest).map(Some)
+        });
+    })
+    .await;
+    let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
+    assert!(health.contains(ATTACH_CAP));
+    let upload = json!({"account_token":"account-canary", "provider":"anthropic",
+        "credentials":{"anthropic":"private-test-login"},
+        "routing":{"version":1,"failover_enabled":true,"routes":[
+            {"slot":"anthropic","provider":"anthropic","account_key":"claude:private",
+             "auto_switch":true,"masked_email":"a***e@example.test"}
+        ]}
+    });
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let cloud = "/v1/mobile/cloud";
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let post = |owner, provider: &str, input: Value| {
+        let grant = f
+            .signer
+            .issue(&TenantId::remote(owner).unwrap(), provider, 60);
+        client
+            .post(format!("http://{}{cloud}", f.gateway.addr()))
+            .header(GRANT_HEADER, grant.expose())
+            .header(CAPABILITIES_HEADER, format!("turns.v1, {ATTACH_CAP}"))
+            .json(&input)
+            .send()
+    };
+    let mut input = json!({"req":"create_session"});
+    for _ in 0..2 {
+        let response = post("alice", "anthropic", input).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], ATTACH_MIME);
+        let bytes = response.bytes().await.unwrap();
+        let (first, second) = decode_attach(&bytes, MAX_BODY_BYTES).unwrap();
+        let attached: Value = serde_json::from_slice(first).unwrap();
+        let runtime: Value = serde_json::from_slice(second).unwrap();
+        let id = &attached["event"]["session"]["session_id"];
+        assert_eq!(attached["event"]["ev"], "attached");
+        assert_eq!(runtime["event"]["session_id"], *id);
+        assert_eq!(runtime["event"]["routes"][0]["model"], "test-model");
+        assert_eq!(runtime["event"]["auth_method"], "oauth");
+        assert_eq!(
+            runtime["selected_account_masked_email"],
+            "a***e@example.test"
+        );
+        assert!(!runtime.to_string().contains("private"));
+        let read = json!({"req":"get_runtime_info", "session_id":id});
+        let normal = post("alice", "anthropic", read).await.unwrap();
+        assert_eq!(normal.headers()["content-type"], "application/json");
+        assert_eq!(normal.json::<Value>().await.unwrap(), runtime);
+        input = json!({"req":"attach_session", "session_id":id});
+    }
+    for cap in ["", "X-Jcode-Capabilities: wire.attach.v10\r\n"] {
+        let response = f.post(cloud, "anthropic", cap, &input.to_string()).await;
+        assert!(response.contains("application/json") && response.contains("attached"));
+    }
+    let other = post("alice", "openai", input.clone()).await.unwrap();
+    assert_eq!(other.headers()["content-type"], "application/json");
+    assert_eq!(
+        other.json::<Value>().await.unwrap()["provider"],
+        "anthropic"
+    );
+    let missing = post("bob", "anthropic", input.clone()).await.unwrap();
+    let error = missing.json::<Value>().await.unwrap();
+    assert_eq!(error["event"]["ev"], "error");
+    assert!(error.get("provider").is_none());
+    assert_eq!(post("alice", "worker", input).await.unwrap().status(), 403);
+    assert!(f.executed.try_recv().is_err());
+}
+
+#[test]
+fn mobile_preview_rejects_raw_invalid_and_ambiguous_login_hints() {
+    use jcode_provider_core::VaultRoutingManifest;
+    use serde_json::json;
+    let selected = |mask| {
+        let m: VaultRoutingManifest = serde_json::from_value(json!({"routes":[
+            {"provider":"openai", "account_key":"openai:one", "masked_email":mask},
+            {"provider":"openai", "account_key":"openai:two", "masked_email":"a***z@example.test"}
+        ]}))
+        .unwrap();
+        MobileAccountPreview::for_route(&m.routes[0], &m).unwrap()
+    };
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!("a***z@example.test"),
+        json!("user@example.test"),
+        json!("private-label"),
+    ] {
+        assert_eq!(selected(invalid), MobileAccountPreview::OAuth(None));
+    }
+    assert_eq!(
+        selected(json!("p*@example.test")),
+        MobileAccountPreview::OAuth(Some("p*@example.test".into()))
+    );
+}
+
+#[tokio::test]
 async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
     use serde_json::{Value, json};
@@ -314,16 +507,21 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     .unwrap();
     let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
         handlers.mobile_models = Some(|_| vec![]);
+        handlers.mobile_oauth = Some(|_, manifest, provider| {
+            assert_eq!(provider, "openai", "must use the selection, not the grant");
+            let selected = manifest.routes.iter().find(|r| r.slot == provider).unwrap();
+            MobileAccountPreview::for_route(selected, manifest).map(Some)
+        });
     })
     .await;
     // An old provider is still stored. Its presence doesn't make it the
     // preferred account, even though the phone uses it to discover the vault.
-    let upload = json!({
+    let mut upload = json!({
         "account_token":"account-canary", "provider":"anthropic",
         "credentials":{"anthropic":"old-test-login", "openai":"preferred-test-login"},
         "routing":{"version":1,"failover_enabled":true,"routes":[
-            {"slot":"anthropic","provider":"anthropic","account_key":"claude:old","priority":2,"auto_switch":true},
-            {"slot":"openai","provider":"openai","account_key":"openai:preferred","priority":0,"auto_switch":true}
+            {"slot":"anthropic","provider":"anthropic","account_key":"claude:old","priority":2,"auto_switch":true,"masked_email":"o***d@work.test"},
+            {"slot":"openai","provider":"openai","account_key":"openai:preferred","priority":0,"auto_switch":true,"masked_email":"p***l@example.test"}
         ]}
     });
     let exchange = http_call(
@@ -346,13 +544,60 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     assert_eq!(created["execution_environments"], json!([]));
     assert!(!create.contains("preferred") && !create.contains("old-test-login"));
     let id = created["event"]["session"]["session_id"].as_str().unwrap();
-    for req in ["get_runtime_info", "attach_session"] {
+    for (req, model_key) in [
+        ("get_runtime_info", Some("model")),
+        ("list_models", Some("current")),
+        ("attach_session", None),
+    ] {
         let body = json!({"req":req, "session_id":id}).to_string();
-        assert_eq!(
-            decode(&f.post(cloud, "anthropic", "", &body).await)["provider"],
-            "openai"
-        );
+        let reply = decode(&f.post(cloud, "anthropic", "", &body).await);
+        assert_eq!(reply["provider"], "openai");
+        if req == "get_runtime_info" {
+            assert_eq!(reply["event"]["auth_method"], "oauth");
+            assert_eq!(reply["selected_account_masked_email"], "p***l@example.test");
+            assert!(reply.get("auth_method").is_none());
+            assert!(reply.get("served_model").is_none());
+            assert!(reply.get("session_api_cost").is_none());
+            let wire = reply.to_string();
+            assert!(
+                !wire.contains("preferred")
+                    && !wire.contains("account_key")
+                    && !wire.contains("work.test")
+            );
+        } else {
+            assert!(reply.get("selected_account_masked_email").is_none());
+        }
+        if let Some(key) = model_key {
+            assert_eq!(
+                reply["event"][key],
+                jcode_provider_core::DEFAULT_OPENAI_MODEL
+            );
+        }
     }
+    // Changing the vault before sending must change the preview on the next
+    // full read, without becoming a pin or a billable inference.
+    upload["routing"]["routes"][1]["account_key"] = "openai-api".into();
+    upload["routing"]["routes"][1]["auto_switch"] = false.into();
+    upload["credentials"]["openai"] = "private-key-canary".into();
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let full = json!({"req":"get_runtime_info", "session_id":id});
+    let reply = decode(&f.post(cloud, "anthropic", "", &full.to_string()).await);
+    assert_eq!(reply["event"]["auth_method"], "api_key");
+    assert!(reply.get("selected_account_masked_email").is_none());
+    assert!(reply.get("auth_method").is_none() && reply.get("session_api_cost").is_none());
+    let info = json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]});
+    let passive = decode(&f.post(cloud, "anthropic", "", &info.to_string()).await);
+    assert_eq!(passive["event"]["model"], reply["event"]["model"]);
+    assert!(passive["event"].get("auth_method").is_none());
+    assert!(passive.get("selected_account_masked_email").is_none());
     assert!(f.executed.try_recv().is_err());
     let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
     let headers = format!("{ID}{AUTH}X-Jcode-Stream-Turn: 1\r\n");
@@ -368,7 +613,9 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     );
     let (_, req) = f.executed.try_recv().unwrap();
     assert_eq!(req.provider, "openai");
-    assert!(req.context.unwrap().route.is_none());
+    let context = req.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
     assert!(f.executed.try_recv().is_err());
 }
 
@@ -448,6 +695,12 @@ async fn mobile_cost_is_scoped_and_passive_info_does_not_authorize_or_renew() {
         assert_eq!(runtime["session_api_cost"], expected);
         assert_eq!(runtime["auth_method"], "api_key");
         assert!(runtime.get("active_turn_id").is_none());
+        let attach = json!({"req":"attach_session", "session_id":id});
+        let caps = format!("X-Jcode-Capabilities: {}\r\n", jcode_form_wire::ATTACH_CAP);
+        let response = f
+            .post("/v1/mobile/cloud", "anthropic", &caps, &attach.to_string())
+            .await;
+        assert!(response.contains("application/json") && response.contains("active_turn_id"));
         assert!(info(&other).await.get("session_api_cost").is_none());
         finish.notify_one();
     };

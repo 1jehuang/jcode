@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
 mod phone;
+mod tool_history;
+mod web_search;
 
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
@@ -51,6 +53,62 @@ impl Fixture {
                 Box::pin(async move {
                     ensure!(id == ID && ctx.tenant_id().as_key() == "owner");
                     let mut context = request.context.unwrap();
+                    if request.prompt == "tools" {
+                        let report = live_event_reporter().unwrap();
+                        report(LiveTurnEvent::Text {
+                            text: "Checking".into(),
+                        });
+                        report(LiveTurnEvent::Text {
+                            text: " now.".into(),
+                        });
+                        report(LiveTurnEvent::Reasoning {
+                            text: "private thought".into(),
+                        });
+                        for (id, name) in [("one", "read"), ("two", "bash")] {
+                            report(LiveTurnEvent::ToolStart {
+                                id: id.into(),
+                                name: name.into(),
+                            });
+                            report(LiveTurnEvent::ToolInput {
+                                id: Some(id.into()),
+                                delta: r#"{"command":"private arguments","int"#.into(),
+                            });
+                        }
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("one".into()),
+                            delta: r#"ent":"Read the report"}"#.into(),
+                        });
+                        report(LiveTurnEvent::ToolExec { id: "one".into() });
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("two".into()),
+                            delta: r#"ent":"Run the tests","env":"private"}"#.into(),
+                        });
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::ToolExec { id: "two".into() });
+                        for (id, is_error) in [("two", true), ("one", false)] {
+                            report(LiveTurnEvent::ToolDone {
+                                id: id.into(),
+                                output: "private output".into(),
+                                is_error,
+                            });
+                        }
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::Text {
+                            text: "Continuing.".into(),
+                        });
+                        entered.notify_one();
+                        release.notified().await;
+                        ensure!(
+                            !cancellation::current_progress()
+                                .unwrap()
+                                .snapshot()
+                                .delivery_lost
+                        );
+                    }
                     if request.prompt == "moving" {
                         if let Some(state) = handoff::take_resume() {
                             ensure!(state == json!({"completed": 1}));
@@ -93,6 +151,25 @@ impl Fixture {
                         report(LiveTurnEvent::Text {
                             text: "still working".into(),
                         });
+                        report(LiveTurnEvent::ToolStart {
+                            id: "check".into(),
+                            name: "read".into(),
+                        });
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("check".into()),
+                            delta: r#"{"intent":"Check the map","path":"private arguments"}"#
+                                .into(),
+                        });
+                        report(LiveTurnEvent::ToolExec { id: "check".into() });
+                        if request.prompt == "follow" {
+                            // Exceeds the live relay limit. The peer must preserve
+                            // the original UTF-8 size without sending the result.
+                            report(LiveTurnEvent::ToolDone {
+                                id: "other".into(),
+                                output: "private界".repeat(8000),
+                                is_error: false,
+                            });
+                        }
                         let mut inbox = live_interleave_receiver().unwrap();
                         entered.notify_one();
                         let messages = inbox.recv().await;
@@ -129,6 +206,9 @@ impl Fixture {
                             jcode_tool_types::UnknownToolOutcome::new("lost receipt"),
                         ));
                     }
+                    if request.prompt == "fail" {
+                        anyhow::bail!("ordinary failure");
+                    }
                     if request.prompt == "lost-inference" {
                         return Err(anyhow::anyhow!("execution worker disconnected")
                             .context("hosted turn outcome unknown: inference worker disconnected or silent")
@@ -154,6 +234,17 @@ impl Fixture {
                         ensure!(context.history[4]["content"][0]["text"] == "local addition");
                     }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
+                    if request.prompt == "search" {
+                        web_search::search(&mut context.history, entered, release).await;
+                    }
+                    if request.prompt == "failed-check" {
+                        context.history.push(json!({"role":"assistant", "content":[
+                            {"type":"tool_use", "id":"x", "name":"edit", "input":{"intent":"Check file"}}
+                        ]}));
+                        context.history.push(json!({"role":"user", "content":[
+                            {"type":"tool_result", "tool_use_id":"x", "is_error":true, "content":"Not applied"}
+                        ]}));
+                    }
                     context.history.push(json!({"role":"assistant", "content":[{"type":"text","text":"done on gateway"}]}));
                     Ok(TurnResult {
                         context: Some(context),
@@ -219,6 +310,12 @@ impl Fixture {
             .json(&json!({"provider":"anthropic", "prompt":prompt, "context":{
                 "system":"desktop-private-policy", "submitting_client_env":"laptop", "tool_scope":{"only":[]}}}))
     }
+    fn fresh(&self, turn: &str, after: &str, revision: Option<&str>) -> RequestBuilder {
+        self.phone(turn, FIRST).json(&json!({
+            "session_id":ID, "revision":revision, "after_turn_id":after,
+            "content":if revision.is_some() {"phone"} else {"new question"}
+        }))
+    }
     async fn wait_for(&self, state: &str) -> Result<Value> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -234,6 +331,116 @@ impl Fixture {
         })
         .await?
     }
+}
+
+#[tokio::test]
+async fn abandoned_desktop_attempt_requires_review_and_never_replays() -> Result<()> {
+    let f = Fixture::start().await?;
+    let root = f._root.path().join("tenants/owner");
+    let path = root.join(format!("sessions/{ID}.checkpoint.json"));
+    let lock = root.join(format!("handoffs/{ID}.lock"));
+    let handoff = root.join(format!("handoffs/{ID}.json"));
+    let view = || async {
+        f.read(ID)
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    // A first native request with no final result and no boot authorization.
+    assert_eq!(f.desktop(FIRST, "lost").send().await?.status(), 409);
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp.as_object_mut().unwrap().remove("continuity");
+    cp["unfinished"] = json!(true);
+    cp["pending_turn_id"] = json!(FIRST);
+    let write = |value: &Value| std::fs::write(&path, value.to_string());
+    write(&cp)?;
+    let owner = std::fs::File::open(&lock)?;
+    owner.try_lock()?;
+    assert_eq!(view().await?["active_turn_id"], FIRST);
+    assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 409);
+    owner.unlock()?;
+    std::fs::write(&handoff, b"{}")?;
+    assert_eq!(view().await?["reason"], "handoff");
+    assert!(f.wait_for("blocked").await?.get("after_turn_id").is_none());
+    std::fs::remove_file(&handoff)?;
+    for (key, value) in [
+        ("pending_dispatch", json!(SECOND)),
+        ("grant_provider", json!("anthropic")),
+        ("recent_attempt_ids", json!([])),
+        ("recent_attempt_ids", json!([FIRST, SECOND])),
+        ("provider", json!("worker")),
+        (
+            "continuity",
+            json!({"turn_id":SECOND,"outcome":"executing"}),
+        ),
+    ] {
+        let mut unsafe_cp = cp.clone();
+        unsafe_cp[key] = value;
+        write(&unsafe_cp)?;
+        let body = view().await?;
+        assert_eq!(body["reason"], "interrupted", "{key}");
+        assert!(body.get("failed_turn_id").is_none());
+        assert!(f.wait_for("blocked").await?.get("after_turn_id").is_none());
+        assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 409);
+    }
+    // Both native formats occur in production. An execution seal has
+    // already consumed the queue slot; neither form is a result.
+    let mut sealed = cp.clone();
+    sealed.as_object_mut().unwrap().remove("pending_turn_id");
+    sealed["continuity"] = json!({"turn_id":FIRST,"outcome":"executing"});
+    for record in [cp, sealed] {
+        write(&record)?;
+        for _ in 0..2 {
+            let body = view().await?;
+            assert_eq!(body["state"], "blocked");
+            assert_eq!(body["reason"], "unknown_outcome");
+            assert_eq!(body["failed_turn_id"], FIRST);
+            assert_eq!(body["committed"], json!([]));
+        }
+        let phone = f.wait_for("blocked").await?;
+        assert_eq!(phone["reason"], "interrupted");
+        assert_eq!(phone["after_turn_id"], FIRST);
+        assert_eq!(std::fs::read_to_string(&path)?, record.to_string());
+        assert_eq!(f.desktop(FIRST, "duplicate").send().await?.status(), 409);
+    }
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 202);
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(ready["history"]["messages"][0]["content"], "new question");
+    assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_committed_answer_beats_an_unfinished_checkpoint_after_crash() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.desktop(FIRST, "hello").send().await?.status(), 200);
+    let path = f
+        ._root
+        .path()
+        .join(format!("tenants/owner/sessions/{ID}.checkpoint.json"));
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp["unfinished"] = json!(true);
+    cp["continuity"]["outcome"] = json!("executing");
+    std::fs::write(&path, cp.to_string())?;
+    let view: Value = f
+        .read(ID)
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(view["revision"], FIRST);
+    assert_eq!(view["committed"][0]["turn_id"], FIRST);
+    assert!(view.get("failed_turn_id").is_none());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
 }
 
 #[tokio::test]
@@ -262,10 +469,16 @@ async fn observes_same_turn_after_stream_loss_without_replay() -> Result<()> {
         .await?
         .json()
         .await?;
+    assert!(view["active_turn_started_at_ms"].as_u64().unwrap() > 1_000_000_000_000);
+    assert_eq!(
+        cached["active_turn_started_at_ms"],
+        view["active_turn_started_at_ms"]
+    );
     assert_eq!(cached["cursor"], view["cursor"]);
     assert!(cached.get("history").is_none());
     f.finish.notify_one();
     let final_view = f.wait_for("ready").await?;
+    assert!(final_view.get("active_turn_started_at_ms").is_none());
     assert_ne!(final_view["cursor"], view["cursor"]);
     assert_eq!(final_view["revision"], FIRST);
     assert_eq!(
@@ -339,6 +552,60 @@ async fn scope_and_missing_receipt_never_promote_an_older_success() -> Result<()
     assert_eq!(data["revision"], FIRST);
     assert!(data.get("history").is_none());
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_phone_input_is_not_a_retry_of_a_stopped_turn() -> Result<()> {
+    for prompt in ["lost", "lost-inference", "fail"] {
+        let f = Fixture::start().await?;
+        f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+        assert!(
+            !f.desktop(SECOND, prompt)
+                .send()
+                .await?
+                .status()
+                .is_success()
+        );
+        let stopped = f.wait_for("blocked").await?;
+        assert_eq!(stopped["revision"], FIRST);
+        assert_eq!(stopped["after_turn_id"], SECOND);
+        assert_eq!(stopped["failed_turn_id"], SECOND);
+        assert_eq!(
+            f.fresh(SECOND, SECOND, Some(FIRST)).send().await?.status(),
+            409
+        );
+        assert_eq!(
+            f.fresh(THIRD, FIRST, Some(FIRST)).send().await?.status(),
+            409
+        );
+        assert_eq!(f.fresh(THIRD, SECOND, None).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            f.fresh(THIRD, SECOND, Some(FIRST)).send().await?.status(),
+            202
+        );
+        let ready = f.wait_for("ready").await?;
+        assert_eq!(ready["revision"], THIRD);
+        assert!(ready.get("after_turn_id").is_none());
+        assert_eq!(ready["history"]["messages"][2]["content"], "phone");
+        assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+        assert_eq!(f.desktop(SECOND, prompt).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_stopped_attempt_invalidates_a_fresh_send_with_the_same_parent() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.desktop(FIRST, "lost").send().await?.status(), 409);
+    assert_eq!(f.wait_for("blocked").await?["after_turn_id"], FIRST);
+    assert_eq!(f.desktop(SECOND, "lost").send().await?.status(), 409);
+    assert_eq!(f.fresh(THIRD, FIRST, None).send().await?.status(), 409);
+    assert_eq!(f.fresh(THIRD, SECOND, None).send().await?.status(), 202);
+    assert_eq!(f.wait_for("ready").await?["revision"], THIRD);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
 
@@ -463,6 +730,9 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     let post = || f.desktop(SECOND, "moving").header("x-jcode-handoff", "v1");
     let first = tokio::spawn(post().send());
     tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let original = f.wait_for("active").await?["active_turn_started_at_ms"]
+        .as_u64()
+        .unwrap();
     f.client
         .post(f.url("/v1/admin/drain"))
         .header(ADMIN_TOKEN_HEADER, "drain-test")
@@ -481,7 +751,9 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     assert_eq!(resume("invalid")?.await?.status(), 409);
     let continuing = tokio::spawn(resume(proof)?);
     tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
-    assert_eq!(f.wait_for("active").await?["active_turn_id"], SECOND);
+    let resumed = f.wait_for("active").await?;
+    assert_eq!(resumed["active_turn_id"], SECOND);
+    assert_eq!(resumed["active_turn_started_at_ms"], original);
     let successor = ServerlessGateway::start(
         "127.0.0.1:0".parse()?,
         f._root.path().to_owned(),
@@ -503,6 +775,7 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
         .await?;
     assert_eq!(remote["state"], "active");
     assert_eq!(remote["active_turn_id"], SECOND);
+    assert!(remote.get("active_turn_started_at_ms").is_none());
     let cp: TurnCheckpoint = serde_json::from_slice(&std::fs::read(&path)?)?;
     assert!(cp.in_flight && !cp.can_dispatch());
     assert!(cp.pending_dispatch.is_none() && cp.grant_provider.is_none());
@@ -689,7 +962,14 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     f.desktop(FIRST, "hello").send().await?.error_for_status()?;
     assert_eq!(f.phone(SECOND, THIRD).send().await?.status(), 409);
     assert_eq!(f.phone(FIRST, FIRST).send().await?.status(), 409);
-    let ack = f.phone(SECOND, FIRST).send().await?;
+    let ack = f
+        .phone(SECOND, FIRST)
+        .json(
+            &json!({"session_id":ID, "revision":FIRST, "content":"phone",
+            "images":[["image/png", "AQID"], ["image/jpeg", "BAU="]]}),
+        )
+        .send()
+        .await?;
     assert_eq!(ack.status(), 202);
     assert_eq!(
         ack.json::<Value>().await?,
@@ -698,6 +978,11 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     let ready = f.wait_for("ready").await?;
     assert_eq!(ready["revision"], SECOND);
     assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+    let images = &ready["history"]["images"];
+    assert_eq!(images[0]["media_type"], "image/png");
+    assert_eq!(images[0]["data"], "AQID");
+    assert_eq!(images[1]["data"], "BAU=");
+    assert_eq!(images[1]["anchor"]["ordinal"], 1);
     assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
     let desktop: Value = f
         .read(ID)
@@ -754,6 +1039,54 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     );
     assert_eq!(saved["relay_history"].as_array().unwrap().len(), 5);
     assert_eq!(saved["context"]["history"].as_array().unwrap().len(), 7);
+    // The desktop only supplied a caption. The authoritative history must
+    // still include both original media blocks after the next desktop turn.
+    let blocks = saved["context"]["history"][2]["content"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        blocks
+            .iter()
+            .filter_map(|b| b["data"].as_str())
+            .collect::<Vec<_>>(),
+        ["AQID", "BAU="]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_media_is_all_or_nothing_and_needs_no_typed_caption() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let post = |content: &str, images: Value| {
+        f.phone(SECOND, FIRST).json(&json!({
+            "session_id":ID, "revision":FIRST, "content":content, "images":images
+        }))
+    };
+    for images in [
+        json!([["image/png", "AQID"], ["image/jpeg", "!"]]),
+        json!([["text/html", "AQID"]]),
+        json!([["video/mp4", "AQID"]]),
+        json!(vec![["image/png", "AQID"]; 5]),
+    ] {
+        assert_eq!(
+            post("do not send alone", images).send().await?.status(),
+            400
+        );
+    }
+    assert_eq!(post(" ", json!([])).send().await?.status(), 400);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    let photo = json!([["image/png", "AQID"]]);
+    assert_eq!(post("", photo.clone()).send().await?.status(), 202);
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(
+        ready["history"]["messages"][2]["content"],
+        "Media attached."
+    );
+    assert_eq!(ready["history"]["images"][0]["data"], "AQID");
+    assert_eq!(post("", photo).send().await?.status(), 409);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 

@@ -347,6 +347,7 @@ pub(super) async fn execute(
     let report_execution = jcode_serverless::gateway::live_execution_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
+    let coordinator = endpoint.clone();
     let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         let (Some(report), Some(report_workers)) = (report, report_workers) else {
             while rx.recv().await.is_some() {}
@@ -402,10 +403,13 @@ pub(super) async fn execute(
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
-                        && detail == crate::message::video::PREVIEW
                         && let Some(preview) = &preview
                     {
-                        preview();
+                        match detail.as_str() {
+                            crate::message::video::PREVIEW => preview(false),
+                            crate::message::video::PREVIEW_OMITTED => preview(true),
+                            _ => {}
+                        }
                     }
                     if let Some(event) = live_event(event) { report(event); }
                 }
@@ -438,7 +442,11 @@ pub(super) async fn execute(
             }
         });
     }
-    let result = agent.continue_turn_after_failover(&lease, None, tx).await;
+    let work = agent.continue_turn_after_failover(&lease, None, tx);
+    let result = match &coordinator {
+        Some(root) => root.with_todo_events(work).await,
+        None => work.await,
+    };
     // The gateway may stop polling us at either cleanup await below.
     if let Err(error) = &result
         && let Some(report) = jcode_serverless::gateway::LiveTurnProgress::failure_reporter()
@@ -497,6 +505,7 @@ pub(super) async fn execute(
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -1008,6 +1017,7 @@ mod tests {
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -1056,6 +1066,7 @@ mod tests {
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,

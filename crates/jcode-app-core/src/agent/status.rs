@@ -347,6 +347,19 @@ impl Agent {
         ) {
             Ok(restore) => {
                 self.session.allow_account_failover = self.provider.automatic_account_failover();
+                // A legacy subscription method may have just bound an uploaded
+                // login. Persist that automatic source, not the unbound request.
+                if self.session.allow_account_failover
+                    && restore.healed_route.is_none()
+                    && !model.contains([':', '@'])
+                    && let Some(bound) = self.provider.active_route_api_method()
+                    && jcode_provider_core::oauth_account_label(&bound).is_some()
+                    && let Some((base, _)) = bound.split_once('@')
+                    && let Some((requested, _)) = restore.request.split_once(':')
+                    && (requested == bound || requested == base)
+                {
+                    self.session.route_api_method = Some(bound);
+                }
                 if self.session.allow_model_fallback && restore.healed_route.is_none() {
                     self.provider.set_automatic_model_fallback_for(
                         &model,

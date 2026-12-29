@@ -177,6 +177,7 @@ impl App {
 
     pub(super) fn local_resume_target(&self, error: &str) -> Option<Target> {
         if !self.hosted_window()
+            || crate::network_retry::serverless_upload_exhausted(error)
             || matches!(
                 crate::network_retry::hosted_turn_stop(error),
                 Some(crate::network_retry::HostedTurnStop::Unknown)

@@ -1,5 +1,11 @@
 use super::*;
 
+/// Empty windows exist only in the transient handoff store after exec.
+/// Keep provider selection and Subscribe dispatch consistent with restore.
+pub(super) fn has_saved_target(id: &str) -> bool {
+    crate::session::session_exists(id) || crate::session::has_reload_handoff(id)
+}
+
 pub(super) fn required_subscribe_working_dir(
     working_dir: Option<&str>,
 ) -> std::result::Result<&str, String> {

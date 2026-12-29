@@ -184,13 +184,21 @@ pub fn dup2_raw(from: RawFd, to: RawFd) -> io::Result<()> {
 
 /// Bytes available to unprivileged users on the filesystem holding `path`.
 pub fn statvfs_available_bytes(path: &CStr) -> io::Result<u64> {
+    statvfs_space(path).map(|(available, _)| available)
+}
+
+/// (Available to this user, total capacity) in bytes on the filesystem holding `path`.
+pub fn statvfs_space(path: &CStr) -> io::Result<(u64, u64)> {
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: NUL-terminated path, and `stat` is writable for a full struct.
     check(unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) })?;
     // SAFETY: statvfs fully initializes the struct on success.
     let stat = unsafe { stat.assume_init() };
     #[allow(clippy::unnecessary_cast)]
-    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    Ok((
+        (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64),
+        (stat.f_blocks as u64).saturating_mul(stat.f_frsize as u64),
+    ))
 }
 
 #[cfg(test)]
@@ -240,6 +248,8 @@ mod tests {
         unlinkat(&d, c"sub", libc::AT_REMOVEDIR).unwrap();
         assert!(openat(&d, c"a", libc::O_RDONLY, 0).is_err());
         assert!(statvfs_available_bytes(&path).unwrap() > 0);
+        let (available, total) = statvfs_space(&path).unwrap();
+        assert!(available > 0 && available <= total);
     }
 
     #[test]

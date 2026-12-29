@@ -181,7 +181,15 @@ async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
             probe: metadata[0] == 1,
         },
         b'R' | b'M' => {
-            let field = |b: &[u8]| usize::try_from(u64::from_be_bytes(b.try_into().ok()?)).ok();
+            // An offset that cannot fit on this host requests a full snapshot,
+            // just like the zeroed metadata from an older sender.
+            let field = |b: &[u8]| {
+                let value = u64::from_be_bytes(*b.first_chunk()?);
+                let Ok(offset) = usize::try_from(value) else {
+                    return None;
+                };
+                Some(offset)
+            };
             let after = field(&metadata[..8])
                 .zip(field(&metadata[8..16]))
                 .filter(|pair| *pair != (0, 0));
@@ -309,7 +317,9 @@ impl Target {
                     .await
             }
             Request::Worker(origin) => {
-                reconnect(stream, turn, current, origin, metrics.clone()).await
+                // A forwarded socket carries only the affinity fingerprint.
+                // Never infer a framing offer from the previous connection.
+                reconnect(stream, turn, current, origin, false, metrics.clone()).await
             }
         }
     }
@@ -356,8 +366,11 @@ pub(in crate::gateway) async fn drive<F: Future>(
         }
         let target = target.clone();
         tokio::spawn(async move {
-            if let Ok(Ok((stream, op))) = tokio::time::timeout(LIMIT, receive(peer)).await {
-                let _ = target.dispatch(stream, op).await;
+            if let Ok(Ok((stream, op))) = tokio::time::timeout(LIMIT, receive(peer)).await
+                && target.dispatch(stream, op).await.is_err()
+            {
+                // The socket was transferred. Retrying could duplicate an operation.
+                oplog::log("gateway live owner dispatch failed");
             }
         });
     }

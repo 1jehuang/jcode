@@ -58,6 +58,122 @@ async fn offline_result_checks_do_not_exhaust_the_online_budget() {
 }
 
 #[tokio::test]
+async fn unattended_gateway_outage_remains_bounded() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let session = "unattended-gateway-outage";
+    let server = async {
+        let id = sever_stream(&listener, session).await;
+        for _ in 0..60 {
+            drop(next_lookup(&listener, session, &id).await);
+        }
+    };
+    let client = with_test_network_hooks(
+        TestNetworkHooks::from_probe_sequence(vec![true]),
+        send_turn(&gateway, session, "grant", "anthropic", "only once"),
+    );
+    let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .expect("unattended receipt lookup kept retrying");
+    assert_unknown(result.unwrap_err());
+}
+
+#[tokio::test]
+async fn desktop_keeps_its_worker_after_a_long_gateway_only_outage() -> Result<()> {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let gateway = format!("http://{}", listener.local_addr()?);
+    let session = "desktop-gateway-outage";
+    let execution = exec_worker::ExecutionWorker::new(home.root().to_owned());
+    execution.set_session_id(session);
+    let env = execution.client_env.to_string();
+    let (progress, mut events) = live_relay::progress_channel();
+    let native = NativeTurn {
+        local_input: None,
+        execution: &execution,
+        generation: execution.generation(),
+        grant_lifecycle: None,
+        progress: &progress,
+        interleaves: None,
+    };
+    let request = TurnRequest {
+        plan_title: None,
+        provider: "anthropic".into(),
+        prompt: "only once".into(),
+        context: None,
+    };
+    let server = async {
+        let worker = accept_worker(&listener, session, &env).await;
+        let (mut health, headers) = next_request(&listener).await;
+        assert!(headers.starts_with("GET /health "));
+        reply(
+            &mut health,
+            "application/json",
+            r#"{"capabilities":["turn_context.v1","turns.cancel.v1","turns.stream.v1"]}"#,
+        )
+        .await;
+        let id = sever_stream(&listener, session).await;
+        // Public connectivity checks succeed throughout. The original worker
+        // stays up until after the old transport budget would abandon it.
+        for _ in 0..61 {
+            let (socket, headers) = next_lookup_headers(&listener, session, &id).await;
+            assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
+            drop(socket);
+        }
+        let socket = next_lookup(&listener, session, &id).await;
+        drop(worker);
+        let pinned = execution
+            .pending_worker(&gateway, "grant", session, native.generation, &id)
+            .unwrap();
+        assert!(pinned.wait_for_exit().await);
+        drop(socket);
+        // The large result is still unreachable. Only a separate authenticated
+        // live probe can let this exact device resume accepting future tools.
+        let path = format!("/v1/sessions/{session}/turns/{id}/progress");
+        let mut probe = receipt_get(&listener, &path, "grant").await?;
+        reply(&mut probe, "application/json", r#"{"committed":true}"#).await;
+        let path_result = format!("/v1/sessions/{session}/turns/{id}/result");
+        drop(receipt_get(&listener, &path_result, "grant").await?);
+        let mut probe = receipt_get(&listener, &path, "grant").await?;
+        reply(
+            &mut probe,
+            "application/json",
+            r#"{"seq":100,"committed":true}"#,
+        )
+        .await;
+        let mut replacement =
+            accept_worker_grant(&listener, session, &env, "grant", Some(&id)).await;
+        confirm_worker_alive(&mut replacement).await?;
+        let (mut last, headers) = next_lookup_headers(&listener, session, &id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
+        let result = json!({"session_id":session, "turn_id":id, "response":"hello"});
+        reply(&mut last, "application/json", &result.to_string()).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = with_test_network_hooks(
+        TestNetworkHooks::from_probe_sequence(vec![true]),
+        async {
+            let run = submit(&gateway, session, "grant", request, Some(&native));
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    result = &mut run => break result,
+                    event = events.recv() => assert!(matches!(event, Some(Progress::Connection(..) | Progress::Delta { .. }))),
+                }
+            }
+        },
+    );
+    let (_, result) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    assert_eq!(result.response, "hello");
+    Ok(())
+}
+
+#[tokio::test]
 async fn stop_interrupts_offline_wait_without_retrying_prompt_or_lookup() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -270,11 +386,19 @@ async fn missing_result(
     Ok(())
 }
 
+fn unscoped_receipt_sandbox() -> Result<crate::auth::test_sandbox::AuthTestSandbox> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    // These gateways predate tool_scope. Read the sandbox's tool policy now,
+    // even if the config cache is still within its previous home's check interval.
+    crate::config::invalidate_config_cache();
+    Ok(sandbox)
+}
+
 async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
     use crate::{agent::Agent, message::Role, session::Session, tool::Registry};
     use jcode_env::EnvVarGuard;
     use jcode_serverless::gateway::{CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1};
-    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let home = unscoped_receipt_sandbox()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let grant = "fixture:openai:4102444800.synthetic";
@@ -523,7 +647,7 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
 async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Result<()> {
     use crate::{agent::Agent, message::Role, protocol::ServerEvent, tool::Registry};
     use jcode_provider_core::ResolvedCredential;
-    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let sandbox = unscoped_receipt_sandbox()?;
     // The legacy fixture below has a bare test grant, not a desktop tenant.
     let _provider = jcode_env::EnvVarGuard::remove(SERVERLESS_PROVIDER_ENV);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -717,10 +841,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
 
 #[tokio::test]
 async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
-    // This fixture models an unscoped turn on a pre-tool_scope gateway.
-    // A developer's tool policy would reject it before the simulated stream stall.
-    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    crate::config::invalidate_config_cache();
+    let home = unscoped_receipt_sandbox().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {
         inference: None,
@@ -1113,7 +1234,6 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
             vault_sync: Default::default(),
             supersede_stale: None,
             cancel: cancellation::register(
-                &client,
                 &gateway,
                 session,
                 expired,

@@ -1,12 +1,13 @@
 //! Read-only desktop reattachment. A matching name, prompt, timestamp, or the
 //! last answer in an arbitrary session export is never an anchor.
+use super::notice::pending;
 use super::{
     Anchor, Cursor, Fence, UNVERIFIED, desktop_hosted, interleaves, scope, valid_turn, writable,
 };
 use crate::message::{ContentBlock, Role};
 use crate::serverless_client::{
     SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
-    credential_lifecycle::GrantLifecycle, handoff, in_flight,
+    credential_lifecycle::GrantLifecycle, handoff, in_flight, preflight,
 };
 use crate::session::Session;
 use anyhow::{Context, Result, ensure};
@@ -170,58 +171,98 @@ impl Recovery {
         &self,
         requested: Option<&str>,
         stopped: Option<StoppedSubmission>,
-    ) -> Result<Option<Check>> {
-        let pending = self.cursor.pending.as_ref().context(UNVERIFIED)?;
+    ) -> Result<Check, &'static str> {
+        let pending = self.cursor.pending.as_ref().ok_or(UNVERIFIED)?;
         let stopping = stopped.is_some_and(|s| s.0 == self.cursor);
-        ensure!(
-            !self.volatile_only
-                && matches!(self.cursor.fence, None | Some(Fence::Waiting))
-                && requested.map_or(stopping, |id| id == pending.turn_id),
-            UNVERIFIED
-        );
+        if self.volatile_only
+            || !matches!(self.cursor.fence, None | Some(Fence::Waiting))
+            || !requested.map_or(stopping, |id| id == pending.turn_id)
+        {
+            return Err(UNVERIFIED);
+        }
+        // Do not restart a grant exchange, turn POST or tool on a read timeout.
+        let grant = self.check_grant().await.map_err(|error| {
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotConnected)
+            {
+                pending::CONNECTION
+            } else {
+                pending::ACCESS
+            }
+        })?;
         // The cancel RPC is independent of the local stream. A fast next
         // message can beat it, or catch the gateway publishing its receipt.
-        // Only repeat the read, within the caller's overall deadline.
+        // A single stalled connection must not consume the entire 15s window.
+        // Bound the first two reads. The last gets the remaining caller budget.
         let mut delays = [100, 300].into_iter();
         let check = loop {
-            let result = self.check().await;
-            let transitioning = match &result {
-                Ok(check) => {
-                    !check.legacy
-                        && matches!(check.evidence, Evidence::Active)
-                        && !check.committed.iter().any(|c| c.turn_id == pending.turn_id)
-                }
-                Err(error) => error
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|e| e.status() == Some(StatusCode::CONFLICT)),
+            let delay = delays.next();
+            let read = self.read_check(&grant);
+            let result = if delay.is_some() {
+                tokio::time::timeout(Duration::from_secs(4), read)
+                    .await
+                    .unwrap_or_else(|elapsed| Err(elapsed.into()))
+            } else {
+                read.await
             };
-            if transitioning
-                && stopping
-                && let Some(delay) = delays.next()
-            {
+            let retry = match &result {
+                Ok(check) => stopping && check.active_pending(pending),
+                Err(error) => {
+                    error.is::<tokio::time::error::Elapsed>()
+                        || error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+                            preflight::transient_http(e)
+                                || (stopping && e.status() == Some(StatusCode::CONFLICT))
+                        })
+                }
+            };
+            if retry && let Some(delay) = delay {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 continue;
             }
-            break result?;
+            break result.map_err(|error| pending_read_error(&error))?;
         };
         // A matching live turn is a definite refusal of the new input, not
         // evidence that the new message itself might have run. Leave the
         // observer and the original receipt intact.
-        if !check.legacy
-            && matches!(check.evidence, Evidence::Active)
-            && !check.committed.iter().any(|c| c.turn_id == pending.turn_id)
-        {
-            return Ok(None);
+        if check.active_pending(pending) {
+            return Err(pending::ACTIVE);
         }
         // A failed *later* turn can follow a committed answer to ours. That
         // answer must be shown on reopen, not silently merged under new input.
-        ensure!(
-            matches!(&check.evidence, Evidence::Failed(id) | Evidence::Unknown(id) if id == &pending.turn_id)
-                && check.committed.last().map(|c| &c.turn_id)
-                    == self.cursor.head.as_ref().map(|h| &h.turn_id),
-            UNVERIFIED
-        );
-        Ok(Some(check))
+        if check.committed.iter().any(|c| c.turn_id == pending.turn_id) {
+            return Err(pending::REPLY);
+        }
+        if matches!(check.evidence, Evidence::Interrupted) {
+            return Err(pending::INTERRUPTED);
+        }
+        if !matches!(&check.evidence, Evidence::Failed(id) | Evidence::Unknown(id) if id == &pending.turn_id)
+            || check.committed.last().map(|c| &c.turn_id)
+                != self.cursor.head.as_ref().map(|h| &h.turn_id)
+        {
+            return Err(pending::MISMATCH);
+        }
+        Ok(check)
+    }
+}
+
+impl Check {
+    fn active_pending(&self, pending: &Anchor) -> bool {
+        !self.legacy
+            && matches!(self.evidence, Evidence::Active)
+            && !self.committed.iter().any(|c| c.turn_id == pending.turn_id)
+    }
+}
+
+fn pending_read_error(error: &anyhow::Error) -> &'static str {
+    let Some(http) = error.downcast_ref::<reqwest::Error>() else {
+        return pending::MISMATCH;
+    };
+    match http.status() {
+        Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => pending::ACCESS,
+        Some(_) => pending::UNAVAILABLE,
+        None if http.is_timeout() => pending::TIMEOUT,
+        None => pending::CONNECTION,
     }
 }
 
@@ -255,7 +296,7 @@ pub(crate) struct Recovery {
     volatile_only: bool,
 }
 
-fn native_session(sid: &str) -> bool {
+pub(super) fn native_session(sid: &str) -> bool {
     jcode_serverless::gateway::valid_session_id(sid)
         && sid
             .strip_prefix("session_")
@@ -467,12 +508,21 @@ impl super::LocalInput {
 }
 
 impl Recovery {
-    pub(crate) async fn check(&self) -> Result<Check> {
+    async fn check_grant(&self) -> Result<String> {
         ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
-        let grant = self.credentials.grant(&self.provider).await?;
+        self.credentials.grant(&self.provider).await
+    }
+
+    pub(crate) async fn check(&self) -> Result<Check> {
+        let grant = self.check_grant().await?;
+        self.read_check(&grant).await
+    }
+
+    async fn read_check(&self, grant: &str) -> Result<Check> {
+        ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
         if let Some(snapshot) = self
             .reader
-            .snapshot(&grant, &self.tenant, &self.session)
+            .snapshot(grant, &self.tenant, &self.session)
             .await?
         {
             let evidence = snapshot.evidence(&self.cursor)?;
@@ -492,7 +542,7 @@ impl Recovery {
         let turn_id = &self.cursor.pending.as_ref().context(UNVERIFIED)?.turn_id;
         let (status, bytes) = self
             .reader
-            .get(&format!("/turns/{turn_id}/result"), &grant)
+            .get(&format!("/turns/{turn_id}/result"), grant)
             .await?;
         let (committed, evidence) = match status {
             StatusCode::ACCEPTED => {

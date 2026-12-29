@@ -2,6 +2,105 @@
 use super::*;
 
 #[tokio::test]
+async fn tenant_https_eof_requires_a_nonrotating_account_identity() -> Result<()> {
+    use futures::StreamExt;
+    use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+
+    for (model, automatic, fixed) in [
+        ("openai-oauth@a:gpt-future-native-2077", false, true),
+        ("openai-api-key:gpt-future-native-2077", false, true),
+        ("openai-oauth:gpt-future-native-2077", false, false),
+        ("gpt-future-native-2077", false, false),
+        ("openai-oauth@a:gpt-future-native-2077", true, false),
+    ] {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response())?;
+        if model.starts_with("openai-api-key:") {
+            snapshot["routing"]["routes"][0]["account_key"] = "openai-api".into();
+        }
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                200,
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\n".into(),
+            ),
+        ])
+        .await;
+        provider.set_model(model)?;
+        provider.set_automatic_account_failover(automatic);
+        let mut stream = provider.complete(&[], &[], "", None).await?;
+        let error = loop {
+            if let Err(error) = stream.next().await.expect("missing EOF diagnostic") {
+                break error;
+            }
+        };
+        server.await?;
+        assert_eq!(error.to_string(), TenantOpenAIHttpsEof.to_string());
+        assert_eq!(
+            error.is::<TenantOpenAIHttpsEof>(),
+            fixed,
+            "{model} {automatic}"
+        );
+        assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tenant_https_eof_after_model_denial_never_reopens_the_pool() -> Result<()> {
+    use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response())?;
+    // The denied login outranks the serving one even after sticky affinity.
+    snapshot["routing"]["routes"][0]["priority"] = 0.into();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, snapshot.to_string()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            PRIMARY_SECRET,
+            403,
+            r#"{"error":{"message":"Your account does not have access to this model"}}"#.into(),
+        ),
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (
+            ALTERNATE_SECRET,
+            200,
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\n".into(),
+        ),
+    ])
+    .await;
+    let provider = Arc::new(provider);
+    provider.set_model("openai-oauth@a:gpt-future-native-2077")?;
+    provider.set_automatic_account_failover(true);
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    let mut hooks = TestNetworkHooks::from_probe_sequence(vec![true]);
+    hooks.probe = Arc::new(|| panic!("an accepted pool draft must not enter network recovery"));
+    let err = with_test_network_hooks(hooks, agent.run_once_capture("one request"))
+        .await
+        .unwrap_err();
+    server.await?;
+    assert!(
+        format!("{err:#}")
+            .contains(&jcode_provider_core::transport::TenantOpenAIHttpsEof.to_string())
+    );
+    assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn first_hop_dated_quota_skips_the_primary_credential_lookup_entirely() {
     let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
     let primary = &mut snapshot["routing"]["routes"][0];

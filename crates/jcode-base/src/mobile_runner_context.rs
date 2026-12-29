@@ -20,7 +20,7 @@ pub enum MobileRuntime {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct LiveSessionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
-    runtime: Option<MobileRuntime>,
+    pub(super) runtime: Option<MobileRuntime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,24 +55,7 @@ fn basename(value: &str) -> bool {
     display_name(value) && !value.contains(['/', ':']) && !matches!(value, "." | "..")
 }
 
-/// Only the account store's two masked forms, never a raw address, label,
-/// unknown-account placeholder or credential, even if a future host errs.
-pub(super) fn valid_mask(value: &str) -> bool {
-    let Some((local, domain)) = value.split_once('@') else {
-        return false;
-    };
-    let visible = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+');
-    value.chars().count() <= 254
-        && !domain.is_empty()
-        && domain
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'))
-        && match local.chars().collect::<Vec<_>>().as_slice() {
-            [first, '*'] => visible(*first),
-            [first, '*', '*', '*', last] => visible(*first) && visible(*last),
-            _ => false,
-        }
-}
+pub(super) use jcode_provider_core::account_routing::valid_masked_email as valid_mask;
 
 impl LiveSessionContext {
     pub fn new(

@@ -20,6 +20,10 @@ pub(crate) const FIRST: &str = "00000000-1111-4222-8333-444444444440";
 pub(crate) const SECOND: &str = "00000000-1111-4222-8333-444444444441";
 const THIRD: &str = "00000000-1111-4222-8333-444444444442";
 
+pub(crate) fn bound_mobile_command(session: &str) -> Option<uuid::Uuid> {
+    Tracking::current()?.mobile_command(session)
+}
+
 pub(crate) struct Fixture {
     listener: TcpListener,
     url: String,
@@ -510,19 +514,73 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
         f.respond("/continuity", "200 OK", &failed.to_string())
             .await
     };
-    let ((), check) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::try_join!(serve, recovery.confirm_pending(None, Some(stopped())))
+    let (served, check) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(serve, recovery.confirm_pending(None, Some(stopped())))
     })
-    .await??;
+    .await?;
+    served?;
     assert!(
         recovery
-            .apply(&mut session, check.context("expected failure")?)?
+            .apply(&mut session, check.expect("expected failure"))?
             .warning
             == Some(Warning::Failed)
     );
     drop(recovery);
     assert_eq!(session.messages.len(), 3);
     assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_check_retries_transient_gets_but_not_invalid_or_denied_receipts() -> Result<()> {
+    use super::notice::pending;
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let mut recovery = f.open(&session)?;
+    let saved = std::fs::read(path(SID)?)?;
+    for (status, expected) in [
+        ("401 Unauthorized", pending::ACCESS),
+        ("403 Forbidden", pending::ACCESS),
+        ("200 OK", pending::MISMATCH),
+        ("429 Too Many Requests", pending::UNAVAILABLE),
+    ] {
+        let (served, result) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                f.respond("/continuity", status, "{private response body"),
+                recovery.confirm_pending(Some(FIRST), None),
+            )
+        })
+        .await?;
+        served?;
+        assert_eq!(result.err(), Some(expected));
+        assert!(crate::serverless_client::pending_check_notice(expected).is_some());
+        assert_eq!(std::fs::read(path(SID)?)?, saved);
+    }
+    // A dropped socket before any response and a transient HTTP failure are
+    // both safe to retry. Only the final, matching status can release input.
+    let serve = async {
+        let (peer, headers) = f.request().await?;
+        assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity HTTP/1.1")));
+        drop(peer);
+        f.respond("/continuity", "503 Service Unavailable", "private body")
+            .await?;
+        f.respond(
+            "/continuity",
+            "200 OK",
+            &blocked("failed", Some(FIRST)).to_string(),
+        )
+        .await
+    };
+    let (served, result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(serve, recovery.confirm_pending(Some(FIRST), None))
+    })
+    .await?;
+    served?;
+    assert!(
+        recovery
+            .apply(&mut session, result.expect("matching status"))?
+            .pending_failed
+    );
     Ok(())
 }
 

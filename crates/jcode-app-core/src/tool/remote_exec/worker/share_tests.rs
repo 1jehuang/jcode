@@ -32,6 +32,7 @@ fn requires_explicit_scope_and_a_real_header_safe_directory() {
         (None, false),
         (Some(CHAT), true),
         (Some("*"), false),
+        (Some("@owner-v1"), false),
         (Some("session_exec-"), false),
     ] {
         assert!(make(scope, all).is_err());
@@ -82,7 +83,7 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
         let frame: Frame = serde_json::from_value(request.clone()).unwrap();
         Access {
             device,
-            tenant: OWNER,
+            lease: Lease::Fixture(OWNER),
         }
         .admit(&frame)
         .is_ok()
@@ -91,6 +92,20 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
         ROUTED,
         &["bash", "read", "write", "edit", "apply_patch", "agentgrep"]
     );
+    let metrics = |sid: &str| json!({"type":"env_resources", "id":1, "session_id":sid});
+    assert!(allowed(&device, &json!({"type":"env_ping", "id":1})));
+    assert!(allowed(
+        &device,
+        &metrics(&format!("{OWNER}::mobile::{CHAT}"))
+    ));
+    assert!(!allowed(
+        &device,
+        &metrics("owner-a::mobile::session_exec-other")
+    ));
+    assert!(!allowed(
+        &device,
+        &metrics(&format!("owner-b::mobile::{CHAT}"))
+    ));
     for name in ROUTED {
         request["name"] = json!(name);
         assert!(allowed(&device, &request));
@@ -119,17 +134,44 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
     request["working_dir"] = json!(&device.workdir);
     request["session_id"] = json!("owner-a::mobile::session_exec-other");
     assert!(!allowed(&device, &request));
-    device.scope = "*".into();
+    device.scope = DeviceScope::AllMobile;
     assert!(allowed(&device, &request));
     for session in [
         CHAT,
         "owner-b::mobile::session_exec-other",
         "owner-a2::mobile::session_exec-other",
         "owner-a::session_exec-other",
+        "owner-a::owner::session_exec-other",
+        "owner-a::owner::mobile::session_exec-other",
         "owner-a::mobile::native",
         "owner-a::mobile::session_exec-",
         "owner-a::mobile::session_exec-a::other",
         "owner-a::mobile::session_exec-../bad",
+    ] {
+        request["session_id"] = json!(session);
+        assert!(!allowed(&device, &request));
+    }
+    device.scope = DeviceScope::Owner;
+    assert!(!allowed(
+        &device,
+        &metrics(&format!("{OWNER}::mobile::{CHAT}"))
+    ));
+    assert!(allowed(&device, &metrics("owner-a::owner::native")));
+    for session in [
+        "owner-a::owner::native",
+        "owner-a::owner::mobile::session_exec-other",
+    ] {
+        request["session_id"] = json!(session);
+        assert!(allowed(&device, &request));
+    }
+    for session in [
+        "owner-b::owner::native",
+        "owner-a2::owner::native",
+        "owner-a::mobile::session_exec-other",
+        "owner-a::owner::",
+        "owner-a::owner::mobile::",
+        "owner-a::owner::../bad",
+        "owner-a::owner::native::extra",
     ] {
         request["session_id"] = json!(session);
         assert!(!allowed(&device, &request));
@@ -149,7 +191,11 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
 
 fn start(device: Device) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<Result<()>>) {
     let (peer, worker) = tokio::io::duplex(8192);
-    let task = tokio::spawn(async move { device.serve(worker, OWNER).await });
+    let task = tokio::spawn(async move {
+        device
+            .serve(worker, Wire::Json, Lease::Fixture(OWNER))
+            .await
+    });
     (BufReader::new(peer), task)
 }
 
@@ -312,7 +358,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     let conflict = timeout(
         Duration::from_secs(1),
         device(home.root()).run(&login, async |_| {
-            Err::<DuplexStream, _>(http::Failure::Conflict)
+            Err::<(DuplexStream, Wire, SystemTime), _>(http::Failure::Conflict)
         }),
     )
     .await?
@@ -325,7 +371,11 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
             assert_eq!(token.expose(), "fake-only");
             attempts.push(start.elapsed().as_secs());
             match attempts.len() {
-                1 => Ok(tokio::io::duplex(256).0), // EOF simulates grant expiration
+                1 => Ok((
+                    tokio::io::duplex(256).0,
+                    Wire::Json,
+                    SystemTime::now() + Duration::from_secs(60),
+                )),
                 2 => Err(http::Failure::Conflict), // old slot not yet released
                 8 => Err(http::Failure::Stop("denied")),
                 _ => Err(http::Failure::Retry),
@@ -347,7 +397,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     let _token = Env::set(catalog::JCODE_API_KEY_ENV, "fake-only");
     login.refresh()?;
     std::fs::remove_file(&path)?;
-    let error = timeout(LOGIN_INTERVAL * 2, login.monitor())
+    let error = timeout(LOGIN_INTERVAL * 2, login.monitor(Awake::default()))
         .await?
         .unwrap_err();
     assert_eq!(error.to_string(), SIGN_IN_CHANGED);

@@ -1,8 +1,31 @@
 //! Re-export the wire contract shared with the lightweight SDK.
+mod hosted;
+mod video;
+pub use hosted::{HostedCause, hosted_cause, hosted_turn_status};
+pub use video::PreviewUnavailable;
+
 pub use jcode_tool_types::recovery::{
     CANCELLED, HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, HOSTED_UNKNOWN, INFERENCE_NO_REPLAY,
     TurnStop, error_envelope_stop, turn_stop, turn_stop_lowercase,
 };
+
+/// The local serverless client has already waited for its own endpoint. Do not
+/// let an outer retry or account switch start another wait for the same draft.
+pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
+
+pub const SERVERLESS_UPLOAD_EXHAUSTED: &str =
+    "Not sent. The upload timed out before work started. Retry when connected.";
+
+/// Old daemons used a no-replay marker even for this pre-work refusal. Only
+/// the complete receipt is conclusive, never a quoted error or a bare 408.
+pub fn serverless_upload_exhausted(message: &str) -> bool {
+    const LEGACY: &str = concat!(
+        "hosted turn not replayable: 408 Request Timeout: body read timeout. ",
+        "Your message did not fully reach the gateway, likely because the network connection dropped. ",
+        "It was not resent, so send it again once you are back online."
+    );
+    matches!(message, SERVERLESS_UPLOAD_EXHAUSTED | LEGACY)
+}
 
 /// Exact, sanitized gateway reason for a provider rejecting the login when
 /// the vault could not renew it. Not a retry or replay permission.

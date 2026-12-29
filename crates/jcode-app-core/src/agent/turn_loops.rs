@@ -45,6 +45,7 @@ impl Agent {
         );
         let mut final_text = String::new();
         let mut preview_shown = false;
+        let mut omission_shown = false;
         let trace = trace_enabled();
         let mut context_limit_retries = 0u32;
         let mut incomplete_continuations = 0u32;
@@ -364,7 +365,7 @@ impl Agent {
                             retry_after_compaction = true;
                             break;
                         }
-                        if let Some(reason) = super::streaming::stream_interruption(&e) {
+                        if let Some(reason) = self.stream_interruption(&e) {
                             match self
                                 .wait_for_network_recovery_blocking(
                                     &mut network_recovery,
@@ -695,12 +696,17 @@ impl Agent {
                         }
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        let notice = match detail.as_str() {
+                            crate::message::video::PREVIEW => Some(&mut preview_shown),
+                            crate::message::video::PREVIEW_OMITTED => Some(&mut omission_shown),
+                            _ => None,
+                        };
                         if print_output
-                            && !preview_shown
-                            && detail == crate::message::video::PREVIEW
+                            && let Some(shown) = notice
+                            && !*shown
                         {
                             eprintln!("{detail}");
-                            preview_shown = true;
+                            *shown = true;
                         }
                         if trace {
                             eprintln!("[trace] status_detail={}", detail);
@@ -1039,7 +1045,20 @@ impl Agent {
                         stop_reason
                     ));
                     if print_output {
-                        println!("\n[provider guardrail] {}", notice);
+                        use std::io::IsTerminal;
+                        let terminal = std::io::stdout().is_terminal();
+                        if let Some(block) = crate::output_style::terminal_provider_block(
+                            stop_reason.as_deref(),
+                            &notice,
+                            terminal,
+                        ) {
+                            println!("\n{block}");
+                        } else if terminal {
+                            // An ordinary empty response is not a refusal.
+                            println!("\n{notice}");
+                        } else {
+                            println!("\n[provider guardrail] {notice}");
+                        }
                     }
                     if text_content.trim().is_empty() {
                         text_content = format!("[provider guardrail] {}", notice);

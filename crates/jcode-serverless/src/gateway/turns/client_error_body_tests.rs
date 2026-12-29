@@ -1,6 +1,39 @@
 use super::{client_error_body, upstream_failure_status};
 
 #[test]
+fn hosted_causes_survive_gateway_sanitization_without_weakening_receipts() {
+    use jcode_provider_core::recovery::{
+        HostedCause, PreviewUnavailable, TurnStop, hosted_cause, turn_stop,
+    };
+    let decode = PreviewUnavailable::Decode;
+    for (raw, expected) in [
+        (decode.diagnostic(), HostedCause::Video(decode)),
+        (
+            "no active provider for this worker inference request",
+            HostedCause::ModelConnection,
+        ),
+        (
+            "auth proxy did not replace rejected credential: 401 Unauthorized sk-secret",
+            HostedCause::Login,
+        ),
+        (
+            "Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing.",
+            HostedCause::UnsupportedMedia,
+        ),
+    ] {
+        let detail = format!("hosted turn not replayable: {raw}");
+        let body = client_error_body(&detail);
+        let response = format!("turn failed (502 Bad Gateway): {body}");
+        assert_eq!(turn_stop(&response), Some(TurnStop::CommittedWork));
+        assert_eq!(hosted_cause(&response), Some(expected), "{body}");
+        assert!(!body.contains("sk-secret"));
+        let unknown = client_error_body(&format!("hosted turn outcome unknown: {detail}"));
+        assert_eq!(turn_stop(&unknown), Some(TurnStop::Unknown));
+        assert_eq!(hosted_cause(&unknown), None);
+    }
+}
+
+#[test]
 fn rejected_worker_logins_are_conflicts_without_raw_errors_or_turn_replays() {
     for (error, hint) in [
         (
@@ -68,6 +101,44 @@ fn legacy_setup_rejections_are_actionable_without_changing_accounts_or_retrying(
         upstream_failure_status(&anyhow::anyhow!(other)),
         "502 Bad Gateway"
     );
+}
+
+#[test]
+fn only_a_standalone_missing_exact_manifest_is_a_setup_conflict() {
+    use super::VaultRouteError;
+    let reason = VaultRouteError::ExactManifestMissing;
+    for error in [
+        anyhow::Error::new(reason),
+        anyhow::Error::msg(reason.to_string()),
+    ] {
+        let (status, error) = super::execution_failure(error, false);
+        assert_eq!(status, "409 Conflict");
+        let body = client_error_body(&format!("{error:#}"));
+        assert!(body.contains("/login") && body.contains("sync") && !body.contains("manifest"));
+        assert!(!body.contains(VaultRouteError::Missing.message()));
+        assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        assert!(!jcode_provider_core::error_looks_like_credential_failure(
+            &body
+        ));
+        assert!(jcode_provider_core::parse_failover_prompt_message(&body).is_none());
+    }
+    for error in [
+        anyhow::anyhow!("provider reported: {reason}"),
+        anyhow::anyhow!("{reason} additional text"),
+        anyhow::Error::new(reason).context("provider error"),
+        anyhow::anyhow!("another failure").context(reason),
+        anyhow::anyhow!("hosted turn outcome unknown: {reason}"),
+        anyhow::anyhow!("automatic routes require a fresh vault routing manifest"),
+        anyhow::anyhow!("auth proxy routing unavailable (503 Service Unavailable)"),
+        anyhow::anyhow!("malformed AuthProxy routing response"),
+        anyhow::anyhow!("unsupported exact routing manifest version"),
+    ] {
+        assert_eq!(
+            upstream_failure_status(&error),
+            "502 Bad Gateway",
+            "{error:#}"
+        );
+    }
 }
 
 #[test]

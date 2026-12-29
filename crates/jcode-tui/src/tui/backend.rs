@@ -12,6 +12,8 @@ use poll_policy::{
 };
 
 mod debug_events;
+mod focus;
+mod model_requests;
 #[path = "backend_screen.rs"]
 mod screen;
 mod ssh_sessions;
@@ -37,6 +39,15 @@ fn subscribe_history_base(base: Option<HistoryBase>, ssh_remote: bool) -> Option
     } else {
         base
     }
+}
+
+// The SSH adapter uses a local socket too. A TUI launched inside an SSH
+// login shell is also someone else's terminal, even with a local daemon.
+fn local_terminal() -> bool {
+    !super::is_ssh_remote()
+        && ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
+            .into_iter()
+            .all(|key| jcode_env::var_os(key).is_none())
 }
 
 /// Events emitted by backends during message processing
@@ -161,6 +172,7 @@ pub struct RemoteConnection {
     outbound_pending: Arc<std::sync::atomic::AtomicUsize>,
     _dummy_peer: Option<Stream>,
     session_id: Option<String>,
+    local_terminal: bool,
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
@@ -198,6 +210,8 @@ pub struct RemoteConnection {
     server_accepts_video: Option<bool>,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
+    /// None until History for the current attachment. Only real edits check it.
+    composer_focus_after: Option<Instant>,
     last_account_usage_poll: Option<Instant>,
     call_output_tokens_seen: u64,
 }
@@ -205,6 +219,8 @@ pub struct RemoteConnection {
 const DETACHED_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest a request send waits for its own write result before returning.
 const OUTBOUND_RESULT_WAIT: Duration = Duration::from_millis(250);
+// Shorter than the hosted dial's final 15s renewal window, even for long drafts.
+const COMPOSER_FOCUS_INTERVAL: Duration = Duration::from_secs(10);
 type OutboundWrite = (
     Vec<u8>,
     tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
@@ -276,6 +292,26 @@ mod auth;
 mod cloud;
 
 impl RemoteConnection {
+    // Never upgrade a remote connection if the environment later changes.
+    fn mobile_close_client_name(&self) -> Option<&'static str> {
+        (self.local_terminal && local_terminal()).then_some("jcode-tui/mobile_session_close_v1")
+    }
+
+    pub(super) fn mobile_close_ready(&self, session_id: &str, client_instance_id: &str) -> bool {
+        self.mobile_close_client_name().is_some()
+            && self.client_instance_id.as_deref() == Some(client_instance_id)
+            && self.session_id() == Some(session_id)
+            // ResumeSession clears this before the old session ID changes.
+            && self.has_loaded_history()
+            // A buffered frame may contain a transcript or a new attachment.
+            && self.bootstrap_events.is_empty()
+            && !self.has_buffered_inbound_frame()
+            && self.outbound_pending.load(std::sync::atomic::Ordering::Acquire) == 0
+            && self.pending_runtime_commands.is_empty()
+            && self.local_tools_request.is_none()
+            && self.cloud_callbacks.iter().all(|task| task.is_finished())
+    }
+
     /// Connect to the server
     pub async fn connect() -> Result<Self> {
         Self::connect_with_session(None, None, false, None, false, None).await
@@ -370,6 +406,7 @@ impl RemoteConnection {
             outbound_pending: Default::default(),
             _dummy_peer: None,
             session_id: None,
+            local_terminal: local_terminal(),
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
@@ -391,6 +428,7 @@ impl RemoteConnection {
             server_accepts_focus: false,
             server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         };
@@ -442,7 +480,7 @@ impl RemoteConnection {
             } else {
                 crate::terminal_launch::snapshot_client_terminal_env()
             },
-            client_name: None,
+            client_name: conn.mobile_close_client_name().map(str::to_owned),
         })
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();
@@ -698,6 +736,7 @@ impl RemoteConnection {
 
     /// Clear the server-side conversation and replace it with a fresh session.
     pub async fn clear(&mut self) -> Result<u64> {
+        self.composer_focus_after = None;
         let had_cloud_authority = self.cloud_authority.is_some()
             || self.jarvis_tools_configured
             || self.local_tools_request.is_some();
@@ -878,30 +917,6 @@ impl RemoteConnection {
         self.server_accepts_video.is_none()
     }
 
-    /// Tell the server whether this window has focus, and whether an
-    /// unfocused window is out of sight, once per change, so it can batch
-    /// streamed text for sessions nobody is looking at. A no-op until the
-    /// server has advertised support.
-    pub async fn sync_focus(&mut self, focused: bool, hidden: bool) {
-        let hidden = hidden && !focused;
-        if !self.server_accepts_focus || self.reported_focus == Some((focused, hidden)) {
-            return;
-        }
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        if self
-            .send_request(Request::ClientFocus {
-                id,
-                focused,
-                hidden,
-            })
-            .await
-            .is_ok()
-        {
-            self.reported_focus = Some((focused, hidden));
-        }
-    }
-
     /// Ask the server for the fully route-expanded model catalog.
     ///
     /// The bootstrap `History` payload deliberately ships model *names* only
@@ -962,7 +977,7 @@ impl RemoteConnection {
             client_instance_id: self.client_instance_id.clone(),
             client_has_local_history: false,
             allow_session_takeover: false,
-            client_name: None,
+            client_name: self.mobile_close_client_name().map(str::to_owned),
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -1018,151 +1033,6 @@ impl RemoteConnection {
         // session. Allow that payload to replace the current display state.
         self.has_loaded_history = false;
         self.send_request(Request::RewindUndo { id }).await?;
-        Ok(id)
-    }
-
-    /// Cycle the active model on the server
-    pub async fn cycle_model(&mut self, direction: i8) -> Result<()> {
-        let request = Request::CycleModel {
-            id: self.next_request_id,
-            direction,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Trigger a background refresh of available models on the server.
-    pub async fn refresh_models(&mut self) -> Result<()> {
-        let request = Request::RefreshModels {
-            id: self.next_request_id,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set the active model on the server
-    pub async fn set_model(&mut self, model: &str) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetModel {
-            id,
-            model: model.to_string(),
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// A successful write does not imply the session accepted --model. The
-    /// server may even defer that mutation while a resumed agent is busy.
-    /// Fail closed before dispatching any startup work on a different route.
-    pub(crate) async fn confirm_initial_model(&mut self, model: &str) -> Result<()> {
-        let request = self.set_model(model).await?;
-        let mut events = std::collections::VecDeque::new();
-        loop {
-            let event = match self.next_event().await {
-                RemoteRead::Event(event) => event,
-                RemoteRead::Disconnected(reason) => {
-                    anyhow::bail!("Disconnected before confirming --model '{model}': {reason:?}")
-                }
-            };
-            let confirmed = match &event {
-                ServerEvent::ModelChanged {
-                    id,
-                    error: Some(error),
-                    ..
-                }
-                | ServerEvent::Error {
-                    id, message: error, ..
-                } if *id == request => {
-                    anyhow::bail!("Failed to select --model '{model}': {error}")
-                }
-                ServerEvent::ModelChanged {
-                    id, error: None, ..
-                } => *id == request,
-                _ => false,
-            };
-            // Replay through normal event handling, including the matching
-            // ModelChanged, rather than dropping history or unscoped updates.
-            events.push_back(Box::new(event));
-            if confirmed {
-                self.bootstrap_events = events;
-                return Ok(());
-            }
-            anyhow::ensure!(
-                events.len() < 1024,
-                "Too many events before confirming --model '{model}'"
-            );
-        }
-    }
-
-    pub async fn set_route_selection(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-    ) -> Result<u64> {
-        self.set_route_selection_with_retry(selection, false).await
-    }
-
-    pub(super) async fn set_route_selection_with_retry(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-        retry_failed_input: bool,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetRoute {
-            id,
-            selection,
-            automatic_failover: false,
-            retry_failed_input,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Apply an automatic target only if the daemon still approves its pool membership.
-    pub async fn set_route_selection_for_failover(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        self.send_request(Request::SetRoute {
-            id,
-            selection,
-            automatic_failover: true,
-            retry_failed_input: false,
-        })
-        .await?;
-        Ok(id)
-    }
-
-    /// Set or clear the session-scoped subagent model on the server.
-    pub async fn set_subagent_model(&mut self, model: Option<String>) -> Result<()> {
-        let request = Request::SetSubagentModel {
-            id: self.next_request_id,
-            model,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set a worker model on the server, for this session or (with `global`)
-    /// as the server's own default.
-    pub async fn set_agent_model(
-        &mut self,
-        target: String,
-        model: Option<String>,
-        global: bool,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetAgentModel {
-            id,
-            target,
-            model,
-            global,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
         Ok(id)
     }
 
@@ -1462,6 +1332,7 @@ impl RemoteConnection {
             outbound_pending: Default::default(),
             _dummy_peer: Some(b),
             session_id: None,
+            local_terminal: local_terminal(),
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
@@ -1482,6 +1353,7 @@ impl RemoteConnection {
             server_accepts_focus: false,
             server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         }
@@ -1500,6 +1372,7 @@ impl RemoteConnection {
     /// Set session ID
     pub fn set_session_id(&mut self, id: String) {
         if self.session_id.as_deref() != Some(id.as_str()) {
+            self.composer_focus_after = None;
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
             self.local_tools_request = None;
@@ -1523,6 +1396,8 @@ impl RemoteConnection {
     /// Mark history as loaded
     pub fn mark_history_loaded(&mut self) {
         self.has_loaded_history = true;
+        self.composer_focus_after
+            .get_or_insert_with(|| Instant::now() + COMPOSER_FOCUS_INTERVAL);
     }
 
     /// Handle tool start - begin tracking for diff generation

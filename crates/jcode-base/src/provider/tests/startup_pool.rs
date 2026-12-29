@@ -56,8 +56,14 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
             usage::hydrate_persisted_account_usage();
             assert_eq!(hydrated, usage::routing_usage_generation());
             assert!(usage::request_account_exhausted(OpenAI, "openai-1"));
+            models::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-1"),
+                "quota exhausted",
+            );
             run("healthy");
             assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
+            assert!(models::request_unavailability("openai", Some("openai-1")).is_none());
             assert!(!usage::request_account_exhausted(OpenAI, "openai-1"));
             assert_ne!(hydrated, usage::routing_usage_generation());
             assert_eq!(
@@ -72,6 +78,24 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
                 Some("openai-1")
             );
             assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
+            models::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-1"),
+                "quota exhausted again",
+            );
+            assert!(models::request_unavailability("openai", Some("openai-1")).is_some());
+            models::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-1"),
+                "401 unauthorized",
+            );
+            run("healthy");
+            usage::hydrate_openai_quota();
+            assert!(
+                models::request_unavailability("openai", Some("openai-1"))
+                    .unwrap()
+                    .starts_with("401 unauthorized")
+            );
         }
         _ => with_clean_provider_test_env(|| {
             for label in ["openai-1", "openai-2"] {

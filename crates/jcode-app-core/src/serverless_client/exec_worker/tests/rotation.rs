@@ -2,6 +2,110 @@
 use super::*;
 
 #[tokio::test]
+async fn crossed_callback_receipt_does_not_disconnect_another_inference() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let execution = ExecutionWorker::new(dir.path().into());
+    let mut socket = turn_socket(&execution, &listener, "grant").await;
+    let abandoned = pending_callback(&execution, &mut socket, 1).await;
+    let mut other = pending_callback(&execution, &mut socket, 2).await;
+    let receipt = |id, content| {
+        serde_json::json!({
+            "type":"infer_receipt", "id":id, "request_id":"pending", "content":content, "is_error":false
+        })
+    };
+    // The gateway has committed its reply, but the final byte is still in
+    // transit when the local provider drops its native callback receiver.
+    let late = receipt(1, "late");
+    socket
+        .get_mut()
+        .write_all(late.to_string().as_bytes())
+        .await
+        .unwrap();
+    drop(abandoned);
+    let end = reply(&mut socket).await.unwrap();
+    assert_eq!(end["type"], "infer_end");
+    assert_eq!(end["id"], 1);
+    assert!(
+        end["error"]
+            .as_str()
+            .unwrap()
+            .contains(crate::network_retry::INFERENCE_NO_REPLAY)
+    );
+
+    // Both RPCs use the same provider request ID. Only the original pair
+    // can consume the late frame. The second RPC must settle normally.
+    let rest = format!("\n{}\n", receipt(2, "other"));
+    socket.get_mut().write_all(rest.as_bytes()).await.unwrap();
+    let result = timeout(Duration::from_secs(5), other.recv()).await.unwrap();
+    assert_eq!(
+        result.and_then(|r| r.result.output).as_deref(),
+        Some("other")
+    );
+    let end = reply(&mut socket).await.unwrap();
+    assert_eq!(end["type"], "infer_end");
+    assert_eq!(end["id"], 2);
+    assert!(end["error"].is_null());
+
+    // A duplicate is still a protocol error, not another crossed frame.
+    worker_write_frame(&mut socket, late).await;
+    let task = execution.state.lock().unwrap().worker.take().unwrap().task;
+    let error = timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("unexpected native tool receipt"));
+}
+
+#[tokio::test]
+async fn callback_deadline_allows_one_crossed_receipt_but_cancel_does_not() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let execution = ExecutionWorker::new(dir.path().into());
+    let mut socket = turn_socket(&execution, &listener, "grant").await;
+    let expired = pending_callback(&execution, &mut socket, 1).await;
+    let receipt = |id| {
+        serde_json::json!({
+            "type":"infer_receipt", "id":id, "request_id":"pending", "content":"late", "is_error":false
+        })
+    };
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(901)).await;
+    tokio::time::resume();
+    let end = reply(&mut socket).await.unwrap();
+    assert_eq!(end["id"], 1);
+    assert_eq!(end["type"], "infer_end");
+    assert!(
+        end["error"]
+            .as_str()
+            .unwrap()
+            .contains(crate::network_retry::INFERENCE_NO_REPLAY)
+    );
+    worker_write_frame(&mut socket, receipt(1)).await;
+    let mut cancelled = pending_callback(&execution, &mut socket, 2).await;
+    assert!(expired.is_closed() && expired.is_empty());
+
+    // Cancel is ordered on this same socket, never a crossed provider error.
+    worker_write_frame(&mut socket, serde_json::json!({"type":"cancel","id":2})).await;
+    assert!(
+        timeout(Duration::from_secs(5), cancelled.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    worker_write_frame(&mut socket, receipt(2)).await;
+    let task = execution.state.lock().unwrap().worker.take().unwrap().task;
+    let error = timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("unexpected native tool receipt"));
+}
+
+#[tokio::test]
 async fn rotation_drains_only_accepted_rpcs_and_keeps_cancels_on_the_old_socket() {
     assert_isolated_rotation(false).await;
 }
@@ -267,4 +371,180 @@ async fn saturated_drain_set_rejects_turn_without_evicting_any_worker() {
     assert!(!state.worker.as_ref().unwrap().retire.is_cancelled());
     assert_eq!(state.draining.len(), MAX_DRAINING_WORKERS);
     assert!(state.draining.iter().all(|task| !task.is_finished()));
+}
+
+#[cfg(windows)]
+mod windows_terminal {
+    use super::*;
+    use jcode_serverless::gateway::{CAP_BASH_TERMINAL_V1, CAPABILITIES_HEADER};
+    use serde_json::json;
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use tokio::time::Instant;
+
+    enum Case {
+        Exit,
+        Deadline,
+        WallClock,
+    }
+
+    #[tokio::test]
+    async fn nonzero_exit_survives_rotation() {
+        check(Case::Exit).await;
+    }
+
+    #[tokio::test]
+    async fn hard_deadline_survives_rotation() {
+        check(Case::Deadline).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "holds a real cmd.exe across the ten-minute foreground limit"]
+    async fn real_605_second_exit_survives_rotation() {
+        check(Case::WallClock).await;
+    }
+
+    async fn negotiate(listener: &TcpListener) -> BufReader<TcpStream> {
+        let mut peer = BufReader::new(listener.accept().await.unwrap().0);
+        let request = headers(&mut peer).await;
+        let caps = request
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case(CAPABILITIES_HEADER)
+                    .then_some(value)
+            })
+            .expect("worker capabilities");
+        assert!(
+            caps.split(',')
+                .any(|cap| cap.trim() == CAP_BASH_TERMINAL_V1),
+            "reverse worker did not offer terminal Bash: {caps}"
+        );
+        peer.get_mut()
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            .await
+            .unwrap();
+        peer
+    }
+
+    async fn advance(by: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(by).await;
+        tokio::time::resume();
+    }
+
+    async fn check(case: Case) {
+        const CAP_MS: u64 = 900_000;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let execution = ExecutionWorker::new(dir.path().into());
+        let (session, old) = tokio::join!(
+            execution.ensure_ready_for_turn(&gateway, "grant"),
+            timeout(Duration::from_secs(10), negotiate(&listener)),
+        );
+        let session = session.unwrap();
+        let mut old = old.unwrap();
+        let real_time = matches!(case, Case::WallClock);
+        let _callback = if real_time {
+            None
+        } else {
+            Some(pending_callback(&execution, &mut old, 1).await)
+        };
+
+        // Opening the gate proves cmd has already appended its launch and emitted
+        // more than a pipe buffer. SET /P blocks without spinning, even in the
+        // wall-clock case. Dropping our pipe on failure also unblocks cmd.
+        let pipe = format!(r"\\.\pipe\jcode-terminal-{}", uuid::Uuid::new_v4());
+        let mut gate = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&pipe)
+            .unwrap();
+        std::fs::write(dir.path().join("payload"), "prefix-".repeat(16_384)).unwrap();
+        std::fs::write(
+            dir.path().join("probe.cmd"),
+            format!(
+                "@echo off\r\n>>launches echo once\r\ntype payload\r\n\
+                 set /p \"release=\" <\"{pipe}\"\r\n\
+                 if not \"%release%\"==\"go\" exit /b 1\r\nexit /b 124\r\n"
+            ),
+        )
+        .unwrap();
+        worker_write_frame(
+            &mut old,
+            json!({
+                "type":"call", "id":2, "name":"bash", "session_id":&session,
+                "message_id":"m", "tool_call_id":"t", "bash_terminal_v1":CAP_MS,
+                "input":{"command":r".\probe.cmd", "timeout":600_000}
+            }),
+        )
+        .await;
+        tokio::select! {
+            connected = gate.connect() => connected.unwrap(),
+            early = reply(&mut old) => panic!("worker finished before the release gate: {early:?}"),
+        }
+        // Separate admission and retirement by more than reply()'s wait,
+        // so a cap accidentally restarted on rotation cannot pass.
+        let deadline = Instant::now() + Duration::from_millis(CAP_MS + 1);
+        if !real_time {
+            advance(Duration::from_secs(60)).await;
+        }
+        let mut current = turn_socket(&execution, &listener, "grant").await;
+        if real_time {
+            assert!(
+                timeout(Duration::from_secs(605), old.fill_buf())
+                    .await
+                    .is_err(),
+                "worker replied or disconnected before the gate was released"
+            );
+        } else {
+            // The callback expires on the original drain timeout. Its end is a
+            // barrier: the worker has extended the drain for the still-live cmd.
+            advance(crate::tool::remote_exec::TOOL_REPLY_TIMEOUT + Duration::from_secs(1)).await;
+            let end = reply(&mut old).await.unwrap();
+            assert_eq!(end["type"], "infer_end", "{end}");
+            assert_eq!(end["id"], 1);
+            assert!(end["error"].is_string());
+        }
+        assert!(
+            crate::background::global()
+                .list_owned(&session)
+                .await
+                .is_empty(),
+            "the device must not adopt a gateway-owned command"
+        );
+        let expected = if matches!(case, Case::Deadline) {
+            advance(deadline - Instant::now()).await;
+            json!({"timed_out":true, "timeout_ms":CAP_MS, "exit_code":null})
+        } else {
+            gate.write_all(b"go\r\n").await.unwrap();
+            json!({"exit_code":124})
+        };
+        let result = reply(&mut old).await.unwrap();
+        assert_eq!(result["type"], "result");
+        assert_eq!(result["id"], 2);
+        assert!(result["error"].is_null(), "{result}");
+        assert_eq!(result["metadata"], expected);
+        let text = result["output"].as_str().unwrap();
+        assert!(
+            text.contains("prefix-") && text.contains("output truncated") && text.len() < 31_000
+        );
+        assert!(reply(&mut old).await.is_none());
+        // Reuse the ID on the replacement. Only its own probe may arrive there.
+        worker_write_frame(
+            &mut current,
+            json!({"type":"probe_env", "id":2, "health_only":true}),
+        )
+        .await;
+        let probe = reply(&mut current).await.unwrap();
+        assert_eq!(probe["type"], "env_info");
+        assert_eq!(probe["id"], 2);
+        drop(execution);
+        assert!(reply(&mut current).await.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("launches"))
+                .unwrap()
+                .trim(),
+            "once"
+        );
+    }
 }

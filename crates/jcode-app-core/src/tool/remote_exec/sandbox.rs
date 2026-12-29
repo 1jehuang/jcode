@@ -1,5 +1,5 @@
-//! A managed sandbox is always a private slot. A direct Cloud chat can also
-//! explicitly select an authorized share, never a native or local pool worker.
+//! A managed sandbox is always a private slot. A live verified turn may
+//! separately select a share. Neither publishes a generic or callback worker.
 use super::*;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ pub(crate) fn selected(session: &str) -> bool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(session)
-            .is_some_and(|entry| entry.active.as_deref() == Some(SLOT))
+            .is_some_and(|entry| entry.active_slot() == Some(SLOT))
 }
 
 /// Only the live authenticated turn owns this permit. Retaining a session
@@ -39,6 +39,18 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // Only weak references to the request credentials. The pointer identity,
+    // not the public session ID, distinguishes two turns of the same chat.
+    pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
+}
+
+impl Permit {
+    pub(super) fn allows_device(
+        &self,
+        workspace: &jcode_serverless::gateway::MobileWorkspace,
+    ) -> bool {
+        workspace.permits_selection(self.workspace.as_ref(), self.env_allowed)
+    }
 }
 
 impl Drop for Turn {
@@ -62,7 +74,35 @@ impl Drop for Turn {
 }
 
 pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed: bool) -> Turn {
-    let permit = Arc::new(Permit { env_allowed });
+    install(
+        session,
+        selected,
+        authorized,
+        Permit {
+            env_allowed,
+            workspace: None,
+        },
+    )
+}
+
+pub(crate) fn enter_workspace(
+    workspace: &jcode_serverless::gateway::MobileWorkspace,
+    selected: bool,
+    env_allowed: bool,
+) -> Turn {
+    install(
+        workspace.session(),
+        selected,
+        true,
+        Permit {
+            env_allowed,
+            workspace: Some(workspace.clone()),
+        },
+    )
+}
+
+fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
+    let permit = Arc::new(permit);
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {
@@ -70,9 +110,11 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
     } else {
         Default::default()
     };
+    // Never inherit an owner selection, including on a native reconnect or
+    // overlapping teardown of the previous turn.
+    entry.shared = None;
     if managed(session) {
         // A warm channel is reusable but not a selection on a new phone turn.
-        entry.shared = None;
         entry.active = None;
     } else if selected {
         entry.active = Some(SLOT.into());
@@ -167,7 +209,9 @@ pub(crate) async fn refresh_device(session: &str) {
         && let Ok((client, _)) = dispatch::native_client(session)
         && client.guest.get().is_none()
     {
-        let _ = client.reachable().await;
+        // The probe updates transport liveness. The list reads that state
+        // separately so it can also show offline or replaced devices.
+        client.reachable().await;
     }
 }
 
@@ -215,7 +259,7 @@ pub(crate) fn check(session: &str, name: &str) -> Result<()> {
     if !ROUTED.contains(&name) || !policy::scoped(session) {
         return Ok(());
     }
-    if managed(session) {
+    if mobile_device::routed(session) {
         mobile_device::current(session)?;
         return Ok(());
     }
@@ -263,12 +307,18 @@ pub(crate) fn reuse(session: &str) -> bool {
     client(session).is_some_and(|(client, _)| client.touch())
 }
 
-/// Probe privately before publishing the stream. EOF, timeout, and cancellation
-/// during startup all drop the only strong reference to the worker pump.
+/// Socket-local provenance. Only the opaque ledger ID may be published.
+pub(crate) struct Guest {
+    pub id: [u8; 32],
+    pub github: Option<jcode_serverless::gateway::GitHubGuest>,
+}
+
+/// Probe privately before publishing the stream. The startup exchange is the
+/// only RPC on the socket until we know which codec its I/O pump should use.
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
-    guest_id: [u8; 32],
+    guest: Guest,
     stream: S,
     grace: Duration,
     lease: impl Send + 'static,
@@ -280,21 +330,55 @@ where
         policy::scoped(&session) && !session.starts_with(SWARM_CHILD_PREFIX),
         "not a serverless workspace"
     );
-    let (reader, writer) = tokio::io::split(stream);
-    let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
-    let _ = client.guest.set(guest_id);
-    let mut probe = client.submit(Frame::ProbeEnv {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+    let guest_id = guest.id;
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::new(reader);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let probe = Frame::ProbeEnv {
+        id,
         working_dir: Some(cwd.clone()),
         health_only: false,
-    })?;
-    let Frame::EnvInfo { info, .. } = probe.recv(Duration::from_secs(15)).await? else {
+        wire_form_v1: true,
+    };
+    let response = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut bytes = Vec::new();
+        Wire::Json.encode(&probe, &mut bytes)?;
+        writer.write_all(&bytes).await?;
+        writer.flush().await?;
+        Wire::Json.read(&mut reader).await
+    })
+    .await
+    .context("sandbox worker probe deadline")??;
+    let Some(Frame::EnvInfo {
+        id: reply_id,
+        info,
+        status_v1,
+        wire_form_v1_ack,
+    }) = response
+    else {
         anyhow::bail!("sandbox worker probe failed");
     };
     anyhow::ensure!(
-        info.working_dir.as_ref() == Some(&cwd) && info.os == "linux" && client.touch(),
+        id != 0 && reply_id == id && info.working_dir.as_ref() == Some(&cwd) && info.os == "linux",
         "sandbox worker is not ready"
     );
+    // Pass through the original buffer, including bytes following the ACK.
+    let (client, disconnected) = spawn_client_io(
+        reader,
+        writer,
+        None,
+        Some(NAME.into()),
+        None,
+        Wire::negotiated(wire_form_v1_ack),
+    );
+    anyhow::ensure!(
+        client.guest.set(guest).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
+    anyhow::ensure!(client.touch(), "sandbox worker disconnected");
+    if status_v1 {
+        client.enable_status();
+    }
     {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.entry(session.clone()).or_default();

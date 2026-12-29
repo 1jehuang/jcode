@@ -25,7 +25,7 @@ const SAMPLE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_SAMPLES: usize = 256;
 
 /// A missing prompt prevents a total, but doesn't invalidate a reported output.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct TokenCounts {
     total: Option<u64>,
     output: Option<u64>,
@@ -78,24 +78,26 @@ impl SessionMetrics {
         }
     }
 
-    fn recent(&self, now: Instant, lookback: Duration) -> TokenCounts {
+    fn recent(&self, now: Instant, lookback: Duration) -> Option<TokenCounts> {
         let in_window = |at| now.duration_since(at) <= lookback;
         if self.last_eviction.is_some_and(in_window) {
-            return TokenCounts::default();
+            return None;
         }
         self.samples
             .iter()
             .filter(|sample| in_window(sample.at))
             .map(|sample| sample.counts)
             .reduce(TokenCounts::combine)
-            .unwrap_or_default()
     }
 }
 
 static REGISTRY: Mutex<Option<HashMap<String, SessionMetrics>>> = Mutex::new(None);
 
 fn with_registry<R>(f: impl FnOnce(&mut HashMap<String, SessionMetrics>) -> R) -> Option<R> {
-    let mut guard = REGISTRY.lock().ok()?;
+    // Metrics are advisory. A poisoned registry may contain partial updates.
+    let Ok(mut guard) = REGISTRY.lock() else {
+        return None;
+    };
     let map = guard.get_or_insert_with(HashMap::new);
     Some(f(map))
 }
@@ -180,7 +182,7 @@ pub fn token_totals(session_id: &str) -> (Option<u64>, Option<u64>) {
         Some((entry.latest_context_tokens, entry.cumulative?.output))
     })
     .flatten()
-    .unwrap_or_default()
+    .unwrap_or((None, None))
 }
 
 /// Snapshot of a session's recent activity. Counts require a nonempty window
@@ -219,12 +221,11 @@ pub fn snapshot(session_id: &str, lookback: Duration) -> Option<SessionMetricsSn
         let entry = map.get_mut(session_id)?;
         entry.prune(now);
         let recent = entry.recent(now, lookback);
-        let cumulative = entry.cumulative.unwrap_or_default();
         Some(SessionMetricsSnapshot {
-            recent_total_tokens: recent.total,
-            recent_output_tokens: recent.output,
-            cumulative_total_tokens: cumulative.total,
-            cumulative_output_tokens: cumulative.output,
+            recent_total_tokens: recent.and_then(|counts| counts.total),
+            recent_output_tokens: recent.and_then(|counts| counts.output),
+            cumulative_total_tokens: entry.cumulative.and_then(|counts| counts.total),
+            cumulative_output_tokens: entry.cumulative.and_then(|counts| counts.output),
             has_responses: entry.cumulative.is_some(),
             turns: entry.turns,
             last_activity_age_secs: entry

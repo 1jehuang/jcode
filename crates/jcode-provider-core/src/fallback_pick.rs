@@ -46,7 +46,11 @@ pub fn model_generation_rank(model: &str) -> usize {
         } else {
             let version = id.strip_prefix(prefix)?;
             let (major, minor) = version.split_once('-').unwrap_or((version, "0"));
-            bounded_version(major.parse().ok()?, minor.parse().ok()?)
+            match (major.parse(), minor.parse()) {
+                (Ok(major), Ok(minor)) => bounded_version(major, minor),
+                // Non-numeric variants retain their curated catalog rank.
+                _ => None,
+            }
         }
     };
     // Each catalog position has space for all bounded major/minor pairs.

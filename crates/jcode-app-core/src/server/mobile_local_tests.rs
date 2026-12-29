@@ -367,12 +367,19 @@ async fn message_for_a_session_mid_turn_is_queued_behind_that_turn() {
         .await
         .insert(f.session_id.clone(), queue.clone());
     f.host
-        .deliver(&f.session_id, "phone: also update the docs")
+        .deliver_claimed_prompt(
+            &f.session_id,
+            "phone: also update the docs",
+            vec![],
+            false,
+            "3d39d64e-8db0-474b-8883-2c563d09624d",
+        )
         .await
         .unwrap();
     let queued = queue.lock().unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].content, "phone: also update the docs");
+    assert!(queued[0].client_id.is_none());
     assert_eq!(
         queued[0].source,
         jcode_agent_runtime::SoftInterruptSource::User

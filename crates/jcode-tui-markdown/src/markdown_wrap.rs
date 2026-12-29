@@ -356,14 +356,21 @@ fn tokenize_wrap_words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = W
         })
         .peekable();
     let mut take_run = move |whitespace| {
-        let &(first, start, _) = chars.peek()?;
-        let mut end = None;
+        let Some((first, start, first_ch)) =
+            chars.next_if(|(_, _, ch)| ch.is_whitespace() == whitespace)
+        else {
+            // Leading whitespace has no preceding word, and the last word
+            // need not have a trailing separator.
+            return StyledRun::default();
+        };
+        let mut last = first;
+        let mut end = start + first_ch.len_utf8();
         while let Some((index, byte, ch)) =
             chars.next_if(|(_, _, ch)| ch.is_whitespace() == whitespace)
         {
-            end = Some((index, byte + ch.len_utf8()));
+            last = index;
+            end = byte + ch.len_utf8();
         }
-        let (last, end) = end?;
         let mut run = StyledRun {
             spans: &spans[first..=last],
             start,
@@ -374,11 +381,11 @@ fn tokenize_wrap_words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = W
             .pieces()
             .map(|(text, _)| rendered_text_width(text))
             .sum();
-        Some(run)
+        run
     };
     std::iter::from_fn(move || {
-        let word = take_run(false).unwrap_or_default();
-        let spaces = take_run(true).unwrap_or_default();
+        let word = take_run(false);
+        let spaces = take_run(true);
         (!word.spans.is_empty() || !spaces.spans.is_empty()).then_some(WrapToken { word, spaces })
     })
 }

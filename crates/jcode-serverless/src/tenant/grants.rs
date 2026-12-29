@@ -63,10 +63,14 @@ impl ProxyGrant {
     fn issue(&self, ttl: u64) -> Result<SecretString> {
         match &self.0 {
             Source::Fixed(token) => Ok(token.clone()),
-            Source::Metered(access) => access
-                .upgrade()
-                .and_then(|access| access.lock().ok()?.as_ref().map(|issue| issue(ttl)))
-                .context("auth proxy access ended"),
+            Source::Metered(access) => {
+                const ENDED: &str = "auth proxy access ended";
+                let access = access.upgrade().context(ENDED)?;
+                // A poisoned issuer cannot authorize another lookup.
+                let issuer = access.lock().map_err(|_| anyhow::anyhow!(ENDED))?;
+                let issue = issuer.as_ref().context(ENDED)?;
+                Ok(issue(ttl))
+            }
         }
     }
 

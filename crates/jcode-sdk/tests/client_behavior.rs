@@ -318,6 +318,28 @@ fn a_filtered_subscription_only_sees_its_own_session() {
 }
 
 #[test]
+fn mobile_close_only_reaches_the_named_attachment() {
+    let client = fake_harness(|frame, writer| {
+        push(
+            ApiEvent::MobileSessionCloseRequested {
+                session_id: "mine".into(),
+                expires_at_ms: 123,
+            },
+            writer,
+        );
+        reply(frame, ApiEvent::Pong, writer);
+    });
+    let mine = client.events(Some("mine"));
+    let other = client.events(Some("other"));
+    client.ping().unwrap();
+    assert!(matches!(
+        mine.next_timeout(Duration::ZERO),
+        Some(ApiEvent::MobileSessionCloseRequested { session_id, expires_at_ms: 123 }) if session_id == "mine"
+    ));
+    assert!(other.next_timeout(Duration::ZERO).is_none());
+}
+
+#[test]
 fn run_sends_mixed_image_and_video_attachments() {
     let (sent, received) = channel();
     let client = fake_harness(move |frame, writer| {
