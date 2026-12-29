@@ -64,6 +64,30 @@ mod hosted;
 pub(super) use hosted::{hold_for_hosted_receipt, hosted_viewer, take_hosted_refresh};
 use hosted::{hold_unknown_hosted_send, hosted_notice, show_unknown_turn, synced_hosted_session};
 
+// A continuation shares the user turn's clock, not the previous response's
+// finalization step. A provider may not send a connection phase until it has
+// output, so leave that step as soon as the next request is known.
+fn begin_followup_wait(app: &mut App) -> bool {
+    if !app.is_processing || !app.stream_message_ended {
+        return false;
+    }
+    app.stream_message_ended = false;
+    if app
+        .status_detail
+        .as_deref()
+        .and_then(crate::protocol::parse_turn_step_detail)
+        .is_some()
+    {
+        app.status_detail = None;
+    }
+    if !matches!(app.status, ProcessingStatus::Streaming) {
+        return false;
+    }
+    app.connection_phase_started = Some(Instant::now());
+    app.status = ProcessingStatus::Connecting(crate::message::ConnectionPhase::WaitingForResponse);
+    true
+}
+
 fn handle_server_event_inner(
     app: &mut App,
     event: ServerEvent,
@@ -458,7 +482,7 @@ fn handle_server_event_inner(
                 ephemeral_chars,
                 ephemeral_message_count,
             });
-            false
+            begin_followup_wait(app)
         }
         ServerEvent::ConnectionType { connection, cache } => {
             app.note_cache_connection(&connection, cache);
@@ -3079,6 +3103,7 @@ fn handle_server_event_inner(
             // The daemon emits one progress notification per dispatched
             // follow-up, not a Done/TurnStarted pair. A skipped poke, worker
             // message or sync-wait notice is not a turn boundary.
+            let mut redraw = false;
             if from_session == "runtime"
                 && from_name.as_deref() == Some("daemon continuation")
                 && matches!(&notification_type, crate::protocol::NotificationType::Message {
@@ -3086,6 +3111,7 @@ fn handle_server_event_inner(
                 } if scope == "runtime")
             {
                 app.note_daemon_poke();
+                redraw = begin_followup_wait(app);
             }
             let sender = from_name
                 .clone()
@@ -3288,7 +3314,7 @@ fn handle_server_event_inner(
                 &presentation.message,
             );
             app.set_status_notice(presentation.status_notice);
-            false
+            redraw
         }
         ServerEvent::Transcript { text, mode } => {
             apply_transcript_event(app, text, mode);
