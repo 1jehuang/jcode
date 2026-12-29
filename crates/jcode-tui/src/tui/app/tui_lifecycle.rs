@@ -88,8 +88,13 @@ impl App {
         }
 
         let plan = crate::network_retry::wait_plan();
-        let retry_at = Instant::now()
-            + Duration::from_secs(delay_secs * u64::from(pending.retry_attempts.max(1)));
+        // Mirror the regular retry path's overflow guard: a huge configured
+        // base delay must saturate and cap instead of panicking on the
+        // `Instant` addition and closing the TUI.
+        let backoff_secs = delay_secs
+            .saturating_mul(u64::from(pending.retry_attempts.max(1)))
+            .min(jcode_config_types::MAX_AUTO_RETRY_BACKOFF_SECS);
+        let retry_at = Instant::now() + Duration::from_secs(backoff_secs);
         pending.retry_at = Some(retry_at);
         self.rate_limit_reset = Some(retry_at);
         self.status = ProcessingStatus::WaitingForNetwork {
