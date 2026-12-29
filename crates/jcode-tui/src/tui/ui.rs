@@ -3167,14 +3167,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // bottom-anchor fixpoint owns the same guarantee.
     //
     // The band narrows transcript rows only when the render pass can
-    // actually place the panel inside the packed messages area. Placement
-    // runs against chunks[0], whose packed height is `content_height`: a
-    // short conversation sizes the messages area to a few rows, placement
-    // rejects the panel below MIN_WIDGET_HEIGHT, and a reserved band would
-    // narrow rows around a panel that is never drawn. In packed mode only
-    // keep the band when the packed messages area can host the panel; in
-    // scroll mode the messages area is the remaining rows and keeps the
-    // band, matching the placement pass.
+    // actually place the panel inside the final messages area (chunks[0]):
+    // in packed mode its height is `content_height` (short conversations
+    // reject the panel below MIN_WIDGET_HEIGHT), and in scroll mode it is
+    // `available_height - fixed_height` after the chrome rows take their
+    // share. `overview_band_fits_host` keeps reserve and placement in
+    // agreement in both modes.
     let packed_content_height = {
         let start = clear_start.unwrap_or(0);
         let total_lines = prepared.total_wrapped_lines();
@@ -3192,26 +3190,23 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                 + u64::from(fixed_height)
                 <= u64::from(available_height));
     let pinned_overview_band = if !use_packed || terminal_clear_collapsed_early {
-        pinned_overview_band
+        // Scrolling: `Constraint::Min(3)` gives messages everything left
+        // after the fixed chrome rows, so `available_height - fixed_height`
+        // is the final messages area height the band must fit.
+        info_widget_layout::overview_band_fits_host(
+            pinned_overview_band,
+            available_height.saturating_sub(fixed_height),
+        )
     } else {
         // Packed: only reserve when the messages chunk can host the panel.
-        // Placement runs `pinned_overview_width` against the packed messages
-        // area, which needs `WidgetKind::Overview.min_height()` (8), not the
-        // generic `MIN_WIDGET_HEIGHT` floor (5): a 5-7 row conversation
-        // reserves the band yet fails placement, narrowing rows around a
-        // panel never drawn. `content_height` below depends on this decision,
-        // so the band-independent packed estimate (`packed_content_height`,
-        // floored by cloud cards) is the guaranteed height; a taller re-wrap
-        // only makes the real area larger, keeping reserve/render in agreement.
-        let packed_messages_height = packed_content_height.max(cloud_card_height);
-        match pinned_overview_band {
-            Some(band)
-                if packed_messages_height >= info_widget::WidgetKind::Overview.min_height() =>
-            {
-                Some(band)
-            }
-            _ => None,
-        }
+        // `content_height` below depends on this decision, so the
+        // band-independent packed estimate (`packed_content_height`, floored
+        // by cloud cards) is the guaranteed height; a taller re-wrap only
+        // makes the real area larger, keeping reserve/render in agreement.
+        info_widget_layout::overview_band_fits_host(
+            pinned_overview_band,
+            packed_content_height.max(cloud_card_height),
+        )
     };
     let content_height = {
         let start = clear_start.unwrap_or(0);

@@ -830,7 +830,10 @@ name = "flash-2"
         assert!(out.contains("🧠 inherit coordinator"), "{out}");
         // The Overview section renders the same rows via render_model_info.
         let overview = text(render_model_info(&d, Rect::new(0, 0, 40, 8)));
-        assert!(overview.contains("🐝 inherit coordinator · low"), "{overview}");
+        assert!(
+            overview.contains("🐝 inherit coordinator · low"),
+            "{overview}"
+        );
         // Selected model row plus one inherit row per override target.
         assert_eq!(runtime_height(&d), 3);
     }

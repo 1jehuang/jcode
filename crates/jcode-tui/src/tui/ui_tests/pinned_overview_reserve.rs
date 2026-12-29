@@ -110,3 +110,83 @@ fn short_transcript_does_not_wrap_around_an_unplaced_pinned_overview() {
         tall_rows.join("\n")
     );
 }
+
+/// Scrolling mode keeps the pinned Overview band reserved even when the
+/// composer and status rows leave the messages area shorter than the
+/// panel's own minimum height. Placement then rejects the panel, but the
+/// transcript still wraps around the reserved band, leaving an empty column
+/// beside the conversation. Verify a scrolling short viewport drops the band:
+/// the prompt renders at full width and no phantom column is reserved.
+#[test]
+fn scrolling_short_viewport_does_not_wrap_around_an_unplaced_pinned_overview() {
+    let _env = crate::storage::lock_test_env();
+    let _lock = viewport_snapshot_test_lock();
+    crate::tui::ui::clear_test_render_state_for_tests();
+    info_widget::clear_widget_placements_for_tests();
+
+    let widget_data = info_widget::InfoWidgetData {
+        model: Some("pinned-model".into()),
+        session_name: Some("scroll session".into()),
+        context_limit: Some(200_000),
+        observed_context_tokens: Some(12500),
+        provider_name: Some("openai".into()),
+        usage_info: Some(info_widget::UsageInfo {
+            provider: info_widget::UsageProvider::OpenAI,
+            available: true,
+            ..Default::default()
+        }),
+        dual_git_info: Some(info_widget::DualGitInfo::default()),
+        overview_pinned: true,
+        ..Default::default()
+    };
+
+    let screen_for = |height: u16, prompt: &str| -> Vec<String> {
+        crate::tui::ui::clear_test_render_state_for_tests();
+        info_widget::clear_widget_placements_for_tests();
+        let _changelog =
+            crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(Vec::new());
+        let state = TestState {
+            info_widget_data: widget_data.clone(),
+            display_messages: vec![DisplayMessage::user(prompt)],
+            messages_version: 1,
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+        terminal.draw(|frame| draw(frame, &state)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    };
+
+    // A long prompt forces scrolling on a short terminal, while the composer
+    // and status rows leave the messages area under the Overview minimum (8).
+    let prompt = "word ".repeat(60);
+    let rows = screen_for(9, &prompt);
+    let screen = rows.join("\n");
+    // The band is dropped, so the transcript renders at full width: a
+    // full-width row reaches the right edge instead of stopping at the
+    // reserved column.
+    assert!(
+        screen.contains("word word word"),
+        "scrolling short viewport lost its prompt:\n{screen}"
+    );
+    // The panel is not drawn on a messages area this short.
+    assert!(
+        !screen.contains("scroll session"),
+        "unplaceable panel must not draw on a scrolling short viewport:\n{screen}"
+    );
+
+    // Sanity: a taller scrolling viewport still hosts the panel, so the fix
+    // did not silently kill the pinned HUD in scroll mode.
+    let rows = screen_for(40, &prompt);
+    let screen = rows.join("\n");
+    assert!(
+        screen.contains("scroll session"),
+        "tall scrolling viewport must still draw the pinned panel:\n{screen}"
+    );
+}
