@@ -1241,3 +1241,38 @@ async fn live_vault_repair(renewal: bool) -> Result<()> {
     assert_eq!(provider.serving_account_key().as_ref(), Some(&key));
     Ok(())
 }
+
+#[tokio::test]
+async fn form_requires_a_full_terminal_and_cannot_replay_after_text() {
+    use jcode_form_wire::{self as wire, Tag};
+    let prefix = || {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+            wire::TURN_MIME
+        )
+        .into_bytes()
+    };
+    let mut complete = prefix();
+    let end = wire::end("200 OK", r#"{"response":"done"}"#).unwrap();
+    complete.extend_from_slice(&end);
+    assert_eq!(after_submission(&complete).await.unwrap(), "done");
+    complete.pop();
+    assert_unknown(after_submission(&complete).await.unwrap_err());
+    for (tag, payload) in [
+        (
+            Tag::Progress,
+            br#"{"type":"end","status":"200 OK","body":"{}"}"#.as_slice(),
+        ),
+        (Tag::Text, &[255]),
+        (Tag::Ping, &[0; 8]),
+    ] {
+        let mut malformed = prefix();
+        wire::append(&mut malformed, tag, payload).unwrap();
+        malformed.extend_from_slice(&end);
+        assert_unknown(after_submission(&malformed).await.unwrap_err());
+    }
+    let mut conflict = prefix();
+    wire::append(&mut conflict, Tag::Text, b"data: end\n\n").unwrap();
+    conflict.extend(wire::end("409 Conflict","turn execution or persistence failed: selected serverless account is not in the uploaded vault").unwrap());
+    assert_unknown(after_submission(&conflict).await.unwrap_err());
+}

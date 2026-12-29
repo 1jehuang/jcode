@@ -30,6 +30,43 @@ async fn ambiguous_or_unrequested_progress_suffixes_never_authorize_recovery() {
 }
 
 #[tokio::test]
+async fn malformed_form_progress_recovers_at_the_last_complete_offset() {
+    use jcode_form_wire::{self as wire, Tag};
+    for bad in [
+        br#"{"type":"end","status":"200 OK","body":"wrong"}"#.as_slice(),
+        b"{",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let (mut socket, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("POST /v1/sessions/delivery/turn "));
+            let id = header(&headers, TURN_ID_HEADER);
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            let mut bytes = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nX-Jcode-Turn-Result: v1\r\nConnection: close\r\n\r\n", wire::TURN_MIME).into_bytes();
+            wire::append(&mut bytes, Tag::Plain, b"hel").unwrap();
+            wire::append(&mut bytes, Tag::Progress, bad).unwrap();
+            socket.get_mut().write_all(&bytes).await.unwrap();
+            drop(socket);
+            let (mut lookup, headers) = next_lookup_headers(&listener, "delivery", id).await;
+            assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
+            let result = json!({"session_id":"delivery", "turn_id":id, "response":"hello"});
+            reply(&mut lookup, "application/json", &result.to_string()).await;
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                server,
+                send_turn(&gateway, "delivery", "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap(), "hello");
+    }
+}
+
+#[tokio::test]
 async fn broken_stream_recovers_only_matching_reply_without_reposting() {
     for matching in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -246,6 +283,11 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
 
 #[tokio::test]
 async fn lost_terminal_frame_recovers_from_real_gateway_transcript() {
+    sever_committed_turn(true).await;
+    sever_committed_turn(false).await;
+}
+
+async fn sever_committed_turn(form: bool) {
     use jcode_serverless::auth_proxy::TenantGrantSigner;
     use jcode_serverless::gateway::{GatewayHandlers, ServerlessGateway, TurnResult};
     use jcode_serverless::{SecretString, TenantId};
@@ -282,19 +324,48 @@ async fn lost_terminal_frame_recovers_from_real_gateway_transcript() {
     let url = format!("http://{}", proxy.local_addr().unwrap());
     let sever = async {
         let (mut downstream, headers) = next_request(&proxy).await;
+        assert_eq!(
+            header(&headers, jcode_form_wire::TURN_HEADER),
+            jcode_form_wire::TURN_OFFER
+        );
+        // Model a server without Form support by stripping the offer on the proxy.
+        let headers = if form {
+            headers
+        } else {
+            headers
+                .split_inclusive('\n')
+                .filter(|line| {
+                    !line
+                        .to_ascii_lowercase()
+                        .starts_with(jcode_form_wire::TURN_HEADER)
+                })
+                .collect()
+        };
         let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
         downstream.read_exact(&mut body).await.unwrap();
         let mut upstream = TcpStream::connect(gateway.addr()).await.unwrap();
         upstream.write_all(headers.as_bytes()).await.unwrap();
         upstream.write_all(&body).await.unwrap();
-        let mut wire = String::new();
-        upstream.read_to_string(&mut wire).await.unwrap();
-        let (head, events) = wire.split_once("\r\n\r\n").unwrap();
-        assert!(events.contains("persisted answer"), "{events}");
-        // Cut the terminal event mid-JSON after the server has committed the turn.
+        let mut wire = Vec::new();
+        upstream.read_to_end(&mut wire).await.unwrap();
+        let start = wire.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let head = std::str::from_utf8(&wire[..start]).unwrap();
+        let expected = if form {
+            jcode_form_wire::TURN_MIME
+        } else {
+            "text/event-stream"
+        };
+        assert_eq!(header(head, "content-type"), expected);
+        assert!(
+            wire[start..]
+                .windows(b"persisted answer".len())
+                .any(|w| w == b"persisted answer")
+        );
+        // Cut through the terminal body, not just the final blank line, after
+        // commit. Neither decoder may trust a prefix or replay the prompt.
         downstream
             .get_mut()
-            .write_all(format!("{head}\r\n\r\ndata: {{\"ty").as_bytes())
+            .write_all(&wire[..wire.len() - 10])
             .await
             .unwrap();
         drop(downstream);
