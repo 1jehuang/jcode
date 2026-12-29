@@ -918,6 +918,122 @@ fn cancel_soft_interrupts_by_id_waits_for_the_exact_result() {
 }
 
 #[test]
+fn permission_request_becomes_an_api_event_for_the_attached_session() {
+    let mut state = state_with_session();
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "permission_request",
+        "request_id": "req-7",
+        "name": "bash",
+        "description": "Run `bash` with {\"command\":\"rm -rf build\"}",
+    }));
+
+    match &frames[..] {
+        [frame] => assert_eq!(
+            frame.event,
+            ApiEvent::PermissionRequest {
+                session_id: "s1".into(),
+                request_id: "req-7".into(),
+                tool_name: "bash".into(),
+                description: "Run `bash` with {\"command\":\"rm -rf build\"}".into(),
+            }
+        ),
+        other => panic!("expected one event frame, got {other:?}"),
+    }
+}
+
+#[test]
+fn permission_response_is_forwarded_when_the_daemon_advertises_permissions() {
+    let mut state = state_with_session();
+    state.permissions_supported = true;
+    let out = state.api_request_to_legacy(&json!({
+        "req": "permission_response",
+        "id": 8,
+        "session_id": "s1",
+        "request_id": "req-7",
+        "decision": "allow_always",
+    }));
+
+    let legacy = legacy_out(&out);
+    assert_eq!(legacy["type"], "permission_response");
+    assert_eq!(legacy["request_id"], "req-7");
+    assert_eq!(legacy["decision"], "allow_always");
+
+    let legacy_id = legacy["id"].as_u64().expect("legacy id");
+    let frames = state.legacy_event_to_api(&json!({"type": "ack", "id": legacy_id}));
+    assert!(matches!(
+        &frames[..],
+        [frame] if frame.reply_to == Some(8) && frame.event == ApiEvent::Ok
+    ));
+}
+
+#[test]
+fn send_message_opts_in_once_per_attached_session() {
+    let mut state = state_with_session();
+    state.permissions_supported = true;
+
+    let first = state.api_request_to_legacy(&json!({
+        "req": "send_message", "id": 11, "session_id": "s1", "content": "hello"
+    }));
+    let kinds: Vec<&str> = first
+        .iter()
+        .map(|outbound| match outbound {
+            Outbound::Legacy(value) => value["type"].as_str().unwrap_or(""),
+            Outbound::Reply(_) => "reply",
+        })
+        .collect();
+    assert_eq!(kinds, ["enable_permissions", "message"]);
+
+    let second = state.api_request_to_legacy(&json!({
+        "req": "send_message", "id": 12, "session_id": "s1", "content": "again"
+    }));
+    let kinds: Vec<&str> = second
+        .iter()
+        .map(|outbound| match outbound {
+            Outbound::Legacy(value) => value["type"].as_str().unwrap_or(""),
+            Outbound::Reply(_) => "reply",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["message"],
+        "opt-in must not repeat for the same session"
+    );
+}
+
+#[test]
+fn permission_response_is_refused_with_the_documented_no_prompt_contract() {
+    // Contract for Harness API major 1: the legacy daemon never surfaces a
+    // permission prompt on this path, so `hello` omits a `permissions`
+    // capability and a client that answers anyway must get an actionable
+    // `invalid_request`, not a silent success or `unknown_request`.
+    let mut state = state_with_session();
+    let out = state.api_request_to_legacy(&json!({
+        "req": "permission_response",
+        "id": 7,
+        "session_id": "s1",
+        "request_id": "req-1",
+        "decision": "allow",
+    }));
+
+    match &out[..] {
+        [Outbound::Reply(frame)] => {
+            assert_eq!(frame.reply_to, Some(7));
+            match &frame.event {
+                ApiEvent::Error { code, message } => {
+                    assert_eq!(*code, ErrorCode::InvalidRequest);
+                    assert!(
+                        message.contains("no `permissions` capability"),
+                        "message should name the missing capability: {message}"
+                    );
+                }
+                other => panic!("expected an error reply, got {other:?}"),
+            }
+        }
+        other => panic!("expected exactly one reply frame, got {other:?}"),
+    }
+}
+
+#[test]
 fn cancel_soft_interrupts_without_ids_keeps_legacy_behavior() {
     let mut state = ids_state();
     let out = state.api_request_to_legacy(&json!({

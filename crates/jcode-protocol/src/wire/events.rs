@@ -231,6 +231,17 @@ pub enum ServerEvent {
     #[serde(rename = "tool_start")]
     ToolStart { id: String, name: String },
 
+    /// A tool call is waiting for a client decision.
+    ///
+    /// Only sent to connections that opted in with `enable_permissions`; every
+    /// other client keeps the historical behaviour where tools run unattended.
+    #[serde(rename = "permission_request")]
+    PermissionRequest {
+        request_id: String,
+        name: String,
+        description: String,
+    },
+
     /// Tool input delta (streaming JSON)
     #[serde(rename = "tool_input")]
     ToolInput {

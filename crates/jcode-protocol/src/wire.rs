@@ -33,6 +33,18 @@ pub struct SessionToolConfig {
     pub custom: Vec<SessionToolDefinition>,
 }
 
+/// Client answer to a daemon `permission_request`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    /// Run this one call.
+    Allow,
+    /// Run this call and every later call to the same tool in this session.
+    AllowAlways,
+    /// Refuse this call; the agent sees a tool error and continues.
+    Deny,
+}
+
 /// Client request to server
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -87,6 +99,22 @@ pub enum Request {
     /// Cancel current generation
     #[serde(rename = "cancel")]
     Cancel { id: u64 },
+
+    /// Ask the daemon to route this connection's tool approvals to it.
+    ///
+    /// Without this opt-in the daemon executes tools unattended, exactly as it
+    /// always has. Older daemons reject the request, which is how a client
+    /// discovers that no `permissions` capability is available.
+    #[serde(rename = "enable_permissions")]
+    EnablePermissions { id: u64, session_id: String },
+
+    /// Answer a pending `permission_request` event.
+    #[serde(rename = "permission_response")]
+    PermissionResponse {
+        id: u64,
+        request_id: String,
+        decision: PermissionDecision,
+    },
 
     /// Move the currently executing tool to background
     #[serde(rename = "background_tool")]
