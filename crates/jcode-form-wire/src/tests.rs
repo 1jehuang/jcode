@@ -6,7 +6,7 @@ fn all_opcodes_are_closed_and_channel_scoped() {
         // This table is an independent v1 compatibility fixture, not generated.
         let channel = match code {
             1..=7 => Some(Channel::Turn),
-            16..=25 => Some(Channel::Worker),
+            16..=29 => Some(Channel::Worker),
             32..=33 => Some(Channel::Attach),
             48..=49 => Some(Channel::History),
             _ => None,
@@ -26,7 +26,7 @@ fn all_opcodes_are_closed_and_channel_scoped() {
                         2 | 3 | 7 => true,
                         5 => len >= 5,
                         16..=18 => len == 8,
-                        19..=22 => len >= 8,
+                        19..=22 | 26..=29 => len >= 8,
                         23 => len >= 9,
                         25 => len >= 13,
                         _ => len > 0,

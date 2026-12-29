@@ -17,6 +17,40 @@ pub const ATTACH_CAP: &str = "wire.attach.v1";
 pub const ATTACH_MIME: &str = "application/vnd.jcode.attach.v1";
 pub const HISTORY_MIME: &str = "application/vnd.jcode.history.v1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Sse,
+    Form,
+}
+
+impl Format {
+    pub fn negotiate(requested: bool, offered: bool) -> Option<Self> {
+        if stream(requested, offered) {
+            Some(Self::Form)
+        } else {
+            requested.then_some(Self::Sse)
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Sse => "text/event-stream",
+            Self::Form => TURN_MIME,
+        }
+    }
+
+    pub fn response(content_type: &str, offered: bool) -> Option<Self> {
+        let mime = content_type.split(';').next()?.trim();
+        if offered && mime.eq_ignore_ascii_case(TURN_MIME) {
+            Some(Self::Form)
+        } else if mime.eq_ignore_ascii_case(Self::Sse.mime()) {
+            Some(Self::Sse)
+        } else {
+            None
+        }
+    }
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid Form wire frame")
 }

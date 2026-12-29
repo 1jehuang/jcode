@@ -39,6 +39,12 @@ def tagError : WireRule := rule (add sixteen six) channelWorker eight no
 def tagCall : WireRule := rule (add sixteen seven) channelWorker nine no
 def tagWorkerJson : WireRule := rule (add sixteen eight) channelWorker one no
 def tagReceipt : WireRule := rule (add sixteen nine) channelWorker (add eight five) no
+# A pure worker inference delta is its request ID and verbatim UTF-8. A
+# decorated event (including any cache accounting) stays in WorkerJson.
+def tagInferText : WireRule := rule (add sixteen (add eight two)) channelWorker eight no
+def tagInferInput : WireRule := rule (add sixteen (add eight three)) channelWorker eight no
+def tagInferThinking : WireRule := rule (add sixteen (add eight four)) channelWorker eight no
+def tagInferSignature : WireRule := rule (add sixteen (add eight five)) channelWorker eight no
 
 def tagAttached : WireRule := rule (add sixteen sixteen) channelAttach one no
 def tagRuntime : WireRule := rule (succ (add sixteen sixteen)) channelAttach one no

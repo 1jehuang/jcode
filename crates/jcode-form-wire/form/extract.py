@@ -69,8 +69,18 @@ def lower(term, env, terms):
         case 'succ', x: return sub(x) + 1
         case 'add', x, y: return sub(x) + sub(y)
         case 'cons', x, xs: return [sub(x), *sub(xs)]
-        case 'wireFirst', xs: return sub(xs)[0]
-        case 'wireRest', xs: return sub(xs)[1:]
+        case ('wireFirst' | 'wireRest') as name, xs:
+            # Evaluate the checked recursor on the five symbolic octets. The
+            # step sees the head, tail and recursive result in binder order.
+            match terms[name]:
+                case ('listRec', ('fun', 'NList', result), base,
+                      ('fun', 'Nat', ('fun', 'NList', ('fun', kind, step)))) if kind == result:
+                    items = sub(xs)
+                    value = lower(base, [], terms)
+                    for i in reversed(range(len(items))):
+                        value = lower(step, [items[i], items[i + 1:], value], terms)
+                    return value
+                case _: raise ValueError(f'unsupported Form function: {name}')
         case 'notB', x: return f'!{sub(x)}'
         case 'pick', 'Bit', x, yes, no: return f'(if {sub(x)} {{ {strip(sub(yes))} }} else {{ {strip(sub(no))} }})'
         case ('beq' | 'leb' | 'andB') as op, x, y:
