@@ -123,8 +123,10 @@ terminal frames adapt automatically.
 Tool output lines are prefixed with a dim `│ ` (each prefix keeps
 `jcode-emacs-border-face`, only the line body uses `jcode-emacs-tool-face`);
 tool-card headers show the status glyph, tool name, input summary and
-`+N −M` diff counts.  Todo checkboxes render `[○]`, `[●]` and `[✓]` with
-the same faces, and working-directory paths use `jcode-emacs-link-face`.
+`+N −M` diff counts.  Todo checkboxes changed from the previous
+`[x]/[ ]/[-]/[~]` markers to `[✓]/[○]` (and `[●]` for in-progress),
+so keyboard macros or regexps that matched the old markers should be
+updated.  Working-directory paths use `jcode-emacs-link-face`.
 
 ## Lifecycle
 
