@@ -30,6 +30,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 
 pub(super) struct Submission {
     pub(super) native: bool,
+    pub(super) inbox: Option<continuity::inbox::Runtime>,
     pub(super) grant_expires: u64,
     pub(super) inline_html: bool,
     pub(super) github: bool,
@@ -66,6 +67,24 @@ enum WorkspaceOrigin {
 }
 
 impl MobileWorkspace {
+    pub(super) fn inbox(
+        ctx: &TenantContext,
+        session: &str,
+        account: Weak<SecretString>,
+        grant_expires: u64,
+        base: continuity::Base,
+    ) -> Self {
+        Self {
+            account,
+            grant_expires,
+            github: Weak::new(),
+            tenant: ctx.tenant_id().clone(),
+            session_id: session.to_owned(),
+            scoped_session: ctx.tenant_id().session_key(&format!("mobile::{session}")),
+            origin: WorkspaceOrigin::Continuation(base),
+        }
+    }
+
     pub(super) fn native(
         ctx: &TenantContext,
         session: &str,
@@ -196,7 +215,7 @@ impl MobileWorkspace {
     }
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
+pub(super) async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         anyhow::ensure!(
@@ -208,7 +227,10 @@ async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Val
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Result<serde_json::Value> {
+pub(super) async fn vault_metadata(
+    ctx: &TenantContext,
+    resource: &'static str,
+) -> Result<serde_json::Value> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
         anyhow::bail!("missing auth proxy transport");
     };
@@ -451,6 +473,7 @@ pub(super) async fn handle(
     }
     let Some(Submission {
         native,
+        inbox,
         grant_expires,
         inline_html,
         github,
@@ -596,6 +619,20 @@ pub(super) async fn handle(
     } else {
         (body, None)
     };
+    if let Some(runtime) = inbox {
+        return runtime
+            .post(
+                stream,
+                ctx,
+                body,
+                turn_id,
+                grant_expires,
+                account,
+                access,
+                inline_html,
+            )
+            .await;
+    }
     let prepared = if native {
         continuity::message(provider, body)
             .await

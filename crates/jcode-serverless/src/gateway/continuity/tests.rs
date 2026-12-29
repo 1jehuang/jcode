@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
+mod native_inbox;
 mod phone;
 mod tool_history;
 mod web_search;
@@ -40,6 +41,7 @@ impl Fixture {
         let (entered, release) = (started.clone(), finish.clone());
         let handlers = GatewayHandlers {
             admin_token: Some(SecretString::new("drain-test")),
+            inbox_check: Some(|account, session| Ok(account == "owner" && session == ID)),
             mobile_models: Some(|_| vec![]),
             account_verifier: Some(Arc::new(|token| {
                 Box::pin(async move {

@@ -668,7 +668,11 @@ pub(super) async fn handle_live_turn(
                 req.plan_title.as_deref(),
             );
         }
-        m.active_turns += 1;
+        // Detached inbox workers already count from 202 through retirement
+        // of the queue entry, including the time waiting on a predecessor.
+        if stream.is_some() {
+            m.active_turns += 1;
+        }
         m.total_turns += 1;
     }
     let onboarding_store = (!ctx.tenant_id().is_local()).then_some(ctx.store());
@@ -857,7 +861,9 @@ pub(super) async fn handle_live_turn(
     };
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-        m.active_turns = m.active_turns.saturating_sub(1);
+        if stream.is_some() {
+            m.active_turns = m.active_turns.saturating_sub(1);
+        }
         let finished_at = now_unix_s();
         m.turn_finished(ctx.tenant_id().as_key(), session_id, finished_at);
         if outcome.is_err() {

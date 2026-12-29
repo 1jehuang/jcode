@@ -6,6 +6,7 @@ use super::{TurnCheckpoint, turns::StoredTranscript, valid_session_id};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+pub(super) mod inbox;
 mod observe;
 pub(super) mod phone;
 mod submit;

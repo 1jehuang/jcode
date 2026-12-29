@@ -85,6 +85,9 @@ pub struct GatewayHandlers {
     pub mobile_device: Option<MobileDeviceHandler>,
     /// Verifies a Jcode account token for grant exchange and live sandbox access.
     pub account_verifier: Option<AccountVerifier>,
+    /// Test fixtures never contact the production relay or provider vault.
+    #[cfg(test)]
+    pub(super) inbox_check: Option<fn(&str, &str) -> Result<bool>>,
     /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
     pub reload_handler: Option<ReloadHandler>,
     /// When set, `GET /v1/admin/status` and `POST /v1/admin/reload` require `X-Jcode-Admin-Token` matching this secret.
@@ -178,6 +181,16 @@ impl ServerlessGateway {
         });
         initial_metrics.idle = idle.clone();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
+
+        if let Some(runtime) = continuity::inbox::Runtime::new(
+            &storage_root,
+            &proxy_endpoint,
+            &signer,
+            &handlers,
+            &metrics,
+        ) {
+            runtime.recover();
+        }
 
         // Only unclaimed queue records can be recovered. An interrupted agent
         // may already have sent a tool request before reporting any progress.
