@@ -91,6 +91,14 @@ Default nil: killing a buffer only detaches and ends the bridge process."
   :type 'boolean
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-input-window-height 0.2
+  "Height of the input window opened below the transcript.
+A float is a fraction of the available window height (0.2 = 20%); an
+integer is a number of lines.  The value is clamped to at least
+`window-min-height' and falls back to filling the window on tiny frames."
+  :type 'number
+  :group 'jcode-emacs)
+
 (defconst jcode-emacs-version "0.1.0"
   "Version of the jcode-emacs package.")
 

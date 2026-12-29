@@ -29,6 +29,8 @@ bundled `lisp/` directory automatically.
 2. Opening/attaching/creating a session shows two buffers in the current
    frame: the read-only transcript on top and the input area below, with
    focus in the input buffer so you can type and press `RET` to send.
+   The input area defaults to about 20% of the window height (customize
+   `jcode-emacs-input-window-height` for a fraction or line count).
    - Transcript buffer: `*jcode: <title> (<short-id>)*`.
    - Input buffer: `*jcode-emacs-input:<session-id>*`.
    - To switch to either buffer manually, use `C-x b` and type `*jcode`
@@ -62,6 +64,7 @@ the handshake; it does not create or display session buffers.
 | `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |
 | `jcode-emacs-reconnect-backoff-factor` | `2.0` | Backoff multiplier |
 | `jcode-emacs-archive-on-kill` | `nil` | Archive sessions created by `create_session` on `kill-buffer` |
+| `jcode-emacs-input-window-height` | `0.2` | Input window height: fraction of window height or integer lines (min `window-min-height`) |
 
 Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
 `XDG_RUNTIME_DIR` → `TMPDIR` → `temporary-file-directory`
