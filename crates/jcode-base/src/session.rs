@@ -850,6 +850,10 @@ impl Session {
         self.is_debug = meta.is_debug;
         self.saved = meta.saved;
         self.save_label = meta.save_label;
+        // Restore the Alt+M memory-model pin: without this, a resume would
+        // drop the session's choice and fall back to the config or the global
+        // marker, silently changing which model extracts memories.
+        self.memory_model = meta.memory_model;
         self.mark_memory_profile_dirty();
     }
 

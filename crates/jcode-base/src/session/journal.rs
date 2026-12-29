@@ -127,6 +127,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.reasoning_effort != current.reasoning_effort
         || prev.context_cap != current.context_cap
         || prev.subagent_model != current.subagent_model
+        || prev.memory_model != current.memory_model
         || prev.agent_model_overrides != current.agent_model_overrides
         || prev.improve_mode != current.improve_mode
         || prev.autoreview_enabled != current.autoreview_enabled

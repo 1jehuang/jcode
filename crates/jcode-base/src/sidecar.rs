@@ -266,22 +266,27 @@ impl Sidecar {
             configured_backend,
             session_memory_model,
             None,
+            None,
         )
     }
 
     /// Resolution plus the session's route for `provider`-backend forks. (Greptile 4835853556)
+    /// `session_model` is the session's own model choice, used to build the
+    /// route restore request so the fork requests the session's model, not
+    /// the daemon's. (Greptile 4843499430)
     pub fn with_session_memory_model_routed(
         configured_model: Option<String>,
         configured_backend: Option<String>,
         session_memory_model: Option<String>,
         session_route: Option<(&str, &str)>,
+        session_model: Option<&str>,
     ) -> Self {
         let selection = Self::resolve_memory_sidecar_selection(
             configured_model,
             configured_backend,
             session_memory_model,
         );
-        Self::from_selection(selection, session_route)
+        Self::from_selection(selection, session_route, session_model)
     }
 
     /// Resolve the memory-sidecar selection for the given model inputs.
@@ -398,6 +403,7 @@ impl Sidecar {
     fn from_selection(
         selection: MemorySidecarSelection,
         session_route: Option<(&str, &str)>,
+        session_model: Option<&str>,
     ) -> Self {
         let (backend, model, provider_model_override, dormant, forced_backend) = match selection {
             MemorySidecarSelection::Active {
@@ -424,7 +430,7 @@ impl Sidecar {
         // model, so OpenAI/Claude/dormant sidecars must not pay for a fork
         // they would only discard. (Greptile 4885794358)
         let provider = if backend == SidecarBackend::Provider && !dormant {
-            Self::fork_with_session_route(session_route)
+            Self::fork_with_session_route(session_route, session_model)
         } else {
             None
         };

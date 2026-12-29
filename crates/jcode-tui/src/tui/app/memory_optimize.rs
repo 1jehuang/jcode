@@ -14,6 +14,61 @@ pub(super) struct MemoryOptimizeRuntime {
     /// stamp could not be saved (read-only home). Kept so the next poll still
     /// sees the attempt and the cooldown holds within this process.
     pub(super) last_attempt: Option<chrono::DateTime<chrono::Utc>>,
+    /// Snapshot of the global memory graph taken just before an optimization
+    /// pass runs. The pass mutates the real store through ordinary tool calls,
+    /// so a mid-pass model failure must restore this snapshot to keep the
+    /// promise that a failed pass leaves the store unchanged.
+    pub(super) backup: Option<MemoryOptimizeBackup>,
+}
+
+/// A pre-pass snapshot of the global memory graph on disk.
+#[derive(Debug)]
+pub(super) struct MemoryOptimizeBackup {
+    path: std::path::PathBuf,
+}
+
+impl MemoryOptimizeBackup {
+    /// Snapshot the current global graph. `Err` when the snapshot cannot be
+    /// written; the caller treats a failed snapshot as "rollback disabled"
+    /// and never blocks the pass itself.
+    pub(super) fn take() -> anyhow::Result<Self> {
+        let manager = crate::memory::MemoryManager::new();
+        let graph = manager.load_global_graph()?;
+        let dir = std::env::temp_dir().join("jcode-memory-optimize-backup");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!(
+            "global-{}-{}.json",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        let json = serde_json::to_string(&graph)?;
+        std::fs::write(&path, json)?;
+        Ok(Self { path })
+    }
+
+    /// Restore the snapshotted graph and drop the backup file.
+    pub(super) fn restore(&self) -> anyhow::Result<()> {
+        let json = std::fs::read_to_string(&self.path)?;
+        let graph: crate::memory_graph::MemoryGraph = serde_json::from_str(&json)?;
+        crate::memory::MemoryManager::new().save_global_graph(&graph)?;
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            crate::logging::warn(&format!(
+                "Memory optimize: could not remove backup file {}: {error}",
+                self.path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Forget the backup without restoring: the pass committed successfully.
+    pub(super) fn discard(&self) {
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            crate::logging::warn(&format!(
+                "Memory optimize: could not remove backup file {}: {error}",
+                self.path.display()
+            ));
+        }
+    }
 }
 
 /// Common guards + trigger decision for automatic passes. Returns true when a

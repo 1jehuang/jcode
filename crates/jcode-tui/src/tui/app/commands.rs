@@ -159,6 +159,18 @@ pub(super) fn queue_memory_optimize_turn(
         app.set_status_notice(&status_notice);
         return;
     }
+    // The pass rewrites the real store through ordinary tool calls, so a
+    // later model failure must be able to undo partial changes. Snapshot
+    // the global graph now; `handle_turn_error` restores it and
+    // `finish_turn` discards it on success. Remote passes bail out above,
+    // so this snapshot always guards the local run loop that can roll back.
+    // A failed snapshot only disables rollback, it never blocks the pass.
+    match super::memory_optimize::MemoryOptimizeBackup::take() {
+        Ok(backup) => app.memory_optimize.backup = Some(backup),
+        Err(error) => crate::logging::warn(&format!(
+            "Memory optimize: snapshot for rollback failed, changes cannot be undone on failure: {error}"
+        )),
+    }
     if app.is_processing {
         super::commands_improve::interrupt_and_queue_synthetic_message(
             app,

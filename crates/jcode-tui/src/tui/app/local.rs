@@ -672,6 +672,11 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 
 pub(super) fn finish_turn(app: &mut App) {
     app.remember_terminal_title_work();
+    // A memory-optimize pass that reached turn end committed successfully:
+    // drop its pre-pass snapshot instead of restoring it.
+    if let Some(backup) = app.memory_optimize.backup.take() {
+        backup.discard();
+    }
     let elapsed = app.visible_turn_elapsed();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;

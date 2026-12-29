@@ -3078,3 +3078,25 @@ fn hosted_handoff_rebuilds_provider_history_before_first_append() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn save_prepared_resume_roundtrip_restores_session_memory_model() -> Result<()> {
+    // The Alt+M session pin lives in journal metadata. Without the
+    // `apply_journal_meta` restore, a resume dropped it and extraction
+    // silently fell back to the config or the global marker.
+    let _env_lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
+    let id = "session_memory_model_roundtrip";
+    let mut session = Session::create_with_id(id.into(), None, Some("memory pin".into()));
+    session.memory_model = Some("claude-sonnet-4-5".to_string());
+    session.save_prepared()?;
+
+    let resumed = Session::load(id)?;
+    assert_eq!(
+        resumed.memory_model.as_deref(),
+        Some("claude-sonnet-4-5"),
+        "the pinned memory model must survive the save/resume round trip"
+    );
+    Ok(())
+}

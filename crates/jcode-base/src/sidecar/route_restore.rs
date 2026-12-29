@@ -9,15 +9,28 @@ impl super::Sidecar {
     /// Fork the active provider and restore the session's route; `provider`
     /// backends must dispatch on the session's provider, not the daemon's
     /// startup one. (Greptile 4835853556)
+    ///
+    /// `session_model` is the session's chosen model (`session.model`), not the
+    /// daemon fork's: clients get separate provider forks, so the daemon's
+    /// current model can differ. Passing the fork's model here would route
+    /// extraction through the session's route but request the daemon's model.
     pub(super) fn fork_with_session_route(
         session_route: Option<(&str, &str)>,
+        session_model: Option<&str>,
     ) -> Option<Arc<dyn crate::provider::Provider>> {
         let provider = crate::provider::active_provider_fork()?;
         let Some((key, method)) = session_route else {
             return Some(provider);
         };
+        // Fall back to the fork's model only when the session never pinned
+        // one; a session without a model cannot invent a better choice.
+        let model = session_model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| provider.model());
         let request = crate::provider::MultiProvider::model_switch_request_for_session_route(
-            &provider.model(),
+            &model,
             Some(key),
             Some(method),
         );
@@ -99,6 +112,7 @@ impl super::Sidecar {
                     .provider_key
                     .as_deref()
                     .zip(session.route_api_method.as_deref()),
+                session.model.as_deref(),
             );
         }
         if let Some(model) = model.as_deref()
