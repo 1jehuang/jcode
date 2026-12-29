@@ -250,6 +250,95 @@ ENTRY's fake connection is installed by a stubbed
       (ignore-errors (delete-directory chosen t))
       (ignore-errors (delete-directory root-b t)))))
 
+(ert-deftest jcode-emacs-test-working-dir-prompt-default-enabled ()
+  "The prompt option is enabled by default."
+  (should (eq (default-value 'jcode-emacs-prompt-working-directory) t)))
+
+(ert-deftest jcode-emacs-test-working-dir-default-prompt-args ()
+  "Default interactive entry prompts once with the buffer directory prefilled."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (conn (jcode-emacs-test-working-dir--entry-conn entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory t)
+         (root (make-temp-file "jcode-proj-default-" t))
+         (default-directory (file-name-as-directory root))
+         (read-args nil)
+         (read-calls 0))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest args)
+                       (setq read-calls (1+ read-calls)
+                             read-args args)
+                       ;; Accept the prefilled default, like pressing RET.
+                       (nth 1 args))))
+            (should (equal (jcode-emacs-test-working-dir--call-entry entry)
+                           (file-name-as-directory root))))
+          (should (= read-calls 1))
+          (should (equal read-args
+                         (list "Working directory: "
+                               (file-name-as-directory root)
+                               nil t)))
+          (jcode-emacs-test-working-dir--fire-ready conn)
+          (jcode-emacs-test-working-dir--feed-empty-sessions entry)
+          (let* ((request (jcode-emacs-test-working-dir--entry-last-create entry))
+                 (working-dir (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal working-dir (file-name-as-directory root)))))
+      (setq jcode-emacs--connection nil)
+      (ignore-errors (delete-directory root t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-default-prompt-expands-tilde ()
+  "A ~/ reply from the default prompt becomes an absolute working_dir."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (conn (jcode-emacs-test-working-dir--entry-conn entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory t)
+         (temporary-file-directory (file-name-as-directory (expand-file-name "~/")))
+         (chosen (file-name-as-directory (make-temp-file "jcode-proj-x-" t)))
+         (root (make-temp-file "jcode-proj-other-" t))
+         (default-directory (file-name-as-directory root))
+         (reply (abbreviate-file-name chosen)))
+    (unwind-protect
+        (progn
+          (should (string-prefix-p "~/" reply))
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest _) reply)))
+            (should (equal (jcode-emacs-test-working-dir--call-entry entry)
+                           chosen)))
+          (jcode-emacs-test-working-dir--fire-ready conn)
+          (jcode-emacs-test-working-dir--feed-empty-sessions entry)
+          (let* ((request (jcode-emacs-test-working-dir--entry-last-create entry))
+                 (working-dir (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal working-dir chosen))
+            (should (file-name-absolute-p working-dir))
+            (should-not (string-prefix-p "~" working-dir))))
+      (setq jcode-emacs--connection nil)
+      (ignore-errors (delete-directory chosen t))
+      (ignore-errors (delete-directory root t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-nil-disables-prompt ()
+  "Setting the option to nil skips the prompt and uses the buffer directory."
+  (let* ((entry (jcode-emacs-test-working-dir--new-entry))
+         (jcode-emacs--connection nil)
+         (jcode-emacs-working-directory nil)
+         (jcode-emacs-prompt-working-directory nil)
+         (root (make-temp-file "jcode-proj-nil-" t))
+         (default-directory (file-name-as-directory root))
+         (read-called nil))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest _) (setq read-called t) default-directory)))
+            (should (equal (jcode-emacs-test-working-dir--call-entry entry)
+                           (file-name-as-directory root))))
+          (should-not read-called))
+      (setq jcode-emacs--connection nil)
+      (ignore-errors (delete-directory root t)))))
+
 (ert-deftest jcode-emacs-test-working-dir-noninteractive-never-prompts ()
   "Batch/non-interactive entry never calls `read-directory-name'."
   (let* ((entry (jcode-emacs-test-working-dir--new-entry))
