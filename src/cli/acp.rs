@@ -609,8 +609,7 @@ impl AcpRuntime {
     /// concurrently; queue them for replay when the turn finishes. The check
     /// sits inside the queue lock: a drain that has already seen an empty
     /// queue cannot leave a late enqueue behind. The queue is bounded and
-    /// duplicate controls coalesce to the newest rpc id: repeated /poke spam
-    /// should not replay into N back-to-back model turns. Returns true when
+    /// duplicate controls coalesce to the newest rpc id. Returns true when
     /// the control was queued.
     async fn enqueue_poke_control(
         &self,
@@ -1050,7 +1049,7 @@ impl AcpRuntime {
     /// Reattach `session` after its daemon connection dropped, for example
     /// because the shared daemon restarted. The daemon persists sessions
     /// across restarts, so this resubscribes to the same session id on a new
-    /// socket, the way a TUI client reconnects, and swaps the socket in place.
+    /// socket, like a TUI client reconnect, and swaps the socket in place.
     async fn reconnect_session(&self, session: &DaemonSession) -> Result<()> {
         let cwd = session
             .working_dir
@@ -1301,8 +1300,7 @@ impl AcpRuntime {
             if let Err(err) = response {
                 // A failed command still exits the turn: release the claim
                 // taken for it, then settle queued poke controls, which were
-                // promised a reply once the turn finished, instead of leaving
-                // them pending for an unrelated later prompt.
+                // promised a reply once the turn finished.
                 self.write_error_value(rpc_id.clone(), JSONRPC_SERVER_ERROR, format!("{err:#}"))
                     .await?;
                 cleanup_prompt_state(&session).await;
@@ -1443,7 +1441,7 @@ impl AcpRuntime {
             // Controls queued while this turn streams take effect between
             // model turns: forward them now so their daemon reply routes back
             // through this same reader instead of waiting for the whole
-            // continuation loop to finish.
+            // continuation loop.
             self.forward_queued_poke_controls_mid_stream(session).await;
             let event = match session.read_event().await {
                 Ok(event) => event,
@@ -1455,11 +1453,10 @@ impl AcpRuntime {
                     let reattach = self.reconnect_session(session).await;
                     cleanup_prompt_state(session).await;
                     // The queued poke controls were promised a reply once the
-                    // interrupted turn finished. It never will: settle them
-                    // now so they cannot replay after unrelated later work.
-                    // After a successful reattach they run against the fresh
-                    // daemon; without one, the drain's dead-socket error
-                    // still replies to each queued request.
+                    // interrupted turn finished. It never will: settle them now
+                    // so they cannot replay after unrelated later work; after a
+                    // reattach they run against the fresh daemon, without one
+                    // the drain's dead-socket error still replies.
                     self.log_poke_drain_failure(
                         Box::pin(self.drain_queued_poke_commands(session)).await,
                     );
@@ -1717,8 +1714,8 @@ impl AcpRuntime {
 
     /// `/poke [on|off|status|continue|pause]`: forwards the runtime command
     /// to the daemon, relays its reply, and, when the daemon launched a
-    /// follow-up turn (`data["started"]`), streams that turn to the ACP client
-    /// under the same request id instead of sending a new prompt.
+    /// follow-up turn (`data["started"]`), streams it to the ACP client under
+    /// the same request id instead of sending a new prompt.
     async fn run_poke_command(
         &self,
         rpc_id: Value,
@@ -1773,8 +1770,8 @@ impl AcpRuntime {
     /// Replays poke controls queued while a prompt owned the reader. Each
     /// entry gets its daemon reply and an ACP response; a queued bare `/poke`
     /// can start a turn, which is streamed like any other. `prompt_running`
-    /// is CAS-claimed per entry and released by that entry's terminal path;
-    /// a claim held by another prompt is never released here.
+    /// is CAS-claimed per entry, released by its terminal path; a foreign
+    /// claim is never released here.
     async fn drain_queued_poke_commands(&self, session: &DaemonSession) -> Result<()> {
         loop {
             let entry = {
@@ -1827,20 +1824,23 @@ impl AcpRuntime {
     /// While a turn streams, queued controls must not wait for the whole
     /// continuation loop: `/poke off`, `/pause`, and `/status` are cheap and
     /// needed between model turns. Turn-starting controls (bare `/poke`,
-    /// `/poke continue`) stay queued for the end-of-turn drain, the only
-    /// route that can stream a daemon-started turn for them.
+    /// `/poke continue`, `/poke resume`) stay queued for the end-of-turn drain,
+    /// the only route that can stream a daemon-started turn for them; one at
+    /// the front is skipped over, not a gate for the controls behind it
+    /// (greptile PRRT_kwDOQz8JRs7KIats).
     async fn forward_queued_poke_controls_mid_stream(&self, session: &DaemonSession) {
         loop {
-            let entry = {
-                let mut queue = session.queued_poke_commands.lock().await;
-                if poke::front_starts_turn(&queue) {
-                    return;
-                }
-                queue.pop_front()
-            };
-            let Some((rpc_id, arg)) = entry else {
+            let mut queue = session.queued_poke_commands.lock().await;
+            let Some(position) = queue
+                .iter()
+                .position(|(_, arg)| !poke::poke_arg_starts_turn(arg.as_deref()))
+            else {
                 return;
             };
+            let Some((rpc_id, arg)) = queue.remove(position) else {
+                return;
+            };
+            drop(queue);
             let args = arg.into_iter().collect::<Vec<_>>();
             let id = session.next_id();
             let request = Request::RuntimeCommand {

@@ -684,6 +684,100 @@ async fn bare_poke_queued_mid_stream_waits_for_turn_end() {
     assert!(session.queued_poke_commands.lock().await.is_empty());
 }
 
+/// A turn-starting control at the front of the queue must not block the
+/// controls behind it: the old front-gate returned as soon as the front entry
+/// could start a turn, so a queued bare `/poke` kept a later `/poke off` from
+/// reaching the daemon until the whole loop finished, spending tokens while
+/// the stop request waited (greptile PRRT_kwDOQz8JRs7KIats). The non-starting
+/// control is forwarded mid-stream past the bare poke, which stays queued for
+/// the end-of-turn drain.
+#[tokio::test]
+async fn poke_off_behind_a_bare_poke_is_forwarded_mid_stream() {
+    let mut harness = Harness::new();
+    let (session, mut conn) = harness.session().await;
+
+    session.prompt_running.store(true, Ordering::SeqCst);
+    {
+        let mut queue = session.queued_poke_commands.lock().await;
+        queue.push_back((json!(10), None));
+        queue.push_back((json!(9), Some("off".into())));
+    }
+    *session.active_prompt_id.lock().await = Some(1);
+
+    let daemon = async {
+        // The running turn's first event reaches the reader, then the
+        // stream forwards the queued /poke off even though the bare /poke
+        // sits in front of it.
+        conn.write(json!({"type": "text_delta", "id": 1, "text": "turn"}))
+            .await;
+        let Request::RuntimeCommand { id, args, .. } = conn.read().await else {
+            panic!("expected the forwarded /poke off control");
+        };
+        assert_eq!(args, vec!["off".to_string()]);
+        conn.write(json!({
+            "type": "runtime_command_result", "id": id,
+            "command": "poke", "data": {"started": false},
+            "message": "poke disabled",
+        }))
+        .await;
+        conn.write(json!({"type": "done", "id": 1})).await;
+        // Only after the turn ends does the drain replay the bare /poke.
+        let Request::RuntimeCommand { id, .. } = conn.read().await else {
+            panic!("expected the drained bare poke runtime command");
+        };
+        conn.write(json!({
+            "type": "runtime_command_result", "id": id,
+            "command": "poke", "data": {"started": false},
+            "message": "poke is off",
+        }))
+        .await;
+        conn
+    };
+    let (result, mut conn) = timed(async {
+        tokio::join!(
+            harness
+                .runtime
+                .stream_turn_until_done(&session, json!(1), 1, TurnOutcome::default(),),
+            daemon,
+        )
+    })
+    .await;
+    result.expect("the streamed turn must complete");
+
+    // The /poke off settles mid-stream: notice plus its own response before
+    // the turn's terminal response.
+    let chunk = timed(harness.next_output()).await;
+    assert_eq!(
+        chunk["params"]["update"]["sessionUpdate"],
+        "agent_message_chunk"
+    );
+    let notice = timed(harness.next_output()).await;
+    assert_eq!(
+        notice["params"]["update"]["content"],
+        json!({"type": "text", "text": "poke disabled"})
+    );
+    let control = timed(harness.next_output()).await;
+    assert_eq!(control["id"], 9);
+    assert_eq!(control["result"]["stopReason"], "end_turn");
+    let response = timed(harness.next_output()).await;
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"]["stopReason"], "end_turn");
+    // The bare /poke stays queued until the turn ends: the daemon saw the
+    // /poke off control before the bare poke runtime command, and the drain
+    // has now settled both (their replies arrived in that order).
+    assert!(session.queued_poke_commands.lock().await.is_empty());
+    assert!(!session.prompt_running.load(Ordering::SeqCst));
+    // The drained bare /poke reports its message, then its terminal response.
+    let bare_notice = timed(harness.next_output()).await;
+    assert_eq!(
+        bare_notice["params"]["update"]["content"],
+        json!({"type": "text", "text": "poke is off"})
+    );
+    let bare = timed(harness.next_output()).await;
+    assert_eq!(bare["id"], 10);
+    assert_eq!(bare["result"]["stopReason"], "end_turn");
+}
+
 /// The started=false early return is unchanged: a mid-exchange cancel
 /// during a status exchange still lets the control complete, and the
 /// session is not poisoned for the next prompt.
