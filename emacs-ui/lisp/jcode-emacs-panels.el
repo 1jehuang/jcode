@@ -185,6 +185,17 @@ and background progress when available."
       (setf (jcode-emacs--session-model session) current))
     (jcode-emacs-render-refresh-header session)))
 
+(defun jcode-emacs-panels-handle-runtime-info (session frame)
+  "Store `runtime_info' FRAME (routes/availability) on SESSION."
+  (setf (jcode-emacs--session-runtime-info session) frame)
+  (let ((provider (gethash "provider" frame))
+        (model (gethash "model" frame)))
+    (when (stringp provider)
+      (setf (jcode-emacs--session-provider session) provider))
+    (when (stringp model)
+      (setf (jcode-emacs--session-model session) model)))
+  (jcode-emacs-render-refresh-header session))
+
 ;;; Todo panel
 
 (defun jcode-emacs-panels-format-todos (snapshot)

@@ -25,7 +25,8 @@
                   "jcode-emacs-test-working-dir"
                   "jcode-emacs-test-input-window"
                   "jcode-emacs-test-ui"
-                  "jcode-emacs-test-side-window"))
+                  "jcode-emacs-test-side-window"
+                  "jcode-emacs-test-models"))
     (load (expand-file-name file dir) nil 'nomessage)))
 
 (provide 'jcode-emacs-test-all)

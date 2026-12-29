@@ -181,9 +181,109 @@ Shows the accepted-later notice and re-fetches history."
 
 ;;; Models
 
+(defconst jcode-emacs-models-buffer-name "*jcode-models*"
+  "Buffer name for the current model and route availability view.")
+
+(defun jcode-emacs-commands--string (value)
+  "Return VALUE as a non-empty string, or nil."
+  (cond
+   ((stringp value) (and (not (string-empty-p value)) value))
+   ((and value (not (eq value :json-false)) (not (eq value :false)))
+    (format "%s" value))
+   (t nil)))
+
+(defun jcode-emacs-commands--truthy-p (value)
+  "Return non-nil when VALUE is a truthy JSON value."
+  (and value
+       (not (eq value :json-false))
+       (not (eq value :false))
+       (not (equal value "false"))))
+
+(defun jcode-emacs-commands--routes (session)
+  "Return SESSION's runtime routes list, or nil."
+  (let ((info (and session (jcode-emacs--session-runtime-info session))))
+    (and (hash-table-p info)
+         (append (gethash "routes" info) nil))))
+
+(defun jcode-emacs-commands--route-for (session model provider)
+  "Find SESSION's route for MODEL and optional PROVIDER."
+  (cl-find-if
+   (lambda (route)
+     (and (hash-table-p route)
+          (equal (jcode-emacs-commands--string (gethash "model" route)) model)
+          (or (null provider)
+              (equal (jcode-emacs-commands--string
+                      (gethash "provider" route))
+                     provider))))
+   (jcode-emacs-commands--routes session)))
+
+(defun jcode-emacs-commands--model-entry (session item)
+  "Normalize a models ITEM (string or hash table) for SESSION.
+Returns a plist (:id :provider :available :detail) or nil."
+  (let* ((ht (and (hash-table-p item) item))
+         (id (cond
+              ((stringp item) (jcode-emacs-commands--string item))
+              (ht (jcode-emacs-commands--string
+                   (or (gethash "model" ht)
+                       (gethash "id" ht)
+                       (gethash "name" ht)
+                       (gethash "value" ht))))))
+         (provider (and ht (jcode-emacs-commands--string
+                            (gethash "provider" ht))))
+         (route (and id (jcode-emacs-commands--route-for session id provider)))
+         (provider (or provider
+                       (and route
+                            (jcode-emacs-commands--string
+                             (gethash "provider" route)))))
+         (available-cell (cond
+                          ((and ht (not (eq (gethash "available" ht 'missing)
+                                            'missing)))
+                           (gethash "available" ht))
+                          (route (gethash "available" route 'missing))
+                          (t 'missing)))
+         (available (if (eq available-cell 'missing)
+                        'unknown
+                      (jcode-emacs-commands--truthy-p available-cell)))
+         (detail (or (and ht (jcode-emacs-commands--string
+                              (gethash "detail" ht)))
+                     (and route (jcode-emacs-commands--string
+                                 (gethash "detail" route))))))
+    (when id
+      (list :id id :provider provider :available available :detail detail))))
+
+(defun jcode-emacs-commands--model-entries (session models)
+  "Normalize MODELS into entry plists for SESSION."
+  (delq nil (mapcar (lambda (item)
+                      (jcode-emacs-commands--model-entry session item))
+                    models)))
+
+(defun jcode-emacs-commands--model-display (entry)
+  "Return provider/model display text for ENTRY."
+  (let ((provider (plist-get entry :provider))
+        (id (plist-get entry :id)))
+    (if provider (format "%s/%s" provider id) id)))
+
+(defun jcode-emacs-commands--model-annotation (entry current)
+  "Return completion annotation for ENTRY given CURRENT model id."
+  (let ((parts nil)
+        (available (plist-get entry :available))
+        (detail (plist-get entry :detail)))
+    (cond
+     ((eq available t) (push "available" parts))
+     ((eq available 'unknown) nil)
+     (t (push (if detail
+                  (format "unavailable: %s" detail)
+                "unavailable")
+              parts)))
+    (when (and (stringp current)
+               (equal (plist-get entry :id) current))
+      (push "[current]" parts))
+    (if parts (concat "  " (mapconcat #'identity parts " · ")) "")))
+
 (defun jcode-emacs-commands-list-models (session &optional callback)
-  "Send `list_models' for SESSION.
-Stores the reply on SESSION and calls CALLBACK with the model list."
+  "Send `list_models' for SESSION, refreshing any cached list.
+Stores the reply on SESSION and calls CALLBACK with the model list.
+Errors are shown readably in the transcript and minibuffer."
   (let ((conn (jcode-emacs-commands--connection session)))
     (jcode-emacs-protocol-request
      conn "list_models"
@@ -191,10 +291,12 @@ Stores the reply on SESSION and calls CALLBACK with the model list."
      (lambda (frame)
        (cond
         ((jcode-emacs-commands--error-p frame)
-         (jcode-emacs-render-insert-status
-          session
-          (format "list_models error: %s" (gethash "message" frame))
-          'error))
+         (let ((msg (or (gethash "message" frame) "unknown error")))
+           (jcode-emacs-render-insert-status
+            session
+            (format "list_models error: %s" msg)
+            'error)
+           (message "jcode-emacs: list_models error: %s" msg)))
         ((and (hash-table-p frame) (equal (gethash "ev" frame) "models"))
          (jcode-emacs-panels-handle-models session frame)
          (when callback
@@ -202,7 +304,8 @@ Stores the reply on SESSION and calls CALLBACK with the model list."
      15)))
 
 (defun jcode-emacs-commands-set-model (session model)
-  "Send `set_model' for SESSION to MODEL."
+  "Send `set_model' for SESSION to MODEL.
+Shows errors readably and reports success after `ok'/`model_info'."
   (let ((conn (jcode-emacs-commands--connection session)))
     (jcode-emacs-protocol-request
      conn "set_model"
@@ -211,45 +314,81 @@ Stores the reply on SESSION and calls CALLBACK with the model list."
      (lambda (frame)
        (cond
         ((jcode-emacs-commands--error-p frame)
-         (jcode-emacs-render-insert-status
-          session
-          (format "set_model error: %s" (gethash "message" frame))
-          'error))
+         (let ((msg (or (gethash "message" frame) "unknown error")))
+           (jcode-emacs-render-insert-status
+            session
+            (format "set_model error: %s" msg)
+            'error)
+           (message "jcode-emacs: set_model error: %s" msg)))
         ((and (hash-table-p frame) (equal (gethash "ev" frame) "model_info"))
-         (jcode-emacs-panels-handle-model-info session frame))
+         (jcode-emacs-panels-handle-model-info session frame)
+         (message "jcode-emacs: model set to %s"
+                  (or (gethash "model" frame) model)))
         ((and (hash-table-p frame) (equal (gethash "ev" frame) "ok"))
          (message "jcode-emacs: model switch requested: %s" model))))
      15)))
 
 (defun jcode-emacs-commands--choose-model (session models current)
   "Prompt for a model from MODELS and switch SESSION to it.
-CURRENT is used as the initial completion value."
-  (let ((choice (completing-read
+CURRENT is used for the initial value and the `[current]' annotation.
+Each candidate is shown as provider/model with availability and current
+annotations."
+  (let* ((current (or (and (stringp current) current)
+                      (jcode-emacs--session-model session)))
+         (entries (jcode-emacs-commands--model-entries session models))
+         (displays nil)
+         (ids (make-hash-table :test 'equal))
+         (annotations (make-hash-table :test 'equal)))
+    (dolist (entry entries)
+      (let ((display (jcode-emacs-commands--model-display entry)))
+        (unless (gethash display ids)
+          (push display displays)
+          (puthash display (plist-get entry :id) ids)
+          (puthash display
+                   (jcode-emacs-commands--model-annotation entry current)
+                   annotations))))
+    (setq displays (nreverse displays))
+    (if (null displays)
+        (progn
+          (jcode-emacs-render-insert-status
+           session "no models available" 'error)
+          (message "jcode-emacs: no models available"))
+      (let* ((initial (or (cl-find-if
+                           (lambda (d)
+                             (equal (gethash d ids) current))
+                           displays)
+                          current))
+             (choice
+              (let ((completion-extra-properties
+                     (list :annotation-function
+                           (lambda (cand)
+                             (or (gethash cand annotations) "")))))
+                (completing-read
                  (format "Model%s: "
                          (if (and (stringp current)
                                   (not (string-empty-p current)))
                              (format " (current %s)" current)
                            ""))
-                 models nil t nil nil
-                 (and (stringp current) current))))
-    (when (and (stringp choice) (not (string-empty-p choice)))
-      (jcode-emacs-commands-set-model session choice))))
+                 displays nil t nil nil
+                 (and (stringp initial) initial)))))
+        (when (and (stringp choice) (not (string-empty-p choice)))
+          (let ((model (or (gethash choice ids) choice)))
+            (jcode-emacs-commands-set-model session model)))))))
 
 (defun jcode-emacs-select-model (&optional session)
-  "Choose a model from `list_models' and apply it with `set_model'."
+  "Refresh `list_models' and choose a model for SESSION.
+Always requests a fresh model list; choose from the reply with
+provider/current/availability annotations and apply via `set_model'."
   (interactive)
-  (let* ((session (or session (jcode-emacs-session-current))))
+  (let ((session (or session (jcode-emacs-session-current))))
     (unless session
       (user-error "jcode-emacs: no session for current buffer"))
-    (let ((cached (jcode-emacs--session-models session))
-          (current (jcode-emacs--session-models-current session)))
-      (if cached
-          (jcode-emacs-commands--choose-model session cached current)
-        (jcode-emacs-commands-list-models
-         session
-         (lambda (models)
-           (when models
-             (jcode-emacs-commands--choose-model session models current))))))))
+    (jcode-emacs-commands-list-models
+     session
+     (lambda (models)
+       (jcode-emacs-commands--choose-model
+        session models
+        (jcode-emacs--session-models-current session))))))
 
 (defun jcode-emacs-set-model (&optional session model)
   "Set SESSION's model to MODEL, or prompt via `jcode-emacs-select-model'."
@@ -260,6 +399,108 @@ CURRENT is used as the initial completion value."
     (if (and (stringp model) (not (string-empty-p model)))
         (jcode-emacs-commands-set-model session model)
       (jcode-emacs-select-model session))))
+
+;;; Model routes view
+
+(defvar-local jcode-emacs-models--session nil
+  "Session shown in the current `jcode-emacs-models-mode' buffer.")
+
+(defun jcode-emacs-commands--render-model-routes (session)
+  "Render current model and route availability for SESSION."
+  (let* ((buf (get-buffer-create jcode-emacs-models-buffer-name))
+         (provider (jcode-emacs--session-provider session))
+         (model (jcode-emacs--session-model session))
+         (effort (jcode-emacs--session-reasoning-effort session))
+         (routes (jcode-emacs-commands--routes session))
+         (available-count 0))
+    (dolist (route routes)
+      (when (and (hash-table-p route)
+                 (jcode-emacs-commands--truthy-p
+                  (gethash "available" route)))
+        (setq available-count (1+ available-count))))
+    (with-current-buffer buf
+      (setq-local jcode-emacs-models--session session)
+      (unless (derived-mode-p 'jcode-emacs-models-mode)
+        (jcode-emacs-models-mode))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert "# Models and routes\n\n")
+        (insert (format "Current: %s\n"
+                        (cond
+                         ((and provider model)
+                          (format "%s/%s" provider model))
+                         (model model)
+                         (t "-"))))
+        (when (and (stringp effort) (not (string-empty-p effort)))
+          (insert (format "Reasoning effort: %s\n" effort)))
+        (if (null routes)
+            (insert "\nRoutes: unavailable (no runtime_info yet)\n")
+          (insert (format "\nRoutes (%d total, %d available):\n"
+                          (length routes) available-count))
+          (dolist (route routes)
+            (when (hash-table-p route)
+              (let* ((rm (jcode-emacs-commands--string
+                          (gethash "model" route)))
+                     (rp (jcode-emacs-commands--string
+                          (gethash "provider" route)))
+                     (api (jcode-emacs-commands--string
+                           (gethash "api_method" route)))
+                     (available-cell (gethash "available" route 'missing))
+                     (available (if (eq available-cell 'missing)
+                                    'unknown
+                                  (jcode-emacs-commands--truthy-p
+                                   available-cell)))
+                     (detail (jcode-emacs-commands--string
+                              (gethash "detail" route)))
+                     (current-p (and (stringp model)
+                                     (equal rm model)
+                                     (or (null provider)
+                                         (equal rp provider)))))
+                (insert
+                 (format "- [%s]%s %s%s%s\n"
+                         (cond
+                          ((eq available 'unknown) "?")
+                          (available "available")
+                          (t "unavailable"))
+                         (if current-p " [current]" "")
+                         (if (and rp rm) (format "%s/%s" rp rm)
+                           (or rm rp "-"))
+                         (if api (format " (%s)" api) "")
+                         (if (and (not available) detail)
+                             (format " — %s" detail)
+                           "")))))))
+        (goto-char (point-min))
+        (setq buffer-read-only t))
+      buf)))
+
+(defun jcode-emacs-show-model-routes (&optional session)
+  "Display SESSION's current model and available routes in a buffer.
+Routes come from the latest `runtime_info' event, including availability
+and details such as missing API keys."
+  (interactive)
+  (let ((session (or session (jcode-emacs-session-current))))
+    (unless session
+      (user-error "jcode-emacs: no session for current buffer"))
+    (let ((buf (jcode-emacs-commands--render-model-routes session)))
+      (when (called-interactively-p 'any)
+        (unless noninteractive
+          (display-buffer buf)))
+      buf)))
+
+(define-derived-mode jcode-emacs-models-mode special-mode "jcode-models"
+  "Major mode for the `*jcode-models*' model and route view.
+\\{jcode-emacs-models-mode-map}")
+
+(defun jcode-emacs-models-refresh ()
+  "Refresh the current `*jcode-models*' buffer."
+  (interactive)
+  (let ((session (or jcode-emacs-models--session
+                     (jcode-emacs-session-current))))
+    (unless session
+      (user-error "jcode-emacs: no session for current buffer"))
+    (jcode-emacs-commands--render-model-routes session)))
+
+(define-key jcode-emacs-models-mode-map (kbd "g") #'jcode-emacs-models-refresh)
 
 ;;; Image attachments
 
@@ -395,6 +636,7 @@ and places point at the end so the user can type and press RET."
     (define-key map (kbd "w") #'jcode-emacs-rewind)
     (define-key map (kbd "p") #'jcode-emacs-compact)
     (define-key map (kbd "m") #'jcode-emacs-select-model)
+    (define-key map (kbd "D") #'jcode-emacs-show-model-routes)
     (define-key map (kbd "v") #'jcode-emacs-attach-image)
     (define-key map (kbd "o") #'jcode-emacs-todos)
     (define-key map (kbd "I") #'jcode-emacs-insert-todos)
