@@ -56,7 +56,8 @@ pub(super) struct CsiTailGuard {
     /// press report (`[27u`) or as a held bare Escape the watch replayed after
     /// expiry — so its later release report (`[27;1:3u`) must not synthesize
     /// a second press. One physical keypress, one press event. Survives watch
-    /// expiry. (4837006853)
+    /// expiry; an intact release report clears it so the next keypress starts
+    /// fresh. (4837006853)
     pub(super) esc_press_out: bool,
 }
 
@@ -172,11 +173,27 @@ impl CsiTailGuard {
             .is_some_and(|last| now.duration_since(last) < CSI_TAIL_INTER_BYTE)
     }
 
+    /// An intact, already-decoded release of a plain Escape closes the
+    /// keypress whose press was already delivered (replayed bare Escape or
+    /// split press report). Clear the latch after the release passes through,
+    /// or a later split release swallows a fresh tap together with its held
+    /// press head and the tap never reaches the app. (4837006853)
+    fn note_intact_esc_release(&mut self, key: &KeyEvent) {
+        if key.kind == KeyEventKind::Release && key.code == KeyCode::Esc && key.modifiers.is_empty()
+        {
+            self.esc_press_out = false;
+        }
+    }
+
     /// Offer one event to the guard.
     pub(super) fn push(&mut self, event: Event, now: Instant) -> GuardOutcome {
         if !self.enabled() {
             if self.phase != CsiTailPhase::Idle {
-                return GuardOutcome::Pass(self.replay_with(event));
+                let outcome = GuardOutcome::Pass(self.replay_with(event.clone()));
+                if let Event::Key(key) = &event {
+                    self.note_intact_esc_release(key);
+                }
+                return outcome;
             }
             return GuardOutcome::Pass(vec![event]);
         }
@@ -196,14 +213,20 @@ impl CsiTailGuard {
                 return GuardOutcome::Pass(replayed);
             }
             let mut replayed = replayed;
-            replayed.push(event);
+            replayed.push(event.clone());
+            if let Event::Key(key) = &event {
+                self.note_intact_esc_release(key);
+            }
             return GuardOutcome::Pass(replayed);
         }
         let Event::Key(key) = event else {
             return self.pass(event);
         };
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-            return self.pass(Event::Key(key));
+            let event = Event::Key(key);
+            let outcome = self.pass(event);
+            self.note_intact_esc_release(&key);
+            return outcome;
         }
         match self.phase {
             CsiTailPhase::Idle => self.push_idle(key, now),

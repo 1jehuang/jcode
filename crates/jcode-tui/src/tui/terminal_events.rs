@@ -888,6 +888,47 @@ mod tests {
     }
 
     #[test]
+    fn intact_escape_release_clears_the_latch_for_the_next_tap() {
+        let _lock = guard_test_lock();
+        // First tap: the held press replays on expiry and arms the latch, then
+        // the release arrives intact (decoded by crossterm, not split). The
+        // latch must clear with that release, or the next tap's split release
+        // drops that tap's held press head and the tap never reaches the app.
+        // (4837006853)
+        let mut guard = CsiTailGuard::default();
+        let now = Instant::now();
+        super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(true, Ordering::Relaxed);
+        assert!(matches!(guard.push(escape(), now), GuardOutcome::Held));
+        super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(false, Ordering::Relaxed);
+        let replayed = collect_guard_held(&mut guard, now);
+        assert_eq!(replayed, vec![escape()], "the bare Escape replays once");
+        assert!(guard.esc_press_out, "the replayed press armed the latch");
+        // The intact release of that press, already decoded upstream.
+        let esc_release = Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ));
+        super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(true, Ordering::Relaxed);
+        let outcome = guard.push(esc_release, now + Duration::from_millis(60));
+        super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(false, Ordering::Relaxed);
+        assert!(matches!(outcome, GuardOutcome::Pass(_)));
+        assert!(!guard.esc_press_out, "intact release clears the latch");
+        // Second tap, release split: must press like a fresh keypress.
+        let delivered = feed_guard_split_tail(
+            &mut guard,
+            escape(),
+            b"[27;1:3u",
+            now + Duration::from_millis(100),
+        );
+        assert_eq!(
+            delivered,
+            vec![escape()],
+            "tap after an intact release must not be swallowed"
+        );
+    }
+
+    #[test]
     fn guard_deadline_pulls_the_timer_in_even_when_armed() {
         let _lock = guard_test_lock();
         let now = Instant::now();
