@@ -66,8 +66,13 @@ fn is_ignored_by_any_gitignore(root: &Path, rel: &str, is_dir: bool) -> bool {
                     .unwrap_or(rel_path)
                     .to_string_lossy()
                     .to_string();
-                if matcher.matched(&below, is_dir).is_ignore() {
-                    return true;
+                // The nearest gitignore with a matching rule decides, including
+                // its negations: a `!keep.txt` in this file re-includes the
+                // file even when an ancestor's rules would exclude it (greptile
+                // "kept files disappear").
+                let verdict = matcher.matched(&below, is_dir);
+                if !verdict.is_none() {
+                    return verdict.is_ignore();
                 }
             }
         }

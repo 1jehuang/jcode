@@ -115,3 +115,44 @@ fn folder_attachment_keeps_files_whitelisted_by_nearest_gitignore() {
     );
 }
 
+/// When the workspace is itself a repository root, gitignore files above it
+/// do not apply: git never reads rules from outside the repository, so an
+/// unrelated parent `.gitignore` must not remove files from the attachment
+/// (greptile "outside rules remove attachments").
+#[test]
+fn folder_attachment_ignores_outside_rules_above_repo_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let outer = temp.path();
+    let cwd = outer.join("repo");
+    std::fs::create_dir_all(cwd.join("docs")).unwrap();
+    std::fs::create_dir_all(cwd.join(".git")).unwrap();
+    std::fs::write(outer.join(".gitignore"), "repo/docs/keep.txt\n").unwrap();
+    std::fs::write(cwd.join("docs/keep.txt"), "KEPTCONTENT").unwrap();
+
+    let prompt = build_prompt_with_files("Q", &[PathBuf::from("docs")], &cwd);
+
+    assert!(
+        prompt.contains("--- docs/keep.txt ---"),
+        "rules outside the workspace's repository must not drop files git includes: {prompt}"
+    );
+}
+
+/// A linked worktree's `.git` is a file, not a directory; it must cap the
+/// parent-rule walk the same way (greptile "outside rules remove attachments").
+#[test]
+fn folder_attachment_ignores_outside_rules_above_linked_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let outer = temp.path();
+    let cwd = outer.join("worktree");
+    std::fs::create_dir_all(cwd.join("docs")).unwrap();
+    std::fs::write(cwd.join(".git"), "gitdir: /nowhere/main/.git\n").unwrap();
+    std::fs::write(outer.join(".gitignore"), "worktree/docs/keep.txt\n").unwrap();
+    std::fs::write(cwd.join("docs/keep.txt"), "KEPTCONTENT").unwrap();
+
+    let prompt = build_prompt_with_files("Q", &[PathBuf::from("docs")], &cwd);
+
+    assert!(
+        prompt.contains("--- docs/keep.txt ---"),
+        "the .git file form must end the parent-rule walk: {prompt}"
+    );
+}
