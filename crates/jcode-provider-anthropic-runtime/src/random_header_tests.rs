@@ -342,3 +342,53 @@ async fn base_catalog_readers_use_the_transport_captured_scope_after_file_edits(
     jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(None);
     jcode_base::config::Config::invalidate_cache();
 }
+
+#[tokio::test]
+async fn file_edited_random_header_files_keep_discovered_models_visible() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _api_key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-anthropic-api-key");
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "anthropic-api");
+    // Real `random_header_files` entry: a file on disk under the config dir,
+    // so the scope digest and the transport both resolve through the
+    // file-aware candidate loader, exactly like a settings edit mid-session.
+    let candidates_file = temp.path().join("tenant-ids.txt");
+    std::fs::write(&candidates_file, "tenant-file-a\n").unwrap();
+    let mut config = jcode_base::config::Config::default();
+    config.provider.random_header_files =
+        [("x-tenant-id".to_string(), "tenant-ids.txt".to_string())]
+            .into_iter()
+            .collect();
+    config.save().unwrap();
+    jcode_base::config::Config::invalidate_cache();
+    let provider = AnthropicProvider::new();
+    let captured = provider.catalog_scope_for_route(false);
+    // Arbitrary future model absent from every fallback array (repo policy).
+    jcode_base::provider::populate_anthropic_models_for_scope(
+        &captured,
+        vec!["claude-future-discovered-v99".to_string()],
+    );
+
+    // The settings edit lands while the daemon keeps running: the file's
+    // candidate set changes, the active transport still holds the snapshot
+    // captured at construction, and readers must keep finding the catalog the
+    // transport refreshes into instead of falling back to the bundled list.
+    std::fs::write(&candidates_file, "tenant-file-b\ntenant-file-c\n").unwrap();
+    jcode_base::config::Config::invalidate_cache();
+    let visible = jcode_base::provider::cached_anthropic_model_ids().unwrap();
+    assert!(
+        visible.contains(&"claude-future-discovered-v99".to_string()),
+        "discovered model must stay visible after the file edit: {visible:?}"
+    );
+
+    // A restart recaptures the edited identity for both directions.
+    let provider = AnthropicProvider::new();
+    let recaptured = provider.catalog_scope_for_route(false);
+    assert_ne!(
+        captured, recaptured,
+        "edited candidate file changes the scope"
+    );
+    jcode_base::provider::models::set_active_anthropic_transport_catalog_scope(None);
+    jcode_base::config::Config::invalidate_cache();
+}
