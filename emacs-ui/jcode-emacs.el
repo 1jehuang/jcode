@@ -69,11 +69,14 @@ current buffer is visiting another project."
                  directory)
   :group 'jcode-emacs)
 
-(defcustom jcode-emacs-prompt-working-directory nil
-  "When non-nil, `jcode-emacs' prompts for the working directory first.
-The prompt is shown only for interactive invocations; batch and other
-non-interactive calls never open a minibuffer prompt.  `C-u M-x
-jcode-emacs' prompts once regardless of this option."
+(defcustom jcode-emacs-prompt-working-directory t
+  "When non-nil, `M-x jcode-emacs' prompts for the working directory.
+The prompt defaults to the current buffer's `default-directory' (or
+`jcode-emacs-working-directory' when set) and is shown only for
+interactive invocations; batch and other non-interactive calls never
+open a minibuffer prompt.  Set this to nil to skip the prompt and use
+the buffer directory directly.  `C-u M-x jcode-emacs' prompts once
+regardless of this option."
   :type 'boolean
   :group 'jcode-emacs)
 
@@ -262,7 +265,8 @@ resolved path is missing or is not a directory."
          (ask (and interactive-entry
                    (or current-prefix-arg
                        jcode-emacs-prompt-working-directory)))
-         (default (or jcode-emacs-working-directory default-directory))
+         (default (jcode-emacs--normalize-working-directory
+                   (or jcode-emacs-working-directory default-directory)))
          (chosen (if ask
                      (read-directory-name "Working directory: "
                                           default nil t)

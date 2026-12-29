@@ -88,16 +88,32 @@ change the directory of the new session.
   which you invoked `M-x jcode-emacs`.
 - Set `jcode-emacs-working-directory` to a directory to use it instead,
   regardless of the current buffer.
-- `C-u M-x jcode-emacs`, or a non-nil
-  `jcode-emacs-prompt-working-directory`, asks with
-  `read-directory-name` first.  The prompt defaults to
-  `jcode-emacs-working-directory` or `default-directory`.
+- By default `M-x jcode-emacs` asks with `read-directory-name` first.
+  The prompt is prefilled with the current buffer's directory, so
+  pressing `RET` accepts it:
+
+  ```text
+  M-x jcode-emacs
+  Working directory: ~/proj/ RET
+  ```
+
+  Set `jcode-emacs-prompt-working-directory` to nil to skip the prompt
+  and always use the buffer directory:
+
+  ```elisp
+  (setq jcode-emacs-prompt-working-directory nil)
+  ```
+
+  `C-u M-x jcode-emacs` asks once even when the option is nil.
 - Non-interactive calls (batch, direct Lisp calls) never prompt.
 - Paths are normalized with `expand-file-name` and
   `file-name-as-directory`, so `create_session` always receives an
   absolute directory with a trailing slash.
 - A missing path, or a path that names a file instead of a directory,
   signals a readable `user-error` before any connection is started.
+
+Run `M-x customize-group RET jcode-emacs` to see both working-directory
+options together with the rest of the client settings.
 
 The resolved directory is recorded on the connection and becomes the
 session's `working_dir`; the overview, header line, and commits window
@@ -123,7 +139,7 @@ accepts a `C-u` prompt.
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
 | `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
 | `jcode-emacs-working-directory` | `nil` | Working directory for new sessions (nil = invocation buffer's `default-directory`) |
-| `jcode-emacs-prompt-working-directory` | `nil` | Prompt for the working directory on interactive startup (also `C-u M-x jcode-emacs`) |
+| `jcode-emacs-prompt-working-directory` | `t` | Prompt for the working directory on interactive startup; nil uses the buffer directory (also `C-u M-x jcode-emacs`) |
 | `jcode-emacs-reconnect-max-attempts` | `5` | Max reconnect attempts after disconnect |
 | `jcode-emacs-reconnect-initial-delay` | `0.1` | Initial backoff delay in seconds |
 | `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |
