@@ -673,14 +673,7 @@ fn append_openai_compatible_profile_routes(
     added_any
 }
 
-/// Picker routes for one user-defined named provider profile from config.
-///
-/// Text-capable static models plus the profile's `default_model` are offered;
-/// models declared image-only via `input = ["image"]` are excluded.
-fn named_provider_profile_routes(
-    profile_name: &str,
-    profile_config: &crate::config::NamedProviderConfig,
-) -> Vec<ModelRoute> {
+fn configured_profile_models(profile_config: &crate::config::NamedProviderConfig) -> Vec<String> {
     let mut models: Vec<String> = profile_config
         .models
         .iter()
@@ -701,6 +694,47 @@ fn named_provider_profile_routes(
         models.push(default_model.to_string());
     }
 
+    models
+}
+
+/// Read only the cache the named profile would use when active. Rendering
+/// the picker must not switch providers or initiate network requests.
+fn cached_profile_models(
+    profile_name: &str,
+    profile: &crate::config::NamedProviderConfig,
+) -> Vec<String> {
+    use crate::config::NamedProviderType;
+    let enabled = match profile.provider_type {
+        NamedProviderType::OpenAiCompatible => profile.model_catalog,
+        NamedProviderType::OpenRouter => true,
+        NamedProviderType::AnthropicCompatible => false,
+    };
+    if !enabled {
+        return Vec::new();
+    }
+    let Some(cache) =
+        super::direct_profile_routes::profile_catalog_cache(profile_name, &profile.base_url)
+    else {
+        return Vec::new();
+    };
+    // Explicit declarations take precedence, including image-only exclusions.
+    let declared: std::collections::HashSet<_> =
+        profile.models.iter().map(|m| m.id.trim()).collect();
+    cache
+        .models
+        .into_iter()
+        .filter(|m| m.input.is_empty() || m.input.iter().any(|input| input == "text"))
+        .map(|m| m.id.trim().to_owned())
+        .filter(|id| !declared.contains(id.as_str()))
+        .collect()
+}
+
+fn named_provider_profile_routes(
+    profile_name: &str,
+    profile_config: &crate::config::NamedProviderConfig,
+) -> Vec<ModelRoute> {
+    let mut models = configured_profile_models(profile_config);
+    models.extend(cached_profile_models(profile_name, profile_config));
     let api_method = format!("openai-compatible:{}", profile_name);
     let detail = if profile_config.base_url.trim().is_empty() {
         "configured provider profile".to_string()
@@ -709,8 +743,9 @@ fn named_provider_profile_routes(
     };
 
     let mut routes: Vec<ModelRoute> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for model in models {
-        if !is_listable_model_name(&model) || routes.iter().any(|route| route.model == model) {
+        if !is_listable_model_name(&model) || !seen.insert(model.clone()) {
             continue;
         }
         routes.push(ModelRoute {

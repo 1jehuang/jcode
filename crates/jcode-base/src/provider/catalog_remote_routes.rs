@@ -353,32 +353,39 @@ pub(super) fn named_provider_profile_route_for_model_in(
     providers: &std::collections::BTreeMap<String, crate::config::NamedProviderConfig>,
 ) -> Option<ModelRoute> {
     let model = model.trim();
-    if model.is_empty() {
+    if !is_listable_model_name(model) {
         return None;
     }
-    for (profile_name, profile_config) in providers {
-        if !named_provider_profile_routes(profile_name, profile_config)
-            .iter()
-            .any(|route| route.model == model)
-        {
-            continue;
-        }
-        let detail = if profile_config.base_url.trim().is_empty() {
-            "configured provider profile".to_string()
-        } else {
-            profile_config.base_url.trim().to_string()
-        };
-        return Some(ModelRoute {
-            model: model.to_string(),
-            provider: profile_name.clone(),
-            api_method: format!("openai-compatible:{}", profile_name),
-            available: true,
-            detail,
-            usage: None,
-            cheapness: None,
-        });
-    }
-    None
+    // A newly discovered ID must not steal a bare ID explicitly configured
+    // under another profile, regardless of profile name ordering.
+    let (profile_name, profile_config) = providers
+        .iter()
+        .find(|(_, profile)| {
+            configured_profile_models(profile)
+                .iter()
+                .any(|id| id == model)
+        })
+        .or_else(|| {
+            providers.iter().find(|(name, profile)| {
+                cached_profile_models(name, profile)
+                    .iter()
+                    .any(|id| id == model)
+            })
+        })?;
+    let detail = if profile_config.base_url.trim().is_empty() {
+        "configured provider profile".to_string()
+    } else {
+        profile_config.base_url.trim().to_string()
+    };
+    Some(ModelRoute {
+        model: model.to_string(),
+        provider: profile_name.clone(),
+        api_method: format!("openai-compatible:{}", profile_name),
+        available: true,
+        detail,
+        usage: None,
+        cheapness: None,
+    })
 }
 
 pub(super) fn remote_openai_compatible_profile_models(
