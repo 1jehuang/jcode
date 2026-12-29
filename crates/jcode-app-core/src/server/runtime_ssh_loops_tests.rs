@@ -499,6 +499,72 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
 }
 
 #[tokio::test]
+async fn terminal_split_keeps_inherited_todos_idle_until_explicit_poke() {
+    use super::super::client_actions::handle_split;
+    use super::super::turn_failover::process_message_with_server_failover as run;
+
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = RecordingProvider {
+        // Bound the resumed campaign with two tool-free follow-ups.
+        tool_free_calls: &[1, 2, 3, 4, 5],
+        ..Default::default()
+    };
+    let parent = Agent::new_with_initial_working_dir(
+        provider.fork(),
+        crate::tool::Registry::empty(),
+        sandbox.root().to_str(),
+    );
+    let parent = Arc::new(tokio::sync::Mutex::new(parent));
+    // Hold the parent lock so the terminal split uses the persisted snapshot.
+    let busy = parent.lock().await;
+    busy.session_for_split().clone().save_prepared().unwrap();
+    let parent_id = busy.session_id();
+    initialize_remote_session(parent_id, true).unwrap();
+    let mut todos = open_snapshot().todos;
+    todos[0].status = "in_progress".into();
+    todo::save_todos(parent_id, &todos).unwrap();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        handle_split(1, parent_id, &parent, &tx),
+    )
+    .await
+    .expect("split must not wait on the parent turn");
+    let child_id = match rx.try_recv().unwrap() {
+        ServerEvent::SplitResponse { new_session_id, .. } => new_session_id,
+        event => panic!("expected SplitResponse, got {event:?}"),
+    };
+    assert_ne!(child_id, parent_id);
+    let child = Agent::new_with_session(
+        provider.fork(),
+        crate::tool::Registry::empty(),
+        crate::session::Session::load(&child_id).unwrap(),
+        None,
+    );
+    let child = Arc::new(tokio::sync::Mutex::new(child));
+    for (question, calls) in [("What is a branch?", 1), ("How does a tag differ?", 2)] {
+        initialize_remote_session(&child_id, true).unwrap();
+        run(child.clone(), question, vec![], None, tx.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(provider.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(todo::load_todos(&child_id).unwrap(), todos);
+        assert_eq!(todo::load_todos(parent_id).unwrap(), todos);
+    }
+
+    let (poke, _) = execute(&mut *child.lock().await, "poke", &[])
+        .await
+        .unwrap();
+    let prompt = poke["next_prompt"].as_str().unwrap();
+    assert!(prompt.contains(&todos[0].content));
+    run(child, prompt, vec![], None, tx, false).await.unwrap();
+    // Two questions, the explicit /poke, then two daemon follow-ups.
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
+    assert_eq!(todo::load_todos(parent_id).unwrap(), todos);
+}
+
+#[tokio::test]
 async fn legacy_related_directions_do_not_dispatch_a_review_across_daemon_reload() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

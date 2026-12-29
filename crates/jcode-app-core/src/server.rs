@@ -65,6 +65,7 @@ mod runtime_special_commands;
 mod runtime_ssh_accounts;
 mod runtime_ssh_host;
 mod runtime_ssh_loops;
+pub use runtime_ssh_loops::initialize_split_session;
 mod runtime_ssh_sessions;
 mod runtime_upgrade;
 mod socket;
