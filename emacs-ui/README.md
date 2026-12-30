@@ -77,7 +77,9 @@ bundled `lisp/` directory automatically.
    (`C-u -4 C-c j +` narrows; initial width/side are
    `jcode-emacs-side-window-width` / `jcode-emacs-side-window-side`), and
    `C-c j T` opens the treemacs source directly (requires the optional
-   `treemacs` package; otherwise a readable error is shown). Incoming
+   `treemacs` package; otherwise a readable error is shown). Selecting a
+   file in the treemacs side window opens it in a popup window instead
+   of replacing the transcript/input windows. Incoming
    `side_panel_state` updates still refresh the buffer but never pop the
    side window back up after you hide it.
 6. Model switching: `C-c j m` always refreshes `list_models` and prompts
@@ -146,6 +148,30 @@ Transcript buffer 中的工具卡（运行时与历史重建）和思考块都�
 `C-c j e`（`M-x jcode-emacs-focus-input`）只把焦点跳到 input buffer
 （`pop-to-buffer`），不会收拢多余分屏，也不会恢复上下两窗的高度比例；
 需要重建整套布局时用 `C-c j L`。
+
+## 侧窗与 treemacs
+
+侧窗可以用 `C-c j S` 开关、`C-c j C` 在 `side-panel` / `todo` /
+`treemacs` 间切换，宽度用 `C-c j +` 调整，位置/默认宽度由
+`jcode-emacs-side-window-side` / `jcode-emacs-side-window-width` 决定。
+`treemacs` 是可选依赖：未安装时 `C-c j T` 或切换到 treemacs 源会给出
+可读的 `user-error`，不会影响其它侧窗源。
+
+在 jcode 的 treemacs 侧窗生效期间（`C-c j T` 或 `C-c j C` 切到
+treemacs），`treemacs-mode-map` 的 `RET` / `TAB` / `<mouse-1>` 会临时
+指向 `jcode-emacs-side-window-treemacs-visit`：
+
+- **文件节点**：在新弹出的窗口里打开文件 buffer（`display-buffer` 弹出语义：
+  不替换 transcript / input 窗口、不改变 `selected-window`，已打开的文件
+  复用已有窗口不叠窗；frame 过小时降级为一条 message 而不报错）。
+- **目录节点**：仍使用 treemacs 原有的展开/打开行为。
+- 弹窗只是普通窗口，用 `quit-window`（`M-x quit-window` / `C-x 0`）关闭，
+  关闭后窗口数回到打开前；文件 buffer 自身支持 `q` 时（如 info/special
+  模式）按 `q` 也可关闭（普通文件多为 `fundamental-mode`，`q` 仍是自插入）。
+  再次选中同一文件会复用原窗口，不会叠窗。
+
+退出 treemacs 侧窗（`C-c j S` 隐藏）或切换到其它侧窗源后，
+`treemacs-mode-map` 的原始绑定会自动恢复，不会污染全局 treemacs 配置。
 
 ## 信息窗
 
@@ -263,7 +289,7 @@ local session is closed per ADR-0008).
 | `jcode-emacs-archive-on-kill` | `nil` | Archive sessions created by `create_session` on `kill-buffer` |
 | `jcode-emacs-input-window-height` | `0.2` | Input window height: fraction of window height or integer lines (min `window-min-height`) |
 | `jcode-emacs-side-window-side` | `'right` | Side used by the side window (`right` or `left`) |
-| `jcode-emacs-side-window-width` | `36` | Side-window width in columns (adjustable with `C-c j +`) |
+| `jcode-emacs-side-window-width` | `36` | Side-window width in columns (adjustable with `C-c j +`; treemacs files open in popup windows, not the main window) |
 
 Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
 `XDG_RUNTIME_DIR` → `TMPDIR` → `temporary-file-directory`
