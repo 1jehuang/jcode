@@ -94,24 +94,13 @@
 ;;; Header line
 
 (defun jcode-emacs-panels-header-line (session)
-  "Return the header-line string for SESSION.
-Segments: model, status, context usage, latest turn usage, plus title
-and background progress when available."
+  "Return the transcript header-line string for SESSION.
+Segments: title, status, context usage, latest turn usage, plus
+background progress when available.  Model lives in the input buffer
+header line (see `jcode-emacs-input-header-line')."
   (if (null session)
       ""
     (let* ((title (jcode-emacs--session-display-title session))
-           (provider (jcode-emacs--session-provider session))
-           (model (jcode-emacs--session-model session))
-           (effort (jcode-emacs--session-reasoning-effort session))
-           (model-part (cond
-                        ((and provider model)
-                         (format "%s/%s" provider model))
-                        (model model)
-                        (t "model: -")))
-           (model-part (if (and (stringp effort)
-                                (not (string-empty-p effort)))
-                           (format "%s (%s)" model-part effort)
-                         model-part))
            (status (or (jcode-emacs--session-status session) "idle"))
            (phase (jcode-emacs--session-connection-phase session))
            (turn-active (jcode-emacs-session-turn-active-p session))
@@ -151,9 +140,6 @@ and background progress when available."
         (push (propertize (format "[%s]" title)
                           'face 'jcode-emacs-header-session-face)
               parts))
-      (push (concat (propertize "◆ " 'face 'jcode-emacs-header-icon-face)
-                    (propertize model-part 'face 'jcode-emacs-header-name-face))
-            parts)
       (push (concat (propertize
                      (jcode-emacs-panels--status-glyph status)
                      'face (jcode-emacs-panels--status-face status))

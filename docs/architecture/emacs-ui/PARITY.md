@@ -44,19 +44,19 @@
 | # | jcode-tui 能力 | Emacs 等价实现 | 优先级 | 说明 |
 | --- | --- | --- | --- | --- |
 | 22 | `/resume` 会话选择器 | `jcode-emacs-session-picker`（`completing-read` + 注释显示标题/目录/时间/saved） | P0 | `list_sessions` |
-| 23 | 新建会话（可指定目录）/ 切换工作目录 | `jcode-emacs-new-session`（读 `default-directory`）、`C-c j d` `jcode-emacs-set-working-directory`（新目录创建新会话替换旧会话；header-line/候选项显示 working_dir） | P0 | `create_session{working_dir}` |
+| 23 | 新建会话（可指定目录）/ 切换工作目录 | `jcode-emacs-new-session`（读 `default-directory`）、`C-c j d` `jcode-emacs-set-working-directory`（新目录创建新会话替换旧会话；input header-line/候选项显示 working_dir） | P0 | `create_session{working_dir}` |
 | 24 | fork / transfer | `jcode-emacs-fork-session` / `-transfer-session` | P1 | `session_fork` capability |
 | 25 | archive / restore / rename | `C-c j a` / `r` / `R`（`jcode-emacs-archive/restore/rename-session`；attach-image 为 `v`） | P1 | 对齐命令表（picker 用 `completing-read`，不单独建键位） |
 | 26 | session recovery 续跑提示 | 转录内提示卡 + `y/n` 确认后 `send_message` | P1 | `session_recovery` |
-| 27 | 标题自动更新 | header-line + buffer 名更新 | P1 | `session_renamed` |
+| 27 | 标题自动更新 | transcript header-line + buffer 名更新 | P1 | `session_renamed` |
 | 28 | 多窗口 workspace | 原生窗口/`tab-bar` + 每 Emacs 一个 session buffer（ADR-0008 单会话，切换会话替换当前） | P2 | 不实现 TUI workspace |
 
 ## 5. 面板与信息
 
 | # | jcode-tui 能力 | Emacs 等价实现 | 优先级 | 说明 |
 | --- | --- | --- | --- | --- |
-| 29 | info widget（模型 / 上下文% / 成本 / git 分支） | header-line（`jcode-emacs-header-line-format`）+ `jcode-emacs-info` 命令 | P0 | `model_info`、`token_usage`、`context_cap_changed` |
-| 30 | 状态栏 turn 阶段（connecting/streaming/...） | header-line 状态段 | P0 | `connection_phase` + `session_status` |
+| 29 | info widget（模型 / 上下文% / 成本 / git 分支） | input header 模型段 + transcript header ctx/usage（`jcode-emacs-header-line-format`）+ `jcode-emacs-info` 命令 | P0 | `model_info`、`token_usage`、`context_cap_changed`；header 拆分见 README |
+| 30 | 状态栏 turn 阶段（connecting/streaming/...） | transcript header-line 状态段（input 的 mode-line 保留 `[ready]/[turn active] [pending N]`） | P0 | `connection_phase` + `session_status` |
 | 31 | todo 卡片（alt+x 内联） | `*jcode-todos*` side window + `jcode-emacs-insert-todos` 内联卡 | P0 | `todo_state` |
 | 32 | plan 展示 | todo 面板内 plan 段落 | P1 | `TodoSnapshot.plan` |
 | 33 | side panel（alt+m，Markdown 页面） | `*jcode-side-panel*` buffer，Markdown 渲染 | P1 | `side_panel_state`，snapshot 整体替换 |

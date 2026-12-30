@@ -405,10 +405,12 @@
           (jcode-emacs-test-m3--route
            ctx "connection_phase" (list "phase" "streaming"))
           (let ((header (jcode-emacs-session-header-line session)))
-            (should (string-match-p "anthropic/claude-opus-5 (high)" header))
+            (should-not (string-match-p "anthropic/claude-opus-5" header))
             (should (string-match-p "generating (streaming)" header))
             (should (string-match-p "ctx 12k/200k (6%)" header))
             (should (string-match-p "in 10000 / out 500" header)))
+          (should (string-match-p "anthropic/claude-opus-5 (high)"
+                                  (jcode-emacs-input-header-line session)))
           ;; context_cap_changed updates the percentage denominator.
           (jcode-emacs-test-m3--route
            ctx "context_cap_changed"
@@ -425,6 +427,10 @@
             (should (string-match-p "in 3000 / out 200" header)))
           ;; Header updates through the buffer-local header-line-format too.
           (with-current-buffer (jcode-emacs--session-buffer session)
+            (should-not (string-match-p
+                         "claude-opus-5"
+                         (eval (cadr header-line-format) t))))
+          (with-current-buffer (jcode-emacs--session-input-buffer session)
             (should (string-match-p
                      "claude-opus-5"
                      (eval (cadr header-line-format) t)))))
@@ -551,7 +557,7 @@
            ctx "model_info" (list "provider" "anthropic"
                                   "model" "claude-opus-5"))
           (should (string-match-p "claude-opus-5"
-                                  (jcode-emacs-session-header-line session)))
+                                  (jcode-emacs-input-header-line session)))
           ;; attach-image: base64 data rides on the next send_message once.
           (let ((pair (jcode-emacs-session-attach-image session image-file)))
             (should (equal (car pair) "image/png"))
