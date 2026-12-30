@@ -63,6 +63,7 @@
 | 34 | applet（按钮/表单） | 文本摘要 + `button` 发送 `applet_action` | P2 | v1 只读；见 ARCHITECTURE §7 |
 | 35 | swarm gallery / 面板 | 无 | P2 | 用 session picker 观察子会话 |
 | 36 | 图表 / mermaid | 代码块原样显示 | P2 | 不做渲染 |
+| 47 | treemacs 侧窗选中文件 | `jcode-emacs-side-window-treemacs-visit` 在弹窗中打开文件（不替换 transcript/input、不抢焦点）；目录保持 treemacs 原行为 | P2 | 可选 `treemacs` 集成，`with-eval-after-load` + `fboundp` 守卫；生效期间临时接管 `treemacs-mode-map` 的 `RET`/`TAB`/`<mouse-1>`，退出/换源恢复 |
 
 ## 6. 命令面
 

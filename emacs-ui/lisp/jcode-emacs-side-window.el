@@ -15,6 +15,24 @@
 
 (declare-function treemacs "treemacs" (&optional arg))
 (declare-function treemacs-get-local-window "treemacs" ())
+(declare-function treemacs-node-at-point "treemacs" ())
+(declare-function treemacs-visit-node-in-most-recently-used-window "treemacs"
+                  (&optional no-split node))
+(declare-function treemacs-toggle-node "treemacs" (&optional node))
+(declare-function treemacs--node-path "treemacs" (node))
+(declare-function treemacs-node-buffer-and-path "treemacs" (node))
+(declare-function treemacs-file-node-path "treemacs" (node))
+(declare-function treemacs-file-node-p "treemacs" (node))
+(declare-function treemacs-dir-node-path "treemacs" (node))
+(declare-function treemacs-dir-node-p "treemacs" (node))
+
+(defvar treemacs-mode-map nil
+  "Keymap used by treemacs; defined by treemacs when available.")
+;; Keep the variable void unless treemacs has already defined it, so a
+;; later treemacs load still installs its own keymap while lexical-binding
+;; callers (tests included) can dynamically bind `treemacs-mode-map'.
+(unless treemacs-mode-map
+  (makunbound 'treemacs-mode-map))
 
 (defcustom jcode-emacs-side-window-side 'right
   "Side used by `jcode-emacs-side-window-toggle' (`right' or `left')."
@@ -92,6 +110,208 @@ side window in a free slot so foreign side windows are not replaced."
              t))))
       win)))
 
+(defconst jcode-emacs-side-window-treemacs--keys
+  (list (kbd "RET") (kbd "TAB") (kbd "<mouse-1>"))
+  "Treemacs keys overridden while jcode's treemacs side window is active.")
+
+(defvar jcode-emacs-side-window-treemacs--active nil
+  "Non-nil while jcode's treemacs side-window source is active.")
+
+(defvar jcode-emacs-side-window-treemacs--saved-bindings nil
+  "Saved original bindings for keys overridden in `treemacs-mode-map'.")
+
+(defvar jcode-emacs-side-window-treemacs--saved-map nil
+  "The `treemacs-mode-map' object whose bindings are overridden.")
+
+(defun jcode-emacs-side-window-treemacs--keymap ()
+  "Return `treemacs-mode-map' when treemacs has defined it, else nil."
+  (and (boundp 'treemacs-mode-map)
+       (let ((map (symbol-value 'treemacs-mode-map)))
+         (and (keymapp map) map))))
+
+(defun jcode-emacs-side-window-treemacs--install-keys ()
+  "Install jcode file-open overrides on `treemacs-mode-map' if active."
+  (when jcode-emacs-side-window-treemacs--active
+    (let ((map (jcode-emacs-side-window-treemacs--keymap)))
+      (when (and map (null jcode-emacs-side-window-treemacs--saved-bindings))
+        (setq jcode-emacs-side-window-treemacs--saved-map map
+              jcode-emacs-side-window-treemacs--saved-bindings
+              (mapcar (lambda (key) (cons key (lookup-key map key)))
+                      jcode-emacs-side-window-treemacs--keys))
+        (dolist (key jcode-emacs-side-window-treemacs--keys)
+          (define-key map key #'jcode-emacs-side-window-treemacs-visit))
+        t))))
+
+(defun jcode-emacs-side-window-treemacs--activate ()
+  "Activate jcode's treemacs keymap overrides."
+  (setq jcode-emacs-side-window-treemacs--active t)
+  (jcode-emacs-side-window-treemacs--install-keys))
+
+(defun jcode-emacs-side-window-treemacs--deactivate ()
+  "Restore original `treemacs-mode-map' bindings and deactivate overrides."
+  (when jcode-emacs-side-window-treemacs--active
+    (let ((map (or (jcode-emacs-side-window-treemacs--keymap)
+                   jcode-emacs-side-window-treemacs--saved-map)))
+      (when (and map jcode-emacs-side-window-treemacs--saved-bindings)
+        (dolist (pair jcode-emacs-side-window-treemacs--saved-bindings)
+          (define-key map (car pair) (cdr pair)))))
+    (setq jcode-emacs-side-window-treemacs--active nil
+          jcode-emacs-side-window-treemacs--saved-bindings nil
+          jcode-emacs-side-window-treemacs--saved-map nil))
+  nil)
+
+(with-eval-after-load 'treemacs
+  (when (and (boundp 'jcode-emacs-side-window-treemacs--active)
+             jcode-emacs-side-window-treemacs--active)
+    (jcode-emacs-side-window-treemacs--install-keys)))
+
+(defun jcode-emacs-side-window-treemacs--pop-up-buffer (buf)
+  "Show BUF in a popup window without replacing session windows.
+Reuse an existing window for BUF.  Do not select the popup window;
+signal only a message when the frame is too small to split."
+  (let ((existing (get-buffer-window buf)))
+    (if (window-live-p existing)
+        existing
+      (let* ((selected (selected-window))
+             (min-height (max 1 window-min-height))
+             (candidates
+              (cl-remove-if-not
+               (lambda (win)
+                 (and (not (eq win selected))
+                      (not (window-minibuffer-p win))
+                      (not (window-parameter win 'window-side))
+                      (>= (window-total-height win) (* 2 min-height))))
+               (window-list (selected-frame) 'nomini)))
+             (sorted (sort candidates
+                           (lambda (a b)
+                             (> (* (window-total-height a)
+                                   (window-total-width a))
+                                (* (window-total-height b)
+                                   (window-total-width b))))))
+             (target (or (car sorted)
+                         (and (not (window-parameter selected 'window-side))
+                              (not (window-minibuffer-p selected))
+                              (>= (window-total-height selected)
+                                  (* 2 min-height))
+                              selected))))
+        (if (not target)
+            (progn
+              (message "jcode-emacs: frame too small to open file window")
+              nil)
+          (let ((new (condition-case err
+                         (split-window target nil 'below)
+                       (error
+                        (message "jcode-emacs: cannot open file window: %s"
+                                 (error-message-string err))
+                        nil))))
+            (when (window-live-p new)
+              (set-window-buffer new buf))
+            (when (window-live-p new) new)))))))
+
+(defun jcode-emacs-side-window-treemacs--node-path (node)
+  "Extract the filesystem path from treemacs NODE, or nil."
+  (cond
+   ((stringp node) node)
+   ((null node) nil)
+   (t
+    (or (and (fboundp 'treemacs--node-path)
+             (ignore-errors (treemacs--node-path node)))
+        (and (fboundp 'treemacs-file-node-path)
+             (ignore-errors (treemacs-file-node-path node)))
+        (and (fboundp 'treemacs-dir-node-path)
+             (ignore-errors (treemacs-dir-node-path node)))
+        (and (fboundp 'treemacs-node-buffer-and-path)
+             (let ((bp (ignore-errors (treemacs-node-buffer-and-path node))))
+               (cond ((stringp bp) bp)
+                     ((and (consp bp) (stringp (cdr bp))) (cdr bp))
+                     (t nil))))
+        (and (stringp node) node)))))
+
+(defun jcode-emacs-side-window-treemacs--directory-node-p (node path)
+  "Return non-nil when treemacs NODE (or PATH) names a directory."
+  (cond
+   ((and (not (stringp node))
+         (fboundp 'treemacs-dir-node-p)
+         (ignore-errors (treemacs-dir-node-p node)))
+    t)
+   ((and (not (stringp node))
+         (fboundp 'treemacs-file-node-p)
+         (ignore-errors (treemacs-file-node-p node)))
+    nil)
+   (t (and (stringp path) (file-directory-p path)))))
+
+(defun jcode-emacs-side-window-treemacs--original-command ()
+  "Return the original treemacs command to use for directory nodes."
+  (or (cdr (assoc (kbd "RET")
+                  jcode-emacs-side-window-treemacs--saved-bindings))
+      (cdr (assoc (kbd "TAB")
+                  jcode-emacs-side-window-treemacs--saved-bindings))
+      (and (fboundp 'treemacs-visit-node-in-most-recently-used-window)
+           'treemacs-visit-node-in-most-recently-used-window)
+      (and (fboundp 'treemacs-toggle-node)
+           'treemacs-toggle-node)))
+
+(defun jcode-emacs-side-window-treemacs--visit-directory (node)
+  "Delegate directory treemacs NODE to treemacs's original behavior."
+  (let ((cmd (jcode-emacs-side-window-treemacs--original-command)))
+    (when (and cmd
+               (or (and (symbolp cmd) (fboundp cmd))
+                   (functionp cmd)))
+      (condition-case nil
+          (call-interactively cmd)
+        (error
+         (condition-case nil
+             (funcall cmd)
+           (wrong-number-of-arguments
+            (ignore-errors (funcall cmd node)))))))))
+
+(defun jcode-emacs-side-window-treemacs--node-at-event (event)
+  "Return the treemacs node at mouse EVENT, or nil."
+  (when (and (consp event)
+             (fboundp 'treemacs-node-at-point))
+    (condition-case nil
+        (let* ((posn (event-start event))
+               (win (posn-window posn))
+               (pos (posn-point posn)))
+          (when (and (windowp win)
+                     (or (integerp pos) (markerp pos)))
+            (with-current-buffer (window-buffer win)
+              (save-excursion
+                (goto-char pos)
+                (treemacs-node-at-point)))))
+      (error nil))))
+
+(defun jcode-emacs-side-window-treemacs--resolve-node (node)
+  "Resolve NODE (node/event/path/nil) to a treemacs node or path."
+  (cond
+   (node node)
+   ((and (boundp 'last-input-event)
+         (consp last-input-event)
+         (eq (car last-input-event) 'mouse-1))
+    (jcode-emacs-side-window-treemacs--node-at-event last-input-event))
+   ((fboundp 'treemacs-node-at-point)
+    (ignore-errors (treemacs-node-at-point)))
+   (t nil)))
+
+(defun jcode-emacs-side-window-treemacs-visit (&optional node)
+  "Visit treemacs NODE.
+File nodes open in a popup window without replacing the transcript or
+input windows and without changing `selected-window'.  Directory nodes
+keep treemacs's original behavior.  NODE may also be a path string, or
+nil to use the node at point."
+  (interactive)
+  (let* ((resolved (jcode-emacs-side-window-treemacs--resolve-node node))
+         (path (jcode-emacs-side-window-treemacs--node-path resolved)))
+    (cond
+     ((not (and (stringp path) (not (string-empty-p path))))
+      nil)
+     ((jcode-emacs-side-window-treemacs--directory-node-p resolved path)
+      (jcode-emacs-side-window-treemacs--visit-directory resolved))
+     (t
+      (let ((buf (find-file-noselect path)))
+        (jcode-emacs-side-window-treemacs--pop-up-buffer buf)
+        buf)))))
+
 (defun jcode-emacs-side-window--show-source (session source)
   "Show SOURCE in the side window for SESSION."
   (let ((entry (assoc source jcode-emacs-side-window-sources)))
@@ -100,6 +320,9 @@ side window in a free slot so foreign side windows are not replaced."
     (let ((result (funcall (cdr entry) session)))
       (setf (jcode-emacs--session-side-window-source session) source
             (jcode-emacs--session-side-window-hidden session) nil)
+      (if (eq source 'treemacs)
+          (jcode-emacs-side-window-treemacs--activate)
+        (jcode-emacs-side-window-treemacs--deactivate))
       result)))
 
 (defun jcode-emacs-side-window--source-side-panel (session)
@@ -168,6 +391,7 @@ Only applies while the active source is `side-panel' or unset."
         (condition-case err
             (progn
               (delete-window win)
+              (jcode-emacs-side-window-treemacs--deactivate)
               (setf (jcode-emacs--session-side-window-hidden session) t)
               nil)
           (error
