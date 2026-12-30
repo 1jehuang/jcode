@@ -44,8 +44,11 @@ bundled `lisp/` directory automatically.
      shows `[title] · <status glyph> status (phase) · ctx · in/out ·
      <background progress>` (plus the paused-follow hint while follow is
      paused); the input header shows only `◆ provider/model (effort) ·
-     working_dir`. Both are refreshed together by the same render pass
-     and are empty when there is no session.
+     working_dir`. For an untitled session whose display title falls back
+     to `working_dir`, the transcript title uses only the directory
+     basename (`[proj]`) so the full path is never repeated there. Both
+     headers are refreshed together by the same render pass and are empty
+     when there is no session.
    - To switch to either buffer manually, use `C-x b` and type `*jcode`
      to complete (buffer names start with `*` and are hidden from
      `M-x list-buffers` by default unless you show all buffers).

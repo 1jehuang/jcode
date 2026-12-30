@@ -93,6 +93,24 @@
 
 ;;; Header line
 
+(defun jcode-emacs-panels--header-title (session)
+  "Return the title text for SESSION's transcript header.
+An untitled session falls back to its `working_dir' as display title;
+show only that directory's basename so the transcript header does not
+repeat the full path already shown in the input header."
+  (let* ((title (jcode-emacs--session-display-title session))
+         (dir (jcode-emacs--session-working-dir session)))
+    (when (and (stringp title) (not (string-empty-p title)))
+      (let* ((title-path (directory-file-name (expand-file-name title)))
+             (dir-path (and (stringp dir)
+                            (not (string-empty-p dir))
+                            (directory-file-name (expand-file-name dir))))
+             (same-dir (and dir-path (equal title-path dir-path))))
+        (if same-dir
+            (let ((base (file-name-nondirectory title-path)))
+              (if (string-empty-p base) title-path base))
+          title)))))
+
 (defun jcode-emacs-panels-header-line (session)
   "Return the transcript header-line string for SESSION.
 Segments: title, status, context usage, latest turn usage, plus
@@ -100,7 +118,7 @@ background progress when available.  Model lives in the input buffer
 header line (see `jcode-emacs-input-header-line')."
   (if (null session)
       ""
-    (let* ((title (jcode-emacs--session-display-title session))
+    (let* ((title (jcode-emacs-panels--header-title session))
            (status (or (jcode-emacs--session-status session) "idle"))
            (phase (jcode-emacs--session-connection-phase session))
            (turn-active (jcode-emacs-session-turn-active-p session))

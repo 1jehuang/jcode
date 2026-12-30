@@ -201,6 +201,30 @@
   (should (string-empty-p (jcode-emacs-session-header-line nil)))
   (should (string-empty-p (jcode-emacs-input-header-line nil))))
 
+(ert-deftest jcode-emacs-test-header-split-untitled-dir-basename ()
+  "Untitled session shows dir basename in transcript, never the full path."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-hsplit-untitled"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (root (file-name-as-directory (make-temp-file "jcode-hsplit-root-" t)))
+         (dir (file-name-as-directory (expand-file-name "proj" root)))
+         (info (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          ;; SessionInfo without "title": display-title falls back to working_dir.
+          (puthash "session_id" "s-hsplit-untitled" info)
+          (puthash "working_dir" dir info)
+          (puthash "status" "idle" info)
+          (jcode-emacs-sessions-apply-info session info)
+          (should (equal (jcode-emacs--session-display-title session) dir))
+          (let ((tx-header (jcode-emacs-session-header-line session))
+                (in-header (jcode-emacs-input-header-line session)))
+            (should-not (string-match-p (regexp-quote dir) tx-header))
+            (should (string-match-p "\\[proj\\]" tx-header))
+            (should (string-match-p (regexp-quote dir) in-header))))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory root t)))))
+
 (provide 'jcode-emacs-test-header-split)
 
 ;;; jcode-emacs-test-header-split.el ends here
