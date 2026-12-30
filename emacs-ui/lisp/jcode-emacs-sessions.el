@@ -24,6 +24,8 @@
 (require 'jcode-emacs-chat-mode)
 (require 'jcode-emacs-input)
 
+(declare-function jcode-emacs-info-auto-open "jcode-emacs-info-windows" (session))
+
 (defvar jcode-emacs-transport 'stdio
   "Transport used for new session connections (see entry defcustom).")
 
@@ -403,7 +405,9 @@ batch mode only returns the buffer without changing windows."
           (error nil))
         (set-window-buffer (selected-window) buf)
         (when (buffer-live-p input)
-          (jcode-emacs-sessions--show-input-below input)))
+          (jcode-emacs-sessions--show-input-below input))
+        (when (fboundp 'jcode-emacs-info-auto-open)
+          (jcode-emacs-info-auto-open session)))
       buf)))
 
 ;;; Requests and replies

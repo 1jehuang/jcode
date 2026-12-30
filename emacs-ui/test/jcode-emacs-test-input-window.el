@@ -31,6 +31,7 @@
          (config (current-window-configuration)))
     (unwind-protect
         (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil)
               (jcode-emacs-input-window-height 0.2))
           (let* ((layout (jcode-emacs-test-input-window--layout ctx))
                  (iw (nth 0 layout))
@@ -48,7 +49,8 @@
   (let* ((ctx (jcode-emacs-test--new-session-ctx "s-iw-custom"))
          (config (current-window-configuration)))
     (unwind-protect
-        (let ((noninteractive nil))
+        (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil))
           ;; Fraction: 30% of the available height.
           (let* ((jcode-emacs-input-window-height 0.3)
                  (layout (jcode-emacs-test-input-window--layout ctx))
@@ -73,6 +75,7 @@
          (config (current-window-configuration)))
     (unwind-protect
         (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil)
               (jcode-emacs-input-window-height 1))
           (let* ((layout (jcode-emacs-test-input-window--layout ctx))
                  (iw (nth 0 layout)))

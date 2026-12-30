@@ -67,6 +67,14 @@ glyphs and key bindings."
   :type 'boolean
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-auto-info-windows '(overview)
+  "Info windows to open automatically when a session is opened or switched.
+Valid elements are the symbols `overview', `memory' and `commits'.
+Set to nil to disable automatic info windows.  Automatic windows never
+take focus away from the session input buffer."
+  :type '(repeat (choice (const overview) (const memory) (const commits)))
+  :group 'jcode-emacs)
+
 (defcustom jcode-emacs-follow-output t
   "When non-nil, keep transcript windows that are at the bottom following output.
 Windows scrolled into history are left alone until

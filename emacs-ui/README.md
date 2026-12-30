@@ -94,6 +94,9 @@ bundled `lisp/` directory automatically.
    `git log` for the session working directory). In any info window `q`
    closes the window and `g` refreshes it; commit hashes can be copied
    with `M-w` or by pressing `RET` on the hash button.
+   Interactive session open/switch automatically pops up the windows
+   listed in `jcode-emacs-auto-info-windows` (default `'(overview)`),
+   without taking focus from the input buffer.
 
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.
@@ -143,6 +146,35 @@ Transcript buffer 中的工具卡（运行时与历史重建）和思考块都�
 `C-c j e`（`M-x jcode-emacs-focus-input`）只把焦点跳到 input buffer
 （`pop-to-buffer`），不会收拢多余分屏，也不会恢复上下两窗的高度比例；
 需要重建整套布局时用 `C-c j L`。
+
+## 信息窗
+
+信息窗是只读的浮动 buffer，可在任意窗口里用 `q` 关闭、`g` 刷新：
+
+- `C-c j O` / `M-x jcode-emacs-overview`：`*jcode-overview*`，展示会话、
+  模型、上下文用量、todo、侧窗页面和 runtime routes 等本地状态。
+- `C-c j M` / `M-x jcode-emacs-memory`：`*jcode-memory*`，发送
+  `runtime_command` `"memory"` 并显示 `message`/`data`；无连接或 bridge
+  不带 `runtime_commands` capability 时显示可读说明。
+- `C-c j G` / `M-x jcode-emacs-commits`：`*jcode-commits*`，显示会话工作
+  目录的本地 `git log`；commit hash 可 `RET` 或 `M-w` 复制。
+
+默认在打开或切换会话时自动弹出 overview（配置项
+`jcode-emacs-auto-info-windows`，默认 `'(overview)`）：
+
+```elisp
+;; 同时自动弹出 overview 和 memory：
+(setq jcode-emacs-auto-info-windows '(overview memory))
+;; 关闭所有自动弹窗：
+(setq jcode-emacs-auto-info-windows nil)
+```
+
+自动弹窗不会抢焦点（焦点仍留在 input buffer，可立即输入），已有窗口会
+复用、不重复分裂，frame 过小时降级为一条 message 而不报错。自动弹窗只在
+打开/切换会话时触发一次；之后刷新 header、`tool_done`、`g` 刷新或再次
+`jcode-emacs-sessions-show` 同一会话都不会重复弹出或重新打开你用 `q`
+关掉的窗口（直到下次打开/切换会话）。`C-c j L` 恢复布局时，仍存在且属于
+当前会话的已配置信息窗 buffer 也会一并重新显示，同样不抢焦点。
 
 ## Working directory
 
@@ -220,6 +252,7 @@ local session is closed per ADR-0008).
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
 | `jcode-emacs-tool-preview-lines` | `12` | Max changed lines shown in an edit tool's inline diff preview (TUI parity; longer diffs show first/last halves) |
 | `jcode-emacs-fold-hint` | `t` | Show the `（TAB 展开）` suffix on folded tool-card headers |
+| `jcode-emacs-auto-info-windows` | `'(overview)` | Info windows to pop up on session open/switch (`overview`, `memory`, `commits`; nil disables) |
 | `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
 | `jcode-emacs-working-directory` | `nil` | Working directory for new sessions (nil = invocation buffer's `default-directory`) |
 | `jcode-emacs-prompt-working-directory` | `t` | Prompt for the working directory on interactive startup; nil uses the buffer directory (also `C-u M-x jcode-emacs`) |

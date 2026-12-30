@@ -29,6 +29,7 @@
                   "jcode-emacs-test-restore-layout"
                   "jcode-emacs-test-models"
                   "jcode-emacs-test-info"
+                  "jcode-emacs-test-auto-info"
                   "jcode-emacs-test-faces"
                   "jcode-emacs-test-folds"
                   "jcode-emacs-test-fold-affordances"
