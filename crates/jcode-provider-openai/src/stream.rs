@@ -44,27 +44,24 @@ fn format_stream_error(response: &Value, error: &Value) -> (String, Option<u64>)
         .or_else(|| response["message"].as_str())
         .unwrap_or("OpenAI response stream error (unknown)")
         .to_string();
+    let message_lower = message.to_lowercase();
+    // Recovery needs both the overload code and any conflicting account error
+    // type in the header, even when the provider repeats them in its prose.
+    let code = error.get("code").and_then(Value::as_str);
+    let overload = code == Some("server_is_overloaded");
     let error_type = error
         .get("type")
         .and_then(Value::as_str)
-        .filter(|kind| !matches!(*kind, "error" | "response.failed" | "response.error"));
-    let code = error.get("code").and_then(|v| v.as_str());
+        .filter(|kind| !kind.trim().is_empty())
+        .filter(|kind| !matches!(*kind, "error" | "response.failed" | "response.error"))
+        .filter(|kind| overload || !message_lower.contains(&kind.to_lowercase()));
+    let code = code.filter(|code| overload || !message_lower.contains(&code.to_lowercase()));
 
-    let message_lower = message.to_lowercase();
     let message = match (error_type, code) {
-        (Some(error_type), Some(code))
-            if !message_lower.contains(&error_type.to_lowercase())
-                && !message_lower.contains(&code.to_lowercase()) =>
-        {
-            format!("{} ({}): {}", error_type, code, message)
-        }
-        (Some(error_type), _) if !message_lower.contains(&error_type.to_lowercase()) => {
-            format!("{}: {}", error_type, message)
-        }
-        (_, Some(code)) if !message_lower.contains(&code.to_lowercase()) => {
-            format!("{}: {}", code, message)
-        }
-        _ => message,
+        (Some(kind), Some(code)) => format!("{kind} ({code}): {message}"),
+        (Some(kind), None) => format!("{kind}: {message}"),
+        (None, Some(code)) => format!("{code}: {message}"),
+        (None, None) => message,
     };
 
     let retry_after = error

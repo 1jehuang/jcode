@@ -1,0 +1,33 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "A more compact usage card",
+  "caption": "The status fits beside the heading when the card has room for both.",
+  "alt_before": "The Design team status takes a second row below the Usage heading.",
+  "alt_after": "The Usage heading and the Design team status share the top border.",
+  "size": [
+    64,
+    24
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Check our usage."
+      },
+      {
+        "role": "usage",
+        "content": "*warn\tDesign team · Approaching the usage limit\n= 5-hour window\t91%\t\n: Plan\tTeam"
+      }
+    ]
+  },
+  "ready": "Check our usage",
+  "expect": {
+    "before": "│\\s+● Design team · Approaching the usage limit",
+    "after": "╭─ Usage\\s+● Design team · Approaching the usage limit"
+  },
+  "focus": {
+    "first": "╭─ Usage",
+    "last": "Design team"
+  }
+}

@@ -144,6 +144,7 @@ async fn call(
     let frame = Frame::Call {
         id,
         name: name.into(),
+        bash_terminal_v1: None,
         input,
         session_id: "exec-test".into(),
         message_id: "m".into(),
@@ -197,13 +198,41 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
         dir.path(),
     )
     .await;
-    let Frame::Result { output, error, .. } = ran else {
+    let Frame::Result {
+        output,
+        metadata,
+        error,
+        ..
+    } = ran
+    else {
         panic!("expected a result")
     };
     assert_eq!(error, None);
+    assert_eq!(metadata.unwrap()["exit_code"], 0);
     assert!(output.contains("from the worker"), "{output}");
     let real = dir.path().canonicalize().unwrap();
     assert!(output.contains(&*real.to_string_lossy()), "{output}");
+
+    let failed = call(
+        &mut to_worker,
+        &mut from_worker,
+        4,
+        "bash",
+        serde_json::json!({"command": "echo 'Exit code: 0'; exit 17"}),
+        dir.path(),
+    )
+    .await;
+    let Frame::Result {
+        output,
+        metadata,
+        error: None,
+        ..
+    } = failed
+    else {
+        panic!("expected a process receipt, not an RPC error")
+    };
+    assert_eq!(metadata.unwrap()["exit_code"], 17);
+    assert!(output.contains("Exit code: 0") && output.ends_with("Exit code: 17"));
 
     let refused = call(
         &mut to_worker,
@@ -234,18 +263,44 @@ async fn worker_probes_env_and_runs_shell_hooks() {
     let probe = Frame::ProbeEnv {
         id: 10,
         working_dir: Some(dir.path().to_path_buf()),
+        health_only: false,
+        wire_form_v1: false,
     };
     to_worker
         .write_all((serde_json::to_string(&probe).unwrap() + "\n").as_bytes())
         .await
         .unwrap();
     let line = from_worker.next_line().await.unwrap().unwrap();
-    let Frame::EnvInfo { id: 10, info } = serde_json::from_str(&line).unwrap() else {
+    let Frame::EnvInfo {
+        id: 10,
+        info,
+        status_v1: true,
+        wire_form_v1_ack: false,
+    } = serde_json::from_str(&line).unwrap()
+    else {
         panic!("expected EnvInfo frame, got {line}");
     };
     assert_eq!(info.os, std::env::consts::OS);
     assert_eq!(info.arch, std::env::consts::ARCH);
     assert_eq!(info.working_dir.as_deref(), Some(dir.path()));
+
+    to_worker
+        .write_all(b"{\"type\":\"probe_env\",\"id\":12,\"health_only\":true}\n")
+        .await
+        .unwrap();
+    let line = from_worker.next_line().await.unwrap().unwrap();
+    let Frame::EnvInfo {
+        id: 12,
+        info,
+        status_v1: false,
+        wire_form_v1_ack: false,
+    } = serde_json::from_str(&line).unwrap()
+    else {
+        panic!("expected health reply, got {line}");
+    };
+    assert_eq!(info.working_dir, None);
+    assert_eq!(info.git_branch, None);
+    assert_eq!(info.hostname, None);
 
     let hook = Frame::RunHook {
         id: 11,
@@ -312,6 +367,7 @@ async fn worker_call_can_be_moved_to_background_by_session_signal() {
     let frame = Frame::Call {
         id: 1,
         name: "bash".into(),
+        bash_terminal_v1: None,
         input: serde_json::json!({"command": "sleep 30", "timeout": 60000}),
         session_id: session.into(),
         message_id: "m".into(),
@@ -338,11 +394,19 @@ async fn worker_call_can_be_moved_to_background_by_session_signal() {
         .expect("backgrounded call must answer promptly")
         .unwrap()
         .unwrap();
-    let Frame::Result { output, error, .. } = serde_json::from_str(&line).unwrap() else {
+    let Frame::Result {
+        output,
+        error,
+        metadata: Some(metadata),
+        ..
+    } = serde_json::from_str(&line).unwrap()
+    else {
         panic!("expected result");
     };
     assert_eq!(error, None);
     assert!(output.contains("moved to background"), "{output}");
+    assert_eq!(metadata["background"], true);
+    assert!(output.contains(metadata["task_id"].as_str().unwrap()));
     assert!(crate::running_tool_registry::current(session).is_none());
 }
 

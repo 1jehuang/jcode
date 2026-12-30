@@ -324,13 +324,34 @@ fn write_profile_api_key_file(
     Ok(())
 }
 
+fn installed_local_model(profile: OpenAiCompatibleProfile) -> Option<&'static str> {
+    match profile.id {
+        "lmstudio" => Some("matrix-studio-42b"),
+        "ollama" => Some("matrix-ollama:42b"),
+        _ => None,
+    }
+}
+
 fn write_profile_login_material(
     env: &TestEnv,
     profile: OpenAiCompatibleProfile,
     label: &str,
 ) -> Result<()> {
     let resolved = resolve_openai_compatible_profile(profile);
-    if resolved.id == "muse-subscription" {
+    if let Some(model) = installed_local_model(profile) {
+        // Local logins have neither a required key nor a universal model.
+        // Supply the installation's own catalog, not a process-wide model pin.
+        let cache = env.temp.path().join("cache");
+        std::fs::create_dir_all(&cache)?;
+        std::fs::write(
+            cache.join(format!("{}_models.json", resolved.id)),
+            serde_json::to_vec(&serde_json::json!({
+                "cached_at": chrono::Utc::now().timestamp(),
+                "source_api_base": resolved.api_base,
+                "models": [{"id": model}],
+            }))?,
+        )?;
+    } else if resolved.id == "muse-subscription" {
         // Native Muse login reads its JSON credential store, not a profile env file.
         jcode::env::set_var(muse::EXPERIMENTAL_ENV_VAR, "1");
         muse::save_credentials(&muse::MuseCredentials {
@@ -501,6 +522,14 @@ fn assert_model_picker_has_profile_route(
     let resolved = resolve_openai_compatible_profile(profile);
     let expected_api_method = format!("openai-compatible:{}", resolved.id);
     let routes = provider.model_routes();
+    if let Some(model) = installed_local_model(profile) {
+        let local: Vec<_> = routes
+            .iter()
+            .filter(|route| route.available && route.api_method == expected_api_method)
+            .map(|route| route.model.as_str())
+            .collect();
+        assert_eq!(local, [model], "wrong installed model for {context}");
+    }
     assert!(
         routes.iter().any(|route| {
             route.available
@@ -509,6 +538,36 @@ fn assert_model_picker_has_profile_route(
         }),
         "model picker missing selected compatible provider route for {context}; expected_api_method={expected_api_method}, routes={routes:?}"
     );
+}
+
+#[tokio::test]
+async fn provider_matrix_empty_local_login_does_not_invent_a_model() -> Result<()> {
+    use jcode::provider_catalog::{LMSTUDIO_LOGIN_PROVIDER, OLLAMA_LOGIN_PROVIDER};
+
+    for login in [LMSTUDIO_LOGIN_PROVIDER, OLLAMA_LOGIN_PROVIDER] {
+        let profile = login_provider_profile(login);
+        let method = format!("openai-compatible:{}", profile.id);
+        for choice in [
+            ProviderChoice::Auto,
+            choice_for_login_provider(login).expect("local provider choice"),
+        ] {
+            let env = TestEnv::new()?;
+            env.clear_profile_keys();
+            apply_login_provider_profile_env(login);
+            let runtime = init_provider_for_validation(&choice, None).await?;
+            assert_runtime_profile_env(profile, login.id);
+            assert!(
+                !runtime
+                    .model_routes()
+                    .iter()
+                    .any(|r| r.available && r.api_method == method),
+                "{} advertised a model before discovery for {}",
+                login.id,
+                choice.as_arg_value()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]

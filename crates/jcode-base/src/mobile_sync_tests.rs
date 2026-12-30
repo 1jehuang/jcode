@@ -1,6 +1,9 @@
 use super::*;
 use jcode_session_types::StoredMessage;
 
+#[path = "mobile_sync/media_tests.rs"]
+mod media;
+
 // The pre-cache implementation remains the output oracle, including storage's
 // backup recovery behavior rather than a permissive top-level enabled parser.
 fn uncached_mobile_state() -> MobileSyncState {
@@ -9,51 +12,6 @@ fn uncached_mobile_state() -> MobileSyncState {
         return MobileSyncState::default();
     }
     storage::read_json(&path).unwrap_or_default()
-}
-
-#[test]
-fn generated_images_are_bounded_private_thumbnails() {
-    use base64::Engine;
-    let _lock = storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _env = TestEnv::set(&[("JCODE_HOME", home.path().as_os_str())]);
-    let root = home.path().join("generated-images");
-    std::fs::create_dir(&root).unwrap();
-    let image_path = root.join("generated.png");
-    image::RgbImage::from_pixel(1500, 1200, image::Rgb([30, 80, 200]))
-        .save(&image_path)
-        .unwrap();
-    let markdown = format!("![Generated image]({})", image_path.display());
-    let images = generated_images(&format!("{markdown}\n{markdown}"));
-    assert_eq!(
-        images.len(),
-        1,
-        "duplicate references must not duplicate bytes"
-    );
-    assert_eq!(images[0].media_type, "image/jpeg");
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&images[0].data)
-        .unwrap();
-    assert!(bytes.len() <= 256 * 1024);
-    let decoded = image::load_from_memory(&bytes).unwrap();
-    assert!(decoded.width() <= 1024 && decoded.height() <= 1024);
-    let outside = home.path().join("private.png");
-    std::fs::copy(&image_path, &outside).unwrap();
-    assert!(generated_images(&format!("![private]({})", outside.display())).is_empty());
-    assert!(generated_images(&format!("![private]({}/../private.png)", root.display())).is_empty());
-    #[cfg(unix)]
-    {
-        let link = root.join("escape.png");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert!(generated_images(&format!("![escape]({})", link.display())).is_empty());
-    }
-    assert!(generated_images(&format!("[not an image]({})", image_path.display())).is_empty());
-    let mut session = Session::create_with_id("generated-test".into(), None, None);
-    session.add_message(Role::User, vec![text_block(markdown.clone())]);
-    session.add_message(Role::Assistant, vec![text_block(markdown)]);
-    let messages = wire_messages(&session, 0);
-    assert!(messages[0].images.is_empty());
-    assert_eq!(messages[1].images.len(), 1);
 }
 
 fn attachment_block() -> ContentBlock {
@@ -65,45 +23,6 @@ fn attachment_block() -> ContentBlock {
     ContentBlock::Image {
         media_type: "image/png".into(),
         data: base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),
-    }
-}
-
-#[test]
-fn gif_and_webp_attachments_are_decoded_into_bounded_wire_thumbnails() {
-    use base64::Engine;
-    for (format, media_type) in [
-        (image::ImageFormat::Gif, "image/gif"),
-        (image::ImageFormat::WebP, "image/webp"),
-    ] {
-        let mut encoded = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(1400, 1100, image::Rgba([10, 80, 170, 255]))
-            .write_to(&mut encoded, format)
-            .unwrap();
-        let encoded = encoded.into_inner();
-        assert_eq!(image::guess_format(&encoded).unwrap(), format);
-        let mut session = Session::create_with_id("encoded-attachments-test".into(), None, None);
-        session.add_message(
-            Role::User,
-            vec![ContentBlock::Image {
-                media_type: media_type.into(),
-                data: base64::engine::general_purpose::STANDARD.encode(encoded),
-            }],
-        );
-        let messages = wire_messages(&session, 0);
-        assert_eq!(messages.len(), 1, "{media_type} image-only row disappeared");
-        assert_eq!(messages[0].images.len(), 1, "{media_type} was discarded");
-        let thumbnail = &messages[0].images[0];
-        assert_eq!(thumbnail.media_type, "image/jpeg");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&thumbnail.data)
-            .unwrap();
-        assert!(bytes.len() <= 256 * 1024);
-        assert_eq!(
-            image::guess_format(&bytes).unwrap(),
-            image::ImageFormat::Jpeg
-        );
-        let decoded = image::load_from_memory(&bytes).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (1024, 805));
     }
 }
 
@@ -228,7 +147,7 @@ fn image_upload_chunks_obey_byte_budget() {
         created_at: None,
     };
     let messages = vec![message; 10];
-    let chunks = message_chunks(&messages);
+    let chunks = message_chunks(&messages, MAX_MESSAGES_PER_UPLOAD);
     assert!(chunks.len() > 1);
     assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), 10);
     for chunk in chunks {
@@ -353,6 +272,7 @@ fn benchmark_exact_state_reuse() {
                     mtime_ms: 123456789,
                     revision: Some([123456789, 10000, 123456790, 1000]),
                     fingerprint: Some(123456789),
+                    turn_notice: None,
                 },
             );
         }

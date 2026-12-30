@@ -24,6 +24,7 @@ pub mod dictation;
 #[cfg(feature = "desktop-config")]
 pub mod global;
 mod nari;
+pub mod segment;
 pub mod speech;
 pub mod timing;
 pub use nari::{

@@ -1,5 +1,8 @@
 use super::{TurnUsage, default_provider};
 
+mod tool_scope;
+pub use tool_scope::ToolScope;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TurnRoute {
     pub model: String,
@@ -18,6 +21,10 @@ pub enum JarvisMode {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// This request and its continuations only. Absent preserves the gateway's
+    /// normal tools, while an explicit empty `only` list forbids all tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_scope: Option<ToolScope>,
     /// Only the submitting client can service a speech request, for this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jarvis: Option<JarvisMode>,
@@ -42,6 +49,10 @@ pub struct TurnContext {
     pub submitting_client_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<TurnRoute>,
+    /// Dated local quota for existing vault identities, never permission to
+    /// select, enroll or reprioritize a credential. Absent on older relays.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_quota: std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
     /// A default source account may use its existing consented same-provider
     /// pool. Explicit/manual routes and old clients remain exact by default.
     #[serde(default)]
@@ -81,6 +92,10 @@ pub struct TurnRequest {
 }
 
 impl TurnRequest {
+    pub fn tool_scope(&self) -> Option<&ToolScope> {
+        self.context.as_ref()?.tool_scope.as_ref()
+    }
+
     /// A legacy relay can send both a flat preview and an authoritative native
     /// message. Check both before committing an SSE response or a checkpoint.
     pub(super) fn guard_chat_keys(&mut self) -> Result<(), &'static str> {

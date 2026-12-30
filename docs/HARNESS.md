@@ -327,6 +327,26 @@ The TUI shows the waiting reason on the todo row, marks a required login with **
 
 The former `external_blocker` and `completely_blocked` item fields were removed. Saved todos that still carry them load as ordinary actionable todos, and a tool call that sends them is rejected with a pointer to the fields above.
 
+### Resume when a user or device takes an observable step
+
+Use `waiting_on` when the workspace can detect the result of an action. Start a bounded, read-only background verifier **before** asking the user to act. Have it check the current state as well as listen for changes, and finish on fresh evidence or fail on timeout. For example, a pairing verifier can watch for a new pairing record, a connected device and three recent sensor readings. A click or an old pairing record alone is not proof of a working feed.
+
+Attach the returned background task ID to every todo that depends on that signal. For independently observable events, use separate verifiers and IDs. For example, after starting two verifiers with `bash` and `run_in_background: true`:
+
+```json
+{
+  "intent": "Resume as each device check finishes",
+  "update": [
+    {"name": "Confirm pairing", "waiting_on": {"ids": ["pair-task"], "reason": "Waiting for the base to acknowledge pairing"}},
+    {"name": "Verify live feed", "waiting_on": {"ids": ["feed-task"], "reason": "Waiting for fresh readings"}}
+  ]
+}
+```
+
+Finish independent work, then tell the user what to do. Do not ask them to type “done” when a verifier can observe the result. A receipt, including a failed exit, wakes the agent to inspect the evidence with `bg`. It does **not** check off a todo or grant permission. On success mark the relevant todo complete. Clear a wait with `waiting_on: null` when no longer needed. `requires_user_auth` is for authentication the agent cannot complete and suppresses automatic wake for that item. Text alone is not an event listener.
+
+The daemon can wake an idle session. The [hosted coordinator](SERVERLESS.md#hosted-todo-listeners) instead parks the same authorized request for up to one hour after its first waiting reply. No separate scheduled model turn is needed.
+
 ## Live worker status in todo lanes
 
 An assigned worker's todo lane shares the opened session's live status renderer: activity spinner, observed input/output tokens, streaming throughput, connection, elapsed time, and current tool intent. Missing telemetry is not guessed from context size or lifetime totals. Waiting and stopped workers show their available reason instead of a live spinner. A todo that needs the user to log in pauses only itself, without hiding independent work in the same lane.
@@ -363,6 +383,22 @@ live completion and history replay. Both fields are required nonblank strings.
 ready.` Never render partial, failed or unmatched calls. Unsupported clients
 can show a normal tool row.
 
-Treat HTML as untrusted even on replay. Isolate it from app data and native
-bridges in a sandbox with no network access, file access or external navigation.
-Display the title as plain text.
+Treat HTML as untrusted even on replay. Display the title as plain text. Run
+the document in an isolated sandbox with no ambient file, credential or native
+access. `inline_html_v1` only promises a renderer. A client can stay fully
+offline. Neither the tool input nor the receipt selects the network policy.
+
+Live previews on supporting mobile clients can load HTTPS resources, use
+fetch and open secure WebSockets automatically, including on history replay.
+The sandbox has an opaque origin and normal CORS restrictions. Passive
+snapshots stay offline. `window.jcode?.web` reports support, not connectivity.
+Keep core content usable offline. Never embed secrets in HTML or send private
+data to external services without the user's instruction.
+
+Tapped HTTP(S) links and `window.open(url)` go to the system, not a new page
+inside the sandbox. `<input type="file">` lets the user choose a file. If
+`window.jcode` is present, directly handle a user click with **one** of
+`openURL(url)`, `copyToClipboard(text)`, `share(text)` or `sendPrompt(text)`.
+Each takes one nonblank string of at most 4,096 UTF-8 bytes and returns a
+promise indicating acceptance. `sendPrompt` creates a separate editable draft,
+never a sent turn. These actions are not agent tools.

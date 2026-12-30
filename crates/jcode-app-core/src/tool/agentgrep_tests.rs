@@ -333,22 +333,14 @@ fn grep_caps_non_code_file_match_excerpts_by_default() {
 fn build_grep_args_includes_scope_flags() {
     let ctx = test_ctx(Path::new("/tmp/root"));
     let params = AgentGrepInput {
-        mode: "grep".to_string(),
-        query: Some("auth_status".to_string()),
-        file: None,
-        terms: None,
         regex: Some(true),
         path: Some("src".to_string()),
         glob: Some("src/**/*.rs".to_string()),
         file_type: Some("rs".to_string()),
         hidden: Some(true),
         no_ignore: Some(true),
-        max_files: None,
-        max_regions: None,
-        full_region: None,
-        debug_plan: None,
-        debug_score: None,
         paths_only: Some(true),
+        ..grep_input("auth_status", None)
     };
 
     let args = build_grep_args(&params, &ctx).unwrap();
@@ -366,22 +358,10 @@ fn build_grep_args_includes_scope_flags() {
 fn build_grep_args_drops_match_all_glob() {
     let ctx = test_ctx(Path::new("/tmp/root"));
     let params = AgentGrepInput {
-        mode: "grep".to_string(),
-        query: Some("agentgrep".to_string()),
-        file: None,
-        terms: None,
-        regex: Some(false),
         path: Some(".".to_string()),
         glob: Some("**/*".to_string()),
         file_type: Some("rs".to_string()),
-        hidden: None,
-        no_ignore: None,
-        max_files: None,
-        max_regions: None,
-        full_region: None,
-        debug_plan: None,
-        debug_score: None,
-        paths_only: None,
+        ..grep_input("agentgrep", None)
     };
 
     let args = build_grep_args(&params, &ctx).unwrap();
@@ -392,37 +372,25 @@ fn build_grep_args_drops_match_all_glob() {
 }
 
 #[test]
-fn build_grep_args_scopes_file_path_to_parent_and_exact_glob() {
+fn build_grep_args_passes_literal_file_root_without_a_glob() {
     let temp = tempfile::tempdir().expect("tempdir");
     fs::create_dir_all(temp.path().join("src")).expect("mkdir");
     fs::write(temp.path().join("src/app.rs"), "fn auth_status() {}\n").expect("write file");
 
     let ctx = test_ctx(temp.path());
     let params = AgentGrepInput {
-        mode: "grep".to_string(),
-        query: Some("auth_status".to_string()),
-        file: None,
-        terms: None,
-        regex: Some(false),
         path: Some("src/app.rs".to_string()),
         glob: Some("**/*.rs".to_string()),
         file_type: Some("rs".to_string()),
-        hidden: None,
-        no_ignore: None,
-        max_files: None,
-        max_regions: None,
-        full_region: None,
-        debug_plan: None,
-        debug_score: None,
-        paths_only: None,
+        ..grep_input("auth_status", None)
     };
 
     let args = build_grep_args(&params, &ctx).unwrap();
     assert_eq!(
         args.path.as_deref(),
-        Some(temp.path().join("src").to_string_lossy().as_ref())
+        Some(temp.path().join("src/app.rs").to_string_lossy().as_ref())
     );
-    assert_eq!(args.glob.as_deref(), Some("app.rs"));
+    assert_eq!(args.glob, None);
 }
 
 #[test]
@@ -433,31 +401,23 @@ fn build_grep_and_find_args_scope_file_field_to_exact_file() {
 
     let ctx = test_ctx(temp.path());
     let params = AgentGrepInput {
-        mode: "grep".to_string(),
-        query: Some("auth_status".to_string()),
         file: Some("src/app.rs".to_string()),
-        terms: None,
-        regex: Some(false),
-        path: None,
         glob: Some("**/*.rs".to_string()),
         file_type: Some("rs".to_string()),
-        hidden: None,
-        no_ignore: None,
-        max_files: None,
-        max_regions: None,
-        full_region: None,
-        debug_plan: None,
-        debug_score: None,
-        paths_only: None,
+        ..grep_input("auth_status", None)
     };
 
     let grep = build_grep_args(&params, &ctx).unwrap();
     let find = build_find_args(&params, &ctx).unwrap();
-    let expected_parent = temp.path().join("src").to_string_lossy().into_owned();
-    assert_eq!(grep.path.as_deref(), Some(expected_parent.as_str()));
-    assert_eq!(grep.glob.as_deref(), Some("app.rs"));
-    assert_eq!(find.path.as_deref(), Some(expected_parent.as_str()));
-    assert_eq!(find.glob.as_deref(), Some("app.rs"));
+    let expected = temp
+        .path()
+        .join("src/app.rs")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(grep.path.as_deref(), Some(expected.as_str()));
+    assert_eq!(grep.glob, None);
+    assert_eq!(find.path.as_deref(), Some(expected.as_str()));
+    assert_eq!(find.glob, None);
 }
 
 #[test]
@@ -835,6 +795,70 @@ async fn execute_runs_linked_grep_when_mode_is_omitted() {
 
     assert!(output.output.contains("query: auth_status"));
     assert!(output.output.contains("app.rs"));
+}
+
+#[tokio::test]
+async fn linked_search_captures_effective_state_homes_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for file in ["data[1]/a.rs", "other/b.rs", "data1/code.rs", "server.log"] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fn needle() {}\n").unwrap();
+    }
+    let search = {
+        let _lock = storage::lock_test_env();
+        let _jcode = jcode_env::EnvVarGuard::set("JCODE_HOME", root.join("data[1]"));
+        let _codex = jcode_env::EnvVarGuard::set("CODEX_HOME", root.join("other"));
+        let ctx = test_ctx(root);
+        let params = AgentGrepInput {
+            hidden: Some(true),
+            no_ignore: Some(true),
+            paths_only: Some(true),
+            ..grep_input("needle", None)
+        };
+        spawn_cancellable_search(move || run_agentgrep_blocking(&params, &ctx))
+    };
+    let output = search.await.unwrap().unwrap().output;
+    assert_eq!(output.replace('\\', "/"), "data1/code.rs");
+}
+
+#[tokio::test]
+async fn state_directories_are_not_walked_but_one_bounded_file_is_allowed() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join(".jcode/logs")).unwrap();
+    let file = ".jcode/logs/needle[1].log";
+    fs::write(root.join(file), "fn needle() {}\n").unwrap();
+    let source = ".jcode/logs/needle[1].rs";
+    fs::write(root.join(source), "fn needle() {}\n").unwrap();
+    let large = ".jcode/logs/needle1.log";
+    fs::File::create(root.join(large))
+        .unwrap()
+        .set_len(SearchLimits::default().max_file_bytes as u64 + 1)
+        .unwrap();
+
+    let tool = AgentGrepTool::new();
+    for (path, reason) in [
+        (".jcode", "single file"),
+        (".jcode/logs", "single file"),
+        (large, "file bytes"),
+    ] {
+        let err = tool
+            .execute(json!({"query": "needle", "path": path}), test_ctx(root))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+    for input in [
+        json!({"query": "needle", "path": file}),
+        json!({"mode": "find", "query": "needle", "file": file}),
+        json!({"mode": "trace", "terms": ["subject:needle", "relation:defined"], "path": source}),
+    ] {
+        let output = tool.execute(input, test_ctx(root)).await.unwrap().output;
+        assert!(output.contains("needle[1]."), "{output}");
+        assert!(!output.contains("needle1.log"), "{output}");
+    }
 }
 
 #[tokio::test]

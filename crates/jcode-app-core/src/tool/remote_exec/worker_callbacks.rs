@@ -6,20 +6,54 @@ use crate::network_retry::{INFERENCE_NO_REPLAY, NativeToolRequests};
 use crate::provider::{NativeToolResult, Provider};
 use futures::StreamExt;
 
-type ReturnPath = (String, oneshot::Sender<NativeToolResult>);
+// A provider can stop waiting after the gateway sent its receipt. Keep the
+// exact pair, never a delivery channel, for that one crossed frame.
+struct ReturnPath {
+    request_id: String,
+    sender: Option<oneshot::Sender<NativeToolResult>>,
+}
 #[derive(Clone, Default)]
 pub(super) struct ReturnPaths(Arc<StdMutex<HashMap<u64, ReturnPath>>>);
 
 struct Waiting<'a>(&'a ReturnPaths, u64);
+impl Waiting<'_> {
+    fn expire(&self) {
+        if let Some(path) = self.0.lock().get_mut(&self.1) {
+            path.sender = None;
+        }
+    }
+}
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0.lock().remove(&self.1);
+        // Dropping the task without a terminal error (e.g. Cancel) must not
+        // create an exception for unsolicited receipts.
+        let mut paths = self.0.lock();
+        if paths.get(&self.1).is_some_and(|p| p.sender.is_some()) {
+            paths.remove(&self.1);
+        }
     }
 }
 
 impl ReturnPaths {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, ReturnPath>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A retiring socket may outlive its callback budget for terminal Bash.
+    /// Dropping the senders fails the original waits, never fabricates results.
+    pub(super) fn expire(&self) -> std::collections::HashSet<u64> {
+        self.lock()
+            .iter_mut()
+            .map(|(&id, path)| {
+                path.sender = None;
+                id
+            })
+            .collect()
+    }
+
+    pub(super) fn cancel(&self, id: u64) {
+        // The gateway writes Cancel and receipts on the same ordered stream.
+        self.lock().remove(&id);
     }
 
     pub(super) fn deliver(
@@ -29,11 +63,17 @@ impl ReturnPaths {
         content: String,
         is_error: bool,
     ) -> Result<()> {
-        let (expected, tx) = self
-            .lock()
+        let mut paths = self.lock();
+        let path = paths
             .remove(&id)
             .context("unexpected native tool receipt")?;
-        anyhow::ensure!(expected == request_id, "mismatched native tool receipt");
+        anyhow::ensure!(
+            path.request_id == request_id,
+            "mismatched native tool receipt"
+        );
+        let Some(tx) = path.sender else {
+            return Ok(());
+        };
         let receipt = if is_error {
             NativeToolResult::error(request_id, content)
         } else {
@@ -81,9 +121,15 @@ impl ReturnPaths {
                 );
                 let sender = requests.claim(&request_id, provider.native_result_sender())?;
                 let permit = sender.try_reserve().context(INFERENCE_NO_REPLAY)?;
-                let (tx, rx) = oneshot::channel();
-                self.lock().insert(id, (request_id.clone(), tx));
-                let _waiting = Waiting(self, id);
+                let (tx, mut rx) = oneshot::channel();
+                self.lock().insert(
+                    id,
+                    ReturnPath {
+                        request_id: request_id.clone(),
+                        sender: Some(tx),
+                    },
+                );
+                let waiting = Waiting(self, id);
                 results
                     .send(Frame::InferCallback {
                         id,
@@ -92,11 +138,15 @@ impl ReturnPaths {
                         input,
                     })
                     .map_err(|_| anyhow::anyhow!("inference writer disconnected"))?;
+                // Borrow the receiver until expiry and delivery have arbitrated
+                // under the same lock. A crossed reply cannot revive this RPC.
                 let receipt = tokio::select! {
                     biased;
-                    _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: provider callback receiver closed"),
-                    result = tokio::time::timeout(inference::CALLBACK_LIMIT,rx) => result.context(INFERENCE_NO_REPLAY)?.context(INFERENCE_NO_REPLAY)?,
-                };
+                    _ = sender.closed() => Err(anyhow::anyhow!("{INFERENCE_NO_REPLAY}: provider callback receiver closed")),
+                    result = tokio::time::timeout(inference::CALLBACK_LIMIT, &mut rx) => {
+                        result.context(INFERENCE_NO_REPLAY).and_then(|r| r.context(INFERENCE_NO_REPLAY))
+                    }
+                }.inspect_err(|_| waiting.expire())?;
                 anyhow::ensure!(
                     !sender.is_closed(),
                     "{INFERENCE_NO_REPLAY}: native result receiver closed"

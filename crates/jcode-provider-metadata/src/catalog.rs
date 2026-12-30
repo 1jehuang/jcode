@@ -7,6 +7,12 @@ use super::{
     LoginProviderSurfaceOrder, LoginProviderTarget, OpenAiCompatibleProfile,
 };
 
+mod native_compat;
+pub use native_compat::{
+    ANTHROPIC_OPENAI_COMPAT_PROFILE, GEMINI_OPENAI_COMPAT_PROFILE,
+    OPENAI_NATIVE_OPENAI_COMPAT_PROFILE,
+};
+
 pub const OPENCODE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     id: "opencode",
     display_name: "OpenCode Zen",
@@ -119,46 +125,6 @@ pub const ORCAROUTER_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile 
     env_file: "orcarouter.env",
     setup_url: "https://www.orcarouter.ai",
     default_model: None,
-    requires_api_key: true,
-};
-
-// Anthropic and OpenAI also expose OpenAI-compatible `/v1/chat/completions` endpoints for
-// `provider-doctor` / `provider-test-coverage`. These ids alias `anthropic-api` / `openai-api`:
-// auth activation uses the native runtime while live HTTP probes hit these hosts (Anthropic uses
-// `x-api-key` + `anthropic-version` in the probe layer). `default_model` is None for live catalog.
-pub const ANTHROPIC_OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
-    id: "anthropic-api",
-    display_name: "Anthropic API",
-    api_base: "https://api.anthropic.com/v1",
-    api_key_env: "ANTHROPIC_API_KEY",
-    env_file: "anthropic.env",
-    setup_url: "https://docs.anthropic.com/en/api/openai-sdk",
-    default_model: None,
-    requires_api_key: true,
-};
-
-pub const OPENAI_NATIVE_OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
-    id: "openai-api",
-    display_name: "OpenAI API",
-    api_base: "https://api.openai.com/v1",
-    api_key_env: "OPENAI_API_KEY",
-    env_file: "openai.env",
-    setup_url: "https://platform.openai.com/api-keys",
-    default_model: None,
-    requires_api_key: true,
-};
-
-pub const GEMINI_OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
-    id: "gemini-api",
-    display_name: "Gemini API",
-    // Google's official OpenAI-compatible surface for the Gemini Developer API.
-    // The `/models` endpoint here returns `models/`-prefixed ids, which the live
-    // probe layer normalizes back to bare model names.
-    api_base: "https://generativelanguage.googleapis.com/v1beta/openai",
-    api_key_env: "GEMINI_API_KEY",
-    env_file: "gemini.env",
-    setup_url: "https://ai.google.dev/gemini-api/docs/openai",
-    default_model: Some("gemini-2.5-flash"),
     requires_api_key: true,
 };
 
@@ -505,7 +471,10 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
     requires_api_key: true,
 };
 
-pub(crate) const OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
+// Give the two borrowed catalogs a single address. As const arrays they
+// were materialized by multiple codegen units, so loading the executable
+// dirtied a separate set of relocated pointers for every copy, per process.
+pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
     OPENCODE_PROFILE,
     OPENCODE_GO_PROFILE,
     ZAI_PROFILE,
@@ -1289,7 +1258,7 @@ pub const GOOGLE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     order: LoginProviderSurfaceOrder::new(Some(13), None, None, None, None),
 };
 
-pub(crate) const LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
+pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
     AUTO_IMPORT_LOGIN_PROVIDER,
     CLAUDE_LOGIN_PROVIDER,
     ANTHROPIC_API_LOGIN_PROVIDER,

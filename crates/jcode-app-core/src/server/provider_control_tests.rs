@@ -228,7 +228,7 @@ async fn account_switch_cross_provider_uses_target_oauth_catalog() {
     *provider.state.routes_override.write().unwrap() = Some(vec![ModelRoute {
         model: "future-target-model".into(),
         provider: "Claude".into(),
-        api_method: "claude-oauth@work".into(),
+        api_method: "claude-oauth@personal".into(),
         available: true,
         detail: String::new(),
         usage: None,

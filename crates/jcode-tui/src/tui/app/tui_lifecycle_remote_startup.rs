@@ -95,6 +95,13 @@ impl App {
         // must retain the existing eager local-history behavior.
         crate::env::remove_var("JCODE_RELOAD_FAST_START");
 
+        // Bind legacy input to the requested session before restoring it.
+        // A missing startup stub leaves a temporary, unrelated session ID.
+        app.resume_session_id = resume_session.clone();
+        if reload_fast_start && app.hosted_input_guard() {
+            // A client-only update must not ask a shared relay to restart.
+            app.auto_server_reload = false;
+        }
         // Load session to get canary status (for "client self-dev" badge)
         if let Some(ref session_id) = resume_session {
             if reload_fast_start {
@@ -109,16 +116,20 @@ impl App {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (base_tx, base_rx) = std::sync::mpsc::channel();
                 let id = session_id.clone();
+                let compacted = app
+                    .session
+                    .compaction
+                    .as_ref()
+                    .map_or(0, |c| c.compacted_count);
                 let spawned = std::thread::Builder::new()
                     .name("jcode-startup-transcript".to_string())
                     .spawn(move || {
                         let start = Instant::now();
-                        let Ok(session) = Session::load_for_remote_startup(&id) else {
+                        let Ok(preview) = crate::session::RemoteStartupPreview::load(&id, compacted) else {
                             return;
                         };
-                        let (rendered, images) =
-                            crate::session::render_messages_and_images(&session);
-                        drop(session);
+                        let (rendered, images) = preview.render();
+                        drop(preview);
                         // Same shape as server History messages, so the
                         // server can verify this prefix and send only the
                         // tail (delta History).
@@ -170,14 +181,14 @@ impl App {
             } else {
                 let restored_input = Self::restore_input_for_reload(session_id);
                 mark("input_read", &mut laps);
-                if let Some(restored) = restored_input {
+                if let Some(mut restored) = restored_input {
+                    restored.review_if_hosted |= reload_fast_start;
                     app.apply_restored_reload_input(restored);
                 }
             }
             mark("input_apply", &mut laps);
         }
 
-        app.resume_session_id = resume_session;
         // Paint persisted todos with the first frame, not a throttled tick after
         // the server has finished loading the resumed conversation.
         app.refresh_pinned_todos_now();

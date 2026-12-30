@@ -1,0 +1,102 @@
+import Lease
+
+# One projected registry holds both kinds of pin: a scoped turn and a
+# connection or command. Slots are logical names. Generations stand for
+# object identity, not a counter implemented by the gateway. Owner 0 is empty.
+def WsRef : Type := Prod Nat Nat
+def wsRef : Nat -> Nat -> WsRef := pair Nat Nat
+def wsSlot : WsRef -> Nat := fst Nat Nat
+def wsGen : WsRef -> Nat := snd Nat Nat
+
+def wsPin (s : LsState) (owner : Nat) (r : WsRef) : Bit :=
+  andB (notB (isZero owner))
+    (andB (beq (lsOwner s (wsSlot r)) owner) (beq (lsGen s (wsSlot r)) (wsGen r)))
+def WsValid (s : LsState) (owner : Nat) (r : WsRef) : Prop :=
+  LsValid s (wsSlot r) owner (wsGen r)
+
+theorem ws_first (a b : Bit) (h : Holds (andB a b)) : Holds a :=
+  and_left (and_split a b h)
+theorem ws_second (a b : Bit) (h : Holds (andB a b)) : Holds b :=
+  and_right (and_split a b h)
+
+theorem ws_pair (a b c d : Nat) (h : Holds (andB (beq a b) (beq c d))) :
+    And (Eq Nat a b) (Eq Nat c d) :=
+  @and_intro (Eq Nat a b) (Eq Nat c d)
+    (beq_sound a b (ws_first (beq a b) (beq c d) h))
+    (beq_sound c d (ws_second (beq a b) (beq c d) h))
+
+theorem ws_nonzero (o : Nat) (h : Holds (notB (isZero o))) : LsLive o :=
+  fun (empty : Eq Nat o zero) => holds_no (empty (fun (n : Nat) => Holds (notB (isZero n))) h)
+
+theorem ws_pin_valid (s : LsState) (o : Nat) (r : WsRef) (p : Holds (wsPin s o r)) :
+    WsValid s o r :=
+  and_intro
+    (ws_pair (lsOwner s (wsSlot r)) o (lsGen s (wsSlot r)) (wsGen r)
+      (ws_second (notB (isZero o))
+        (andB (beq (lsOwner s (wsSlot r)) o) (beq (lsGen s (wsSlot r)) (wsGen r))) p))
+    (ws_nonzero o (ws_first (notB (isZero o))
+      (andB (beq (lsOwner s (wsSlot r)) o) (beq (lsGen s (wsSlot r)) (wsGen r))) p))
+
+# Conversely every valid pin passes, not just the concrete examples.
+theorem ws_join (a b : Bit) (ha : Holds a) (hb : Holds b) : Holds (andB a b) :=
+  @eq_symm Bit (andB a b) b (pick_t Bit a b no ha) Holds hb
+
+theorem ws_present (o : Nat) (h : LsLive o) : Holds (notB (isZero o)) :=
+  nat_cases o (fun (n : Nat) => LsLive n -> Holds (notB (isZero n)))
+    (fun (empty : LsLive zero) => empty (eq_refl zero) (Holds no))
+    (fun (n : Nat) (live : LsLive (succ n)) => decide) h
+
+theorem ws_valid_pin (s : LsState) (o : Nat) (r : WsRef) (v : WsValid s o r) :
+    Holds (wsPin s o r) :=
+  v (Holds (wsPin s o r))
+    (fun (at : LsAt s (wsSlot r) o (wsGen r)) (live : LsLive o) =>
+      ws_join (notB (isZero o))
+        (andB (beq (lsOwner s (wsSlot r)) o) (beq (lsGen s (wsSlot r)) (wsGen r)))
+        (ws_present o live)
+        (ws_join (beq (lsOwner s (wsSlot r)) o) (beq (lsGen s (wsSlot r)) (wsGen r))
+          (beq_complete (lsOwner s (wsSlot r)) o
+            (@and_left (Eq Nat (lsOwner s (wsSlot r)) o) (Eq Nat (lsGen s (wsSlot r)) (wsGen r)) at))
+          (beq_complete (lsGen s (wsSlot r)) (wsGen r) (ls_gen s (wsSlot r) o (wsGen r) at))))
+
+# No upper bound on intervening writes. The first write can be a drop,
+# replacement, cancellation or new turn. Even a later same-owner acquisition
+# of the same public name cannot resurrect the original pin.
+theorem ws_revoked (s t : LsState) (o v : Nat) (r : WsRef)
+    (old : WsValid s o r) (later : LsHistory (lsWrite s (wsSlot r) v) t) :
+    Not (WsValid t o r) :=
+  ls_stale s t (wsSlot r) v (wsGen r) o
+    (ls_gen s (wsSlot r) o (wsGen r) (ls_at s (wsSlot r) o (wsGen r) old)) later
+
+theorem ws_replacement (s t : LsState) (k o g : Nat) (old : LsValid s k o g)
+    (later : LsHistory (lsWrite (lsWrite s k zero) k o) t) :
+    And (LsValid (lsWrite (lsWrite s k zero) k o) k o (succ (succ g)))
+        (Not (LsValid t k o g)) :=
+  and_intro
+    (ls_acquire (lsWrite s k zero) k o (succ g)
+      (and_intro (ls_release s k o g old) (@and_right (LsAt s k o g) (LsLive o) old)))
+    (ws_revoked s t o zero (wsRef k g) old
+      (fun (P : LsState -> Prop) (initial : P (lsWrite s k zero))
+        (step : forall (r : LsState) (i v : Nat), P r -> P (lsWrite r i v)) =>
+        later P (step (lsWrite s k zero) k o initial) step))
+
+# A matching write can occur anywhere, not only as the first event.
+# Writes in both surrounding histories may touch arbitrary slots.
+def WsChanged (s t : LsState) (r : WsRef) : Prop :=
+  Lt (lsGen s (wsSlot r)) (lsGen t (wsSlot r))
+
+theorem ws_changed (s middle t : LsState) (r : WsRef) (v : Nat)
+    (before : LsHistory s middle) (after : LsHistory (lsWrite middle (wsSlot r) v) t) :
+    WsChanged s t r :=
+  le_trans (succ (lsGen s (wsSlot r))) (succ (lsGen middle (wsSlot r))) (lsGen t (wsSlot r))
+    (ls_history s middle (wsSlot r) before)
+    (ls_hit (lsGen middle) (wsSlot r) (succ (lsGen middle (wsSlot r)))
+      (fun (g : Nat) => Le g (lsGen t (wsSlot r)))
+      (ls_history (lsWrite middle (wsSlot r) v) t (wsSlot r) after))
+
+theorem ws_unchanged (s t : LsState) (o : Nat) (r : WsRef)
+    (a : WsValid s o r) (b : WsValid t o r) : Not (WsChanged s t r) :=
+  fun (changed : WsChanged s t r) =>
+    lt_irrefl (wsGen r) Falsity
+      (ls_gen t (wsSlot r) o (wsGen r) (ls_at t (wsSlot r) o (wsGen r) b) (Lt (wsGen r))
+        (ls_gen s (wsSlot r) o (wsGen r) (ls_at s (wsSlot r) o (wsGen r) a)
+          (fun (g : Nat) => Lt g (lsGen t (wsSlot r))) changed))

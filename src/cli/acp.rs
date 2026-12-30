@@ -1307,6 +1307,7 @@ impl AcpRuntime {
             system_reminder: None,
             active_skill,
             no_reply: false,
+            reconcile_turn: None,
         };
         // An idle session's socket may have died with a daemon restart. A write
         // to the closed socket fails (EPIPE) without reaching any daemon, so it
@@ -1652,6 +1653,7 @@ fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<St
         selfdev: None,
         target_session_id,
         require_live: false,
+        relay_handoff: None,
         client_instance_id: Some("acp".to_string()),
         client_has_local_history: false,
         history_base: None,

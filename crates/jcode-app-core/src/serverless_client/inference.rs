@@ -5,7 +5,7 @@ use crate::message::StreamEvent;
 use crate::provider::Provider;
 use jcode_provider_core::SimpleCompletionUsage;
 use jcode_serverless::gateway::ResponseUsage;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::watch;
 
 /// One replaceable snapshot. A model refinement can arrive before the client
@@ -20,7 +20,10 @@ pub(super) struct WorkerRoute {
 
 struct ActiveBinding {
     session: String,
-    provider: Weak<dyn Provider>,
+    // complete() returns an owned stream. Its submission can outlive the
+    // wrapper that selected the provider, even before the first reverse RPC.
+    // Keep that exact instance, never resolve a replacement from credentials.
+    provider: Arc<dyn Provider>,
     route: watch::Sender<WorkerRoute>,
     call: u64,
     response: Option<LocalResponse>,
@@ -50,7 +53,7 @@ impl Binding {
         let key = uuid::Uuid::new_v4().to_string();
         let binding = ActiveBinding {
             session: session.into(),
-            provider: Arc::downgrade(provider),
+            provider: Arc::clone(provider),
             route,
             call: 0,
             response: None,
@@ -62,11 +65,17 @@ impl Binding {
         Self(key)
     }
 
-    /// Retire the capability under the same lock that commits a successful
-    /// final RPC. No new or stale root can race the terminal snapshot.
+    /// Revoke atomically with final RPC settlement, but release the provider
+    /// outside the registry lock. The turn guard owns the only registration.
+    fn retire(&self) -> Option<ActiveBinding> {
+        ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0)
+    }
+
     pub(super) fn take_response(self) -> Option<LocalResponse> {
-        let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        bindings.remove(&self.0)?.response
+        self.retire()?.response
     }
 
     #[cfg(test)]
@@ -82,10 +91,7 @@ impl Binding {
 }
 impl Drop for Binding {
     fn drop(&mut self) {
-        ACTIVE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+        drop(self.retire());
     }
 }
 
@@ -152,10 +158,9 @@ pub(crate) fn bound_inference_provider(
     coordinator: bool,
 ) -> Result<(Arc<dyn Provider>, InferenceObserver)> {
     let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (provider, active) = bindings
+    let active = bindings
         .get_mut(binding)
         .filter(|b| b.session == session)
-        .and_then(|b| Some((b.provider.upgrade()?, b)))
         .context("No active provider for this worker inference request")?;
     // A fork uses this same capability. It must neither publish a model nor
     // invalidate the coordinator's observer. A later root RPC supersedes it.
@@ -167,7 +172,7 @@ pub(crate) fn bound_inference_provider(
             draft: Default::default(),
         })
     });
-    Ok((provider, InferenceObserver(observer)))
+    Ok((Arc::clone(&active.provider), InferenceObserver(observer)))
 }
 
 impl InferenceObserver {

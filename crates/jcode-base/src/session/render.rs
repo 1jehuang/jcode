@@ -1,4 +1,7 @@
+pub(super) mod preview;
 mod response_stats;
+mod video;
+pub use video::RenderedVideoBudget;
 
 #[cfg(test)]
 mod final_text_original;
@@ -365,9 +368,20 @@ pub fn render_messages(session: &Session) -> Vec<RenderedMessage> {
 }
 
 pub fn render_messages_and_images(session: &Session) -> (Vec<RenderedMessage>, Vec<RenderedImage>) {
-    let (messages, images, _) = render_messages_and_images_with_compacted_history(
+    render_messages_and_media(session, false)
+}
+
+/// Only clients explicitly advertising video playback may receive video bytes.
+/// Terminal rendering and all other ordinary image callers remain image-only.
+pub fn render_messages_and_media(
+    session: &Session,
+    include_videos: bool,
+) -> (Vec<RenderedMessage>, Vec<RenderedImage>) {
+    let (messages, images, _) = render_history(
         session,
         DEFAULT_VISIBLE_COMPACTED_HISTORY_MESSAGES,
+        include_videos,
+        Default::default(),
     );
     (messages, images)
 }
@@ -375,6 +389,24 @@ pub fn render_messages_and_images(session: &Session) -> (Vec<RenderedMessage>, V
 pub fn render_messages_and_images_with_compacted_history(
     session: &Session,
     compacted_history_visible: usize,
+) -> (
+    Vec<RenderedMessage>,
+    Vec<RenderedImage>,
+    Option<RenderedCompactedHistoryInfo>,
+) {
+    render_history(
+        session,
+        compacted_history_visible,
+        false,
+        Default::default(),
+    )
+}
+
+fn render_history(
+    session: &Session,
+    compacted_history_visible: usize,
+    include_videos: bool,
+    skipped: preview::Prefix,
 ) -> (
     Vec<RenderedMessage>,
     Vec<RenderedImage>,
@@ -392,12 +424,17 @@ pub fn render_messages_and_images_with_compacted_history(
         .as_ref()
         .map(|state| state.compacted_count.min(session.messages.len()))
         .unwrap_or(0);
-    let (render_start_idx, compacted_info) = compacted_history_render_window(
-        &session.messages,
-        compacted_count,
+    let (start, mut compacted_info) = compacted_history_render_window(
+        &session.messages[skipped.stored..],
+        compacted_count - skipped.stored,
         compacted_history_visible,
     );
+    let render_start_idx = skipped.stored + start;
+    compacted_info.total_messages += skipped.visible;
+    compacted_info.remaining_messages += skipped.visible;
+    compacted_info.hidden_user_prompts += skipped.prompts;
     let compacted_info = (compacted_count > 0).then_some(compacted_info);
+    let videos = include_videos.then(|| video::recent_slots(session, render_start_idx));
 
     if compacted_count > 0 {
         let visible_compacted = compacted_info
@@ -529,7 +566,7 @@ pub fn render_messages_and_images_with_compacted_history(
         // message actually renders a user prompt, so patch them afterwards.
         let mut pending_prompt_image_indices: Vec<usize> = Vec::new();
 
-        for block in &msg.content {
+        for (block_index, block) in msg.content.iter().enumerate() {
             match block {
                 ContentBlock::Text { text: t, .. } => {
                     // The `[Attached image associated with the preceding tool
@@ -616,14 +653,23 @@ pub fn render_messages_and_images_with_compacted_history(
                     reasoning.push_str(&format_reasoning_markup(t));
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
-                ContentBlock::Video { .. } => {
-                    // Do not send video bytes to image renderers. Keep attachment-only
-                    // turns visible even when the submitting client had no marker.
-                    if current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
-                        text.push_str("[Video] ");
+                ContentBlock::Video { media_type, data }
+                | ContentBlock::Image { media_type, data } => {
+                    let is_video = matches!(block, ContentBlock::Video { .. });
+                    if is_video {
+                        // Keep the same text even for a client that can play the clip.
+                        if current_tool.is_none() && !msg.content.iter().any(|b| {
+                            matches!(b, ContentBlock::Text { text, .. } if text.contains("[video "))
+                        }) {
+                            text.push_str("[Video] ");
+                        }
+                        if !videos
+                            .as_ref()
+                            .is_some_and(|slots| slots.contains(&(stored_index, block_index)))
+                        {
+                            continue;
+                        }
                     }
-                }
-                ContentBlock::Image { media_type, data } => {
                     let current_tool =
                         current_tool.and_then(|index| rendered[index].tool_data.as_ref());
                     let anchor = image_anchor_for_message(role, current_tool, user_prompt_count);
@@ -637,7 +683,9 @@ pub fn render_messages_and_images_with_compacted_history(
                         source: image_source_for_message(message_role.clone(), current_tool),
                         anchor,
                     });
-                    last_image_idx = Some(images.len().saturating_sub(1));
+                    if !is_video {
+                        last_image_idx = Some(images.len() - 1);
+                    }
                     if is_pending_prompt_anchor {
                         pending_prompt_image_indices.push(images.len() - 1);
                     }

@@ -44,6 +44,22 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// Match the exact provider-visible definition, including nested schema
+    /// order and signed zero, without serializing the schema a second time.
+    pub fn same_definition(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            description,
+            input_schema,
+            defer_loading,
+        } = self;
+        name == &other.name
+            && description == &other.description
+            && *defer_loading == other.defer_loading
+            && input_schema == &other.input_schema
+            && shared_content::same_json_representation(input_schema, &other.input_schema)
+    }
+
     /// Construct an eagerly loaded definition.
     pub fn new(
         name: impl Into<String>,
@@ -586,64 +602,8 @@ pub fn ends_with_fresh_user_turn(messages: &[Message]) -> bool {
     false
 }
 
-fn is_fresh_user_text_message(message: &Message) -> bool {
-    if message.role != Role::User {
-        return false;
-    }
-
-    let mut saw_user_text = false;
-    for block in &message.content {
-        match block {
-            ContentBlock::Text { text, .. } => {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() && !trimmed.starts_with("<system-reminder>") {
-                    saw_user_text = true;
-                }
-            }
-            ContentBlock::Image { .. } | ContentBlock::Video { .. } => {}
-            _ => return false,
-        }
-    }
-
-    saw_user_text
-}
-
-fn dynamic_system_context_message(system_dynamic: &str) -> Option<Message> {
-    let trimmed = system_dynamic.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(Message::user(&format!(
-        "<system-reminder>\n{}\n</system-reminder>",
-        trimmed
-    )))
-}
-
-/// Insert dynamic system context after the latest user turn or compaction boundary
-/// without disturbing the stable cached history prefix or moving on tool rounds.
-pub fn messages_with_dynamic_system_context(
-    messages: &[Message],
-    system_dynamic: &str,
-) -> Vec<Message> {
-    let Some(dynamic_message) = dynamic_system_context_message(system_dynamic) else {
-        return messages.to_vec();
-    };
-
-    let mut out = messages.to_vec();
-    let insert_at = out
-        .iter()
-        .rposition(|message| {
-            is_fresh_user_text_message(message)
-                || message
-                    .content
-                    .iter()
-                    .any(|block| matches!(block, ContentBlock::OpenAICompaction { .. }))
-        })
-        .map(|idx| idx + 1)
-        .unwrap_or(0);
-    out.insert(insert_at, dynamic_message);
-    out
-}
+mod dynamic_system_context;
+pub use dynamic_system_context::messages_with_dynamic_system_context;
 
 /// Sanitize a tool ID so it matches the pattern `^[a-zA-Z0-9_-]+$`.
 ///
@@ -822,6 +782,18 @@ pub enum ServingAuth {
     Unknown,
 }
 
+/// Originals held by the submitting relay, never part of a gateway receipt.
+#[derive(Clone, Default)]
+pub struct RelayedAttachments(pub Vec<(String, String)>);
+
+impl std::fmt::Debug for RelayedAttachments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RelayedAttachments")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
@@ -834,6 +806,8 @@ pub enum StreamEvent {
         display_role: Option<String>,
         #[serde(default)]
         client_ids: Vec<String>,
+        #[serde(skip)]
+        local_attachments: RelayedAttachments,
     },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.

@@ -121,6 +121,7 @@ def verify_publication(run_id, tag, sha):
         return evidence
 
     # An overall green workflow can still include skipped or advisory jobs.
+    require('Require exact-commit CI', 'Require successful exact-commit CI for unpatched source')
     require('Finalize release', 'Verify staged assets before publication', 'Publish completed release',
             'Verify public assets and exact source provenance',
             'Smoke test public Linux installer in an isolated home')
@@ -208,17 +209,14 @@ def publish(tag, sha, *, auto_patch=False):
 
     check_checkout()
     request_ci(sha)
-    progress(f'{tag}: checking advisory platform CI on {sha}')
-    # Maintainer policy: CI is advisory for stable releases, so red or slow
-    # CI never blocks a patch. Builds and public verification still gate.
-    try:
-        ci.authorize(REPO, sha, timeout=0, emit=progress, quality=True)
-    except (ci.Rejected, ci.WaitExpired) as exc:
-        progress(f'WARNING (CI advisory, not blocking): {exc}')
-    check_checkout()
+    progress(f'{tag}: waiting for exact-commit CI on {sha}')
+    # Include indexing and queue time in addition to the 150-minute Windows job.
+    # Never invoke a tagging helper on rejection or an expired wait.
+    ci.authorize(REPO, sha, timeout=10800, emit=progress)
     check_tag(allow_new=True)
-    # The helper independently rechecks the gate, version, local and remote
-    # tags and source ancestry. It is idempotent after a monitor disconnect.
+    check_checkout()
+    # The helper independently rechecks CI, version, tags and the pinned
+    # checkout. It is idempotent after a monitor disconnect.
     subprocess.run(['bash', 'scripts/quick-release.sh', '--remote', '--source-commit', sha, tag],
                    cwd=ROOT, check=True)
     check_tag()

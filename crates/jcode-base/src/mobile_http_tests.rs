@@ -109,7 +109,7 @@ async fn mobile_http_defaults_preserve_wire_concurrency_and_credential_isolation
         assert!(shared[1].contains("authorization: Bearer runner-only-key\n"));
         assert!(!shared[1].contains("sync-only-key"));
         assert!(shared[1].contains("content-type: application/json\n"));
-        assert!(shared[1].ends_with(r#"{"machine":"test-machine","sessions":[{"busy":true,"session_id":"session-mobile"}],"supports_images":true}"#));
+        assert!(shared[1].ends_with(r#"{"machine":"test-machine","sessions":[{"busy":true,"session_id":"session-mobile"}],"supports_attachment_refs":true,"supports_images":true}"#));
         assert!(shared.iter().all(|request| !request.contains("cookie:")));
     }
     for client in [sync, runner] {

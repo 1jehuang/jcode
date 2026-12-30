@@ -423,7 +423,7 @@ impl TurnTelemetry {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeliveryMode {
     Background,
     Blocking(Duration),
@@ -518,8 +518,10 @@ pub fn set_usage_telemetry_enabled(enabled: bool) -> bool {
     };
     if enabled {
         #[cfg(not(test))]
-        if path.exists() || opt_out_forced_by_env() {
-            usage_outbox::clear_pending();
+        if (path.exists() || opt_out_forced_by_env()) && !usage_outbox::clear_pending() {
+            // A long delivery can outlast both bounded lock waits. Never
+            // re-enable replay until the opted-out backlog has been cleared.
+            return false;
         }
         match std::fs::remove_file(&path) {
             Ok(()) => true,
@@ -1088,7 +1090,7 @@ pub fn record_command_family(command: &str) {
 
 #[cfg(not(test))]
 fn post_payload(payload: serde_json::Value, timeout: Duration) -> bool {
-    if payload["event"] == "usage_report" && !is_enabled() {
+    if payload["event"] == "usage_report" && !usage_outbox::may_attempt(&payload) {
         return false;
     }
     // Spend delivery must survive an unrelated activity event tripping the
@@ -1995,6 +1997,19 @@ fn begin_session_with_mode(
 }
 
 pub fn record_turn() {
+    // Short `jcode run` invocations can exit before the background worker starts.
+    record_turn_with_first_prompt_mode(DeliveryMode::Blocking(BLOCKING_FIRST_PROMPT_TIMEOUT));
+}
+
+/// Update turn state synchronously, but never delay a streaming relay request
+/// waiting for the first prompt's telemetry upload.
+pub fn record_relay_turn() {
+    if is_enabled() {
+        record_turn_with_first_prompt_mode(DeliveryMode::Background);
+    }
+}
+
+fn record_turn_with_first_prompt_mode(first_prompt_mode: DeliveryMode) {
     let id = get_or_create_id();
     let mut prompt_event = None;
     let mut first_prompt = false;
@@ -2045,10 +2060,7 @@ pub fn record_turn() {
     }
     if let Some(payload) = prompt_event {
         let mode = if first_prompt {
-            // Short `jcode run` invocations can exit before the background
-            // worker starts. Bound the first prompt's delivery so every active
-            // installation has an immediate durable activity anchor.
-            DeliveryMode::Blocking(BLOCKING_FIRST_PROMPT_TIMEOUT)
+            first_prompt_mode
         } else {
             DeliveryMode::Background
         };

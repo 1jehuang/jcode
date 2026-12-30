@@ -10,20 +10,29 @@
 //! 4. Send turns to `POST /v1/sessions/<id>/turn` authenticated with that grant.
 
 use anyhow::{Context, Result};
+use jcode_provider_core::{ExecutionEnvironment, SessionApiCost};
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod cancellation;
 pub mod client_view;
+pub(crate) mod continuity;
+pub use continuity::notice::{known_reopen_status, pending_check_notice};
+pub use continuity::{
+    UNKNOWN_TOOL_OUTCOME, UNVERIFIED, pending_turn_id, unknown_turn_code, unknown_turn_warning,
+    verified_history_refresh,
+};
 pub mod conversation;
 mod credential_lifecycle;
+pub mod daemon_pool;
 use credential_lifecycle::reupload_local_vault;
 pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
 mod in_flight;
-pub use in_flight::HostedTurnKey;
+pub use in_flight::{HOSTED_BUSY, HostedTurnKey};
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
 pub(crate) use mobile_relay::execution as mobile_execution;
@@ -32,6 +41,8 @@ mod routing_capability;
 mod routing_catalog;
 mod routing_consent;
 mod routing_manifest;
+mod turn_events;
+use turn_events::read_turn_events;
 mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
@@ -92,6 +103,8 @@ fn runtime_arg_for(runtime: Option<&str>) -> &'static str {
 /// spawn, must not pick up serverless state from whatever launched them.
 pub const SERVERLESS_SESSION_ENV: &[&str] = &[
     SERVERLESS_RUNTIME_ENV,
+    daemon_pool::SOCKET_ENV,
+    daemon_pool::PROVIDER_ENV,
     SERVERLESS_GRANT_ENV,
     SERVERLESS_PROVIDER_ENV,
     SERVERLESS_TENANT_ENV,
@@ -283,6 +296,7 @@ mod grant_cache_tests;
 mod exec_worker;
 mod handoff;
 mod preflight;
+mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
@@ -392,6 +406,14 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    async fn prewarm(&self, _: &[crate::message::ToolDefinition], _: &str) {
+        self.execution.warmup.subscribe(
+            &self.gateway_url,
+            self.grant_lifecycle.as_ref(),
+            &self.lock_selection().provider,
+        );
+    }
+
     fn supports_video_input(&self) -> bool {
         if let Some(local) = &self.inference {
             return local.supports_video_input();
@@ -407,6 +429,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
+        self.execution.clear_display();
         if mobile_relay::read_only() {
             return;
         }
@@ -432,7 +455,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         messages: &[crate::message::Message],
         tools: &[crate::message::ToolDefinition],
         _system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
@@ -444,11 +467,24 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         use live_relay::RelayItem;
         let (tx, rx) = tokio::sync::mpsc::channel::<RelayItem>(128);
         let (mut selection, stream, worker) = {
-            let selected = self.lock_selection();
+            let mut selected = self.lock_selection();
             if let Some(local) = &self.inference {
                 let (stream, models, measured) = live_relay::worker_stream(self, rx);
                 (selected.clone(), stream, Some((local, models, measured)))
             } else {
+                // Commit the automatic model before taking the turn snapshot.
+                // A turn-local promotion would revert on the next message.
+                if std::mem::take(&mut selected.initial_model_pending)
+                    && resume_session_id.is_none()
+                    && !messages
+                        .iter()
+                        .any(|m| m.role == crate::message::Role::Assistant)
+                {
+                    routing_catalog::reconcile_first_turn(
+                        &mut selected,
+                        conversation::has_video(&context),
+                    );
+                }
                 let stream = live_relay::serving_stream(self, &selected.provider, rx);
                 (selected.clone(), stream, None)
             }
@@ -460,9 +496,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .inference
             .as_ref()
             .is_some_and(|p| p.handles_tools_internally());
-        let first_turn = !messages
-            .iter()
-            .any(|m| m.role == crate::message::Role::Assistant);
         context.allow_account_failover = selection.allow_account_failover
             && crate::config::Config::load()
                 .provider
@@ -480,16 +513,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
-        let (sid, generation) = execution.session_binding();
-        // The gateway builds its own definitions. Forward only the capability
-        // from the issuing task, after the local tool policy has filtered it.
+        let (sid, generation, observation) = execution.observe_turn();
+        let local_input = continuity::Tracking::current();
+        // The gateway builds its own definitions. Only forward restrictions and the renderer marker.
+        conversation::apply_tool_scope(&mut context, &sid, self.inference.as_deref())?;
         context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
             && tools
                 .iter()
                 .any(|tool| tool.name == crate::tool::inline_html::NAME);
-        context.jarvis = crate::tool::sdk::config(&sid)
-            .as_ref()
-            .and_then(crate::jarvis_voice::mode);
         let binding = worker.map(|(local, models, measured)| {
             (inference::Binding::new(&sid, local, models), measured)
         });
@@ -509,41 +540,43 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let forward_tx = tx.clone();
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
-            let execution_fwd = std::sync::Arc::clone(&execution);
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
-                    execution_fwd.observe_execution(generation, &p);
+                    observation.progress(&p);
                     if matches!(p, Progress::Handoff)
                         && forward_tx.send(RelayItem::Reset).await.is_err()
                     {
-                        return;
+                        return observation;
                     }
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .progress(p, &local_session);
-                    for event in events {
+                    for mut event in events {
                         if let (
                             Some(fwd),
                             StreamEvent::SoftInterruptRelayed {
                                 content,
                                 display_role,
                                 client_ids,
+                                local_attachments,
                             },
-                        ) = (&interleaves_fwd, &event)
+                        ) = (&interleaves_fwd, &mut event)
                         {
-                            fwd.confirm(content, display_role.as_deref(), client_ids);
+                            local_attachments.0 =
+                                fwd.confirm(content, display_role.as_deref(), client_ids);
                         }
                         if forward_tx.send(RelayItem::Event(Ok(event))).await.is_err() {
-                            return;
+                            return observation;
                         }
                     }
                 }
+                observation
             });
             let outcome = async {
                 if context.inference_binding.is_none() {
-                    routing_catalog::reconcile_openai_default(&mut selection, first_turn).await;
+                    routing_catalog::repair_openai_default(&mut selection);
                     if context.allow_account_failover
                         && !mobile_relay::read_only()
                         && routing_catalog::restrict_model_denials(
@@ -553,10 +586,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     {
                         context.allow_account_failover = false;
                     }
+                    if selection.provider == "openai" && !mobile_relay::read_only() {
+                        context.account_quota =
+                            routing_manifest::turn_quota(&Self::vault_provider_keys());
+                    }
                     context.route = selection.route.take();
                 }
                 context.reasoning_effort = selection.reasoning_effort.take();
                 let native = NativeTurn {
+                    local_input: local_input.as_deref(),
                     execution: &execution,
                     generation,
                     grant_lifecycle: grant_lifecycle.as_ref(),
@@ -623,25 +661,32 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 biased;
                 _ = tx.closed() => {
                     forward.abort();
-                    if let Some(fwd) = &interleaves {
-                        fwd.restore_unconfirmed();
-                    }
                     return;
                 }
                 outcome = outcome => outcome,
             };
             drop(progress_tx);
-            if forward.await.is_err() {
+            match forward.await {
+                Ok(observation) => {
+                    if let Ok(result) = &outcome {
+                        observation.finish(result.session_api_cost);
+                    }
+                }
                 // Never log the panic payload: the task handles private turn text.
-                crate::logging::warn("Hosted turn progress task ended unexpectedly");
+                Err(_) => crate::logging::warn("Hosted turn progress task ended unexpectedly"),
             }
-            // Interleaves the remote loop never reached go back to the local
-            // queue and run as the next turn, as before forwarding existed.
-            if let Some(fwd) = &interleaves {
-                fwd.restore_unconfirmed();
-            }
+            // A terminal reply may overtake an injection event after stream
+            // loss. Only the coordinator's explicit refusal can put a sent
+            // interrupt back in the cancellable queue. The TUI holds the rest.
             match outcome {
                 Ok(result) => {
+                    if execution.generation() == generation {
+                        execution.warmup.replenish(
+                            &gateway_url,
+                            grant_lifecycle.as_ref(),
+                            &selection.provider,
+                        );
+                    }
                     live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
                 }
                 Err(error) => {
@@ -698,6 +743,18 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn execution_machine(&self) -> Option<String> {
         self.execution.machine()
+    }
+
+    fn execution_environments(&self, session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
+        self.execution.environments(session_id)
+    }
+
+    fn session_api_cost(&self, session_id: &str) -> Option<SessionApiCost> {
+        // Delegated inference has local receipt evidence, never a gateway bill.
+        if self.inference.is_some() {
+            return None;
+        }
+        self.execution.session_api_cost(session_id)
     }
 
     fn model(&self) -> String {
@@ -762,8 +819,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             local.set_onboarding_route(selection)?;
             self.lock_serving().reset();
         } else {
-            self.set_route_selection(selection)?;
-            self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+            let mut current = self.lock_selection();
+            *current = current.select_onboarding(selection, &self.gateway_url)?;
+            self.lock_serving().reset();
         }
         Ok(())
     }
@@ -821,14 +879,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.set_automatic_model_fallback_for(model, method);
         }
-        let mut selected = self.lock_selection();
-        if selected
-            .route
-            .as_ref()
-            .is_some_and(|r| r.model == model && r.api_method.as_deref() == method)
-        {
-            selected.allow_model_fallback = true;
-        }
+        self.lock_selection()
+            .enable_model_fallback_for(model, method);
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
@@ -943,12 +995,39 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        self.fork_relay(false)
+    }
+
+    fn fork_for_new_session(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        self.fork_relay(daemon_pool::selected(&crate::server::socket_path()))
+    }
+}
+
+impl ServerlessGatewayProvider {
+    fn fork_relay(&self, fresh: bool) -> std::sync::Arc<Self> {
+        // A long-lived relay outlives changes to account availability and
+        // configured defaults. Only a new session should reselect. Resumes,
+        // active turns and helper forks must keep their exact account pin.
+        let selection = if fresh
+            && self.inference.is_none()
+            && let Some(provider) = optional_serverless_env(SERVERLESS_PROVIDER_ENV)
+        {
+            routing_catalog::initial_selection(&provider, &Self::vault_provider_keys())
+        } else {
+            self.lock_selection().clone()
+        };
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
-            inference: self.inference.as_ref().map(|p| p.fork()),
+            inference: self.inference.as_ref().map(|p| {
+                if fresh {
+                    p.fork_for_new_session()
+                } else {
+                    p.fork()
+                }
+            }),
             grant_lifecycle: self.grant_lifecycle.clone(),
-            selection: std::sync::Mutex::new(self.lock_selection().clone()),
+            selection: std::sync::Mutex::new(selection),
             serving: Default::default(),
             interrupts: Default::default(),
             execution: self.execution.fork(),
@@ -1366,164 +1445,6 @@ async fn send_turn_detailed(
     handoff::submit(gateway_url, session_id, grant, request, native).await
 }
 
-/// Read a streaming turn response: forward live progress, then return the
-/// terminal event's status and body, identical to a non-streaming reply.
-async fn read_turn_events(
-    body: impl futures::io::AsyncRead + Unpin,
-    progress: Option<&ProgressSender>,
-    observed: &mut bool,
-    sync_vault: impl std::future::Future<Output = ()>,
-    can_lookup: bool,
-) -> Result<(reqwest::StatusCode, String)> {
-    use futures::io::{AsyncBufReadExt, BufReader};
-
-    #[derive(serde::Deserialize)]
-    #[serde(tag = "type", rename_all = "snake_case")]
-    enum Event {
-        Progress {
-            text: Option<String>,
-            served_account: Option<String>,
-            served_model: Option<String>,
-            execution_machine: Option<String>,
-            #[serde(default)]
-            seq: u64,
-            #[serde(default)]
-            vault_sync_requested: bool,
-            #[serde(default)]
-            silent_video_preview: bool,
-            #[serde(default)]
-            committed: bool,
-            #[serde(default)]
-            events: Vec<serde_json::Value>,
-            worker_live:
-                Option<std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>>,
-            input_tokens: Option<u64>,
-            output_tokens: Option<u64>,
-        },
-        End {
-            status: String,
-            body: String,
-        },
-        #[serde(other)]
-        Unknown,
-    }
-
-    // One data line per gateway frame. Wait for a complete blank-line
-    // delimiter (LF or CRLF) before trusting an end event or handoff token.
-    let mut reader = BufReader::new(body);
-    let mut buffer = String::new();
-    let mut pending = None;
-    let mut sync_vault = Some(sync_vault);
-    let mut offset = ProgressOffset::default();
-    loop {
-        buffer.clear();
-        // The gateway sends a heartbeat every 15s even during long tools.
-        // A lost route can leave TCP open without delivering EOF or an error.
-        let read = reader.read_line(&mut buffer);
-        if can_lookup {
-            tokio::time::timeout(Duration::from_secs(60), read)
-                .await
-                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
-        } else {
-            read.await
-        }
-        .context("hosted turn outcome unknown: turn stream interrupted")?;
-        // A close-delimited response can end mid-JSON without an I/O error.
-        // Never parse a partial last line as an event or a terminal delimiter.
-        let Some(line) = buffer.strip_suffix('\n') else {
-            break;
-        };
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some(data) = line.strip_prefix("data:") {
-            anyhow::ensure!(
-                pending.is_none(),
-                "hosted turn outcome unknown: ambiguous turn event"
-            );
-            pending = Some(
-                serde_json::from_str::<Event>(data)
-                    .context("hosted turn outcome unknown: malformed turn event")?,
-            );
-        }
-        if !line.is_empty() {
-            continue;
-        }
-        match pending.take() {
-            Some(Event::Progress {
-                text,
-                served_account,
-                served_model,
-                execution_machine,
-                seq,
-                vault_sync_requested,
-                silent_video_preview,
-                committed,
-                events,
-                worker_live,
-                input_tokens,
-                output_tokens,
-            }) => {
-                // Keep counters for the work/replay fence, never settlement.
-                // A sparse delta may already describe the next request.
-                let mut frame = jcode_serverless::gateway::LiveTurnProgress {
-                    served_account,
-                    served_model,
-                    execution_machine,
-                    seq,
-                    committed,
-                    silent_video_preview,
-                    input_tokens,
-                    output_tokens,
-                    ..Default::default()
-                };
-                let workers_changed = worker_live.is_some();
-                if let Some(workers) = worker_live {
-                    frame.worker_live = workers;
-                }
-                if let Some(text) = text {
-                    frame.text = text;
-                }
-                // A new or malformed display event may represent work the
-                // client cannot render. It is not permission to resubmit.
-                for item in events {
-                    match serde_json::from_value(item) {
-                        Ok(event) => frame.events.push(event),
-                        Err(_) => *observed = true,
-                    }
-                }
-                *observed = *observed || frame.observed_work();
-                if let Some(progress) = progress {
-                    let _ = progress.send(offset.delta(frame, workers_changed)).await;
-                }
-                // Only the live, fully delimited SSE frame can request sync.
-                // Receipts, polled progress, end events and tool text cannot.
-                if vault_sync_requested
-                    && *observed
-                    && let Some(sync) = sync_vault.take()
-                {
-                    sync.await;
-                }
-            }
-            Some(Event::End { status, body }) => {
-                let code = status
-                    .split_once(' ')
-                    .map_or(status.as_str(), |(code, _)| code);
-                let code = reqwest::StatusCode::from_bytes(code.as_bytes())
-                    .context("hosted turn outcome unknown: malformed turn status")?;
-                anyhow::ensure!(
-                    (status == code.as_str() || status == code.to_string())
-                        && !body.trim().is_empty(),
-                    "hosted turn outcome unknown: malformed terminal event"
-                );
-                return Ok((code, body));
-            }
-            Some(Event::Unknown) => *observed = true,
-            None => {}
-        }
-    }
-    Err(io::Error::from(io::ErrorKind::UnexpectedEof))
-        .context("hosted turn outcome unknown: turn stream ended without a result")
-}
-
 /// Interpret a finished turn's HTTP status and body.
 fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome> {
     if !status.is_success() {
@@ -1585,11 +1506,11 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
 
 /// Forwards user messages queued locally during a remote turn to the gateway,
 /// which injects them at the remote agent's next safe point. Messages the
-/// remote loop never confirms are restored to the local queue at turn end.
+/// remote loop may have accepted must never appear unsent to cancel-by-id.
 #[derive(Clone)]
 struct InterleaveForwarder {
     queue: jcode_agent_runtime::SoftInterruptQueue,
-    sent: std::sync::Arc<std::sync::Mutex<Vec<jcode_agent_runtime::SoftInterruptMessage>>>,
+    sent: Arc<std::sync::Mutex<Vec<Arc<jcode_agent_runtime::SoftInterruptMessage>>>>,
 }
 
 impl InterleaveForwarder {
@@ -1609,54 +1530,59 @@ impl InterleaveForwarder {
         Some(queue.remove(index))
     }
 
-    fn requeue(&self, messages: Vec<jcode_agent_runtime::SoftInterruptMessage>) {
-        if messages.is_empty() {
-            return;
-        }
-        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let rest = std::mem::take(&mut *queue);
-        queue.extend(messages);
-        queue.extend(rest);
-    }
-
-    /// Mark a forwarded message as injected by the remote loop.
-    fn confirm(&self, content: &str, display_role: Option<&str>, client_ids: &[String]) {
-        use jcode_agent_runtime::SoftInterruptSource as S;
+    /// Move originals from the confirmed input to its local history event.
+    /// Gateway progress carries only the receipt, never the media bytes.
+    fn confirm(
+        &self,
+        content: &str,
+        display_role: Option<&str>,
+        client_ids: &[String],
+    ) -> Vec<(String, String)> {
+        use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource as S};
         let source =
             match crate::agent::Agent::relayed_display_role(content, display_role, client_ids) {
                 None => S::User,
                 Some(crate::session::StoredDisplayRole::JarvisUser) => S::JarvisUser,
-                Some(_) => return,
+                Some(_) => return Vec::new(),
             };
         let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
-        // The remote agent can merge adjacent messages with a blank line.
-        // Consume each part only once, including id-less and image-only input.
-        let mut remaining = Some(content);
-        sent.retain(|m| {
-            if display_role.is_some() && m.source != source {
-                return true;
-            }
-            let identified = m.client_id.as_ref().map(|id| client_ids.contains(id));
-            if identified == Some(false) && (display_role.is_some() || !client_ids.is_empty()) {
-                return true;
-            }
-            if let Some(suffix) = remaining.and_then(|s| s.strip_prefix(&m.content)) {
+        let same_source = |m: &SoftInterruptMessage| display_role.is_none() || m.source == source;
+        let legacy = display_role.is_none() && client_ids.is_empty();
+        // The remote loop joins adjacent captions with a blank line. Match the
+        // entire group before draining: a prefix (even an empty caption) could
+        // belong to another queued photo with no id of its own.
+        let group = (0..sent.len()).find_map(|start| {
+            let mut remaining = content;
+            let mut ids = client_ids;
+            for (index, m) in sent.iter().enumerate().skip(start) {
+                if !same_source(m) {
+                    return None;
+                }
+                if !legacy && let Some(id) = &m.client_id {
+                    ids = ids.strip_prefix(std::slice::from_ref(id))?;
+                }
+                let suffix = remaining.strip_prefix(&m.content)?;
                 if suffix.is_empty() {
-                    remaining = None;
-                    return false;
+                    return ids.is_empty().then_some(start..index + 1);
                 }
-                if let Some(rest) = suffix.strip_prefix("\n\n") {
-                    remaining = Some(rest);
-                    return false;
-                }
+                remaining = suffix.strip_prefix("\n\n")?;
             }
-            identified != Some(true)
+            None
         });
-    }
-
-    fn restore_unconfirmed(&self) {
-        let pending = std::mem::take(&mut *self.sent.lock().unwrap_or_else(|e| e.into_inner()));
-        self.requeue(pending);
+        if let Some(group) = group {
+            return sent
+                .drain(group)
+                .flat_map(|m| Arc::unwrap_or_clone(m).images)
+                .collect();
+        }
+        // If the gateway also injected input from elsewhere, only explicit
+        // caller ids can safely identify our contribution to the receipt.
+        let mut ids: std::collections::HashSet<_> = client_ids.iter().collect();
+        sent.extract_if(.., |m| {
+            same_source(m) && m.client_id.as_ref().is_some_and(|id| ids.remove(id))
+        })
+        .flat_map(|m| Arc::unwrap_or_clone(m).images)
+        .collect()
     }
 
     /// Forward queued messages until the gateway refuses one (turn finished
@@ -1699,17 +1625,38 @@ impl InterleaveForwarder {
                 // A handoff may drop this future during send. Track the message
                 // before awaiting, leaving later messages in the local queue.
                 let content_bytes = message.content.len();
+                let message = Arc::new(message);
+                let sent = Arc::downgrade(&message);
                 self.sent
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(message);
-                let response = request.send().await;
-                let accepted = matches!(&response, Ok(r) if r.status().is_success());
-                if !accepted {
-                    crate::logging::info(&format!(
-                        "SERVERLESS_INTERLEAVE_REJECTED status={:?}; falling back to next turn",
-                        response.as_ref().map(|r| r.status()).ok()
-                    ));
+                let Ok(response) = request.send().await else {
+                    crate::logging::info("Hosted interleave delivery unconfirmed");
+                    return;
+                };
+                if !response.status().is_success() {
+                    // A 5xx, interrupted request or unrelated 409 can follow
+                    // injection. Only restore the exact refused entry, never
+                    // another pending input with identical text or images.
+                    const REFUSED: &[u8] = b"turn not running";
+                    if response.status() == reqwest::StatusCode::CONFLICT
+                        && response.url().as_str() == url
+                        && response.content_length() == Some(REFUSED.len() as u64)
+                        && response.bytes().await.is_ok_and(|b| b.as_ref() == REFUSED)
+                    {
+                        let refused = self
+                            .sent
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pop_if(|m| std::sync::Weak::ptr_eq(&sent, &Arc::downgrade(m)));
+                        if let Some(message) = refused {
+                            self.queue
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(0, Arc::unwrap_or_clone(message));
+                        }
+                    }
                     return;
                 }
                 crate::logging::info(&format!(

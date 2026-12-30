@@ -10,7 +10,7 @@ impl Provider for CopilotApiProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         self.wait_for_init().await;
-        let model_for_fingerprint = self.model();
+        let model_for_fingerprint = self.model_for_request();
         validate_copilot_model(&model_for_fingerprint)?;
 
         self.get_bearer_token().await.map_err(|e| {
@@ -100,12 +100,11 @@ impl Provider for CopilotApiProvider {
 
     fn set_onboarding_route(&self, route: &jcode_provider_core::RouteSelection) -> Result<()> {
         let mut current = self.selection.write().unwrap_or_else(|p| p.into_inner());
-        if !matches!(*current, ModelSelection::Pinned(_)) {
-            *current = self
-                .catalog
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .onboarding_choice(&route.model);
+        if matches!(
+            *current,
+            ModelSelection::Automatic | ModelSelection::Onboarding(_)
+        ) {
+            *current = ModelSelection::Onboarding(route.model.clone());
         }
         Ok(())
     }
@@ -127,11 +126,7 @@ impl Provider for CopilotApiProvider {
             // A current environment pin still wins over a saved automatic choice.
             *current = match ModelSelection::from_env() {
                 pin @ ModelSelection::Pinned(_) => pin,
-                _ => self
-                    .catalog
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .onboarding_choice(model),
+                _ => ModelSelection::Conversation(model.to_owned()),
             };
         }
     }

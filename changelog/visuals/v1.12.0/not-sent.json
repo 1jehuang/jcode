@@ -1,0 +1,75 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "A clear sending status",
+  "caption": "When another turn is running or being checked, the notice leads with the fact that the new message was not sent.",
+  "alt_before": "The diagnostic starts with an unknown outcome and ends with the message delivery status.",
+  "alt_after": "The first words are Not sent, followed by the reason.",
+  "size": [
+    80,
+    24
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Run the parser tests."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll start with the CSV cases."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "error",
+          "id": 0,
+          "message": "hosted turn outcome unknown: The original serverless turn is still running or being checked. This message was not sent."
+        }
+      }
+    },
+    {
+      "keys": "Then test the JSON"
+    },
+    {
+      "wait": "Then test the JSON"
+    },
+    {
+      "keys": " reader"
+    },
+    {
+      "wait": "Then test the JSON reader"
+    }
+  ],
+  "ready": "Run the parser tests",
+  "expect": {
+    "before": "hosted turn outcome unknown: The original serverless turn",
+    "after": "Not sent\\. The previous turn is still running or being checked\\."
+  },
+  "focus": {
+    "first": "✗",
+    "last": "(?:was not sent|being checked)\\."
+  }
+}

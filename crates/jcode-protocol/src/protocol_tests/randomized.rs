@@ -31,6 +31,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             system_reminder: system_reminder.clone(),
             active_skill: None,
             no_reply: rng.random_bool(0.5),
+            reconcile_turn: None,
         };
         let decoded = parse_request_json(&serde_json::to_string(&req)?)?;
         let Request::Message {
@@ -77,6 +78,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             selfdev,
             target_session_id: target_session_id.clone(),
             require_live: false,
+            relay_handoff: None,
             client_instance_id: client_instance_id.clone(),
             client_has_local_history,
             history_base: None,
@@ -99,6 +101,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             selfdev: decoded_selfdev,
             target_session_id: decoded_target_session_id,
             require_live: false,
+            relay_handoff: None,
             client_instance_id: decoded_client_instance_id,
             client_has_local_history: decoded_client_has_local_history,
             history_base: _,

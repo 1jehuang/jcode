@@ -23,7 +23,10 @@ fn all_tips() -> Vec<Tip> {
         "Alt+G shows the git commit log of your project. /diff cycles diff mode: Off, Inline, Pinned, File. Shift+Tab cycles favorited models. Pinned shows all diffs in a side pane. File shows the full file with changes highlighted, synced to your scroll position",
     ];
     if crate::config::config().features.mermaid {
-        tips.insert(3, "```mermaid code blocks render as diagrams");
+        tips.insert(
+            3,
+            "Use ASCII flowcharts in ```mermaid blocks for inline diagrams",
+        );
     }
     // Mac keyboards label this modifier ⌥, not Alt, so rewrite hints there.
     let alt = jcode_tui_core::keybind::alt_label();

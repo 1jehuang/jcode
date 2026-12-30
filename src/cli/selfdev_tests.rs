@@ -72,6 +72,33 @@ fn setup_test_env() -> TestEnvGuard {
     TestEnvGuard::new().expect("failed to setup isolated test environment")
 }
 
+#[test]
+fn resume_marks_only_non_canaries_without_losing_the_transcript() -> anyhow::Result<()> {
+    let _env = setup_test_env();
+    let mut saved = session::Session::create(None, Some("selfdev resume".into()));
+    saved.add_message(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "preserve me".into(),
+            cache_control: None,
+        }],
+    );
+    saved.save()?;
+    super::ensure_selfdev_canary(&saved.id);
+    let mut marked = session::Session::load(&saved.id)?;
+    assert!(marked.is_canary);
+    assert_eq!(marked.testing_build.as_deref(), Some("self-dev"));
+    assert_eq!(marked.messages[0].id, saved.messages[0].id);
+
+    marked.set_canary("existing-build");
+    marked.save()?;
+    super::ensure_selfdev_canary(&saved.id);
+    let unchanged = session::Session::load(&saved.id)?;
+    assert_eq!(unchanged.testing_build, marked.testing_build);
+    assert_eq!(unchanged.updated_at, marked.updated_at);
+    Ok(())
+}
+
 struct TestProvider;
 
 #[async_trait::async_trait]

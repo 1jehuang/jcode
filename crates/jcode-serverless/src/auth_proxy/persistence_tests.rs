@@ -12,6 +12,31 @@ mod tests {
     }
 
     #[test]
+    fn openai_observation_survives_vault_restart_without_gaining_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        let tenant = TenantId::remote("quota-test").unwrap();
+        let sample = serde_json::json!({"state":"headroom", "observed_unix_ms":1000, "valid_until_unix_ms":2000});
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "credentials":{"openai":"secret-canary"},
+            "routing":{"version":1,"routes":[{"slot":"openai","provider":"openai",
+                "account_key":"openai:personal", "known_available":true, "quota_observation":sample
+            }]}
+        }))
+        .unwrap();
+        let vault = TenantSecretVault::open(&path).unwrap();
+        vault.import(&tenant, snapshot).unwrap();
+        drop(vault);
+        let restored = TenantSecretVault::open(&path).unwrap();
+        let policy = restored.routing_snapshot(tenant.as_key());
+        assert!(!policy.to_string().contains("secret-canary"));
+        let route = &policy["routing"]["routes"][0];
+        assert_eq!(route["quota_observation"], sample);
+        assert_eq!(route["auto_switch"], false);
+        assert_eq!(policy["routing"]["failover_enabled"], false);
+    }
+
+    #[test]
     fn legacy_seed_upgrades_and_full_snapshot_restores_policy_revisions_and_origins() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("vault.json");

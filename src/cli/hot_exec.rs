@@ -10,6 +10,12 @@ use crate::{build, tui::RunResult, update};
 fn reexec_command(exe: &std::path::Path) -> ProcessCommand {
     let mut cmd = jcode_env::command(exe);
     cmd.arg(crate::serverless_client::reexec_runtime_arg());
+    let socket = crate::server::socket_path();
+    if crate::serverless_client::daemon_pool::selected(&socket) {
+        // Resume the same session on the same relay, even if login defaults
+        // or the gateway's initial provider have since changed.
+        cmd.arg("--socket").arg(socket);
+    }
     cmd
 }
 
@@ -692,6 +698,24 @@ mod tests {
             assert_eq!(take_local_resume(Some("session_test"), local), expected);
             assert!(jcode_env::var_os(LOCAL_RESUME_ENV).is_none());
             assert!(take_local_resume(Some("session_test"), true).is_none());
+        }
+    }
+
+    #[test]
+    fn pooled_restart_pins_the_same_socket_unless_switching_to_local() {
+        let _lock = crate::storage::lock_test_env();
+        let path = "/tmp/jcode-sl-0123456789abcdef0123456789abcdef.sock";
+        let _runtime = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_RUNTIME", "serverless");
+        let _pool = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_POOL_SOCKET", path);
+        let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", path);
+        for (mode, retained) in [(RestartMode::Preserve, true), (RestartMode::Local, false)] {
+            let cmd = restart_command(std::path::Path::new("jcode"), "session_test", mode, false);
+            let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+            assert_eq!(
+                args.windows(2).any(|pair| pair == ["--socket", path]),
+                retained
+            );
+            assert_eq!(args.contains(&"--serverless"), retained);
         }
     }
 

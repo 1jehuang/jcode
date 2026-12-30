@@ -21,7 +21,6 @@ pub fn stored_token_usage(
     let partial = counters.input_tokens.is_none()
         || counters.output_tokens.is_none()
         || pricing == Some(UsagePricingStatus::Partial);
-    let elapsed_ms = elapsed.as_millis();
     Some(StoredTokenUsage {
         prompt_tokens: counters.input_tokens.and(prompt_tokens),
         input_tokens: counters.input_tokens.unwrap_or(0),
@@ -29,7 +28,11 @@ pub fn stored_token_usage(
         cache_read_input_tokens: counters.cache_read_input_tokens,
         cache_creation_input_tokens: counters.cache_creation_input_tokens,
         // A mirror's elapsed time covers the remote loop, not this response.
-        request_elapsed_ms: u64::try_from(elapsed_ms).ok().filter(|_| !response_only),
+        // Omit an unrepresentable duration rather than truncating it.
+        request_elapsed_ms: match u64::try_from(elapsed.as_millis()) {
+            Ok(ms) if !response_only => Some(ms),
+            _ => None,
+        },
         partial,
         response_only,
         unpriced: !partial && pricing == Some(UsagePricingStatus::Unpriced),
@@ -171,6 +174,24 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn elapsed_overflow_omits_only_the_duration() {
+        let counters = SimpleCompletionUsage {
+            input_tokens: Some(12),
+            output_tokens: Some(3),
+            ..Default::default()
+        };
+        for (elapsed, expected) in [
+            (Duration::from_millis(u64::MAX), Some(u64::MAX)),
+            (Duration::MAX, None),
+        ] {
+            let stored = stored_token_usage(&counters, Some(12), elapsed, None, false).unwrap();
+            assert_eq!(stored.request_elapsed_ms, expected);
+            assert_eq!(stored.prompt_tokens, Some(12));
+            assert!(!stored.partial);
+        }
     }
 
     #[test]

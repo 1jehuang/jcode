@@ -9,19 +9,82 @@ this data-isolation claim. This is not a whole-program proof.
 ## Reproduce from the repository root
 
 ```sh
+python3 -B verification/hosted/form/verify.py  # primary workspace specification
 python3 verification/kani/hosted.py  # Kani 0.68.0, see ../README.md
 uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/induction.py
+uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/workspace.py
 verification/tla/run.sh
-cargo test --locked -p jcode-serverless --lib
-cargo test --locked -p jcode-app-core --lib serverless
+cargo test --locked -p jcode-serverless --lib -- --test-threads=1
+cargo test --locked -p jcode-app-core --lib -- serverless tool::remote_exec::mobile_device tool::remote_exec::sandbox --test-threads=1
 cargo test --locked -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
 ```
 
-The formal workflow checks the first four commands (using a Python venv for
-Z3). Linux CI runs the app-core cohort. Kani records logs per harness and
-requires an explicit success for each expected name. TLC requires violations
-in the fault models. The SMT script rejects unknowns, timeouts and missing
-fault witnesses.
+The formal workflow checks the native Form contract before running Kani,
+Z3, TLC and the serverless library tests. Linux CI also runs the app-core
+cohort and the focused workspace gate.
+Kani records logs per harness and requires an explicit success for each
+expected name. The runner tests independently enumerate the required fault
+controls. TLC requires the expected outcomes for every checked-in configuration.
+The SMT script rejects unknowns, timeouts, duplicates and missing obligations.
+
+## Owner laptops and GitHub
+
+**Safety claim:** the owner route is usable only on the expressly selected
+live connection of the current verified tenant and turn. A mobile Git grant
+is usable only on its own private sandbox channel at issue, then by the same
+account's guest while that exact command and original turn are authorized.
+The guest receives a temporary ticket, not the GitHub token. These are checks
+at authorization time, not a promise to undo already accepted work.
+
+**Start with [native Form](form/README.md).** One gate specification supplies
+Kani's expected decisions and the shared binding and Git predicates for the
+Z3 and TLA+ models. Form proves tenant projection for arbitrary finite write
+histories and checks that neither an old laptop selection nor an upload can
+survive a change to its pinned turn or resource. The independent backend
+checks still cover Rust representations, flat registry layouts and ordering.
+The older Lean-based Form examples below concern different contracts.
+
+The normal Linux CI job checks Form and all generated bindings, then runs
+`python3 verification/kani/hosted.py --workspace-only`,
+the pinned TLC suite, the [Z3 registry proof](workspace.md), and the actual
+Rust fixture paths. The existing dispatch policy is unchanged. Run the same
+checks on the exact candidate before rolling a gateway. A passing run on an
+older commit or a distinct deployment branch is not a release check.
+
+| Production boundary | Checked behavior |
+| --- | --- |
+| `mobile_http.rs`, `turns.rs`, `mobile_device.rs` | A verified remote identity must match the signed tenant before preparing a workspace or registering a laptop. Missing, local or mismatched identity fails. |
+| `remote_exec/{sandbox,mobile_device}.rs`, `mobile_device/scope.rs` | The permit includes environment permission, tenant, session, live request identity, scope and both grant lifetimes. The selected connection is pinned, not resolved again by name. The device checks the scoped frame locally. |
+| `serverless_runtime/sandbox/ssh.rs`, `gateway/github.rs` | Verified guest metadata belongs to the socket, not the caller. The tenant and scoped session must match. The Git envelope is bound only after authenticated session preparation. |
+| `gateway/github/http.rs` | Only the local ingress attests the guest's dedicated IPv4. The second authorization after upload rechecks membership, registration pointer, source and lifetime. Retaining an upload cannot keep a registration alive. |
+
+Kani imports the real `workspace_access.rs` predicates. The account harness uses
+independent valid 1..4-byte names or `local`, including a missing verifier
+result. Turn and guest comparisons use the four representative labels below
+and a local turn. Booleans, 64-bit time/deadline pairs, IPv4 and IPv6 socket
+peers and optional IPv4 observations are symbolic over their full domains.
+The assertions also require the permitted cases. The focused runner checks
+six harnesses including the two original scope proofs. Fifteen temporary
+source mutations must each refute the intended assertion. The [two lifecycle
+models](../tla/README.md) separately check revocation order, interleaved
+same-name tenants and nonvacuous completions. Neither is a compiler proof
+that all paths through the runtime refine the model.
+
+The model starts with an authenticated binding. Pairing the phone receipt
+with a live computer message in `github/delivery.rs` is an upstream adapter,
+not a theorem about receipt delivery or the pairing timeout.
+
+The Rust tests use two simultaneous accounts, a warm sandbox and a laptop,
+loopback Git with synthetic OAuth and fine-grained tokens, and an upload
+paused across retirement and replacement of the same ID. They test redaction
+and routing, not all possible information flows. Assume correct account and
+clock inputs, private authenticated worker channels, accurate liveness and
+fresh ticket IDs. The [deployment contract](../../docs/SERVERLESS.md#opt-in-github-on-mobile)
+requires trustworthy ingress and exclusive egress per active **account**.
+An address is corroboration, not a principal. Same-account code can share a
+guest. Authorized laptop tools run with the OS user's authority. No proof of
+GitHub's permission enforcement, TLS, OAuth, the phone's Keychain, host or
+guest OS isolation, or arbitrary user code is claimed.
 
 ## What is checked
 
@@ -47,6 +110,17 @@ fault witnesses.
   Standard-library concatenation is trusted and exercised natively for all
   16,384 length pairs and an equal-label case. This is not a proof of the
   allocator or byte copies.
+* **Device grants.** Kani imports `gateway/mobile_device/scope.rs` and parses
+  `session_exec-a`, `*` and `@owner-v1`. Turn owner and tenant vary independently
+  over all valid 1..4-byte names plus `local`, both direct-mobile flags and six
+  session examples. Frame checks use that owner domain and the 12 literal keys
+  in `hosted_device_frames_are_scoped` (unwind 24 for both proofs). The runner
+  requires counterexamples when either owner check is weakened, `*` accepts
+  non-direct turns, or legacy grants accept an owner route. Native tests cover
+  every ASCII byte and all tenant/session length pairs 0..129 on fixed patterns.
+  The workspace proofs above cover the decision on supplied identity, expiry
+  and liveness inputs. Their provenance and correct invocation at dispatch
+  still require the adapter and integration checks.
 * **Workspace dispatch.** The production `remote_exec/policy.rs` selector is
   checked over all 24 combinations of scope, required-worker flag, worker mode
   and registration kind. Scoped or required sessions can select only a reverse
@@ -94,6 +168,7 @@ fault witnesses.
 | Login and grants | Validated `RemoteId` including serde. Hosted context derives identity from its private store and issues its grant from the same identity. | Correct account authority, signature security, expiry and operator authorization. |
 | Vault and provider | Scoped vault and OAuth keys, concurrent import, restart, rotation, BYOK and auth-proxy tests. | All external provider effects, temporary credentials, logging and cache behavior. |
 | Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
+| [Hosted session search](#hosted-session-search) | A native turn binds a tenant store and a session. Every scan checks the exact execution key. No ambient search fallback. | Correct login and store assignment, the filesystem assumptions above and the projection from stored turns to search results. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
 
 The [auth proxy test](../../crates/jcode-serverless/src/auth_proxy/credential_tests.rs)
@@ -131,6 +206,28 @@ public inputs. The SMT transition cannot establish this by itself. Closing it
 requires an inventory of effects, restricting ambient capabilities and verifying
 those adapters and their composition, including reload and async callbacks.
 Do not use passing CI as certification of the deployed service.
+
+### Hosted session search
+
+For a fixed query and unchanged account history, changing another account's
+history or the gateway's local files must not change the report, including
+counts, ordering and context. The boundary is the authenticated **account**.
+The current session identifies the caller, not the only chat it may search.
+
+* [Search.form](form/Search.form) proves that an allowed scope requires a
+  binding and both identities to match. A report over the owner's projected
+  row agrees with a solo run. The proof assumes the report reads only that
+  row. It does not prove the Rust implementation makes those reads.
+* [Reader tests](../../crates/jcode-serverless/src/gateway/session_search/tests.rs)
+  check execution keys, projection, limits and linked or replaced files.
+  [Runtime tests](../../crates/jcode-app-core/src/serverless_runtime/session_search_tests.rs)
+  compare complete nested tool receipts before and after foreign writes, and
+  require two simultaneous authenticated accounts using identical session IDs
+  to receive their own answer and surrounding prompt, never their peer's.
+* Run the [release canary](../../docs/SERVERLESS.md#verify-the-turn-not-just-the-listener)
+  on the exact binary before rollout. It requires a positive owner hit and
+  rejects foreign, host-local and external markers in the tool response.
+  A tool that always returns no results fails this check too.
 
 ### Vault insert refinement
 
