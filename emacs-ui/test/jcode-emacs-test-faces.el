@@ -163,10 +163,15 @@
                 (jcode-emacs--session-model session) "claude-opus-5")
           (let ((header (jcode-emacs-session-header-line session)))
             (should (string-match-p "● generating" header))
-            (should (string-match-p "◆ anthropic/claude-opus-5" header))
+            (should-not (string-match-p "anthropic/claude-opus-5" header))
             (should (eq (get-text-property
                          (string-match "●" header) 'face header)
-                        'jcode-emacs-running-face))))
+                        'jcode-emacs-running-face)))
+          (let ((input-header (jcode-emacs-input-header-line session)))
+            (should (string-match-p "◆ anthropic/claude-opus-5" input-header))
+            (should (eq (get-text-property
+                         (string-match "◆" input-header) 'face input-header)
+                        'jcode-emacs-header-icon-face))))
       (let ((buf (get-buffer jcode-emacs-panels-todos-buffer-name)))
         (when (buffer-live-p buf) (kill-buffer buf)))
       (jcode-emacs-test--cleanup ctx))))

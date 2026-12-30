@@ -53,7 +53,7 @@
   (setq-local mode-line-process '(:eval (jcode-emacs-input-status-line
                                          jcode-emacs-input--session)))
   (setq-local header-line-format
-              '(:eval (jcode-emacs-session-header-line
+              '(:eval (jcode-emacs-input-header-line
                        jcode-emacs-input--session))))
 
 (defun jcode-emacs-input-status-line (session)

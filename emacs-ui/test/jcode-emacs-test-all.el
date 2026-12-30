@@ -32,6 +32,7 @@
                   "jcode-emacs-test-folds"
                   "jcode-emacs-test-history-tools"
                   "jcode-emacs-test-tool-preview"
+                  "jcode-emacs-test-header-split"
                   "jcode-emacs-test-input-commands"
                   "jcode-emacs-test-follow"
                   "jcode-emacs-test-single-session"))

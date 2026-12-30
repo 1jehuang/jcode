@@ -147,11 +147,15 @@ A trailing newline does not create an extra empty line."
       (if (string-suffix-p "\n" text) (1- count) count))))
 
 (defun jcode-emacs-render-refresh-header (session)
-  "Request redisplay of SESSION's header line."
-  (let ((buf (jcode-emacs--session-buffer session)))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        (force-mode-line-update)))))
+  "Request redisplay of SESSION's transcript and input header lines."
+  (let ((buffers (delq nil
+                       (list (jcode-emacs--session-buffer session)
+                             (and (fboundp 'jcode-emacs--session-input-buffer)
+                                  (jcode-emacs--session-input-buffer session))))))
+    (dolist (buf buffers)
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (force-mode-line-update))))))
 
 (defun jcode-emacs-render-follow-paused-p (&optional buffer)
   "Return non-nil when a window showing BUFFER has paused auto-follow."

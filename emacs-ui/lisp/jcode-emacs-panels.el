@@ -93,25 +93,32 @@
 
 ;;; Header line
 
+(defun jcode-emacs-panels--header-title (session)
+  "Return the title text for SESSION's transcript header.
+An untitled session falls back to its `working_dir' as display title;
+show only that directory's basename so the transcript header does not
+repeat the full path already shown in the input header."
+  (let* ((title (jcode-emacs--session-display-title session))
+         (dir (jcode-emacs--session-working-dir session)))
+    (when (and (stringp title) (not (string-empty-p title)))
+      (let* ((title-path (directory-file-name (expand-file-name title)))
+             (dir-path (and (stringp dir)
+                            (not (string-empty-p dir))
+                            (directory-file-name (expand-file-name dir))))
+             (same-dir (and dir-path (equal title-path dir-path))))
+        (if same-dir
+            (let ((base (file-name-nondirectory title-path)))
+              (if (string-empty-p base) title-path base))
+          title)))))
+
 (defun jcode-emacs-panels-header-line (session)
-  "Return the header-line string for SESSION.
-Segments: model, status, context usage, latest turn usage, plus title
-and background progress when available."
+  "Return the transcript header-line string for SESSION.
+Segments: title, status, context usage, latest turn usage, plus
+background progress when available.  Model lives in the input buffer
+header line (see `jcode-emacs-input-header-line')."
   (if (null session)
       ""
-    (let* ((title (jcode-emacs--session-display-title session))
-           (provider (jcode-emacs--session-provider session))
-           (model (jcode-emacs--session-model session))
-           (effort (jcode-emacs--session-reasoning-effort session))
-           (model-part (cond
-                        ((and provider model)
-                         (format "%s/%s" provider model))
-                        (model model)
-                        (t "model: -")))
-           (model-part (if (and (stringp effort)
-                                (not (string-empty-p effort)))
-                           (format "%s (%s)" model-part effort)
-                         model-part))
+    (let* ((title (jcode-emacs-panels--header-title session))
            (status (or (jcode-emacs--session-status session) "idle"))
            (phase (jcode-emacs--session-connection-phase session))
            (turn-active (jcode-emacs-session-turn-active-p session))
@@ -151,9 +158,6 @@ and background progress when available."
         (push (propertize (format "[%s]" title)
                           'face 'jcode-emacs-header-session-face)
               parts))
-      (push (concat (propertize "◆ " 'face 'jcode-emacs-header-icon-face)
-                    (propertize model-part 'face 'jcode-emacs-header-name-face))
-            parts)
       (push (concat (propertize
                      (jcode-emacs-panels--status-glyph status)
                      'face (jcode-emacs-panels--status-face status))

@@ -620,9 +620,10 @@ Signals an error when SESSION has no live connection."
 ;;; Header line
 
 (defun jcode-emacs-session-header-line (session)
-  "Return the header-line string for SESSION.
-Includes the session's `working_dir' (with a warning when it no longer
-exists) and the paused-follow hint when applicable."
+  "Return the transcript header-line string for SESSION.
+Model and `working_dir' live in the input buffer header line; this line
+keeps title, status, context/usage, background progress and the
+paused-follow hint."
   (if (null session)
       ""
     (let* ((line (if (fboundp 'jcode-emacs-panels-header-line)
@@ -639,18 +640,7 @@ exists) and the paused-follow hint when applicable."
                       (let ((bg (jcode-emacs-tools-background-summary session)))
                         (when bg
                           (setq parts (append parts (list bg))))))
-                    (mapconcat #'identity parts " · "))))
-          (dir (jcode-emacs--session-working-dir session))
-          (dir-part
-           (cond
-            ((not (and (stringp dir) (not (string-empty-p dir)))) nil)
-            ((file-directory-p dir)
-             (propertize dir 'face 'jcode-emacs-link-face))
-            (t
-             (concat (propertize dir 'face 'jcode-emacs-warning-face)
-                     (propertize " (目录不存在)"
-                                 'face 'jcode-emacs-warning-face)))))
-          (line (if dir-part (concat line " · " dir-part) line)))
+                    (mapconcat #'identity parts " · ")))))
       (if (and (fboundp 'jcode-emacs-render-follow-paused-p)
                (jcode-emacs-render-follow-paused-p
                 (jcode-emacs--session-buffer session)))
@@ -658,6 +648,43 @@ exists) and the paused-follow hint when applicable."
                   (propertize "  ↓ 已暂停跟随（C-c j b 回到底部）"
                               'face 'jcode-emacs-warning-face))
         line))))
+
+(defun jcode-emacs-input-header-line (session)
+  "Return the input-buffer header-line string for SESSION.
+Shows only the provider/model (with reasoning effort when present) and
+the session `working_dir' (with a warning suffix when the directory no
+longer exists).  The paused-follow hint belongs to the transcript."
+  (if (null session)
+      ""
+    (let* ((provider (jcode-emacs--session-provider session))
+           (model (jcode-emacs--session-model session))
+           (effort (jcode-emacs--session-reasoning-effort session))
+           (model-part (cond
+                        ((and provider model)
+                         (format "%s/%s" provider model))
+                        (model model)
+                        (t "model: -")))
+           (model-part (if (and (stringp effort)
+                                (not (string-empty-p effort)))
+                           (format "%s (%s)" model-part effort)
+                         model-part))
+           (model-seg (concat
+                       (propertize "◆ " 'face 'jcode-emacs-header-icon-face)
+                       (propertize model-part
+                                   'face 'jcode-emacs-header-name-face)))
+           (dir (jcode-emacs--session-working-dir session))
+           (dir-part
+            (cond
+             ((not (and (stringp dir) (not (string-empty-p dir)))) nil)
+             ((file-directory-p dir)
+              (propertize dir 'face 'jcode-emacs-link-face))
+             (t
+              (concat (propertize dir 'face 'jcode-emacs-warning-face)
+                      (propertize " (目录不存在)"
+                                  'face 'jcode-emacs-warning-face))))))
+      (if dir-part
+          (concat model-seg " · " dir-part)
+        model-seg))))
 
 (provide 'jcode-emacs-session)
 

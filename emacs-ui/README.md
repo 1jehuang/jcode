@@ -40,6 +40,15 @@ bundled `lisp/` directory automatically.
    `jcode-emacs-input-window-height` for a fraction or line count).
    - Transcript buffer: `*jcode: <title> (<short-id>)*`.
    - Input buffer: `*jcode-emacs-input:<session-id>*`.
+   - Header lines are split to avoid duplication: the transcript header
+     shows `[title] · <status glyph> status (phase) · ctx · in/out ·
+     <background progress>` (plus the paused-follow hint while follow is
+     paused); the input header shows only `◆ provider/model (effort) ·
+     working_dir`. For an untitled session whose display title falls back
+     to `working_dir`, the transcript title uses only the directory
+     basename (`[proj]`) so the full path is never repeated there. Both
+     headers are refreshed together by the same render pass and are empty
+     when there is no session.
    - To switch to either buffer manually, use `C-x b` and type `*jcode`
      to complete (buffer names start with `*` and are hidden from
      `M-x list-buffers` by default unless you show all buffers).
@@ -124,14 +133,14 @@ Run `M-x customize-group RET jcode-emacs` to see both working-directory
 options together with the rest of the client settings.
 
 The resolved directory is recorded on the connection and becomes the
-session's `working_dir`; it is shown in the transcript and input
-buffer header lines (next to model/status/usage and the paused-follow
-warning), in the session-picker candidates, in the overview, and in the
-commits window (`git log`'s `default-directory`).  If an attached
-session's recorded directory no longer exists on disk, the session is
-still opened and its header line shows the directory with a warning
-suffix (`目录不存在`) instead of silently falling back to the current
-buffer's directory.  Invoking `M-x jcode-emacs`
+session's `working_dir`; it is shown in the input buffer header line
+(`◆ provider/model (effort) · working_dir`, and never in
+the transcript header), in the session-picker candidates, in the
+overview, and in the commits window (`git log`'s `default-directory`).
+If an attached session's recorded directory no longer exists on disk,
+the session is still opened and its input header line shows the
+directory with a warning suffix (`目录不存在`) instead of silently
+falling back to the current buffer's directory.  Invoking `M-x jcode-emacs`
 again while a live ready connection exists compares the requested
 directory with the connection's recorded directory: the same directory
 just reports the connection status, while a different directory starts a
@@ -225,7 +234,7 @@ terminal frames adapt automatically.
 | commit timeline | `● ` | `jcode-emacs-commit-face` | commit colors |
 | tool name | — | `jcode-emacs-tool-name-face` | `tool_color()` |
 | diff add / del | `+N` / `−N` | `jcode-emacs-diff-add-face` / `jcode-emacs-diff-del-face` | `diff_add_color()` / `diff_del_color()` |
-| header icon / name / session | `◆` | `jcode-emacs-header-icon-face` / `-name-face` / `-session-face` | `header_icon_color()` / `header_name_color()` / `header_session_color()` |
+| header icon / name / session | `◆` | `jcode-emacs-header-icon-face` / `-name-face` / `-session-face` | `header_icon_color()` / `header_name_color()` / `header_session_color()` (input header model segment) |
 
 Tool output lines are prefixed with a dim `│ ` (each prefix keeps
 `jcode-emacs-border-face`, only the line body uses `jcode-emacs-tool-face`);

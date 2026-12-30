@@ -94,7 +94,7 @@
                                     "model" "claude-opus-5"))
             (should (string-match-p
                      "Anthropic/claude-opus-5"
-                     (jcode-emacs-session-header-line session)))
+                     (jcode-emacs-input-header-line session)))
             ;; A second opening refreshes again despite the cached models.
             (let ((before (length (jcode-emacs-test-m3--sent ctx "list_models"))))
               (jcode-emacs-select-model session)
