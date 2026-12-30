@@ -78,6 +78,19 @@ class OutboundRefsCfgTestTests(unittest.TestCase):
         ])
         self.assertEqual(self.refs_for(source), {"real"})
 
+    def test_multiline_cfg_test_strings_do_not_leak_into_next_item(self):
+        for declaration in (
+            'const MESSAGE: &str = "hello\nworld";',
+            'const MESSAGE: &str = r#"hello\nworld"#;',
+        ):
+            with self.subTest(declaration=declaration):
+                source = "\n".join([
+                    "#[cfg(test)]",
+                    declaration,
+                    "fn prod() { crate::real::call(); }",
+                ])
+                self.assertEqual(self.refs_for(source), {"real"})
+
     def test_trailing_comments_after_semicolon_cfg_test_item_do_not_leak(self):
         cases = [
             "#[cfg(test)]\nmod tests; // don't include this\nfn prod() { crate::real::call(); }",
