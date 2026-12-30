@@ -53,6 +53,13 @@ The remainder is hidden behind a TAB-expandable overlay."
   :type 'integer
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-tool-preview-lines 12
+  "Maximum number of diff preview lines shown for edit tool cards.
+Aligned with the TUI inline diff limit; longer diffs show the first
+half and last half separated by a hidden-lines marker."
+  :type 'integer
+  :group 'jcode-emacs)
+
 (defcustom jcode-emacs-follow-output t
   "When non-nil, keep transcript windows that are at the bottom following output.
 Windows scrolled into history are left alone until

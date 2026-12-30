@@ -159,6 +159,7 @@ local session is closed per ADR-0008).
 | `jcode-emacs-prefix` | `"C-c j"` | Buffer-local command prefix (nil skips binding) |
 | `jcode-emacs-stream-flush-interval` | `0.05` | Coalescing interval for streaming events |
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
+| `jcode-emacs-tool-preview-lines` | `12` | Max changed lines shown in an edit tool's inline diff preview (TUI parity; longer diffs show first/last halves) |
 | `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
 | `jcode-emacs-working-directory` | `nil` | Working directory for new sessions (nil = invocation buffer's `default-directory`) |
 | `jcode-emacs-prompt-working-directory` | `t` | Prompt for the working directory on interactive startup; nil uses the buffer directory (also `C-u M-x jcode-emacs`) |
@@ -235,7 +236,15 @@ literal `input:` / `output:` labels: the input is only the header
 summary and the output body is the `│ `-prefixed lines.  History
 `role="tool"` rows are rebuilt as the same foldable cards (registered
 under `tool.id`, or `history-<index>` when the id is missing) and are
-folded by default.  Reasoning shows
+folded by default.  Edit tools (`apply_patch`, `patch`, `edit`,
+`multiedit`, `write`, `replace`) also render an inline diff preview
+from their input (`patch_text`, `old_string`/`new_string`, `content`,
+`edits`): up to `jcode-emacs-tool-preview-lines` (default 12) changed
+lines with the `│ ` prefix and `diff-added`/`diff-removed` faces;
+longer diffs keep the first and last halves and insert
+`… N 行已隐藏` in between.  The preview stays visible while the output
+region is folded; non-edit tools (for example `bash`) show only the
+header summary.  Reasoning shows
 `▸ 思考过程 · N 行` while folded and `▾ 思考过程` when expanded, and `C-c j
 E` / `C-c j X` apply to both reasoning and tool-output folds.  Todo
 checkboxes changed from the previous
