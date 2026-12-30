@@ -24,6 +24,10 @@
   "Maximum visible bytes of tool output before folding.
 This variable is `defcustom'-ed in `jcode-emacs.el'.")
 
+(defvar jcode-emacs-tool-preview-lines 12
+  "Maximum diff preview lines shown for edit tool cards.
+This variable is `defcustom'-ed in `jcode-emacs.el'.")
+
 (defconst jcode-emacs-tools-spinner-frames
   '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
   "Spinner frames used in running tool card headers.")
@@ -195,6 +199,261 @@ dim/diff/warning segments."
           (add-text-properties body-start line-end '(face diff-removed))))
         (forward-line 1)))))
 
+;;; Inline diff previews for edit tools
+
+(defun jcode-emacs-tools--canonical-name (name)
+  "Return the canonical tool NAME used for edit-tool matching."
+  (let ((name (if (and (stringp name)
+                       (string-prefix-p "functions." name))
+                  (substring name (length "functions."))
+                name)))
+    (pcase name
+      ((or "shell_exec" "shell" "Bash") "bash")
+      ("Write" "write")
+      ("Edit" "edit")
+      ("MultiEdit" "multiedit")
+      ("Patch" "patch")
+      ("ApplyPatch" "apply_patch")
+      (_ name))))
+
+(defun jcode-emacs-tools--edit-tool-name (name)
+  "Return canonical edit tool NAME when NAME is an edit tool, else nil."
+  (let ((canonical (jcode-emacs-tools--canonical-name name)))
+    (and (member canonical
+                 '("write" "edit" "multiedit" "patch" "apply_patch" "replace"))
+         canonical)))
+
+(defun jcode-emacs-tools--parse-input (rect)
+  "Parse edit tool input RECT (JSON string or hash-table) into a hash, or nil."
+  (cond
+   ((hash-table-p rect) rect)
+   ((and (stringp rect) (not (string-empty-p rect)))
+    (condition-case nil
+        (let ((json-object-type 'hash-table)
+              (json-array-type 'list)
+              (json-key-type 'string))
+          (json-read-from-string rect))
+      (error nil)))
+   (t nil)))
+
+(defun jcode-emacs-tools--input-string (input key)
+  "Return string INPUT[KEY] when present, else nil."
+  (let ((value (and (hash-table-p input) (gethash key input))))
+    (and (stringp value) value)))
+
+(defun jcode-emacs-tools--split-lines (text)
+  "Split TEXT into source lines without a trailing empty element."
+  (if (or (not (stringp text)) (string-empty-p text))
+      nil
+    (let ((lines (split-string text "\n")))
+      (if (and (> (length lines) 1)
+               (string-empty-p (car (last lines))))
+          (butlast lines)
+        lines))))
+
+(defun jcode-emacs-tools--diff-lines-from-strings (old new)
+  "Return changed lines between OLD and NEW as `+LINE'/`-LINE' strings."
+  (let* ((old-lines (jcode-emacs-tools--split-lines old))
+         (new-lines (jcode-emacs-tools--split-lines new))
+         (n (length old-lines))
+         (m (length new-lines)))
+    (cond
+     ((and (zerop n) (zerop m)) nil)
+     ((or (zerop n)
+          (zerop m)
+          (> (* n m) 200000))
+      (append (mapcar (lambda (line) (concat "-" line)) old-lines)
+              (mapcar (lambda (line) (concat "+" line)) new-lines)))
+     (t
+      (let ((table (make-vector (1+ n) nil)))
+        (dotimes (i (1+ n)) (aset table i (make-vector (1+ m) 0)))
+        (let ((i (1- n)))
+          (while (>= i 0)
+            (let ((j (1- m)))
+              (while (>= j 0)
+                (if (equal (nth i old-lines) (nth j new-lines))
+                    (aset (aref table i) j
+                          (1+ (aref (aref table (1+ i)) (1+ j))))
+                  (aset (aref table i) j
+                        (max (aref (aref table (1+ i)) j)
+                             (aref (aref table i) (1+ j)))))
+                (setq j (1- j))))
+            (setq i (1- i))))
+        (let ((i 0) (j 0) result)
+          (while (and (< i n) (< j m))
+            (cond
+             ((equal (nth i old-lines) (nth j new-lines))
+              (setq i (1+ i) j (1+ j)))
+             ((>= (aref (aref table (1+ i)) j)
+                  (aref (aref table i) (1+ j)))
+              (push (concat "-" (nth i old-lines)) result)
+              (setq i (1+ i)))
+             (t
+              (push (concat "+" (nth j new-lines)) result)
+              (setq j (1+ j)))))
+          (while (< i n)
+            (push (concat "-" (nth i old-lines)) result)
+            (setq i (1+ i)))
+          (while (< j m)
+            (push (concat "+" (nth j new-lines)) result)
+            (setq j (1+ j)))
+          (nreverse result)))))))
+
+(defun jcode-emacs-tools--collect-diff-lines (text)
+  "Collect `+LINE'/`-LINE' diff lines from patch TEXT, TUI-style."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let (lines)
+      (dolist (raw (split-string text "\n"))
+        (let* ((line (replace-regexp-in-string "\r$" "" raw))
+               (trimmed (string-trim line)))
+          (cond
+           ((or (string-empty-p trimmed)
+                (string= trimmed "...")
+                (string-prefix-p "diff --git " trimmed)
+                (string-prefix-p "index " trimmed)
+                (string-prefix-p "--- " trimmed)
+                (string-prefix-p "+++ " trimmed)
+                (string-prefix-p "@@ " trimmed)
+                (string-prefix-p "\\ No newline" trimmed)
+                (string-prefix-p "*** " trimmed))
+            nil)
+           ((or (string-prefix-p "+" line)
+                (string-prefix-p "-" line))
+            (push line lines))
+           (t
+            ;; Numbered summary lines like "12 + text" / "12 - text".
+            (let* ((numbered (string-trim-left line))
+                   (digits (and (string-match "\\`[0-9]+" numbered)
+                                (match-end 0))))
+              (when (and digits
+                         (let ((rest (substring numbered digits)))
+                           (or (string-prefix-p "+ " rest)
+                               (string-prefix-p "- " rest))))
+                (push numbered lines)))))))
+      (nreverse lines))))
+
+(defun jcode-emacs-tools--multiedit-lines (input)
+  "Collect preview diff lines from multiedit INPUT edits array."
+  (let* ((edits (and (hash-table-p input) (gethash "edits" input)))
+         (edits (cond ((vectorp edits) (append edits nil))
+                      ((listp edits) edits)
+                      (t nil)))
+         (lines nil))
+    (dolist (edit edits)
+      (when (hash-table-p edit)
+        (let ((old (or (jcode-emacs-tools--input-string edit "old_string") ""))
+              (new (or (jcode-emacs-tools--input-string edit "new_string") "")))
+          (unless (and (string-empty-p old) (string-empty-p new))
+            (setq lines
+                  (append lines
+                          (jcode-emacs-tools--diff-lines-from-strings old new)))))))
+    lines))
+
+(defun jcode-emacs-tools--input-diff-lines (name input)
+  "Return preview diff lines for edit tool NAME from parsed INPUT."
+  (let* ((tool (jcode-emacs-tools--edit-tool-name name))
+         (input (jcode-emacs-tools--parse-input input)))
+    (when (and tool (hash-table-p input))
+      (let ((edits (gethash "edits" input)))
+        (pcase tool
+          ("edit"
+           (if (and edits (or (vectorp edits) (listp edits)))
+               (jcode-emacs-tools--multiedit-lines input)
+             (jcode-emacs-tools--diff-lines-from-strings
+              (or (jcode-emacs-tools--input-string input "old_string") "")
+              (or (jcode-emacs-tools--input-string input "new_string") ""))))
+          ("replace"
+           (let ((old (or (jcode-emacs-tools--input-string input "old_string")
+                          (jcode-emacs-tools--input-string input "old")
+                          ""))
+                 (new (or (jcode-emacs-tools--input-string input "new_string")
+                          (jcode-emacs-tools--input-string input "new")
+                          "")))
+             (if (or (not (string-empty-p old)) (not (string-empty-p new)))
+                 (jcode-emacs-tools--diff-lines-from-strings old new)
+               (or (jcode-emacs-tools--collect-diff-lines
+                    (jcode-emacs-tools--input-string input "patch_text"))
+                   (let ((content (jcode-emacs-tools--input-string input "content")))
+                     (and content
+                          (mapcar (lambda (line) (concat "+" line))
+                                  (jcode-emacs-tools--split-lines content))))))))
+          ("multiedit" (jcode-emacs-tools--multiedit-lines input))
+          ("write"
+           (let ((content (or (jcode-emacs-tools--input-string input "content") "")))
+             (mapcar (lambda (line) (concat "+" line))
+                     (jcode-emacs-tools--split-lines content))))
+          ((or "patch" "apply_patch")
+           (jcode-emacs-tools--collect-diff-lines
+            (jcode-emacs-tools--input-string input "patch_text")))
+          (_ nil))))))
+
+(defun jcode-emacs-tools--preview-entries (name input)
+  "Return preview ENTRIES for NAME/INPUT.
+Each entry is (KIND . TEXT); KIND is `diff' or `hidden'."
+  (let ((lines (jcode-emacs-tools--input-diff-lines name input)))
+    (when lines
+      (let* ((limit (if (boundp 'jcode-emacs-tool-preview-lines)
+                        (max 0 jcode-emacs-tool-preview-lines)
+                      12))
+             (total (length lines)))
+        (if (<= total limit)
+            (mapcar (lambda (line) (cons 'diff line)) lines)
+          (let* ((head (/ (+ limit 1) 2))
+                 (tail (- limit head))
+                 (shown (+ head tail))
+                 (hidden (- total shown))
+                 (before (cl-subseq lines 0 head))
+                 (after (cl-subseq lines (- total tail))))
+            (append
+             (mapcar (lambda (line) (cons 'diff line)) before)
+             (list (cons 'hidden (format "… %d 行已隐藏" hidden)))
+             (mapcar (lambda (line) (cons 'diff line)) after))))))))
+
+(defun jcode-emacs-tools--render-preview (session card)
+  "Render CARD's inline diff preview region on SESSION.
+Preview sits between the header line and the output region so it stays
+visible even while the output is folded."
+  (let* ((buf (jcode-emacs--session-buffer session))
+         (ostart (jcode-emacs--tool-card-output-start card))
+         (oend (jcode-emacs--tool-card-output-end card))
+         (header-end (jcode-emacs--tool-card-header-end card)))
+    (when (and buf (buffer-live-p buf))
+      (with-current-buffer buf
+        (jcode-emacs--with-ui
+          (let ((h (and header-end (marker-position header-end)))
+                (s (and ostart (marker-position ostart)))
+                (e (and oend (marker-position oend))))
+            (when (and h s e)
+              (let* ((preview-start (1+ h))
+                     (old-output-len (- e s))
+                     (entries
+                      (jcode-emacs-tools--preview-entries
+                       (jcode-emacs--tool-card-name card)
+                       (or (jcode-emacs--tool-card-input-text card) ""))))
+                (goto-char preview-start)
+                (delete-region preview-start s)
+                (dolist (entry entries)
+                  (let ((kind (car entry))
+                        (text (cdr entry)))
+                    (insert (propertize "│ " 'face 'jcode-emacs-border-face))
+                    (let ((line-start (point)))
+                      (insert text)
+                      (add-text-properties
+                       line-start (point)
+                       (list 'face (if (eq kind 'hidden)
+                                       'jcode-emacs-idle-face
+                                     'jcode-emacs-tool-face))))
+                    (insert "\n")))
+                (let ((preview-end (point)))
+                  (when (> preview-end preview-start)
+                    (jcode-emacs-tools--apply-diff-faces
+                     preview-start preview-end)
+                    (add-text-properties
+                     preview-start preview-end
+                     (list 'jcode-emacs-tool-card card)))
+                  (set-marker ostart preview-end)
+                  (set-marker oend (+ preview-end old-output-len)))))))))))
+
 ;;; Card creation and header updates
 
 (defun jcode-emacs-tools--create-card (session call-id name)
@@ -319,7 +578,8 @@ separate body line or literal `input:' label)."
   (when (and (stringp delta) (not (string-empty-p delta)))
     (setf (jcode-emacs--tool-card-input-text card)
           (concat (or (jcode-emacs--tool-card-input-text card) "") delta))
-    (jcode-emacs-tools--update-header session card)))
+    (jcode-emacs-tools--update-header session card)
+    (jcode-emacs-tools--render-preview session card)))
 
 (defun jcode-emacs-tools--insert-output (text)
   "Insert TEXT with a dim `│ ' prefix on every line.
@@ -503,6 +763,7 @@ summarized in the header, and CONTENT is the folded `│ ' body."
           (jcode-emacs--tool-card-output-done card) t
           (jcode-emacs--tool-card-output-user-expanded card) nil)
     (jcode-emacs-tools--set-status session card 'done)
+    (jcode-emacs-tools--render-preview session card)
     (jcode-emacs-tools--render-output session card)
     card))
 
