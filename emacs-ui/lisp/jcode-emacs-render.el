@@ -20,6 +20,9 @@
 (require 'jcode-emacs-faces)
 (require 'jcode-emacs-session)
 
+(declare-function jcode-emacs-tools-insert-history-card "jcode-emacs-tools"
+                  (session call-id name input content))
+
 (defvar jcode-emacs-follow-output t
   "Whether transcript windows at the bottom follow new output.
 This variable is `defcustom'-ed in `jcode-emacs.el'.")
