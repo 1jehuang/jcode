@@ -59,6 +59,10 @@ bundled `lisp/` directory automatically.
    global binding; customize `jcode-emacs-prefix` (nil disables it). If
    you `setq` it directly rather than via Customize, call
    `M-x jcode-emacs-install-keybindings` to apply.
+   `C-c j L` (`M-x jcode-emacs-restore-layout`) restores the canonical
+   window layout from any buffer: transcript above, input below, focus
+   in the input buffer, and the side window back on the configured side
+   unless you hid it.
 4. Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
    walks the send history. Transcript buffer: `TAB` folds/unfolds cards
    and reasoning blocks. Completed tool output (including tool cards
@@ -111,6 +115,34 @@ Transcript buffer 中的工具卡（运行时与历史重建）和思考块都�
 
 在没有可折叠内容的行上按 `TAB` 不会报错，只在 echo area 提示
 「此处没有可折叠内容；在折叠行上按 TAB」。
+
+## 窗口布局与恢复
+
+当前会话的规范布局是：**transcript 在上、input 在下、侧窗在右侧**
+（侧窗位置/宽度由 `jcode-emacs-side-window-side` /
+`jcode-emacs-side-window-width` 控制）。`input` 窗口高度由
+`jcode-emacs-input-window-height` 决定（比例或行数，过小 frame 会
+按 `window-min-height` clamp，不报错）。
+
+如果执行了 `C-x 1`、`C-x 2` 或手工关掉了 input/侧窗，按 `C-c j L`
+（`M-x jcode-emacs-restore-layout`）即可一键恢复：
+
+1. 收拢当前 frame 的其它分屏（`delete-other-windows`）；
+2. 当前窗口显示会话 transcript；
+3. 按 `jcode-emacs-input-window-height` 在下方拆出 input 窗口；
+4. 焦点进入 input 窗口，point 放到末尾，可直接输入；
+5. 若该会话的侧窗已启用且未被隐藏，按原 source 在配置的一侧恢复；
+   如果你用 `C-c j S` 隐藏过侧窗（`jcode-emacs--session-side-window-hidden`
+   为 `t`），恢复布局不会擅自重新打开它，需要时再按 `C-c j S`。
+
+`C-c j L` 可以在任意 buffer/窗口中调用，它会用当前会话
+（`jcode-emacs-session-current`）而不是当前 buffer 作为目标；没有会话时
+会提示先执行 `M-x jcode-emacs`。非交互/batch 调用只返回 input buffer，
+不改变窗口布局。
+
+`C-c j e`（`M-x jcode-emacs-focus-input`）只把焦点跳到 input buffer
+（`pop-to-buffer`），不会收拢多余分屏，也不会恢复上下两窗的高度比例；
+需要重建整套布局时用 `C-c j L`。
 
 ## Working directory
 
