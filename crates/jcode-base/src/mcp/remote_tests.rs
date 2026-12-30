@@ -21,6 +21,8 @@ struct Plan {
     legacy: bool,
     fallback_status: u16,
     post_sse: bool,
+    post_sse_prefix: &'static str,
+    post_sse_chunk_size: usize,
     endpoint: Option<String>,
     omit_endpoint: bool,
     initialize_status: Option<u16>,
@@ -36,6 +38,8 @@ impl Default for Plan {
             legacy: false,
             fallback_status: 405,
             post_sse: false,
+            post_sse_prefix: "",
+            post_sse_chunk_size: 7,
             endpoint: None,
             omit_endpoint: false,
             initialize_status: None,
@@ -380,10 +384,10 @@ async fn serve(socket: TcpStream, state: Arc<FixtureState>) -> Result<()> {
     if plan.post_sse {
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n{session}\r\n").as_bytes()).await?;
         let event = format!(
-            "\u{feff}: comment\revent: message\rdata: {{\rdata: \"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\rdata: {reply}\r\r"
+            "\u{feff}{}: comment\revent: message\rdata: {{\rdata: \"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\r\rdata: {reply}\r\r",
+            plan.post_sse_prefix
         );
-        // Deliberately fragment CRLF and UTF-8 across actual HTTP chunks.
-        for fragment in event.as_bytes().chunks(7) {
+        for fragment in event.as_bytes().chunks(plan.post_sse_chunk_size) {
             chunk(&mut socket, fragment).await?;
         }
         socket.write_all(b"0\r\n\r\n").await?;
@@ -483,6 +487,63 @@ async fn public_post_sse_fragmentation_notifications_and_multiline_json() {
         "{\"word\":\"héllo 🦀\"}"
     );
     client.shutdown().await;
+}
+
+const SSE_PRIMING_EVENT: &str = "data:\nid: 0\nretry: 3000\n\n";
+
+async fn assert_post_sse_priming_connects(chunk_size: usize) {
+    let fixture = Fixture::start(Plan {
+        post_sse: true,
+        post_sse_prefix: SSE_PRIMING_EVENT,
+        post_sse_chunk_size: chunk_size,
+        ..Plan::default()
+    })
+    .await;
+    let mut client = fixture.connect("http").await;
+    assert_eq!(client.server_info().unwrap().name, "localhost");
+    assert_eq!(client.tools()[0].name, "echo");
+    assert_eq!(
+        text(client.call_tool("echo", json!({"ok":true})).await.unwrap()),
+        "{\"ok\":true}"
+    );
+    assert!(!fixture.state.ordering_violation.load(Ordering::SeqCst));
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_post_sse_priming_in_same_chunk() {
+    assert_post_sse_priming_connects(usize::MAX).await;
+}
+
+#[tokio::test]
+async fn public_post_sse_priming_across_chunks() {
+    assert_post_sse_priming_connects(1).await;
+}
+
+#[tokio::test]
+async fn public_post_sse_rejects_nonempty_invalid_json() {
+    for prefix in ["data: {bad\n\n", "data:  \n\n"] {
+        let fixture = Fixture::start(Plan {
+            post_sse: true,
+            post_sse_prefix: prefix,
+            ..Plan::default()
+        })
+        .await;
+        let err = McpClient::connect("invalid-sse".into(), &fixture.config("http"))
+            .await
+            .err()
+            .expect("malformed nonempty data must fail initialization");
+        assert!(
+            format!("{err:#}").contains("MCP SSE returned invalid JSON"),
+            "{err:#}"
+        );
+        assert!(
+            !fixture
+                .requests()
+                .iter()
+                .any(|r| r.body["method"] == "tools/list")
+        );
+    }
 }
 
 #[tokio::test]

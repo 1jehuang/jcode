@@ -728,6 +728,11 @@ async fn streamable_post_inner(
                     .as_deref()
                     .is_none_or(|kind| kind.is_empty() || kind == "message")
                 {
+                    // Streamable HTTP may prime the stream with an empty data event.
+                    // It is not a JSON-RPC message.
+                    if event.data.is_empty() {
+                        continue;
+                    }
                     let value = serde_json::from_str::<Value>(&event.data)
                         .map_err(|err| format!("MCP SSE returned invalid JSON: {err}"))?;
                     state.dispatch(value).await;
