@@ -623,6 +623,9 @@
           (let ((req (jcode-emacs-test-m3--last-sent ctx "create_session")))
             (should req)
             (should (equal (gethash "working_dir" req) "/tmp/workdir/"))
+            ;; Single-session model: creating new1 closed the old ctx session.
+            (should-not (jcode-emacs-session-get "s-m3"))
+            (should-not (buffer-live-p (jcode-emacs--session-buffer session)))
             (let ((before (length (jcode-emacs-test-m3--sent ctx "get_history"))))
               (jcode-emacs-test-m3--feed-reply
                ctx (gethash "id" req) "attached"
@@ -638,12 +641,13 @@
                                "New session"))
                 (should (= (length (jcode-emacs-test-m3--sent ctx "get_history"))
                            (1+ before))))))
-          ;; fork_session -> session_forked opens a new buffer, original kept.
-          (let ((orig-buf (jcode-emacs--session-buffer session)))
-            (jcode-emacs-fork-session conn "s-m3")
+          ;; fork_session -> session_forked replaces new1 with fork1.
+          (let ((orig-buf (jcode-emacs--session-buffer
+                           (jcode-emacs-session-get "new1"))))
+            (jcode-emacs-fork-session conn "new1")
             (let ((req (jcode-emacs-test-m3--last-sent ctx "fork_session")))
               (should req)
-              (should (equal (gethash "session_id" req) "s-m3"))
+              (should (equal (gethash "session_id" req) "new1"))
               (jcode-emacs-test-m3--feed-reply
                ctx (gethash "id" req) "session_forked"
                (list (cons 'session
@@ -654,40 +658,47 @@
               (let ((forked (jcode-emacs-session-get "fork1")))
                 (should forked)
                 (should (buffer-live-p (jcode-emacs--session-buffer forked)))
-                (should (buffer-live-p orig-buf))
+                (should-not (jcode-emacs-session-get "new1"))
+                (should-not (buffer-live-p orig-buf))
                 (should-not (eq (jcode-emacs--session-buffer forked) orig-buf)))))
           ;; transfer_session request variant.
-          (jcode-emacs-transfer-session conn "s-m3")
+          (jcode-emacs-transfer-session conn "fork1")
           (should (jcode-emacs-test-m3--last-sent ctx "transfer_session"))
           ;; archive / restore / rename request shapes and Ok replies.
-          (jcode-emacs-archive-session conn "s-m3")
+          (let ((forked (jcode-emacs-session-get "fork1")))
+            (jcode-emacs-archive-session conn "fork1")
           (let ((req (jcode-emacs-test-m3--last-sent ctx "archive_session")))
             (should req)
-            (should (equal (gethash "session_id" req) "s-m3"))
+            (should (equal (gethash "session_id" req) "fork1"))
             (jcode-emacs-test-m3--feed-reply
              ctx (gethash "id" req) "ok" nil)
-            (should (jcode-emacs--session-archived session)))
-          (jcode-emacs-restore-session conn "s-m3")
+            (should (jcode-emacs--session-archived forked)))
+          (jcode-emacs-restore-session conn "fork1")
           (let ((req (jcode-emacs-test-m3--last-sent ctx "restore_session")))
             (should req)
             (jcode-emacs-test-m3--feed-reply
              ctx (gethash "id" req) "ok" nil)
-            (should-not (jcode-emacs--session-archived session)))
-          (jcode-emacs-rename-session conn "s-m3" "Renamed Chat")
+            (should-not (jcode-emacs--session-archived forked)))
+          (jcode-emacs-rename-session conn "fork1" "Renamed Chat")
           (let ((req (jcode-emacs-test-m3--last-sent ctx "rename_session")))
             (should req)
             (should (equal (gethash "title" req) "Renamed Chat")))
           ;; session_renamed updates title, buffer name and header line.
-          (jcode-emacs-test-m3--event
-           ctx "session_renamed"
-           '((title . "Renamed Chat") (display_title . "Renamed Chat")))
-          (jcode-emacs-session-flush session)
-          (should (equal (jcode-emacs--session-display-title session)
+          (jcode-emacs-test--feed-text
+           ctx
+           (concat (json-encode
+                    (list (cons 'v 1) (cons 'ev "session_renamed")
+                          (cons 'session_id "fork1")
+                          (cons 'title "Renamed Chat")
+                          (cons 'display_title "Renamed Chat")))
+                   "\n"))
+          (jcode-emacs-session-flush forked)
+          (should (equal (jcode-emacs--session-display-title forked)
                          "Renamed Chat"))
           (should (string-match-p "Renamed Chat"
-                                  (buffer-name (jcode-emacs--session-buffer session))))
+                                  (buffer-name (jcode-emacs--session-buffer forked))))
           (should (string-match-p "Renamed Chat"
-                                  (jcode-emacs-session-header-line session))))
+                                  (jcode-emacs-session-header-line forked)))))
       (dolist (id '("new1" "fork1"))
         (jcode-emacs-test-m3--cleanup-session id))
       (jcode-emacs-test--cleanup ctx))))

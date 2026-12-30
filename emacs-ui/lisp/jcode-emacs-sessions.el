@@ -141,6 +141,10 @@ starts a fresh connection (one session, one connection per ADR-0004)."
                 (jcode-emacs--connection-session conn) session))
         (if (jcode-emacs-sessions--start-connection conn)
             (progn
+              ;; Keep the global handle on the active connection so a
+              ;; session never runs beside a stale bootstrap bridge.
+              (when (boundp 'jcode-emacs--connection)
+                (set 'jcode-emacs--connection conn))
               (jcode-emacs-sessions--when-ready conn on-ready)
               conn)
           (when session
@@ -308,6 +312,7 @@ Creates missing session state/buffers and returns the session."
     (when (and (stringp id) (not (string-empty-p id)))
       (let* ((existing (jcode-emacs-session-get id))
              (session (or existing (jcode-emacs-session-create id))))
+        (jcode-emacs-session--close-others session)
         (when conn
           (let ((current (jcode-emacs--session-connection session)))
             (when (or (null current)
@@ -488,6 +493,7 @@ request; opening after its buffer was killed recreates the buffer."
                    ((jcode-emacs--session-p info-or-id) info-or-id)
                    ((and (stringp id) (jcode-emacs-session-get id)))
                    (t nil))))
+    (jcode-emacs-session--close-others session)
     (unless session
       (setq session (jcode-emacs-session-create id)))
     (when source
@@ -537,6 +543,7 @@ On reply, bind/reuse the session buffer, fetch history and show it.
 When SOURCE is a connection already bound to another session, a fresh
 connection is created for SESSION-ID (ADR-0004)."
   (let* ((session (jcode-emacs-session-get session-id))
+         (_ (jcode-emacs-session--close-others session))
          (raw-source (ignore-errors (jcode-emacs-sessions--raw-connection source)))
          (source-conn (and raw-source
                            (jcode-emacs-sessions--live-connection-p raw-source)
@@ -606,6 +613,7 @@ SOURCE may be a connection/session/nil.  If SOURCE's connection already
 serves another session, a fresh connection is created and `hello' runs
 before `create_session'."
   (let* ((raw (ignore-errors (jcode-emacs-sessions--raw-connection source)))
+         (_ (jcode-emacs-session--close-others nil))
          (source-conn (and raw
                            (jcode-emacs-sessions--live-connection-p raw)
                            raw))
@@ -628,6 +636,8 @@ before `create_session'."
      (t
       (let ((conn (jcode-emacs-sessions--make-connection nil)))
         (when (jcode-emacs-sessions--start-connection conn)
+          (when (boundp 'jcode-emacs--connection)
+            (set 'jcode-emacs--connection conn))
           (jcode-emacs-sessions--when-ready
            conn
            (lambda (c) (jcode-emacs-sessions--send-create c params)))))))))
@@ -637,10 +647,13 @@ before `create_session'."
 Reuses CONN for custom/test transports; for real connections a fresh
 connection is dedicated to the forked session."
   (let* ((info (and (hash-table-p frame) (gethash "session" frame)))
-         (id (and (hash-table-p info) (gethash "session_id" info))))
+         (id (and (hash-table-p info) (gethash "session_id" info)))
+         (target (and (stringp id) (jcode-emacs-session-get id))))
+    (jcode-emacs-session--close-others target)
     (if (and (stringp id)
              (or (jcode-emacs-sessions--custom-connection-p conn)
-                 (null (jcode-emacs-sessions--connection-owner conn))))
+                 (and (jcode-emacs-sessions--live-connection-p conn)
+                      (null (jcode-emacs-sessions--connection-owner conn)))))
         (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
           (when session
             (jcode-emacs-sessions-request-history session)

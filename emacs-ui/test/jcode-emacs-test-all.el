@@ -31,7 +31,8 @@
                   "jcode-emacs-test-faces"
                   "jcode-emacs-test-folds"
                   "jcode-emacs-test-input-commands"
-                  "jcode-emacs-test-follow"))
+                  "jcode-emacs-test-follow"
+                  "jcode-emacs-test-single-session"))
     (load (expand-file-name file dir) nil 'nomessage)))
 
 (provide 'jcode-emacs-test-all)

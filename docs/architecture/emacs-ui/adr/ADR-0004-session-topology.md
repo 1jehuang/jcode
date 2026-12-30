@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-27
+- Amended: ADR-0008（单会话模型替换多会话并存部分，2026-12-30）
 - Related: ARCHITECTURE.md §4.3、§4.4.3；PARITY.md §4
 
 ## Context

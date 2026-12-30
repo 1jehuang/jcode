@@ -230,7 +230,7 @@ rejects `send_message' for a different session like the real bridge."
                                   (jcode-emacs--connection-last-error conn2))))))))
 
 (ert-deftest jcode-emacs-test-m4-per-session-connections ()
-  "Two sessions attach on separate connections; kill one leaves the other usable."
+  "Switching sessions replaces the old one and gives the active session one connection."
   (skip-unless (executable-find "python3"))
   (let* ((script (jcode-emacs-test-m4--write-multisession-bridge))
          (jcode-emacs-jcode-command script)
@@ -252,48 +252,44 @@ rejects `send_message' for a different session like the real bridge."
           (let ((sa (jcode-emacs-session-get "s-a")))
             (should sa)
             (should (eq (jcode-emacs--session-connection sa) conn))
-            ;; Attaching B must NOT reuse A's attached connection.
-            (jcode-emacs-sessions-attach conn "s-b")
-            (should (jcode-emacs-test--wait-until
-                     (lambda () (jcode-emacs-session-get "s-b")) 5))
-            (let* ((sb (jcode-emacs-session-get "s-b"))
-                   (ca (jcode-emacs--session-connection sa))
-                   (cb (jcode-emacs--session-connection sb)))
-              (should sb)
-              (should ca)
-              (should cb)
-              (should-not (eq ca cb))
-              ;; Both sessions send successfully on their own connection.
-              (jcode-emacs-session-send-message sa "hello from A")
-              (jcode-emacs-session-send-message sb "hello from B")
+            (let ((ca (jcode-emacs--session-connection sa))
+                  (buf-a (jcode-emacs--session-buffer sa)))
+              ;; Attaching B replaces A: A is closed, its buffer killed and
+              ;; its bridge stopped; B gets a fresh dedicated connection.
+              (jcode-emacs-sessions-attach conn "s-b")
+              (should (jcode-emacs-test--wait-until
+                       (lambda () (jcode-emacs-session-get "s-b")) 5))
+              (should-not (jcode-emacs-session-get "s-a"))
+              (should-not (buffer-live-p buf-a))
               (should (jcode-emacs-test--wait-until
                        (lambda ()
-                         (and (null (string-match-p
-                                     "send error"
-                                     (jcode-emacs-test--buffer-string sa)))
-                              (null (string-match-p
-                                     "send error"
-                                     (jcode-emacs-test--buffer-string sb)))))
-                       2))
-              ;; Killing A's buffer detaches/unregisters it and stops its process.
-              (let ((buf-a (jcode-emacs--session-buffer sa)))
-                (kill-buffer buf-a)
-                (should-not (jcode-emacs-session-get "s-a"))
-                (should-not (jcode-emacs--session-buffer sa))
-                (should-not (and (jcode-emacs--connection-process ca)
-                                 (process-live-p (jcode-emacs--connection-process ca)))))
-              ;; B's connection and buffer remain usable.
-              (should (jcode-emacs-session-get "s-b"))
-              (should (buffer-live-p (jcode-emacs--session-buffer sb)))
-              (jcode-emacs-session-send-message sb "still works")
-              (should (jcode-emacs-test--wait-until
-                       (lambda ()
-                         (null (string-match-p
-                                "send error"
-                                (jcode-emacs-test--buffer-string sb))))
-                       2))
-              (should (string-match-p "still works"
-                                      (jcode-emacs-test--buffer-string sb))))))
+                         (and (not (and (jcode-emacs--connection-process ca)
+                                        (process-live-p
+                                         (jcode-emacs--connection-process ca))))))
+                       5))
+              (let* ((sb (jcode-emacs-session-get "s-b"))
+                     (cb (jcode-emacs--session-connection sb)))
+                (should sb)
+                (should cb)
+                (should-not (eq ca cb))
+                (should (eq jcode-emacs--connection cb))
+                ;; Only B is registered and its connection works.
+                (should (= (length (jcode-emacs-session-list)) 1))
+                (jcode-emacs-session-send-message sb "hello from B")
+                (should (jcode-emacs-test--wait-until
+                         (lambda ()
+                           (null (string-match-p
+                                  "send error"
+                                  (jcode-emacs-test--buffer-string sb))))
+                         2))
+                (should (string-match-p "hello from B"
+                                        (jcode-emacs-test--buffer-string sb)))
+                ;; Killing B's transcript stops its bridge too.
+                (kill-buffer (jcode-emacs--session-buffer sb))
+                (should-not (jcode-emacs-session-get "s-b"))
+                (should-not (and (jcode-emacs--connection-process cb)
+                                 (process-live-p
+                                  (jcode-emacs--connection-process cb))))))))
       (when (jcode-emacs--connection-p conn)
         (ignore-errors (jcode-emacs-transport-stop conn)))
       (when (buffer-live-p bootstrap) (kill-buffer bootstrap))

@@ -49,7 +49,7 @@
 | 25 | archive / restore / rename | `C-c j a` / `r` / `R`（`jcode-emacs-archive/restore/rename-session`；attach-image 为 `v`） | P1 | 对齐命令表（picker 用 `completing-read`，不单独建键位） |
 | 26 | session recovery 续跑提示 | 转录内提示卡 + `y/n` 确认后 `send_message` | P1 | `session_recovery` |
 | 27 | 标题自动更新 | header-line + buffer 名更新 | P1 | `session_renamed` |
-| 28 | 多窗口 workspace | 原生窗口/`tab-bar` + 每 session 一 buffer | P2 | 不实现 TUI workspace |
+| 28 | 多窗口 workspace | 原生窗口/`tab-bar` + 每 Emacs 一个 session buffer（ADR-0008 单会话，切换会话替换当前） | P2 | 不实现 TUI workspace |
 
 ## 5. 面板与信息
 
@@ -98,3 +98,7 @@ v1 通过的最低集合 = 上表所有 **P0** 行：
 3. turn 结束状态（成功/异常/取消）与 header-line 状态一致；
 4. todo 面板、模型信息、usage 显示；
 5. 会话切换与 buffer 生命周期安全（不误杀 daemon session）。
+
+会话一致性：本地 UI 采用单会话模型（ADR-0008）——新建/切换/fork/transfer
+先关闭旧会话并停止其 api-bridge；kill 任一会话 buffer 或退出 Emacs 都停止
+对应/全部活动连接，但不会归档或删除 daemon 侧 session。
