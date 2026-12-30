@@ -14,6 +14,7 @@ impl TokenUsage {
 /// One provider attempt, not a whole turn. A terminal receipt can arrive on
 /// either side of the counters, so only assess coverage when taking a snapshot.
 pub(super) struct AttemptUsage {
+    mobile: Option<MobileReceipts>,
     provider: String,
     requested_model: String,
     pub(super) mirror: bool,
@@ -23,8 +24,14 @@ pub(super) struct AttemptUsage {
 }
 
 impl AttemptUsage {
-    pub(super) fn for_provider(provider: &dyn crate::provider::Provider) -> Self {
+    pub(super) fn for_agent(agent: &Agent) -> Self {
+        let provider = agent.provider.as_ref();
+        let mobile = agent.mobile_receipts.get().cloned();
+        if let Some(receipts) = &mobile {
+            receipts.clear_model();
+        }
         Self {
+            mobile,
             provider: provider.name().to_owned(),
             requested_model: provider.model(),
             mirror: provider.relays_remote_agent_activity(),
@@ -35,9 +42,26 @@ impl AttemptUsage {
     }
 
     pub(super) fn rollback(&mut self) {
+        if let Some(receipts) = &self.mobile {
+            receipts.clear_model();
+        }
         self.counters = Default::default();
         self.prompt_tokens = None;
         self.receipt = None;
+    }
+
+    pub(super) fn observe_mobile_model(
+        &self,
+        model: &str,
+        auth: Option<jcode_provider_core::ServingAuth>,
+    ) {
+        // A relay's own serving state also handles account switches and
+        // handoffs. Never revive a stale progress model from a local copy.
+        if !self.mirror
+            && let Some(receipts) = &self.mobile
+        {
+            receipts.observe_model(&self.provider, &self.requested_model, model, auth);
+        }
     }
 
     pub(super) fn observe(
@@ -146,6 +170,13 @@ impl Agent {
     /// Keep native counters for session statistics and count each cache token
     /// only once in the context gauge and total, including on delegated calls.
     pub(super) async fn record_attempt_metrics(&self, usage: &AttemptUsage) {
+        if let Some(receipts) = &usage.mobile {
+            let nanos = match usage.pricing() {
+                Some(UsagePricingStatus::Metered { nanos }) => Some(nanos),
+                _ => None,
+            };
+            receipts.record(nanos, usage.mirror);
+        }
         if usage.mirror {
             crate::telemetry::ProviderUsage::from(usage.counters()).record_mirrored_session();
         } else if usage.is_empty() {

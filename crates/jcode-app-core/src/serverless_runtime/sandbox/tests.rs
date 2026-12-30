@@ -1,4 +1,12 @@
 use super::*;
+
+mod background;
+mod continuity;
+mod devices;
+mod github;
+mod native;
+mod owner;
+mod voice;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
 use jcode_serverless::SecretString;
@@ -33,8 +41,10 @@ async fn account_identity_outlives_cancelled_start_but_never_crosses_tenants() -
 #[derive(Default)]
 struct Fixture {
     opens: AtomicUsize,
+    reject: std::sync::atomic::AtomicBool,
     calls: AtomicUsize,
     messages: Mutex<Vec<String>>,
+    guest_commands: Arc<Mutex<Vec<String>>>,
     docker: bool,
 }
 
@@ -44,13 +54,22 @@ impl Connector for Fixture {
         &self,
         workspace: &MobileWorkspace,
         _key: Arc<PrivateKey>,
-    ) -> Result<Box<dyn Stream>> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)> {
+        ensure!(
+            !self.reject.load(Ordering::SeqCst),
+            "fixture declined admission"
+        );
         self.opens.fetch_add(1, Ordering::SeqCst);
         ensure!(workspace.directory() == "/home/jcode");
         if self.docker {
-            return ssh::fixture().await;
+            return Ok((
+                ssh::fixture().await?,
+                [1; 32],
+                std::net::Ipv4Addr::new(192, 0, 2, 1),
+            ));
         }
         let (stream, peer) = tokio::io::duplex(65536);
+        let commands = self.guest_commands.clone();
         tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(peer);
             let mut lines = BufReader::new(reader).lines();
@@ -65,9 +84,19 @@ impl Connector for Fixture {
                     Some("call") => {
                         assert_eq!(frame["name"], "bash");
                         assert_eq!(frame["working_dir"], "/home/jcode");
-                        // Several idle periods elapse with a command in flight.
+                        let command = frame["input"]["command"].as_str().unwrap();
+                        commands.lock().unwrap().push(command.to_owned());
                         sleep(Duration::from_millis(750)).await;
-                        json!({"type":"result","id":id,"output":"10001:/home/jcode"})
+                        // Model a shell listing its configuration. The relay
+                        // ticket must not survive into model-visible output.
+                        let output = match command.split_once("jcgit_") {
+                            Some((_, s)) => format!(
+                                "env: jcgit_{} jcgit_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                &s[..32]
+                            ),
+                            None => "10001:/home/jcode".to_owned(),
+                        };
+                        json!({"type":"result","id":id,"output":output})
                     }
                     _ => panic!("bad worker request"),
                 };
@@ -77,7 +106,11 @@ impl Connector for Fixture {
                     .unwrap();
             }
         });
-        Ok(Box::new(stream))
+        Ok((
+            Box::new(stream),
+            [1; 32],
+            std::net::Ipv4Addr::new(192, 0, 2, 1),
+        ))
     }
 }
 
@@ -95,14 +128,20 @@ impl Provider for Fixture {
             "unexpected Cloud prompt"
         );
         let step = self.calls.fetch_add(1, Ordering::SeqCst);
+        if step <= 4 {
+            // No environment, even after the denied tool, batch and list.
+            // Only step 4's explicit sandbox call may start a connection.
+            assert_eq!(self.opens.load(Ordering::SeqCst), 0);
+        }
         self.messages
             .lock()
             .unwrap()
             .push(serde_json::to_string(messages)?);
         ensure!(
-            tools
-                .iter()
-                .any(|t| t.name == "env" && t.description.contains("action=start")),
+            tools.iter().any(|t| t.name == "env"
+                && t.description.contains("action=sandbox")
+                && t.input_schema["properties"]["action"]["enum"]
+                    == json!(["list", "status", "switch", "wait", "sandbox"])),
             "missing mobile env tool"
         );
         ensure!(
@@ -121,7 +160,7 @@ impl Provider for Fixture {
                 ]}),
             )),
             3 => Some(("env", json!({"action":"list"}))),
-            4 | 5 => Some(("env", json!({"action":"start"}))),
+            4 | 5 => Some(("env", json!({"action":"sandbox"}))),
             6 => Some((
                 "bash",
                 json!({"command": "sleep 1 && printf '%s:%s' \"$(id -u)\" \"$PWD\""}),
@@ -178,7 +217,11 @@ async fn exercise(docker: bool) -> Result<()> {
     });
     let pool = Arc::new(Pool {
         connector: fixture.clone(),
-        idle: Duration::from_millis(250),
+        idle: if docker {
+            Duration::from_millis(250)
+        } else {
+            IDLE
+        },
         ..Default::default()
     });
     let provider = fixture.clone();
@@ -211,7 +254,7 @@ async fn exercise(docker: bool) -> Result<()> {
         .await?
         .text()
         .await?;
-    assert!(health.contains("mobile.cloud.v1"));
+    assert!(health.contains("mobile.cloud.v1") && health.contains("mobile.device.v1"));
     let post = |path: &str, body: Value| {
         client
             .post(format!("{base}/v1/mobile/{path}"))
@@ -281,13 +324,26 @@ async fn exercise(docker: bool) -> Result<()> {
     let seen = fixture.messages.lock().unwrap().clone();
     assert_eq!(seen.len(), 8);
     assert!(seen[1].contains("cold answer"));
-    assert!(seen[2].contains("action=start"));
-    assert!(seen[3].matches("action=start").count() >= 3, "{}", seen[3]);
+    assert!(seen[2].contains("The tool was not run.") && seen[2].contains("action=sandbox"));
+    assert!(
+        seen[3].matches("action=sandbox").count() >= 3,
+        "{}",
+        seen[3]
+    );
     assert!(!seen[3].contains("started in background"));
     assert!(seen[4].contains("No execution environment"));
     assert!(seen[5].contains("Sandbox online"));
     assert!(seen[7].contains("10001:/home/jcode"), "{}", seen[7]);
     assert!(!seen.iter().any(|m| m.contains("account-bearer")));
+    if !docker {
+        assert_eq!(fixture.guest_commands.lock().unwrap().len(), 1);
+        assert!(remote_exec::list_envs(&scoped).iter().any(|env| env.online));
+        // Only skip the idle wait after the HTTP body has drained. Advancing
+        // time in the guest would consume the streaming client's deadline too.
+        tokio::time::pause();
+        tokio::time::advance(pool.idle).await;
+        tokio::time::resume();
+    }
     timeout(Duration::from_secs(3), async {
         while !remote_exec::list_envs(&scoped).is_empty() {
             sleep(Duration::from_millis(20)).await;
@@ -298,7 +354,7 @@ async fn exercise(docker: bool) -> Result<()> {
         worker::check(&scoped, "bash")
             .unwrap_err()
             .to_string()
-            .contains("action=start")
+            .contains("action=sandbox")
     );
     let history = post("cloud", json!({"req":"get_history","session_id":id}))
         .send()
@@ -306,6 +362,11 @@ async fn exercise(docker: bool) -> Result<()> {
         .error_for_status()?
         .text()
         .await?;
+    let restored: Value = serde_json::from_str(&history)?;
+    assert_eq!(
+        restored["execution_environments"],
+        json!([{"kind":"sandbox", "name":"Sandbox 1", "state":"offline"}])
+    );
     assert!(
         history.contains("cold answer")
             && history.contains("workspace answer")
@@ -315,12 +376,20 @@ async fn exercise(docker: bool) -> Result<()> {
 }
 
 #[tokio::test]
-async fn cold_chat_blocked_nested_tools_explicit_start_reuse_and_cleanup() -> Result<()> {
+async fn cold_chat_blocked_nested_tools_explicit_sandbox_reuse_and_cleanup() -> Result<()> {
     exercise(false).await
 }
 
 #[tokio::test]
 #[ignore = "requires the isolated execution guest Docker fixture"]
 async fn pinned_execution_guest_end_to_end() -> Result<()> {
-    exercise(true).await
+    exercise(true).await?;
+    native::exercise_mixed(true).await
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated execution guest with a Form-capable worker"]
+async fn pinned_execution_guest_wire_pair() -> Result<()> {
+    crate::tool::remote_exec::benchmark::measure_guest(ssh::fixture().await?, ssh::fixture().await?)
+        .await
 }

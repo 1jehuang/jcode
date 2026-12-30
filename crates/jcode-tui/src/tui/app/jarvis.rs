@@ -1,30 +1,8 @@
 //! Local speech callback. The daemon receives text and queue status, never audio.
 use super::*;
+use crate::jarvis_voice::{speech_receipt, speech_text};
 use crate::tui::backend::RemoteConnection;
 use crate::tui::jarvis as mode;
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SpeechInput {
-    text: String,
-    #[serde(rename = "intent")]
-    _intent: Option<String>,
-    #[serde(rename = "accept_large_output")]
-    _accept_large_output: Option<bool>,
-}
-
-fn speech_text(input: serde_json::Value) -> anyhow::Result<String> {
-    let input: SpeechInput = serde_json::from_value(input)?;
-    anyhow::ensure!(
-        !input.text.trim().is_empty()
-            && input.text.chars().count() <= 2000
-            && input.text.len() <= jcode_voice::speech::MAX_TEXT_BYTES
-            && !input.text.contains('\0'),
-        "Speech must be nonempty, NUL-free, at most 2000 characters and 4096 UTF-8 bytes"
-    );
-    Ok(input.text)
-}
 
 impl App {
     pub(super) fn handle_jarvis_command(&mut self, input: &str, ready: Option<bool>) -> bool {
@@ -180,9 +158,7 @@ impl App {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Local speech backend is unavailable"))?
                 .enqueue(&text)?;
-            Ok(format!(
-                "Queued for local speech (playback is not confirmed):\n{text}"
-            ))
+            Ok(speech_receipt(&text))
         })();
         let reply = remote.cloud_callback_sender();
         match result {

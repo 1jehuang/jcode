@@ -77,17 +77,38 @@ pub struct TurnCheckpoint {
     pub in_flight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_turn_id: Option<String>,
+    // Display only. Retain the identity across seals that clear pending_turn_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_clock: Option<(String, u64)>,
     /// A random queue identity, cleared durably before handing control to an
     /// executor. Legacy in-flight records cannot prove tools haven't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_dispatch: Option<String>,
+    /// A receipt, never a dispatch token. Old checkpoints lack proof that the
+    /// last attempt committed rather than failing after a side effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) continuity: Option<super::continuity::Seal>,
     pub updated_at_unix_s: u64,
+    /// Replay fence only. An attempt need not have committed a reply, and
+    /// its identity never authorizes recovery or continuation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) recent_attempt_ids: Vec<String>,
+    /// Verified provider/slot, not a bearer token. Older queues without this
+    /// proof remain readable but cannot authorize even a fixed proxy grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) grant_provider: Option<String>,
 }
 
 impl TurnCheckpoint {
+    pub(super) fn started_at_ms(&self, token: &str) -> Option<u64> {
+        let (id, start) = self.turn_clock.as_ref()?;
+        (!token.is_empty() && id == token && *start > 0).then_some(*start)
+    }
+
     pub(super) fn can_dispatch(&self) -> bool {
         self.in_flight
             && self.provider != "worker"
+            && self.grant_provider.as_deref() == Some(self.provider.as_str())
             && self.context.as_ref().is_none_or(|c| {
                 c.inference_binding.is_none() && !c.worker_owns_loop && !c.worker_handles_tools
             })
@@ -328,6 +349,11 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) github: github::Relay,
+    pub(super) github_deliveries: Arc<github::delivery::Deliveries>,
+    pub(super) github_oauth: Option<Arc<github_oauth::Broker>>,
+    #[cfg(target_os = "linux")]
+    pub(super) phone_peers: continuity::phone::Peers,
     pub(super) hardware: super::hardware::Hardware,
     pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
@@ -346,6 +372,7 @@ pub(super) struct GatewayMetrics {
     onboarding_cache: super::onboarding::OnboardingCache,
     disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
+    pub(super) worker_links: HashMap<u64, Arc<worker::Binding>>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
     pub(super) tenant_turn_window: HashMap<String, VecDeque<Instant>>,
@@ -359,6 +386,11 @@ impl GatewayMetrics {
         let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
         session_usage.backfill(&storage_root, &stored);
         Self {
+            github: Default::default(),
+            github_deliveries: Default::default(),
+            github_oauth: github_oauth::Broker::from_host(),
+            #[cfg(target_os = "linux")]
+            phone_peers: Default::default(),
             hardware: Default::default(),
             idle: Default::default(),
             started_at: Instant::now(),
@@ -377,6 +409,7 @@ impl GatewayMetrics {
             onboarding_cache: Default::default(),
             disk_cache: Default::default(),
             active_workers: Vec::new(),
+            worker_links: HashMap::new(),
             closed_sessions: Self::load_closed(&storage_root, stored),
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),

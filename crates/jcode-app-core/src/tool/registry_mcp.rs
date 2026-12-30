@@ -10,6 +10,29 @@ pub(super) struct RegisteredMcpManager {
 }
 
 impl Registry {
+    /// Original `(server, tool)` for a registered MCP alias. Aliases are
+    /// sanitized for providers, so they cannot be split back reliably.
+    pub(crate) fn mcp_identity_for_alias(&self, alias: &str) -> Option<(String, String)> {
+        self.mcp_policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .get(alias)
+            .cloned()
+    }
+
+    /// Whether this exact configured server has registered tools. Dispatch
+    /// aliases are normalized and may be collision-suffixed, so callers must
+    /// not infer server membership by matching a name prefix.
+    pub fn has_mcp_tools_for_server(&self, server: &str) -> bool {
+        self.mcp_policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .values()
+            .any(|(owner, _)| owner == server)
+    }
+
     /// Like [`Self::register_mcp_tools`], but resolves project-local MCP config
     /// (`.mcp.json`, `.jcode/mcp.json`, `.claude/mcp.json`) against
     /// `working_dir` instead of the server process cwd. Remote/client sessions

@@ -11,7 +11,9 @@ mod anthropic_reset;
 pub(crate) use anthropic_fable_reset::auto_reset_fable_usage;
 mod anthropic_response;
 pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthropic_usage_auth_failure;
-pub use anthropic_response::record_anthropic_response_limits;
+pub use anthropic_response::{
+    anthropic_response_quota_reset_unix_ms, record_anthropic_response_limits,
+};
 mod antigravity;
 mod api_keys;
 mod banked;
@@ -24,6 +26,8 @@ mod local_activity;
 pub use local_activity::is_local_usage_detail;
 mod model;
 mod openai_helpers;
+mod openai_quota;
+pub use openai_quota::record_openai_quota_denial;
 mod openai_reset;
 pub(crate) use openai_reset::auto_reset_weekly_usage;
 mod provider_fetch;
@@ -36,11 +40,16 @@ pub use anthropic_reset::{
     invalidate_anthropic_usage_reset_state, prepare_anthropic_limit_reset,
 };
 use api_keys::enqueue_api_key_usage_tasks;
+pub(crate) use cache::forget_openai_login;
+pub(crate) use cache::request_account_exhausted;
+#[cfg(test)]
+pub(crate) use cache::store_openai_usage;
 use cache::*;
 pub use cache::{
-    account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
+    account_exhaustion_reset_unix_ms, account_known_exhausted, cached_account_usage_snapshot,
+    cached_account_usage_status_snapshot, hydrate_openai_quota, hydrate_persisted_account_usage,
+    openai_quota_observation, openai_routing_quota, routing_usage_generation,
 };
-pub(crate) use cache::{hydrate_persisted_account_usage, request_account_exhausted};
 pub use disk_cache::{
     export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,
 };
@@ -49,9 +58,9 @@ pub use jcode_usage_types::{
 };
 pub use model::*;
 pub use openai_reset::{
-    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
-    invalidate_openai_usage_cache, invalidate_openai_usage_reset_state, prepare_openai_usage_reset,
-    prepare_openai_usage_reset_for_account,
+    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, apply_openai_usage_reset_notification,
+    consume_openai_usage_reset, invalidate_openai_usage_cache, invalidate_openai_usage_reset_state,
+    prepare_openai_usage_reset, prepare_openai_usage_reset_for_account,
 };
 use provider_fetch::*;
 pub use remote_accounts::{
@@ -658,6 +667,8 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
 }
 
 async fn sync_cached_usage_from_reports(results: &[ProviderUsage], openai_generation: u64) {
+    // Reports can be cached or stale. Only the live fetchers have a probe
+    // start time and enough evidence to retire a runtime quota denial.
     sync_active_anthropic_usage_from_reports(results).await;
     sync_openai_usage_from_reports(results, openai_generation).await;
 }
@@ -679,9 +690,6 @@ async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
                 store_anthropic_usage(cache_key, usage_data.clone());
             }
             *cached = usage_data;
-            if report.error.is_none() {
-                crate::provider::clear_provider_unavailable_for_account("claude");
-            }
         }
         None => {
             *cached = UsageData {
@@ -704,9 +712,6 @@ async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u
     match report {
         Some(report) => {
             *cached = openai_usage_data_from_provider_report(report);
-            if report.error.is_none() {
-                crate::provider::clear_provider_unavailable_for_account("openai");
-            }
         }
         None => {
             *cached = OpenAIUsageData {

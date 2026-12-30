@@ -14,6 +14,7 @@ struct Sdk {
     replies: Arc<Mutex<Option<mpsc::Receiver<NativeToolResult>>>>,
     calls: Arc<AtomicUsize>,
     duplicate: bool,
+    write_only: bool,
 }
 
 #[async_trait::async_trait]
@@ -39,7 +40,7 @@ impl Provider for Sdk {
     async fn complete(
         &self,
         _: &[Message],
-        _: &[ToolDefinition],
+        tools: &[ToolDefinition],
         _: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
@@ -51,6 +52,13 @@ impl Provider for Sdk {
             .take()
             .context("repeated SDK inference")?;
         let duplicate = self.duplicate;
+        let write_only = self.write_only;
+        if write_only {
+            anyhow::ensure!(
+                tools.len() == 1 && tools[0].name == "write",
+                "unexpected callback tools"
+            );
+        }
         Ok(Box::pin(async_stream::try_stream! {
             yield StreamEvent::ServingRoute { model: "sdk-test".into(), auth_method: jcode_provider_core::ServingAuth::ApiKey };
             yield StreamEvent::ResolvedModel { model: "sdk-actual".into() };
@@ -75,11 +83,14 @@ impl Provider for Sdk {
             } else {
                 yield StreamEvent::NativeToolCall {
                     request_id:"two".into(), tool_name:"read".into(),
-                    input:serde_json::json!({"file_path":"nonexistent.txt"}),
+                    input:serde_json::json!({"file_path":if write_only { "callback.txt" } else { "nonexistent.txt" }}),
                 };
                 let second = rx.recv().await.context("no second result")?;
                 if second.request_id != "two" || !second.is_error || second.result.error.is_none() {
                     Err(anyhow::anyhow!("invalid error receipt: {second:?}"))?;
+                }
+                if write_only && !second.result.error.as_deref().is_some_and(|e| e.contains("not allowed")) {
+                    Err(anyhow::anyhow!("callback did not enforce turn scope: {second:?}"))?;
                 }
             }
             yield StreamEvent::TextDelta("both receipts verified".into());
@@ -96,6 +107,7 @@ fn local_provider(transport: &'static str) -> Arc<dyn Provider> {
         replies: Default::default(),
         calls: Default::default(),
         duplicate: false,
+        write_only: false,
     })
 }
 
@@ -128,6 +140,30 @@ fn stage_call(
         observe(&Ok(event));
     }
     Ok(observer)
+}
+
+#[test]
+fn live_binding_keeps_only_its_original_provider_until_retirement() -> Result<()> {
+    for finished in [false, true] {
+        let provider = local_provider("original");
+        let original = Arc::downgrade(&provider);
+        let binding = Binding::new("bound", &provider, watch::channel(WorkerRoute::default()).0);
+        let key = binding.0.clone();
+        drop(provider);
+        assert!(bound_inference_provider(&key, "other", true).is_err());
+        for coordinator in [true, false] {
+            let (bound, _) = bound_inference_provider(&key, "bound", coordinator)?;
+            assert!(original.ptr_eq(&Arc::downgrade(&bound)));
+        }
+        if finished {
+            assert!(binding.take_response().is_none());
+        } else {
+            drop(binding);
+        }
+        assert!(original.upgrade().is_none());
+        assert!(bound_inference_provider(&key, "bound", true).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -377,6 +413,7 @@ async fn worker_receipts_follow_only_the_current_root_and_survive_delayed_rollba
                 response: String::new(),
                 served_account: Some("openai-api".into()),
                 served_model: Some("gpt-stale".into()),
+                session_api_cost: None,
                 response_usage: Some(ResponseUsage {
                     input_tokens: Some(999),
                     ..Default::default()
@@ -473,6 +510,7 @@ async fn worker_new_model_less_root_cannot_inherit_or_revive_old_route() -> Resu
             served_account: None,
             served_model: None,
             response_usage: None,
+            session_api_cost: None,
         },
         "worker",
         &Default::default(),
@@ -732,7 +770,19 @@ async fn two_worker_rpcs_settle_once_at_provider_and_mirror_only_final_receipt()
 
 #[tokio::test]
 async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbacks() -> Result<()> {
-    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    check_callbacks(&[(false, false), (true, false), (false, true)], false).await
+}
+
+#[tokio::test]
+async fn tool_scope_applies_to_reverse_worker_callbacks() -> Result<()> {
+    check_callbacks(&[(false, false)], true).await
+}
+
+async fn check_callbacks(cases: &[(bool, bool)], write_only: bool) -> Result<()> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", sandbox.root());
+    let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", sandbox.root().join("callback.sock"));
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let storage = tempfile::tempdir()?;
     let signer = TenantGrantSigner::new(SecretString::new("callback-test-signing-key"));
     let tenant = TenantId::remote("callback-test")?;
@@ -745,9 +795,16 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         Arc::new(|_, _| anyhow::bail!("a worker inference cannot use a host provider")),
     )
     .await?;
-    for duplicate in [false, true] {
+    for &(duplicate, temporary) in cases {
         let directory = tempfile::tempdir()?;
-        let session = format!("callback-{duplicate}");
+        let session = format!("callback-{duplicate}-{temporary}-{write_only}");
+        let _policy = write_only.then(|| {
+            crate::tool::register_session_tool_policy(
+                &session,
+                Some(["write".into()].into()),
+                Default::default(),
+            )
+        });
         let (sender, rx) = mpsc::channel(1);
         let calls = Arc::new(AtomicUsize::new(0));
         let sdk = Sdk {
@@ -756,6 +813,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             replies: Arc::new(Mutex::new(Some(rx))),
             calls: calls.clone(),
             duplicate,
+            write_only,
         };
         let provider = ServerlessGatewayProvider {
             inference: Some(Arc::new(sdk)),
@@ -771,23 +829,34 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         assert_eq!(provider.serving_provider().as_deref(), Some("SDK profile"));
         assert_eq!(provider.serving_model(), None);
         assert_eq!(provider.model(), "sdk-test");
+        let original = Arc::downgrade(provider.inference.as_ref().unwrap());
+        let mut owner = Some(provider);
         let mut observed = Vec::new();
         let mut measurements = Vec::new();
         let mut upstream = None;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
-            let mut stream = provider
+            let mut stream = owner
+                .as_ref()
+                .unwrap()
                 .complete(&[Message::user("write once")], &[], "", None)
                 .await?;
+            // complete() returns an owned stream before the worker attaches.
+            // A short-lived wrapper must not revoke the still-live turn.
+            if temporary {
+                drop(owner.take());
+            }
             let mut text = String::new();
             while let Some(event) = stream.next().await {
                 match event? {
                     StreamEvent::UpstreamProvider { provider } => upstream = Some(provider),
                     StreamEvent::ResolvedModel { model } => {
-                        assert_eq!(provider.serving_model().as_ref(), Some(&model));
-                        assert_eq!(
-                            provider.serving_auth_method(),
-                            Some(jcode_provider_core::ServingAuth::ApiKey)
-                        );
+                        if let Some(provider) = &owner {
+                            assert_eq!(provider.serving_model().as_ref(), Some(&model));
+                            assert_eq!(
+                                provider.serving_auth_method(),
+                                Some(jcode_provider_core::ServingAuth::ApiKey)
+                            );
+                        }
                         observed.push(model);
                     }
                     StreamEvent::TextDelta(delta) => text.push_str(&delta),
@@ -836,17 +905,20 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             assert_eq!(measurements, ["local receipt", "layout", "usage", "end"]);
             assert_eq!(observed, ["sdk-actual"]);
             assert_eq!(upstream.as_deref(), Some("Compute"));
-            assert_eq!(provider.fork().serving_auth_method(), None);
-            assert_eq!(provider.serving_model().as_deref(), Some("sdk-actual"));
-            assert_eq!(provider.model(), "sdk-test");
-            assert_eq!(provider.fork().serving_model(), None);
+            if let Some(provider) = &owner {
+                assert_eq!(provider.fork().serving_auth_method(), None);
+                assert_eq!(provider.serving_model().as_deref(), Some("sdk-actual"));
+                assert_eq!(provider.model(), "sdk-test");
+                assert_eq!(provider.fork().serving_model(), None);
+            }
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             std::fs::read_to_string(directory.path().join("callback.txt"))?,
             "first"
         );
-        drop(provider);
+        drop(owner);
+        assert!(original.upgrade().is_none());
         crate::tool::remote_exec::unregister_session_worker(
             &crate::serverless_runtime::scoped_session_id(&tenant, &session),
         )

@@ -1,0 +1,50 @@
+import Registry
+
+# Actors select tenant rows. Slot names and owner IDs can collide across rows.
+def WsRows : Type := Nat -> LsState
+def wsWrite (rows : WsRows) (actor key owner row : Nat) : LsState :=
+  pick LsState (beq actor row) (lsWrite (rows row) key owner) (rows row)
+def wsSolo (focus : Nat) (s : LsState) (actor key owner : Nat) : LsState :=
+  pick LsState (beq actor focus) (lsWrite s key owner) s
+
+# Inductive closure of paired runs from an arbitrary initial registry.
+# A foreign event advances the shared run but is skipped in the solo run.
+def WsStep (focus : Nat) (P : WsRows -> LsState -> Prop) : Prop :=
+  forall (r : WsRows) (s : LsState) (a k v : Nat), P r s ->
+    P (wsWrite r a k v) (wsSolo focus s a k v)
+def WsTrace (focus : Nat) (start rows : WsRows) (solo : LsState) : Prop :=
+  forall (P : WsRows -> LsState -> Prop), P start (start focus) -> WsStep focus P -> P rows solo
+
+theorem ws_nil (focus : Nat) (rows : WsRows) : WsTrace focus rows rows (rows focus) :=
+  fun (P : WsRows -> LsState -> Prop) (z : P rows (rows focus)) (step : WsStep focus P) => z
+theorem ws_append (focus : Nat) (start rows : WsRows) (solo : LsState) (a k v : Nat)
+    (h : WsTrace focus start rows solo) :
+    WsTrace focus start (wsWrite rows a k v) (wsSolo focus solo a k v) :=
+  fun (P : WsRows -> LsState -> Prop) (z : P start (start focus)) (step : WsStep focus P) =>
+    step rows solo a k v (h P z step)
+
+theorem ws_projection (focus : Nat) (start rows : WsRows) (solo : LsState)
+    (h : WsTrace focus start rows solo) : Eq LsState (rows focus) solo :=
+  h (fun (r : WsRows) (s : LsState) => Eq LsState (r focus) s) (eq_refl (start focus))
+    (fun (r : WsRows) (s : LsState) (a k v : Nat) (ih : Eq LsState (r focus) s) =>
+      @eq_congr LsState LsState (r focus) s (fun (t : LsState) => wsSolo focus t a k v) ih)
+
+# Only local writes extend the history used by the lease revocation theorems.
+theorem ws_projected_history (focus : Nat) (start rows : WsRows) (solo : LsState)
+    (h : WsTrace focus start rows solo) : LsHistory (start focus) (rows focus) :=
+  eq_symm (ws_projection focus start rows solo h) (LsHistory (start focus))
+    (h (fun (r : WsRows) (s : LsState) => LsHistory (start focus) s) (ls_nil (start focus))
+      (fun (r : WsRows) (s : LsState) (a k v : Nat) (ih : LsHistory (start focus) s) =>
+        bitInd (fun (b : Bit) => LsHistory (start focus) (pick LsState b (lsWrite s k v) s))
+          (ls_append (start focus) s k v ih) ih (beq a focus)))
+
+theorem ws_observation (focus : Nat) (start rows : WsRows) (solo : LsState)
+    (h : WsTrace focus start rows solo) (observe : LsState -> Bit) :
+    Eq Bit (observe (rows focus)) (observe solo) :=
+  @eq_congr LsState Bit (rows focus) solo observe (ws_projection focus start rows solo h)
+
+# A local write followed by a foreign drop at the same key is a real trace.
+theorem ws_interleaved (r : WsRows) (k v : Nat) :
+    WsTrace zero r (wsWrite (wsWrite r zero k v) one k zero) (lsWrite (r zero) k v) :=
+  ws_append zero r (wsWrite r zero k v) (lsWrite (r zero) k v) one k zero
+    (ws_append zero r r (r zero) zero k v (ws_nil zero r))

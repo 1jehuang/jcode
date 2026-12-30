@@ -40,6 +40,10 @@ Runtime memory logging is enabled by default and writes daily JSONL files under:
 ~/.jcode/logs/memory/
 ```
 
+The analyzer reads both plain `.jsonl` and the gateway log job's `.gz.jsonl`
+archives. `--days` selects dates across both formats. If publication was
+interrupted and both files exist, it uses the plain file once.
+
 Analyze the latest server process lifetime:
 
 ```bash

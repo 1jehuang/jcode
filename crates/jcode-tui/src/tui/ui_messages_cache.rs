@@ -11,49 +11,35 @@ pub(crate) fn get_cached_message_lines<F>(
 where
     F: FnOnce(&DisplayMessage, u16, crate::config::DiffDisplayMode) -> Vec<Line<'static>>,
 {
-    project_cached_message_lines(msg, width, diff_mode, render, <[Line<'static>]>::to_vec)
+    let Some(context) = message_cache_context(msg) else {
+        return render(msg, width, diff_mode);
+    };
+    jcode_tui_messages::get_cached_message_lines(msg, width, diff_mode, context, render)
 }
 
-pub(crate) fn project_cached_message_lines<F, P, R>(
-    msg: &DisplayMessage,
-    width: u16,
-    diff_mode: crate::config::DiffDisplayMode,
-    render: F,
-    project: P,
-) -> R
-where
-    F: FnOnce(&DisplayMessage, u16, crate::config::DiffDisplayMode) -> Vec<Line<'static>>,
-    P: FnOnce(&[Line<'static>]) -> R,
-{
+fn message_cache_context(msg: &DisplayMessage) -> Option<jcode_tui_messages::MessageCacheContext> {
     // Relative call ages change even when the notification content does not.
     if msg.role == "background_task" && msg.content.contains("_Called at:_ `") {
-        return project(&render(msg, width, diff_mode));
+        return None;
     }
     // Finished todo reports show a relative "finished Xm ago" age.
     if msg.title.as_deref() == Some("Todo completion") && msg.content.contains("\"completed_at\"") {
-        return project(&render(msg, width, diff_mode));
+        return None;
     }
-    jcode_tui_messages::project_cached_message_lines(
-        msg,
-        width,
-        diff_mode,
-        jcode_tui_messages::MessageCacheContext {
-            diagram_mode: crate::config::config().display.diagram_mode,
-            centered: markdown::center_code_blocks(),
-            // Message lines contain Mermaid placeholder rows. Size clicks must
-            // invalidate this cache just like a completed deferred render does.
-            mermaid_epoch: crate::tui::mermaid::deferred_render_epoch()
-                .wrapping_add(crate::tui::mermaid::mermaid_inline_expand_epoch()),
-            mermaid_aspect_bucket: crate::tui::mermaid::current_preferred_aspect_ratio_bucket(),
-            show_agentgrep_output: crate::config::config().display.show_agentgrep_output,
-            show_bash_output: crate::config::config().display.show_bash_output,
-            tool_call_details: crate::config::config().display.tool_call_details,
-            latex_rendering: crate::config::config().display.latex_rendering,
-            show_link_urls: crate::config::config().display.show_link_urls,
-        },
-        render,
-        project,
-    )
+    Some(jcode_tui_messages::MessageCacheContext {
+        diagram_mode: crate::config::config().display.diagram_mode,
+        centered: markdown::center_code_blocks(),
+        // Message lines contain Mermaid placeholder rows. Size clicks must
+        // invalidate this cache just like a completed deferred render does.
+        mermaid_epoch: crate::tui::mermaid::deferred_render_epoch()
+            .wrapping_add(crate::tui::mermaid::mermaid_inline_expand_epoch()),
+        mermaid_aspect_bucket: crate::tui::mermaid::current_preferred_aspect_ratio_bucket(),
+        show_agentgrep_output: crate::config::config().display.show_agentgrep_output,
+        show_bash_output: crate::config::config().display.show_bash_output,
+        tool_call_details: crate::config::config().display.tool_call_details,
+        latex_rendering: crate::config::config().display.latex_rendering,
+        show_link_urls: crate::config::config().display.show_link_urls,
+    })
 }
 
 #[cfg(test)]
@@ -63,10 +49,11 @@ mod tests {
     #[test]
     fn projection_shares_rendered_lines_with_owned_api() {
         let msg = DisplayMessage::assistant("projection_shares_rendered_lines_with_owned_api");
-        let visible = project_cached_message_lines(
+        let visible = jcode_tui_messages::project_cached_message_lines(
             &msg,
             81,
             crate::config::DiffDisplayMode::Off,
+            message_cache_context(&msg).unwrap(),
             |_, _, _| vec![Line::from("shared projection")],
             |lines| !lines.is_empty(),
         );
@@ -79,14 +66,14 @@ mod tests {
     }
 
     #[test]
-    fn projection_preserves_relative_age_cache_bypasses() {
+    fn owned_rows_preserve_relative_age_cache_bypasses() {
         let mut background = DisplayMessage::assistant("_Called at:_ `projection bypass`");
         background.role = "background_task".into();
         let mut completed = DisplayMessage::todos(r#"{"completed_at":123}"#);
         completed.title = Some("Todo completion".into());
         for msg in [background, completed] {
             for expected in [false, true, false] {
-                let visible = project_cached_message_lines(
+                let lines = get_cached_message_lines(
                     &msg,
                     83,
                     crate::config::DiffDisplayMode::Off,
@@ -97,9 +84,8 @@ mod tests {
                             Vec::new()
                         }
                     },
-                    |lines| !lines.is_empty(),
                 );
-                assert_eq!(visible, expected);
+                assert_eq!(!lines.is_empty(), expected);
             }
         }
     }

@@ -107,7 +107,9 @@ impl Agent {
         tool_name: String,
         input: serde_json::Value,
     ) -> anyhow::Result<()> {
+        use super::turn_streaming_mpsc::{execute_with_background, requires_receipt};
         use super::{NativeToolResult, ToolContext, ToolExecutionMode};
+        use crate::tool::remote_exec::UnknownToolOutcome;
         use anyhow::Context;
         anyhow::ensure!(
             !self.provider.owns_agent_loop(),
@@ -134,21 +136,48 @@ impl Agent {
                 graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
                 execution_mode: ToolExecutionMode::AgentTurn,
             };
-            crate::telemetry::record_tool_call();
+            let needs_receipt = requires_receipt(&ctx.session_id, &tool_name);
+            let work = execute_with_background(
+                self.registry.clone(),
+                tool_name.clone(),
+                input.clone(),
+                ctx,
+                self.soft_interrupt_queue(),
+            );
             let output = tokio::select! {
                 biased;
                 _ = self.graceful_shutdown.notified() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool cancelled"),
-                _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed"),
-                output = super::turn_streaming_mpsc::execute_with_background(
-                    self.registry.clone(), tool_name.clone(), input.clone(), ctx, self.soft_interrupt_queue(),
-                ) => output,
+                // Never start on a closed channel. Once started, a ready tool
+                // result (including a typed loss) takes precedence over close.
+                output = async {
+                    if sender.is_closed() {
+                        return None;
+                    }
+                    crate::telemetry::record_tool_call();
+                    Some(work.await)
+                } => output,
+                _ = sender.closed() => needs_receipt.then(|| {
+                    Err(UnknownToolOutcome::new(
+                        "The native callback closed before the tool returned a receipt."
+                    ).into())
+                }),
+            };
+            let Some(output) = output else {
+                anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed")
             };
             match output {
                 Ok(output) => NativeToolResult::success(request_id, output.output),
                 Err(mut error) => {
                     crate::telemetry::record_tool_failure();
-                    if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
-                        let (_, blocks) = super::tool_error_result(&request_id, &mut error);
+                    if error.is::<UnknownToolOutcome>() {
+                        let (message, blocks) = super::tool_error_result(&request_id, &mut error);
+                        // A live callback owns the next model step. If it is gone
+                        // there is nowhere to send the result, and restarting
+                        // that inference could replay the original command.
+                        if self.can_report_lost_receipt() && !sender.is_closed() {
+                            permit.send(NativeToolResult::error(request_id, message));
+                            return Ok(());
+                        }
                         self.add_message(
                             Role::Assistant,
                             vec![super::ContentBlock::ToolUse {
@@ -174,9 +203,47 @@ impl Agent {
         Ok(())
     }
 
-    /// Once a remote effect is uncertain, preserve the error for the user,
-    /// close unstarted sibling calls and stop instead of asking the model to
-    /// solve a transport problem by potentially repeating the command.
+    fn can_report_lost_receipt(&self) -> bool {
+        crate::tool::remote_exec::reserved_worker_scope(&self.session.id)
+            && !self.is_graceful_shutdown()
+    }
+
+    /// The failed result is already in history. End the *round*, not the
+    /// hosted turn: let the model inspect the original workspace before it
+    /// decides what to do next. Later calls were planned without this result.
+    pub(super) fn finish_uncertain_round(
+        &mut self,
+        error: anyhow::Error,
+        remaining: &[ToolCall],
+        events: Option<&crate::stream_batching::BatchingSender>,
+    ) -> anyhow::Result<()> {
+        if !self.can_report_lost_receipt() {
+            self.checkpoint_stopped_tools()?;
+            return Err(error);
+        }
+        const SKIPPED: &str = "Skipped: not run because an earlier tool's outcome is unknown. Check its effects before continuing dependent work.";
+        for call in remaining {
+            if let Some(tx) = events {
+                let _ = tx.send(ServerEvent::ToolDone {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    output: SKIPPED.into(),
+                    error: Some(SKIPPED.into()),
+                });
+            }
+            self.add_message(
+                Role::User,
+                vec![super::ContentBlock::ToolResult {
+                    tool_use_id: call.id.clone(),
+                    content: SKIPPED.into(),
+                    is_error: Some(true),
+                }],
+            );
+        }
+        Ok(())
+    }
+
+    /// Close dangling calls when the turn itself cannot continue.
     pub(super) fn checkpoint_stopped_tools(&mut self) -> anyhow::Result<()> {
         self.repair_missing_tool_outputs();
         self.session
@@ -202,10 +269,14 @@ impl Agent {
             {
                 let images =
                     super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
-                let _ = tx.send(ServerEvent::SidePaneImages {
+                let event = ServerEvent::SidePaneImages {
                     session_id: self.session.id.clone(),
                     images,
-                });
+                };
+                if tx.send(event).is_err() {
+                    // A lost viewer must not prevent checkpointing remote effects.
+                    crate::logging::debug("Client disconnected before tool image delivery");
+                }
             }
         });
         if let Some((assistant, user)) = round {
@@ -255,16 +326,22 @@ impl Agent {
         }
         item
     }
-}
 
-pub(super) fn stream_interruption(error: &anyhow::Error) -> Option<String> {
-    if error
-        .downcast_ref::<StreamError>()
-        .is_some_and(|e| e.retry_after_secs.is_some())
-    {
-        return None;
+    pub(super) fn stream_interruption(&self, error: &anyhow::Error) -> Option<String> {
+        // Only the in-process tenant transport can attest to a draft EOF.
+        // Any context, including prepare_stream_item's execution fence, wins.
+        if error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>() {
+            return (error.chain().len() == 1 && !self.provider.relays_remote_agent_activity())
+                .then(|| error.to_string());
+        }
+        if error
+            .downcast_ref::<StreamError>()
+            .is_some_and(|e| e.retry_after_secs.is_some())
+        {
+            return None;
+        }
+        crate::network_retry::classify_network_interruption(error.as_ref())
     }
-    crate::network_retry::classify_network_interruption(error.as_ref())
 }
 
 fn stream_keepalive_interval() -> Duration {

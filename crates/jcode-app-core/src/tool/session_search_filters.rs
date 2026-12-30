@@ -2,6 +2,83 @@
 
 use super::*;
 
+impl SearchInput {
+    pub(super) fn prepare(
+        self,
+        current_session_id: String,
+    ) -> Result<(String, QueryProfile, SearchOptions), String> {
+        let limit = validate_bounded_usize(self.limit, DEFAULT_LIMIT, 1, MAX_LIMIT, "limit")?;
+        let max_per_session = validate_bounded_usize(
+            self.max_per_session,
+            DEFAULT_MAX_PER_SESSION,
+            1,
+            MAX_MAX_PER_SESSION,
+            "max_per_session",
+        )?
+        .min(limit);
+        let context_before = validate_bounded_usize(
+            self.context_before,
+            0,
+            0,
+            MAX_CONTEXT_MESSAGES,
+            "context_before",
+        )?;
+        let context_after = validate_bounded_usize(
+            self.context_after,
+            0,
+            0,
+            MAX_CONTEXT_MESSAGES,
+            "context_after",
+        )?;
+        let exhaustive = self.exhaustive.unwrap_or(false);
+        let max_scan_sessions = validate_bounded_usize(
+            self.max_scan_sessions,
+            DEFAULT_MAX_SCAN_SESSIONS,
+            1,
+            MAX_MAX_SCAN_SESSIONS,
+            "max_scan_sessions",
+        )?;
+        let options = SearchOptions {
+            current_session_id,
+            working_dir_filter: self.working_dir,
+            limit,
+            max_per_session,
+            include_current: self.include_current.unwrap_or(false),
+            include_tools: self.include_tools.unwrap_or(false),
+            include_system: self.include_system.unwrap_or(false),
+            include_external: self.include_external.unwrap_or(true),
+            role_filter: parse_role_filter(self.role.as_deref())?,
+            provider_filter: normalize_optional_filter(self.provider),
+            model_filter: normalize_optional_filter(self.model),
+            source_filter: normalize_source_filter(self.source.as_deref())?,
+            saved_filter: self.saved,
+            debug_filter: self.debug,
+            canary_filter: self.canary,
+            after: parse_datetime_filter(self.after.as_deref(), "after")?,
+            before: parse_datetime_filter(self.before.as_deref(), "before")?,
+            context_before,
+            context_after,
+            max_scan_sessions: if exhaustive {
+                usize::MAX
+            } else {
+                max_scan_sessions
+            },
+            exhaustive,
+        };
+        let query = QueryProfile::new(&self.query);
+        if query.is_empty() {
+            return Err("Query cannot be empty.".into());
+        }
+        if !query.is_actionable() {
+            return Err(format!(
+                "Query '{}' is too generic after removing common stop words. Add at least one distinctive keyword.",
+                self.query.trim()
+            ));
+        }
+        Ok((self.query, query, options))
+    }
+}
+
 pub(super) fn validate_bounded_usize(
     value: Option<i64>,
     default: usize,

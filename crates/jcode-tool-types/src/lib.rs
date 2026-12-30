@@ -1,7 +1,10 @@
 #![deny(unsafe_code)]
 
+mod changes;
 pub mod failure;
 pub mod recovery;
+
+pub use changes::confirmed_line_changes;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
@@ -63,7 +66,8 @@ impl ToolOutput {
 }
 
 /// A dispatched action has no authoritative result. It is not an ordinary
-/// tool error: nested tools and all turn owners must stop automatic execution.
+/// tool error: do not replay it or assume downstream work can proceed. A live
+/// hosted agent can consume the uncertainty as a failed tool result.
 pub struct UnknownToolOutcome {
     reason: String,
     // Keep partial tool data out of transport errors and diagnostic logs.

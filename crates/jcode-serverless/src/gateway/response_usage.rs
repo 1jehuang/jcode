@@ -4,6 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// Opt into the final native inference counters for this POST or result lookup.
 pub const RESPONSE_USAGE_HEADER: &str = "x-jcode-response-usage";
+/// Old relays reject unknown fields on a successful GET /result receipt.
+pub const SESSION_API_COST_HEADER: &str = "x-jcode-session-api-cost";
 
 /// Measurements from the response that produced the assistant's final reply.
 /// Unknown counters stay absent. A measured zero is distinct from unknown.
@@ -59,13 +61,75 @@ impl<'de> Deserialize<'de> for ResponseUsage {
     }
 }
 
+enum ProgressRead {
+    Full,
+    Probe,
+    After(usize, usize),
+}
+
 #[derive(Default)]
 pub(super) struct ReceiptHeaders {
+    progress: Option<ProgressRead>,
     pub(super) serving_model: bool,
     response_usage: Option<bool>,
+    session_api_cost: Option<bool>,
+    execution_environments: Option<bool>,
 }
 
 impl ReceiptHeaders {
+    pub(super) fn set_progress_read(&mut self, value: &str) {
+        // A duplicate or invalid header never selects a partial response.
+        self.progress = Some(if self.progress.is_some() {
+            ProgressRead::Full
+        } else if value == "probe" {
+            ProgressRead::Probe
+        } else if let Some((events, text)) = value.split_once(':')
+            && let (Ok(events), Ok(text)) = (events.parse(), text.parse())
+            && (events, text) != (0, 0)
+            && value == format!("{events}:{text}")
+        {
+            ProgressRead::After(events, text)
+        } else {
+            ProgressRead::Full
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn forwarded(serving_model: bool, after: Option<(usize, usize)>) -> Self {
+        Self {
+            serving_model,
+            progress: after.map(|(events, text)| ProgressRead::After(events, text)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn probe(&self) -> bool {
+        matches!(self.progress.as_ref(), Some(ProgressRead::Probe))
+    }
+
+    pub(super) fn after(&self) -> Option<(usize, usize)> {
+        match self.progress.as_ref()? {
+            ProgressRead::After(events, text) => Some((*events, *text)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_session_api_cost(&mut self, value: &str) {
+        self.session_api_cost = Some(self.session_api_cost.is_none() && value == "1");
+    }
+
+    pub(super) fn include_session_api_cost(&self) -> bool {
+        self.session_api_cost == Some(true)
+    }
+
+    pub(super) fn set_execution_environments(&mut self, value: &str) {
+        self.execution_environments = Some(self.execution_environments.is_none() && value == "1");
+    }
+
+    pub(super) fn include_environments(&self) -> bool {
+        self.execution_environments == Some(true)
+    }
+
     pub(super) fn set_response_usage(&mut self, value: &str) {
         // Ambiguous duplicate headers do not opt a legacy client into a new shape.
         self.response_usage = Some(self.response_usage.is_none() && value == "1");

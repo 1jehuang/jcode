@@ -234,6 +234,7 @@ fn snapshot() -> GatewayStatusSnapshot {
         last_error: Some(SessionErrorSnapshot {
             at_unix_s: 12,
             message: "409: cooling down".into(),
+            ..Default::default()
         }),
         ..Default::default()
     }];

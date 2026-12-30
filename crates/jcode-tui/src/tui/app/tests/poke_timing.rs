@@ -35,24 +35,51 @@ fn daemon_pokes_share_one_clock_and_one_final_footer() {
     app.current_message_id = Some(7);
     app.processing_started = Some(Instant::now() - Duration::from_secs(20));
     let progress = crate::todo::followup::incomplete_poke_notice(2);
+    app.status = ProcessingStatus::Streaming;
+    app.handle_server_event(
+        ServerEvent::TokenUsage {
+            input: 123,
+            output: 45,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
+            effective_budget: None,
+            cache_read_input: None,
+            cache_creation_input: None,
+            response_only: false,
+        },
+        &mut remote,
+    );
+    app.handle_server_event(ServerEvent::MessageEnd { stop_reason: None }, &mut remote);
+    app.handle_server_event(
+        ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("saving response"),
+        },
+        &mut remote,
+    );
     app.handle_server_event(
         notice("cloud continuation", "Auto-poke skipped: paused"),
         &mut remote,
     );
     app.handle_server_event(notice("worker", &progress), &mut remote);
     assert!(!app.has_auto_pokes());
+    assert!(app.stream_message_ended);
 
     // This is an adopted turn with no client send timestamp. Each identical
     // notice is an actual continuation, not a duplicate status update.
     for seconds in [20, 45] {
         app.processing_started = Some(Instant::now() - Duration::from_secs(seconds));
         app.handle_server_event(notice("daemon continuation", &progress), &mut remote);
+        assert!(!app.stream_message_ended);
+        assert!(app.status_detail.is_none());
+        assert!(matches!(
+            app.status,
+            ProcessingStatus::Connecting(crate::message::ConnectionPhase::WaitingForResponse)
+        ));
         assert_eq!(TuiState::elapsed(&app).unwrap().as_secs(), seconds);
     }
     app.processing_started = Some(Instant::now() - Duration::from_secs(75));
     app.streaming.streaming_text = "answer".into();
-    app.streaming.streaming_input_tokens = 123;
-    app.streaming.streaming_output_tokens = 45;
     app.handle_server_event(ServerEvent::Done { id: 7 }, &mut remote);
     let footer = last_footer(&app);
     assert!(

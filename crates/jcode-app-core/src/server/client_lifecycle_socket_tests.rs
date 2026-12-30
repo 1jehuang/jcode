@@ -192,7 +192,6 @@ async fn sdk_socket_cancel_workflow(
     let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
     let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (swarm_event_tx, _) = broadcast::channel(8);
-    let (_global_event_tx, _) = broadcast::channel(8);
     let global_is_processing = Arc::new(RwLock::new(false));
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
@@ -203,7 +202,6 @@ async fn sdk_socket_cancel_workflow(
         let server_task = tokio::spawn(handle_client(
             server_stream,
             Arc::clone(&sessions),
-            _global_event_tx.clone(),
             provider_template.clone(),
             global_is_processing.clone(),
             global_session_id.clone(),
@@ -549,6 +547,28 @@ async fn sdk_socket_cancel_workflow(
         )
         .await
         .unwrap();
+        // Mobile Info is passive even while the model holds the agent. This
+        // test provider has no displayable identity or price to invent.
+        let session_id = sessions.read().await.keys().next().unwrap().clone();
+        send(
+            &mut client_writer,
+            json!({"type":"runtime_command","id":103,"command":"info","args":["mobile_session"]}),
+        )
+        .await;
+        let result = until(&mut client_reader, |e| {
+            matches!(
+                e,
+                ServerEvent::RuntimeCommandResult { id: 103, .. }
+                    | ServerEvent::Error { id: 103, .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(&result, ServerEvent::RuntimeCommandResult { command, data, .. }
+            if command == "info" && *data == json!({"mobile_session":true,"session_id":session_id,"runtime":"local"})),
+            "{result:?}"
+        );
+        assert_eq!(terminal_provider.calls.load(Ordering::SeqCst), 1);
         // Park the actor inside GetState, independently of the processing task
         // and event fanout. Its Ack proves it has already selected this request.
         let sessions_guard = sessions.write_for_test().await;

@@ -44,6 +44,7 @@ impl Preflight {
 
     async fn health(&self) -> BufReader<TcpStream> {
         let (socket, headers) = next_request(&self.listener).await;
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
         assert!(
             headers.starts_with("GET /health "),
             "{:?}",
@@ -127,7 +128,12 @@ async fn only_legacy_gateways_get_a_parallel_progress_request() {
             "poll-progress"
         };
         let mut turn = Preflight::start(session, &[Message::user("hello")]).await;
-        let mut caps = vec!["turn_context.v1", "turns.cancel.v1", "turns.progress.v1"];
+        let mut caps = vec![
+            "turn_context.v1",
+            "turns.cancel.v1",
+            "turns.progress.v1",
+            "env.sandbox.v1",
+        ];
         if stream {
             caps.push("turns.stream.v1");
         }
@@ -150,6 +156,8 @@ async fn only_legacy_gateways_get_a_parallel_progress_request() {
             while !headers.ends_with("\r\n\r\n") {
                 assert_ne!(socket.read_line(&mut headers).await.unwrap(), 0);
             }
+            assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+            assert!(!headers.contains("env.sandbox.v1"));
             if headers.starts_with("POST ") {
                 assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
                 let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
@@ -198,6 +206,7 @@ async fn network_hint_rechecks_gateway_before_backoff_and_is_not_proof_of_recove
     let env = worker.client_env.to_string();
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
     let native = NativeTurn {
+        local_input: None,
         execution: &worker,
         generation: worker.generation(),
         progress: &tx,

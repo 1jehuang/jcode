@@ -56,11 +56,16 @@ pub(crate) enum CloudRuntimeCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::args::tests::on_cli_parser_stack;
     use crate::cli::args::{Args, CloudCommand, Command};
     use clap::Parser;
 
     #[test]
     fn runtime_push_requires_an_explicit_artifact() {
+        on_cli_parser_stack(check_runtime_push);
+    }
+
+    fn check_runtime_push() {
         assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "push"]).is_err());
         let parsed = Args::try_parse_from([
             "jcode",
@@ -114,8 +119,10 @@ mod tests {
 
     #[test]
     fn runtime_policy_switches_require_confirmation() {
-        assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "stable"]).is_err());
-        assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "pin", "v0.99.1"]).is_err());
-        assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "stable", "--yes"]).is_ok());
+        on_cli_parser_stack(|| {
+            assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "stable"]).is_err());
+            assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "pin", "v0.99.1"]).is_err());
+            assert!(Args::try_parse_from(["jcode", "cloud", "runtime", "stable", "--yes"]).is_ok());
+        });
     }
 }

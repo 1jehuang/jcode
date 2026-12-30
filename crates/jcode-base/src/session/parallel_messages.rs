@@ -6,9 +6,9 @@
 //! raw records (a fast pass) and then deserializes the
 //! elements on a few threads. The on-disk format is unchanged.
 //!
-//! Raw elements are owned (`Box<RawValue>`) so this works with every
-//! deserializer (`from_str`, readers, `from_value`). Measured on a 35MB
-//! session, the owned scan costs 14-25ms versus 11ms borrowed.
+//! The generic serde path owns one batch of raw records to support readers
+//! and `from_value`. The large snapshot reader lends records directly from
+//! its input buffer. Both paths decode in order and use the same sharing rules.
 
 use jcode_message_types::WeakSharedContent;
 use jcode_session_types::StoredMessage;
@@ -24,7 +24,7 @@ use std::sync::{Mutex, OnceLock};
 const PARALLEL_MIN_MESSAGES: usize = 512;
 const MAX_THREADS: usize = 8;
 // The input file, raw records and decoded strings would otherwise all be
-// resident together. Flush the daemon's raw batch at this many bytes, plus at
+// resident together. Flush the raw batch at this many bytes, plus at
 // most one record. A short final batch still shares with other snapshots.
 const RAW_BATCH_BYTES: usize = 16 * 1024 * 1024;
 const RAW_BATCH_RECORDS: usize = 64 * 1024;
@@ -34,7 +34,11 @@ const RAW_BATCH_RECORDS: usize = 64 * 1024;
 // index substantial records and keep neither message IDs nor payloads alive.
 const MIN_SHARED_RECORD_BYTES: usize = 512;
 const MIN_SHARED_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SHARED_RECORDS: usize = 64 * 1024;
+// One long session can hold over 65,000 substantial records, so a cap near that
+// let whichever fork loaded first shut every other one out. An entry is a hash
+// and a weak pointer: a full index is tens of MiB, but only while the live
+// transcripts it deduplicates are many times larger.
+const MAX_SHARED_RECORDS: usize = 1024 * 1024;
 static DAEMON_CONTENTS: OnceLock<SnapshotContents> = OnceLock::new();
 
 /// Opt in only in the local daemon, not in short-lived tools or hosted runtimes.
@@ -50,10 +54,12 @@ struct SnapshotContents {
 
 impl SnapshotContents {
     fn prune(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, content| content.is_live());
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, content| content.is_live());
+        // `retain` keeps the table. Release it once most sessions have closed.
+        if entries.capacity() / 4 > entries.len() {
+            entries.shrink_to_fit();
+        }
     }
 
     fn share(&self, message: &mut StoredMessage) {
@@ -63,7 +69,8 @@ impl SnapshotContents {
             if let Some(entry) = entries.get(&key).filter(|entry| entry.is_live()) {
                 entry.clone()
             } else {
-                if entries.len() < MAX_SHARED_RECORDS {
+                // Replacing a dead entry never grows a full index.
+                if entries.len() < MAX_SHARED_RECORDS || entries.contains_key(&key) {
                     entries.insert(key, message.content.downgrade());
                 }
                 return;
@@ -103,19 +110,19 @@ impl<'de> Visitor<'de> for RawSeqVisitor<'_> {
         while let Some(raw) = seq.next_element::<Box<RawValue>>()? {
             bytes += raw.get().len();
             raws.push(raw);
-            if let Some(index) = self.0 {
-                if contents.is_none() && bytes >= MIN_SHARED_SNAPSHOT_BYTES {
-                    index.prune();
-                    contents = Some(index);
-                }
-                if bytes >= RAW_BATCH_BYTES || raws.len() >= RAW_BATCH_RECORDS {
-                    messages.extend(
-                        parse_raw_messages(&raws, contents, &parallelism)
-                            .map_err(A::Error::custom)?,
-                    );
-                    raws.clear();
-                    bytes = 0;
-                }
+            if let Some(index) = self.0
+                && contents.is_none()
+                && bytes >= MIN_SHARED_SNAPSHOT_BYTES
+            {
+                index.prune();
+                contents = Some(index);
+            }
+            if bytes >= RAW_BATCH_BYTES || raws.len() >= RAW_BATCH_RECORDS {
+                messages.extend(
+                    parse_raw_messages(&raws, contents, &parallelism).map_err(A::Error::custom)?,
+                );
+                raws.clear();
+                bytes = 0;
             }
         }
         let tail = parse_raw_messages(&raws, contents, &parallelism).map_err(A::Error::custom)?;
@@ -131,8 +138,32 @@ fn parse_one(raw: &RawValue) -> Result<StoredMessage, serde_json::Error> {
     serde_json::from_str(raw.get())
 }
 
-fn parse_raw_messages(
-    raws: &[Box<RawValue>],
+/// One per large disk snapshot, not per batch. Metadata-only reads never
+/// create this decoder or touch the daemon's content index.
+pub(super) struct DiskDecoder {
+    contents: Option<&'static SnapshotContents>,
+    parallelism: OnceCell<usize>,
+}
+
+impl DiskDecoder {
+    pub(super) fn new() -> Self {
+        let contents = DAEMON_CONTENTS.get();
+        if let Some(index) = contents {
+            index.prune();
+        }
+        Self {
+            contents,
+            parallelism: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn parse(&self, records: &[&RawValue]) -> serde_json::Result<Vec<StoredMessage>> {
+        parse_raw_messages(records, self.contents, &self.parallelism)
+    }
+}
+
+fn parse_raw_messages<R: std::ops::Deref<Target = RawValue> + Sync>(
+    raws: &[R],
     contents: Option<&SnapshotContents>,
     parallelism: &OnceCell<usize>,
 ) -> Result<Vec<StoredMessage>, serde_json::Error> {
@@ -281,6 +312,51 @@ mod tests {
         assert_eq!(pool.entries.lock().unwrap().len(), MAX_SHARED_RECORDS);
         drop(parsed);
         assert!(!weak.is_live());
+    }
+
+    #[test]
+    fn a_full_pool_replaces_dead_entries_and_releases_its_table() {
+        let pool = SnapshotContents::default();
+        let record = message_json(0).replace("hello", &"x".repeat(MIN_SHARED_RECORD_BYTES));
+        let parse = || serde_json::from_str::<StoredMessage>(&record).unwrap();
+        let (mut closed, mut live, mut fork) = (parse(), parse(), parse());
+        pool.share(&mut closed);
+        let weak = closed.content.downgrade();
+        drop(closed);
+        pool.entries
+            .lock()
+            .unwrap()
+            .extend((0..MAX_SHARED_RECORDS as u64 - 1).map(|i| (i, weak.clone())));
+        // The first load of this record is gone, but forks must still share.
+        pool.share(&mut live);
+        pool.share(&mut fork);
+        assert!(live.content.shares_storage_with(&fork.content));
+        pool.prune();
+        let entries = pool.entries.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries.capacity() < 64);
+    }
+
+    #[test]
+    fn one_long_session_does_not_stop_later_forks_from_sharing() {
+        // Observed live: 67,740 substantial records in a single transcript.
+        const LONG_SESSION: usize = 70_000;
+        let pool = SnapshotContents::default();
+        let record = |i: usize| {
+            let raw = message_json(i).replace("hello", &"x".repeat(MIN_SHARED_RECORD_BYTES));
+            serde_json::from_str::<StoredMessage>(&raw).unwrap()
+        };
+        let _long: Vec<_> = (0..LONG_SESSION)
+            .map(|i| {
+                let mut message = record(i);
+                pool.share(&mut message);
+                message
+            })
+            .collect();
+        let (mut parent, mut fork) = (record(LONG_SESSION), record(LONG_SESSION));
+        pool.share(&mut parent);
+        pool.share(&mut fork);
+        assert!(parent.content.shares_storage_with(&fork.content));
     }
 
     #[test]

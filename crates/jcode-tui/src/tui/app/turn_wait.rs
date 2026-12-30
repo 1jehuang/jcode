@@ -96,7 +96,7 @@ impl App {
     pub(super) async fn wait_inline<T>(
         &mut self,
         events: &mut (impl futures::Stream<Item = std::io::Result<Event>> + Unpin),
-        mut bus: Option<&mut broadcast::Receiver<BusEvent>>,
+        mut bus: Option<&mut crate::bus::BusReceiver>,
         mut redraw: impl FnMut(&mut App) -> Result<()>,
         mut notices: Option<mpsc::UnboundedReceiver<NetworkWaitNotice>>,
         work: impl std::future::Future<Output = T>,

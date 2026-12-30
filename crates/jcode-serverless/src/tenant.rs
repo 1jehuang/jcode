@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod files;
+mod grants;
+pub use grants::{ProxyGrant, WorkerGrant};
 
 use super::{SecretString, isolation};
 use anyhow::{Context, Result, bail};
@@ -60,10 +62,7 @@ pub enum CredentialTransport {
     Direct,
     /// Multi-tenant serverless mode: send requests through an out-of-process Auth Proxy
     /// with a short-lived signed grant so the runtime never holds raw user API keys.
-    AuthProxy {
-        endpoint: String,
-        grant: SecretString,
-    },
+    AuthProxy { endpoint: String, grant: ProxyGrant },
 }
 
 impl CredentialTransport {
@@ -233,17 +232,26 @@ impl TenantStore {
 /// Per-request / per-session capability passed through the runtime.
 #[derive(Debug, Clone)]
 pub struct TenantContext {
-    pub(crate) mobile: Option<crate::gateway::MobileWorkspace>,
+    pub(crate) sandbox: Option<crate::gateway::MobileWorkspace>,
+    /// Set only after verification at the gateway or under the checkpoint lease.
+    pub(crate) grant_provider: Option<String>,
     store: TenantStore,
     transport: CredentialTransport,
     vault_routes: crate::gateway::LiveVaultRoutes,
 }
 
 impl TenantContext {
-    pub fn mobile_workspace(&self, session: &str) -> Option<&crate::gateway::MobileWorkspace> {
-        self.mobile
+    /// Account-bound workspace for a direct phone or opted-in native turn.
+    /// A retained context does not keep the request's authority alive.
+    pub fn sandbox_workspace(&self, session: &str) -> Option<&crate::gateway::MobileWorkspace> {
+        self.sandbox
             .as_ref()
             .filter(|w| w.owns(self.tenant_id(), session))
+    }
+
+    /// Only direct phone turns need mobile history, prompts and worker scope.
+    pub fn mobile_workspace(&self, session: &str) -> Option<&crate::gateway::MobileWorkspace> {
+        self.sandbox_workspace(session).filter(|w| w.is_mobile())
     }
 
     /// A directly hosted phone turn cannot inherit a client worker with the
@@ -281,7 +289,8 @@ impl TenantContext {
 
     pub fn local(jcode_home: PathBuf) -> Self {
         Self {
-            mobile: None,
+            sandbox: None,
+            grant_provider: None,
             store: TenantStore::local(jcode_home),
             transport: CredentialTransport::Direct,
             vault_routes: Default::default(),
@@ -308,12 +317,13 @@ impl TenantContext {
         anyhow::ensure!(!tenant_id.is_local(), "expected hosted tenant");
         let store = TenantStore::for_tenant(base_dir, tenant_id)?;
         Ok(Self {
-            mobile: None,
+            sandbox: None,
+            grant_provider: None,
             vault_routes: crate::gateway::LiveVaultRoutes::hosted(&store),
             store,
             transport: CredentialTransport::AuthProxy {
                 endpoint: proxy_endpoint.into(),
-                grant,
+                grant: grant.into(),
             },
         })
     }
@@ -370,7 +380,10 @@ mod tests {
             let CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
                 panic!()
             };
-            assert_eq!(signer.verify(grant.expose()).unwrap().0, name);
+            assert_eq!(
+                signer.verify(grant.current().unwrap().expose()).unwrap().0,
+                name
+            );
             assert_eq!(ctx.store().root(), root.path().join("tenants").join(name));
             assert_eq!(
                 ctx.tenant_id().session_key("shared"),

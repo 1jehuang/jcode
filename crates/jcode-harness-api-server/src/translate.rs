@@ -1437,6 +1437,7 @@ impl BridgeState {
     /// Translate one legacy server event (raw JSON) into API frames.
     pub fn legacy_event_to_api(&mut self, event: &Value) -> Vec<ServerFrame> {
         match event["type"].as_str().unwrap_or("") {
+            "mobile_session_close_requested" => self.mobile_close(event),
             "turn_state" => {
                 let same_turn = self.turn_fence.accepts(event);
                 if self.turn_fence.state(event) {
@@ -1495,12 +1496,13 @@ impl BridgeState {
                     }
                 }
                 if event["type"] == "error"
-                    && let Some(index) = self
-                        .pending_simple
-                        .iter()
-                        .position(|(pending_id, _, _)| *pending_id == id)
+                    && let Some(api_id) = self.take_context_request(id).or_else(|| {
+                        self.pending_simple
+                            .iter()
+                            .position(|(pending_id, _, _)| *pending_id == id)
+                            .map(|index| self.pending_simple.remove(index).1)
+                    })
                 {
-                    let (_, api_id, _) = self.pending_simple.remove(index);
                     self.pending_control_done_ids.remove(&id);
                     self.pending_activity_snapshots.remove(&id);
                     return vec![ServerFrame::reply(
@@ -1816,31 +1818,7 @@ impl BridgeState {
                     vec![]
                 }
             }
-            "peer_user_message" => {
-                // The daemon excludes the sender. Its peer event has no session
-                // id, so never guess which attachment owns it during a switch.
-                let (Some(session_id), Some(content)) =
-                    (self.session_id.as_deref(), event["content"].as_str())
-                else {
-                    return vec![];
-                };
-                if self.pending_attach_id.is_some()
-                    || session_id.is_empty()
-                    || content.trim().is_empty()
-                {
-                    return vec![];
-                }
-                // Older daemons have no turn_started. Observe completion even
-                // if the turn ends before any assistant output arrives.
-                if !self.turn_fence.scoped() {
-                    self.observed_turn_active = true;
-                    self.activity_version += 1;
-                }
-                vec![ServerFrame::event(ApiEvent::PeerUserMessage {
-                    session_id: session_id.into(),
-                    content: content.into(),
-                })]
-            }
+            "peer_user_message" => self.peer_message(event),
             "text_delta" => {
                 let text = event["text"].as_str().unwrap_or("").to_string();
                 let message_id = if text.is_empty() {
@@ -2094,11 +2072,7 @@ impl BridgeState {
             })],
             "context_message_added" => {
                 let id = event["id"].as_u64().unwrap_or(0);
-                if self
-                    .pending_no_reply_message_id
-                    .is_some_and(|(legacy_id, _)| legacy_id == id)
-                {
-                    let (_, api_id) = self.pending_no_reply_message_id.take().unwrap();
+                if let Some(api_id) = self.take_context_request(id) {
                     vec![ServerFrame::reply(api_id, ApiEvent::Ok)]
                 } else {
                     vec![]
@@ -2572,13 +2546,7 @@ impl BridgeState {
                 if failed_message {
                     self.pending_message_id = None;
                 }
-                let no_reply_api_id = self
-                    .pending_no_reply_message_id
-                    .filter(|(legacy_id, _)| *legacy_id == id)
-                    .map(|(_, api_id)| api_id);
-                if no_reply_api_id.is_some() {
-                    self.pending_no_reply_message_id = None;
-                }
+                let no_reply_api_id = self.take_context_request(id);
                 let fork_api_id = self
                     .pending_fork_id
                     .filter(|(legacy_id, _)| *legacy_id == id)

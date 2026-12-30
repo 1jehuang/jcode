@@ -78,11 +78,18 @@ fn timestamp(value: &Value) -> Option<u64> {
             .contains(&seconds)
             .then_some(seconds as u64);
     }
-    DateTime::parse_from_rfc3339(value.as_str()?)
-        .ok()?
-        .timestamp()
-        .try_into()
-        .ok()
+    let Ok(time) = DateTime::parse_from_rfc3339(value.as_str()?) else {
+        return None;
+    };
+    let seconds = time.timestamp();
+    (seconds >= 0).then_some(seconds as u64)
+}
+
+// These optional fields are estimates, not evidence of identity or state.
+// Show a missing measurement rather than zero or a raw untrusted string.
+fn quantity(raw: &str) -> Option<u32> {
+    let Ok(n) = raw.parse() else { return None };
+    Some(n)
 }
 
 fn parse(task: &Value) -> Read<Task> {
@@ -110,7 +117,7 @@ fn parse(task: &Value) -> Read<Task> {
     let revision = task["definition"]
         .as_str()
         .and_then(|arn| arn.rsplit_once(":task-definition/jcode-execution:"))
-        .and_then(|(_, revision)| revision.parse().ok());
+        .and_then(|(_, revision)| quantity(revision));
     let code = [
         "TaskFailedToStart",
         "EssentialContainerExited",
@@ -126,12 +133,17 @@ fn parse(task: &Value) -> Read<Task> {
         phase,
         status,
         revision,
-        cpu: task["cpu"].as_str().and_then(|s| s.parse().ok()),
-        memory: task["memory"].as_str().and_then(|s| s.parse().ok()),
+        cpu: task["cpu"].as_str().and_then(quantity),
+        memory: task["memory"].as_str().and_then(quantity),
         created: timestamp(&task["created"]),
         started: timestamp(&task["started"]),
         stopped: timestamp(&task["stopped"]),
-        exit: task["exit"].as_i64().and_then(|n| n.try_into().ok()),
+        exit: task["exit"].as_i64().and_then(|n| {
+            let Ok(code) = i32::try_from(n) else {
+                return None;
+            };
+            Some(code)
+        }),
         code,
     })
 }

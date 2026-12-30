@@ -1,11 +1,8 @@
 //! Mermaid flowchart source generation for a swarm plan's task DAG.
 //!
-//! Lives in `jcode-plan` (rather than the TUI) so every consumer renders the
-//! same graph from the same logic: the TUI's inline plan-graph message, and
-//! the renderer stress probe in `jcode-tui-mermaid`
-//! (`examples/swarm_plan_stress.rs`) which feeds this exact output through the
-//! real mermaid pipeline. Status classification reuses
-//! [`summarize_plan_graph`], so node colors always agree with the scheduler's
+//! The `jcode-tui-mermaid` stress probe (`examples/swarm_plan_stress.rs`)
+//! feeds this exact output through the terminal renderer. Classification uses
+//! [`summarize_plan_graph`], so labels agree with the scheduler's
 //! view of ready/blocked/active/done/failed.
 //!
 //! This module only builds mermaid source; callers decide when to render it.
@@ -24,19 +21,17 @@ const MAX_ASSIGNEE_CHARS: usize = 12;
 /// TD squeezes wide graphs into horizontal slivers at terminal widths, while
 /// LR stacks labels vertically where the transcript can scroll.
 const LR_NODE_THRESHOLD: usize = 10;
-/// Switch to left-right layout when any node has more incoming dependency
-/// edges than this: wide fan-ins (gate nodes) force huge TD layouts.
-const LR_FAN_IN_THRESHOLD: usize = 4;
-/// Never use left-right layout when the longest dependency path exceeds
-/// this: a deep chain in LR becomes one long horizontal row that fits the
-/// terminal width as an unreadable few-pixel strip. TD lets chains flow
-/// downward instead.
+/// Wide fan-ins (gates) and fan-outs force huge TD layouts.
+const LR_FAN_THRESHOLD: usize = 4;
+/// Keep deep chains vertical rather than shrinking one long horizontal row.
 const LR_MAX_DEPTH: usize = 8;
+/// Wrap longer chains to make use of the width of the terminal.
+const CHAIN_COLUMN_HEIGHT: usize = 10;
 
 /// Build mermaid flowchart source for a swarm plan, or `None` when the plan
-/// is empty. Node styling encodes scheduler status (done/active/failed/
-/// blocked/pending), gate nodes (`*::gate`) render as hexagons, and edges
-/// follow `blocked_by` dependencies.
+/// is empty. Labels include scheduler status (done/active/failed/
+/// blocked/pending), gate nodes (`*::gate`) render as diamonds, and arrows
+/// or numbered `after` references identify `blocked_by` dependencies.
 pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
     if items.is_empty() {
         return None;
@@ -50,7 +45,7 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
     let failed: HashSet<&str> = summary.failed_ids.iter().map(String::as_str).collect();
     let active: HashSet<&str> = summary.active_ids.iter().map(String::as_str).collect();
     let blocked: HashSet<&str> = summary.blocked_ids.iter().map(String::as_str).collect();
-    let class_of = |id: &str, status: &str| -> &'static str {
+    let status_of = |id: &str, status: &str| -> &'static str {
         if done.contains(id) {
             "done"
         } else if failed.contains(id) {
@@ -72,7 +67,7 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
 
     // When the plan is over the cap, drop completed tasks first: they are the
     // least interesting nodes, and a long-running plan otherwise fills the
-    // whole graph with stale green boxes while live work gets truncated.
+    // whole graph with finished tasks while live work gets truncated.
     let shown: Vec<&PlanItem> = if items.len() <= MAX_GRAPH_NODES {
         items.iter().collect()
     } else {
@@ -97,10 +92,11 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
     // Mermaid-safe node ids. Distinct item ids can sanitize to the same node
     // id (`a-1` and `a_1` both become `t_a_1`), which mermaid silently merges
     // last-wins; suffix collisions so every drawn task stays visible.
-    let mut node_ids: HashMap<&str, String> = HashMap::new();
+    let mut positions = HashMap::new();
+    let mut nodes = Vec::new();
     let mut taken: HashSet<String> = HashSet::new();
     for item in &shown {
-        if node_ids.contains_key(item.id.as_str()) {
+        if positions.contains_key(item.id.as_str()) {
             // Duplicate raw item id (invalid plan, but defend anyway): the
             // first occurrence wins the id; later duplicates merge.
             continue;
@@ -117,119 +113,243 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
                 n += 1;
             }
         }
-        node_ids.insert(item.id.as_str(), id);
+        positions.insert(item.id.as_str(), nodes.len());
+        let status = status_of(&item.id, &item.status);
+        nodes.push(PlanNode {
+            id,
+            status,
+            label: node_label(item, status),
+            gate: item.id.ends_with("::gate"),
+            parents: Vec::new(),
+            outside: Vec::new(),
+        });
     }
 
-    // Dependency edges, deduped, only between drawn nodes, no self-loops.
-    let mut edges: Vec<(String, String)> = Vec::new();
-    let mut seen_edges: HashSet<(String, String)> = HashSet::new();
-    let mut fan_in: HashMap<&str, usize> = HashMap::new();
-    for item in &shown {
-        let Some(to) = node_ids.get(item.id.as_str()) else {
-            continue;
-        };
+    // Keep boundary links in the source. Two tasks can look identical in
+    // the visible subgraph but have entirely different hidden blockers.
+    for item in items {
+        let to = positions.get(item.id.as_str()).copied();
         for dep in &item.blocked_by {
-            if dep == &item.id {
-                continue;
-            }
-            let Some(from) = node_ids.get(dep.as_str()) else {
-                continue;
+            let from = positions.get(dep.as_str()).copied();
+            let (index, relation, other) = match (from, to) {
+                (Some(a), Some(b)) => {
+                    if a != b && !nodes[b].parents.contains(&a) {
+                        nodes[b].parents.push(a);
+                    }
+                    continue;
+                }
+                (None, Some(b)) => (b, "needs", dep),
+                (Some(a), None) => (a, "needed by", &item.id),
+                (None, None) => continue,
             };
-            let edge = (from.clone(), to.clone());
-            if seen_edges.insert(edge.clone()) {
-                *fan_in.entry(item.id.as_str()).or_default() += 1;
-                edges.push(edge);
-            }
+            nodes[index].outside.push((relation, other));
         }
     }
+    Some(draw_plan(nodes, items.len() - shown.len()))
+}
 
-    // Direction: TD reads best for small plans; larger plans or wide fan-ins
-    // (deep-mode gates commonly collect 10+ deps) become unreadable slivers
-    // in TD at terminal widths, so lay those out LR. Exceptions where LR is
-    // strictly worse: deep chains (LR turns them into one long horizontal
-    // row) and structureless flat lists (LR packs disconnected nodes into a
-    // single row) both stay TD.
-    let max_fan_in = fan_in.values().copied().max().unwrap_or(0);
-    let depth = longest_path_len(&shown, &node_ids, &edges);
-    let wants_lr = shown.len() > LR_NODE_THRESHOLD || max_fan_in > LR_FAN_IN_THRESHOLD;
-    let chain_like = depth > LR_MAX_DEPTH;
-    let flat_list = edges.is_empty();
-    let direction = if wants_lr && !chain_like && !flat_list {
+struct PlanNode<'a> {
+    id: String,
+    status: &'static str,
+    label: String,
+    gate: bool,
+    parents: Vec<usize>,
+    outside: Vec<(&'static str, &'a str)>,
+}
+
+fn draw_plan(mut nodes: Vec<PlanNode<'_>>, hidden: usize) -> String {
+    let mut children = vec![Vec::new(); nodes.len()];
+    let mut legend = String::new();
+    for (i, node) in nodes.iter_mut().enumerate() {
+        node.outside.sort_unstable();
+        node.outside.dedup();
+        for (relation, other) in &node.outside {
+            legend.push_str(&format!(
+                "    %% {} {relation} {other:?} (not shown)\n",
+                node.id
+            ));
+        }
+        node.parents.sort_unstable();
+        for &p in &node.parents {
+            children[p].push(i);
+        }
+    }
+    let edge_count: usize = nodes.iter().map(|node| node.parents.len()).sum();
+    let depths = path_depths(&nodes);
+    let depth = depths.iter().copied().max().unwrap_or(1);
+    let max_fan_out = children.iter().map(Vec::len).max().unwrap_or(0);
+    // Multiple overlapping branches can push Form into its one-row reserve
+    // layout. Draw the largest join and name the other prerequisites in the
+    // labels. Unlike transitive reduction this keeps every direct dependency.
+    let joins = nodes.iter().filter(|node| node.parents.len() > 1).count();
+    let forks = children
+        .iter()
+        .filter(|children| children.len() > 1)
+        .count();
+    let branching = joins > 1 || forks > 1 || (forks > 0 && edge_count + 1 < nodes.len());
+    let crowded = (branching && (nodes.len() >= LR_NODE_THRESHOLD || edge_count > nodes.len()))
+        || (nodes.len() > LR_NODE_THRESHOLD && depth > nodes.len());
+    let pack_rows = edge_count == 0 && nodes.len() > LR_NODE_THRESHOLD;
+    if crowded || pack_rows {
+        nodes = group_parallel_tasks(&nodes, &children, &mut legend);
+    }
+    let max_fan_in = nodes
+        .iter()
+        .map(|node| node.parents.len())
+        .max()
+        .unwrap_or(0);
+    let hub = nodes
+        .iter()
+        .position(|node| node.parents.len() == max_fan_in);
+    let wrap_chain = !crowded
+        && depth > CHAIN_COLUMN_HEIGHT
+        && depth == nodes.len()
+        && edge_count + 1 == nodes.len();
+    let column_height = depth.div_ceil(depth.div_ceil(CHAIN_COLUMN_HEIGHT));
+
+    // Form stacks disconnected nodes vertically in LR, avoiding a single
+    // very wide row. Keep deep chains vertical with TD instead.
+    let wants_lr = nodes.len() > LR_NODE_THRESHOLD
+        || max_fan_in.max(max_fan_out) > LR_FAN_THRESHOLD
+        || nodes.len().saturating_sub(edge_count) > LR_FAN_THRESHOLD
+        || (edge_count == 0 && nodes.len() > 1);
+    let direction = if crowded || (wants_lr && depth <= LR_MAX_DEPTH) {
         "LR"
     } else {
         "TD"
     };
     let mut out = format!("flowchart {direction}\n");
 
-    for item in &shown {
-        let Some(id) = node_ids.get(item.id.as_str()) else {
-            continue;
-        };
-        let class = class_of(&item.id, &item.status);
-        let label = node_label(item, class);
-        // Items with `<parent>::gate` ids (from older plans) render as
-        // hexagons so they stand out from normal tasks.
-        if item.id.ends_with("::gate") {
-            out.push_str(&format!("    {id}{{{{\"{label}\"}}}}:::{class}\n"));
+    let mut arrows = String::new();
+    for (i, node) in nodes.iter().enumerate() {
+        let id = &node.id;
+        let mut label = if crowded || pack_rows || wrap_chain {
+            format!("#{} {}", i + 1, node.label)
         } else {
-            out.push_str(&format!("    {id}[\"{label}\"]:::{class}\n"));
+            node.label.clone()
+        };
+        let reference = (crowded && Some(i) != hub)
+            || (wrap_chain && (depths[i] - 1).is_multiple_of(column_height));
+        if reference && !node.parents.is_empty() {
+            let numbers = node
+                .parents
+                .iter()
+                .map(|p| format!("#{}", p + 1))
+                .collect::<Vec<_>>();
+            label.push_str(&format!(" (after {})", numbers.join(", ")));
+        } else {
+            for &parent in &node.parents {
+                arrows.push_str(&format!("    {} --> {id}\n", nodes[parent].id));
+            }
         }
+        let (open, close) = if node.gate {
+            ('{', '}')
+        } else if node.status == "done" {
+            ('(', ')')
+        } else {
+            ('[', ']')
+        };
+        out.push_str(&format!("    {id}{open}\"{label}\"{close}\n"));
     }
 
-    for (from, to) in &edges {
-        out.push_str(&format!("    {from} --> {to}\n"));
-    }
+    out.push_str(&arrows);
 
-    let hidden = items.len().saturating_sub(shown.len());
     if hidden > 0 {
-        out.push_str(&format!(
-            "    more[\"…and {hidden} more tasks\"]:::pending\n"
-        ));
-        // Tie the summary node to the graph with a dashed edge so it does not
-        // float disconnected in a corner of the layout.
-        if let Some(last) = shown.last().and_then(|item| node_ids.get(item.id.as_str())) {
-            out.push_str(&format!("    {last} -.-> more\n"));
+        out.push_str(&format!("    more[\"...and {hidden} more tasks\"]\n"));
+        // A second, unrelated join would defeat the compact layout.
+        if !crowded && let Some(last) = nodes.last() {
+            out.push_str(&format!("    {} -.-> more\n", last.id));
         }
     }
-
-    // Palette mirrors the swarm gallery status accents.
-    out.push_str("    classDef done fill:#1d3a1d,stroke:#64c864,color:#a8e0a8\n");
-    out.push_str("    classDef active fill:#3a321d,stroke:#ffc864,color:#ffe0a8\n");
-    out.push_str("    classDef failed fill:#3a1d1d,stroke:#ff6464,color:#ffa8a8\n");
-    out.push_str("    classDef blocked fill:#3a2a1d,stroke:#ffaa50,color:#ffd0a0\n");
-    out.push_str("    classDef pending fill:#26262e,stroke:#8c8c96,color:#b4b4be\n");
-    Some(out)
+    out.push_str(&legend);
+    out
 }
 
-/// Longest path (in nodes) through the drawn dependency DAG, used by the
-/// layout-direction heuristic. Iterative relaxation over the edge list keeps
-/// it simple; drawn graphs are capped at [`MAX_GRAPH_NODES`], and cycles
-/// terminate via the pass bound.
-fn longest_path_len(
-    shown: &[&PlanItem],
-    node_ids: &HashMap<&str, String>,
-    edges: &[(String, String)],
-) -> usize {
-    if shown.is_empty() {
-        return 0;
+/// Only combine parallel tasks with identical status, prerequisites and
+/// dependents. Every arrow into or out of a group then applies to every
+/// member. Keep individual names and assignees in copyable source comments.
+fn group_parallel_tasks<'a>(
+    nodes: &[PlanNode<'a>],
+    children: &[Vec<usize>],
+    legend: &mut String,
+) -> Vec<PlanNode<'a>> {
+    // Leaf tasks can share a row, but a flat plan must not collapse into one
+    // unbounded label. Keep all its task names visible in short rows.
+    let per_row = nodes.len().div_ceil(LR_NODE_THRESHOLD);
+    let mut roles = HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut group_of = Vec::new();
+    for (i, node) in nodes.iter().enumerate() {
+        let group = if node.gate {
+            groups.len()
+        } else {
+            let row = if children[i].is_empty() {
+                i / per_row
+            } else {
+                0
+            };
+            *roles
+                .entry((node.status, &node.parents, &children[i], &node.outside, row))
+                .or_insert(groups.len())
+        };
+        if group == groups.len() {
+            groups.push(Vec::new());
+        }
+        groups[group].push(i);
+        group_of.push(group);
     }
-    let mut depth: HashMap<&str, usize> = node_ids.values().map(|id| (id.as_str(), 1)).collect();
-    // At most N-1 relaxation passes are needed for a DAG of N nodes.
-    for _ in 0..shown.len() {
+    let mut result = Vec::new();
+    for (i, members) in groups.iter().enumerate() {
+        let first = &nodes[members[0]];
+        let mut parents: Vec<_> = first.parents.iter().map(|&p| group_of[p]).collect();
+        parents.sort_unstable();
+        parents.dedup();
+        let mut label = first.label.clone();
+        if members.len() > 1 {
+            for &member in members {
+                let task = &nodes[member];
+                legend.push_str(&format!("    %% #{}: {} {}\n", i + 1, task.id, task.label));
+            }
+            if children[members[0]].is_empty() {
+                label = members
+                    .iter()
+                    .map(|&m| nodes[m].label.as_str())
+                    .collect::<Vec<_>>()
+                    .join("  |  ");
+            } else {
+                label.push_str(&format!(" (+{} parallel)", members.len() - 1));
+            }
+        }
+        result.push(PlanNode {
+            id: first.id.clone(),
+            status: first.status,
+            gate: first.gate,
+            outside: first.outside.clone(),
+            label,
+            parents,
+        });
+    }
+    result
+}
+
+/// Longest path to each drawn node. Bound relaxation even for cyclic inputs.
+fn path_depths(nodes: &[PlanNode<'_>]) -> Vec<usize> {
+    let mut depth = vec![1; nodes.len()];
+    for _ in 0..nodes.len() {
         let mut changed = false;
-        for (from, to) in edges {
-            let from_depth = depth.get(from.as_str()).copied().unwrap_or(1);
-            let to_depth = depth.entry(to.as_str()).or_insert(1);
-            if from_depth + 1 > *to_depth {
-                *to_depth = from_depth + 1;
-                changed = true;
+        for (i, node) in nodes.iter().enumerate() {
+            for &p in &node.parents {
+                if depth[p] + 1 > depth[i] {
+                    depth[i] = depth[p] + 1;
+                    changed = true;
+                }
             }
         }
         if !changed {
             break;
         }
     }
-    depth.values().copied().max().unwrap_or(1)
+    depth
 }
 
 /// A mermaid-safe node id derived from a plan item id.
@@ -246,23 +366,11 @@ fn node_id(raw: &str) -> String {
     format!("t_{id}")
 }
 
-/// Node label: status glyph + truncated content + optional short assignee.
-fn node_label(item: &PlanItem, class: &str) -> String {
-    let glyph = match class {
-        "done" => "✓",
-        "active" => "▶",
-        "failed" => "✗",
-        "blocked" => "⏸",
-        _ => "·",
-    };
-    let content = truncate_chars(&sanitize_label(&item.content), MAX_LABEL_CHARS);
-    // Keep labels single-line plain text: HTML-ish line breaks (<br/>) are
-    // not reliably supported by the Rust mermaid renderer's SVG output.
+fn node_label(item: &PlanItem, status: &str) -> String {
+    let content = flowchart_label(&item.content, MAX_LABEL_CHARS);
     match &item.assigned_to {
-        Some(who) if !who.is_empty() => {
-            format!("{glyph} {content} · @{}", short_assignee(who))
-        }
-        _ => format!("{glyph} {content}"),
+        Some(who) if !who.is_empty() => format!("{status}: {content} @{}", short_assignee(who)),
+        _ => format!("{status}: {content}"),
     }
 }
 
@@ -271,41 +379,34 @@ fn node_label(item: &PlanItem, class: &str) -> String {
 /// animal name (`hamster`); anything else is truncated. Raw session ids are
 /// half the label width and all look identical at a glance.
 fn short_assignee(who: &str) -> String {
-    let sanitized = sanitize_label(who);
-    if let Some(rest) = sanitized.strip_prefix("session_") {
-        let name = rest.split('_').next().unwrap_or(rest);
-        if !name.is_empty() {
-            return truncate_chars(name, MAX_ASSIGNEE_CHARS);
+    let name = who
+        .strip_prefix("session_")
+        .and_then(|rest| rest.split('_').next())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(who);
+    flowchart_label(name, MAX_ASSIGNEE_CHARS)
+}
+
+/// Text for a double-quoted label in a generated flowchart. Keep Jcode's
+/// punctuation ASCII, but retain non-ASCII names for the source fallback
+/// rather than silently replacing user text with question marks.
+pub fn flowchart_label(text: &str, max_chars: usize) -> String {
+    let mut label = String::new();
+    for ch in text.chars().take(max_chars.saturating_add(1)) {
+        match ch {
+            '"' => label.push('\''),
+            '·' => label.push('-'),
+            '…' => label.push_str("..."),
+            c if c.is_control() => label.push(' '),
+            c => label.push(c),
         }
     }
-    truncate_chars(&sanitized, MAX_ASSIGNEE_CHARS)
-}
-
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() > max {
-        let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    } else {
-        text.to_string()
+    if label.chars().count() > max_chars {
+        let dots = "...".len().min(max_chars);
+        label = label.chars().take(max_chars - dots).collect();
+        label.push_str(&"..."[..dots]);
     }
-}
-
-/// Strip characters that would break out of a mermaid quoted label.
-///
-/// Both quote characters are replaced with a typographic apostrophe: the
-/// mermaid tokenizer treats an unbalanced `'` or `"` inside a quoted label as
-/// a string delimiter and shatters the line into phantom nodes, which was the
-/// primary cause of illegible real-world plan graphs.
-fn sanitize_label(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '"' | '\'' => '’',
-            '\n' | '\r' | '\t' => ' ',
-            '[' | ']' | '{' | '}' => '(',
-            _ => c,
-        })
-        .collect()
+    label
 }
 
 #[cfg(test)]
@@ -331,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_has_nodes_edges_and_status_classes() {
+    fn graph_has_nodes_edges_and_status_labels() {
         let mut assigned = item("b-2", "carve the gallery band", "running", &["a-1"]);
         assigned.assigned_to = Some("worker-fox".to_string());
         let items = vec![
@@ -342,10 +443,13 @@ mod tests {
         let graph = swarm_plan_mermaid(&items).expect("graph");
         assert!(graph.starts_with("flowchart TD"), "got: {graph}");
         assert!(
-            graph.contains("t_a_1[\"✓ wire the bus tap\"]:::done"),
+            graph.contains("t_a_1(\"done: wire the bus tap\")"),
             "got: {graph}"
         );
-        assert!(graph.contains(":::active"), "got: {graph}");
+        assert!(
+            graph.contains("active: carve the gallery band"),
+            "got: {graph}"
+        );
         assert!(graph.contains("@worker-fox"), "got: {graph}");
         assert!(
             !graph.contains("<br"),
@@ -353,7 +457,10 @@ mod tests {
         );
         assert!(graph.contains("t_a_1 --> t_b_2"), "got: {graph}");
         assert!(graph.contains("t_b_2 --> t_c_3"), "got: {graph}");
-        assert!(graph.contains("classDef done"), "got: {graph}");
+        assert!(
+            graph.is_ascii() && !graph.contains("classDef"),
+            "got: {graph}"
+        );
     }
 
     #[test]
@@ -365,34 +472,27 @@ mod tests {
             &["missing-dep"],
         )];
         let graph = swarm_plan_mermaid(&items).expect("graph");
-        // Quotes/brackets/newlines neutralized; unresolvable dep -> blocked.
+        // Double quotes and newlines are neutralized. Brackets are literal
+        // inside quoted labels. An unresolvable dependency means blocked.
         assert!(
-            graph.contains("t_x_y[\"⏸ a ’quoted’ (bracketed( multiline"),
+            graph.contains("t_x_y[\"blocked: a 'quoted' [bracketed] multiline"),
             "got: {graph}"
         );
-        assert!(graph.contains(":::blocked"), "got: {graph}");
-        assert!(graph.contains('…'), "expected truncation: {graph}");
+        assert!(graph.contains("...\"]"), "expected truncation: {graph}");
         // Edge to an undrawn/missing dependency is dropped.
         assert!(!graph.contains("-->"), "got: {graph}");
     }
 
     #[test]
-    fn quotes_never_survive_into_labels() {
-        // A lone apostrophe inside a quoted mermaid label shatters the graph
-        // into phantom nodes (renderer tokenizer bug), so both quote chars
-        // must be replaced, not passed through.
-        let items = vec![item(
-            "q",
-            "verify the work of 'fix-swarm-member-task'",
-            "queued",
-            &[],
-        )];
-        let graph = swarm_plan_mermaid(&items).expect("graph");
-        assert!(!graph.contains('\''), "raw apostrophe leaked: {graph}");
-        assert!(
-            graph.contains("’fix-swarm-member-task’"),
-            "expected typographic replacement: {graph}"
+    fn generated_labels_keep_source_text_inside_a_single_quoted_node() {
+        assert_eq!(
+            flowchart_label("it's \"ready\" · go…", 42),
+            "it's 'ready' - go..."
         );
+        assert_eq!(flowchart_label("x\"]\nX-->Y", 42), "x'] X-->Y");
+        assert_eq!(flowchart_label("作業の確認", 42), "作業の確認");
+        assert_eq!(flowchart_label("作業の確認", 4), "作...");
+        assert_eq!(flowchart_label("a…", 2), "..");
     }
 
     #[test]
@@ -400,7 +500,7 @@ mod tests {
         let mut assigned = item("t1", "do the thing", "running", &[]);
         assigned.assigned_to = Some("session_hamster_1783199147688_8fa34a84b95fe291".to_string());
         let graph = swarm_plan_mermaid(&[assigned]).expect("graph");
-        assert!(graph.contains("· @hamster\""), "got: {graph}");
+        assert!(graph.contains(" @hamster\""), "got: {graph}");
         assert!(
             !graph.contains("8fa34a84b95fe291"),
             "raw session id leaked into label: {graph}"
@@ -408,19 +508,19 @@ mod tests {
     }
 
     #[test]
-    fn gate_nodes_render_as_hexagons() {
+    fn gate_nodes_render_as_diamonds() {
         let items = vec![
             item("work", "implement the feature", "completed", &[]),
             item("work::gate", "verify the work", "queued", &["work"]),
         ];
         let graph = swarm_plan_mermaid(&items).expect("graph");
         assert!(
-            graph.contains("t_work__gate{{\"· verify the work\"}}:::pending"),
-            "gate should be a hexagon: {graph}"
+            graph.contains("t_work__gate{\"pending: verify the work\"}"),
+            "gate should be a diamond: {graph}"
         );
         assert!(
-            graph.contains("t_work[\"✓ implement the feature\"]:::done"),
-            "normal tasks stay rectangles: {graph}"
+            graph.contains("t_work(\"done: implement the feature\")"),
+            "completed tasks use rounded rectangles: {graph}"
         );
     }
 
@@ -432,16 +532,17 @@ mod tests {
         ];
         let graph = swarm_plan_mermaid(&items).expect("graph");
         assert!(
-            graph.contains("t_waiting[\"⏸ waits on dep\"]:::blocked"),
+            graph.contains("t_waiting[\"blocked: waits on dep\"]"),
             "dep-blocked queued item should style as blocked: {graph}"
         );
     }
 
     #[test]
     fn small_graphs_stay_td_large_or_wide_fan_in_switch_to_lr() {
-        let small: Vec<PlanItem> = (0..5)
-            .map(|i| item(&format!("s{i}"), &format!("task {i}"), "queued", &[]))
-            .collect();
+        let small = [
+            item("a", "first", "running", &[]),
+            item("b", "second", "queued", &["a"]),
+        ];
         assert!(
             swarm_plan_mermaid(&small)
                 .expect("graph")
@@ -461,16 +562,15 @@ mod tests {
             "large plans switch to LR"
         );
 
-        // Large but structureless (no edges at all): LR would pack one long
-        // row, so flat lists stay TD.
+        // A flat list in Form's TD layout would become a single long row.
         let flat: Vec<PlanItem> = (0..15)
             .map(|i| item(&format!("f{i}"), &format!("task {i}"), "queued", &[]))
             .collect();
         assert!(
             swarm_plan_mermaid(&flat)
                 .expect("graph")
-                .starts_with("flowchart TD"),
-            "flat lists stay TD"
+                .starts_with("flowchart LR"),
+            "stack flat lists vertically"
         );
 
         // Large but chain-shaped (depth > LR_MAX_DEPTH): LR would render one
@@ -505,15 +605,100 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_joins_preserve_all_prerequisites_and_group_members() {
+        let mut first = item("a-1", "first check", "completed", &[]);
+        first.assigned_to = Some("worker-fox".into());
+        let items = vec![
+            first,
+            item("a_1", "second check", "completed", &[]),
+            item("b", "build", "running", &[]),
+            item("c", "compile", "completed", &[]),
+            item("test::gate", "test", "queued", &["a_1", "a-1", "b", "b"]),
+            item(
+                "ship::gate",
+                "ship",
+                "queued",
+                &["a-1", "a_1", "b", "c", "test::gate"],
+            ),
+        ];
+        let graph = swarm_plan_mermaid(&items).unwrap();
+        assert_eq!(graph, swarm_plan_mermaid(&items).unwrap());
+        assert!(
+            graph.contains("#1 done: first check @worker-fox (+1 parallel)"),
+            "{graph}"
+        );
+        assert!(graph.contains("%% #1: t_a_1 done: first check @worker-fox"));
+        assert!(graph.contains("%% #1: t_a_1_2 done: second check"));
+        assert!(graph.contains("#2 active: build"));
+        assert!(graph.contains("#3 done: compile"));
+        assert!(graph.contains("t_test__gate{\"#4 blocked: test (after #1, #2)\"}"));
+        for parent in ["t_a_1", "t_b", "t_c", "t_test__gate"] {
+            assert!(
+                graph.contains(&format!("{parent} --> t_ship__gate")),
+                "{graph}"
+            );
+        }
+        assert_eq!(graph.matches(" --> ").count(), 4);
+    }
+
+    #[test]
+    fn distinct_hidden_dependencies_do_not_merge_into_a_parallel_group() {
+        let mut items = vec![
+            item("left", "first", "queued", &["hidden-a"]),
+            item("right", "second", "queued", &["hidden-b"]),
+            item("check", "check", "queued", &["left", "right"]),
+            item("review", "review", "queued", &["left", "right"]),
+        ];
+        items.extend(
+            (items.len()..MAX_GRAPH_NODES).map(|i| item(&i.to_string(), "extra", "queued", &[])),
+        );
+        items.push(item("hidden-a", "not shown", "queued", &[]));
+        items.push(item("hidden-b", "not shown", "queued", &[]));
+        items.push(item("later", "follow up", "queued", &["check"]));
+        let graph = swarm_plan_mermaid(&items).unwrap();
+        assert!(graph.contains("#1 blocked: first"), "{graph}");
+        assert!(graph.contains("#2 blocked: second"), "{graph}");
+        assert!(graph.contains("%% t_left needs \"hidden-a\" (not shown)"));
+        assert!(graph.contains("%% t_right needs \"hidden-b\" (not shown)"));
+        assert!(graph.contains("%% t_check needed by \"later\" (not shown)"));
+        assert!(graph.contains("...and 3 more tasks"));
+    }
+
+    #[test]
+    fn wrapped_chain_uses_the_actual_predecessor_at_each_column_boundary() {
+        let items: Vec<_> = (0..30usize)
+            .rev()
+            .map(|i| {
+                let mut step = item(&format!("c{i}"), &format!("step {i}"), "queued", &[]);
+                if i > 0 {
+                    step.blocked_by.push(format!("c{}", i - 1));
+                }
+                step
+            })
+            .collect();
+        let graph = swarm_plan_mermaid(&items).unwrap();
+        assert!(graph.contains("step 10 (after #21)"), "{graph}");
+        assert!(graph.contains("step 20 (after #11)"), "{graph}");
+        assert_eq!(graph.matches(" --> ").count(), 27);
+        for i in 1..30 {
+            let edge = format!("t_c{} --> t_c{i}\n", i - 1);
+            assert_eq!(graph.contains(&edge), i != 10 && i != 20, "{graph}");
+        }
+    }
+
+    #[test]
     fn duplicate_sanitized_ids_get_suffixed_and_self_edges_drop() {
         let items = vec![
             item("a-1", "first flavor", "completed", &["a-1"]),
             item("a_1", "second flavor", "running", &["a-1"]),
         ];
         let graph = swarm_plan_mermaid(&items).expect("graph");
-        assert!(graph.contains("t_a_1[\"✓ first flavor\"]"), "got: {graph}");
         assert!(
-            graph.contains("t_a_1_2[\"▶ second flavor\"]"),
+            graph.contains("t_a_1(\"done: first flavor\")"),
+            "got: {graph}"
+        );
+        assert!(
+            graph.contains("t_a_1_2[\"active: second flavor\"]"),
             "colliding sanitized id must be suffixed, not silently merged: {graph}"
         );
         assert!(
@@ -541,10 +726,15 @@ mod tests {
             (0..15).map(|i| item(&format!("q{i}"), &format!("live task {i}"), "queued", &[])),
         );
         let graph = swarm_plan_mermaid(&items).expect("graph");
-        assert!(graph.contains("…and 10 more tasks"), "got: {graph}");
+        assert!(graph.contains("...and 10 more tasks"), "got: {graph}");
+        let visible = graph.split("    %%").next().unwrap();
+        assert!(
+            visible.contains("  |  "),
+            "flat tasks should share short rows: {graph}"
+        );
         for i in 0..15 {
             assert!(
-                graph.contains(&format!("live task {i}")),
+                visible.contains(&format!("live task {i}")),
                 "live task {i} must survive truncation: {graph}"
             );
         }

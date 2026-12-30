@@ -130,21 +130,12 @@ async fn phone_actions_worker_daemon_sync() -> Result<()> {
         ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "anthropic"),
         ScopedEnvVar::set(SERVERLESS_VAULT_KEYS_ENV, ""),
     ];
-    let f = saved_source_with(
+    let mut f = saved_source_with(
         root.path(),
         Arc::new(ServerlessGatewayProvider::from_env()?),
         None,
     )
     .await?;
-    f.host
-        .swarm
-        .members
-        .write()
-        .await
-        .get_mut(&f.session_id)
-        .unwrap()
-        .status = "running".into();
-    let busy = f.agent.lock().await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
@@ -156,6 +147,59 @@ async fn phone_actions_worker_daemon_sync() -> Result<()> {
             .bearer_auth(&key)
     };
     assert_eq!(mobile_sync::sync_once(&client).await?.sessions_uploaded, 1);
+    {
+        let _view = f
+            .host
+            .sessions
+            .mobile_views
+            .attach(
+                "window-1",
+                &f.session_id,
+                "jcode-tui/mobile_session_close_v1",
+            )
+            .unwrap();
+        assert!(!poll().await?);
+        let row = get(format!("sessions/{}?metadata=1", f.session_id))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let queued = client
+            .post(format!("{base}/mobile/commands"))
+            .bearer_auth(&key)
+            .json(&json!({"kind":"local_close", "session_id":f.session_id,
+                "requested_at_ms":chrono::Utc::now().timestamp_millis(),
+                "close_token":row["session"]["context"]["close_token"]}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert!(poll().await?);
+        let cmd = queued["command"]["command_id"].as_str().unwrap();
+        let receipt = get(format!("commands/{cmd}?receipt=1"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(receipt["command"]["status"], "done", "{receipt}");
+        assert_eq!(receipt["command"]["result_session_id"], f.session_id);
+        assert!(matches!(f.events.try_recv().unwrap(),
+            ServerEvent::MobileSessionCloseRequested {session_id, ..} if session_id == f.session_id));
+        assert!(!poll().await?);
+        assert!(f.events.try_recv().is_err());
+    }
+    f.host
+        .swarm
+        .members
+        .write()
+        .await
+        .get_mut(&f.session_id)
+        .unwrap()
+        .status = "running".into();
+    let busy = f.agent.lock().await;
     assert!(!poll().await?);
     for (kind, dir) in [
         ("local_repo", root.path().join("repo")),
@@ -347,7 +391,9 @@ async fn phone_actions_create_independent_idle_sessions_even_from_a_busy_agent()
         assert_eq!(session.status, SessionStatus::Active);
         assert_eq!(session.working_dir.as_deref(), dir.to_str());
         let visible = mobile_sync::wire_messages(&session, 0);
+        let fresh = actions.fresh_session(&id, "desk").await;
         if action == Fork {
+            assert!(fresh.is_none());
             assert_eq!(session.parent_id.as_deref(), Some(f.session_id.as_str()));
             assert_eq!(visible, mobile_sync::wire_messages(&source, 0));
             assert_eq!(session.system_prompt, source.system_prompt);
@@ -356,6 +402,12 @@ async fn phone_actions_create_independent_idle_sessions_even_from_a_busy_agent()
             assert_eq!(session.autoreview_enabled, source.autoreview_enabled);
             assert_eq!(session.model, source.model);
         } else {
+            let fresh = fresh.expect("ready child with only the hidden session context");
+            assert_eq!(fresh.cwd, dir.to_str().unwrap());
+            let context = serde_json::to_value(fresh.context)?;
+            assert_eq!(context["runtime"], "local");
+            assert_eq!(context["execution_machine"], "desk");
+            assert_eq!(context["repo"].as_str(), (action == Repo).then_some("repo"));
             assert!(session.parent_id.is_none() && visible.is_empty());
             assert!(session.system_prompt.is_none());
         }
@@ -391,6 +443,7 @@ async fn phone_actions_create_independent_idle_sessions_even_from_a_busy_agent()
             .await
             .contains("reply to first actual prompt")
     );
+    assert!(actions.fresh_session(&ids[0], "desk").await.is_none());
     assert_eq!(
         mobile_sync::wire_messages(&Session::load(&f.session_id)?, 0),
         mobile_sync::wire_messages(&source, 0)
@@ -406,6 +459,97 @@ async fn phone_actions_create_independent_idle_sessions_even_from_a_busy_agent()
         .set_working_dir(plain.to_str().unwrap());
     let id = actions.create(&f.session_id, Repo).await?;
     assert_eq!(Session::load(&id)?.working_dir.as_deref(), plain.to_str());
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_actions_fresh_session_requires_durable_idle_owned_child_in_cap() -> Result<()> {
+    use crate::mobile_runner::MAX_REPORTED_SESSIONS;
+    use crate::server::session_manager::SessionManager;
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+        SERVERLESS_VAULT_KEYS_ENV, ServerlessGatewayProvider,
+    };
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _env = configure_test_env(&root);
+    let _user_session = ScopedEnvVar::set("JCODE_TEST_SESSION", "0");
+    let _gateway = [
+        ScopedEnvVar::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+        ScopedEnvVar::set(SERVERLESS_TENANT_ENV, "presence"),
+        ScopedEnvVar::set(
+            SERVERLESS_GRANT_ENV,
+            "presence:anthropic:4102444800.fixture",
+        ),
+        ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "anthropic"),
+        ScopedEnvVar::set(SERVERLESS_VAULT_KEYS_ENV, ""),
+    ];
+    let mut f = saved_source_with(
+        root.path(),
+        Arc::new(ServerlessGatewayProvider::from_env()?),
+        None,
+    )
+    .await?;
+    let actions = f.host.session_actions().unwrap();
+    let id = actions.create(&f.session_id, Repo).await?;
+    let fresh = || actions.fresh_session(&id, "desk");
+    let context = serde_json::to_value(fresh().await.unwrap().context)?;
+    assert_eq!(context["runtime"], "serverless");
+    assert_eq!(context["execution_machine"], "desk");
+    let child = f.host.sessions.read().await[&id].clone();
+    let locked = child.lock().await;
+    assert!(fresh().await.is_none());
+    drop(locked);
+    f.host
+        .swarm
+        .members
+        .write()
+        .await
+        .get_mut(&id)
+        .unwrap()
+        .status = "running".into();
+    assert!(fresh().await.is_none());
+    f.host
+        .swarm
+        .members
+        .write()
+        .await
+        .get_mut(&id)
+        .unwrap()
+        .status = "ready".into();
+    crate::storage::register_active_pid(&id, std::process::id() + 1);
+    assert!(fresh().await.is_none());
+    crate::storage::register_active_pid(&id, std::process::id());
+    assert!(fresh().await.is_some());
+
+    // Simulate additional registrations during setup without building 90
+    // agents. The original child and its member remain ready and unchanged.
+    let mut entries: HashMap<_, _> = (0..MAX_REPORTED_SESSIONS)
+        .map(|n| (format!("other_{n}"), f.agent.clone()))
+        .collect();
+    entries.insert(id.clone(), child);
+    let original = std::mem::replace(
+        &mut f.host.sessions,
+        Arc::new(SessionManager::from_agents(entries)),
+    );
+    assert!(
+        f.host
+            .session_actions()
+            .unwrap()
+            .fresh_session(&id, "desk")
+            .await
+            .is_none()
+    );
+    f.host.sessions = original;
+    std::fs::remove_file(crate::session::session_path(&id)?)?;
+    assert!(
+        f.host
+            .session_actions()
+            .unwrap()
+            .fresh_session(&id, "desk")
+            .await
+            .is_none()
+    );
     Ok(())
 }
 

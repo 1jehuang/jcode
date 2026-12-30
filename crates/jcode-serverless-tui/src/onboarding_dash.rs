@@ -270,15 +270,6 @@ fn render_people(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSt
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn event_color(kind: &str) -> ratatui::style::Color {
-    match kind {
-        "completed" => GOOD,
-        "failed" | "no_reply" | "vault_import_failed" | "rejected" => BAD,
-        "grant" => ACCENT,
-        _ => INK,
-    }
-}
-
 fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
     let focused = view.focus == Panel::Runtime;
     let block = card(vec![bold("Timeline", HEADER)], focused);
@@ -357,7 +348,7 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
             vec![
                 bold(if selected { "›" } else { " " }, ACCENT),
                 s(format!("{ago:>7} ago "), MUTED),
-                s(format!("{kind:<10} "), event_color(&e.kind)),
+                s(format!("{kind:<10} "), onboarding::event_color(e)),
                 s(session, FAINT),
                 s(detail.to_owned(), INK),
             ],

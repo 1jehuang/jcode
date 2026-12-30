@@ -1,8 +1,9 @@
 //! Owns a reverse execution connection for exactly one application session/workspace.
 use crate::tool::remote_exec::{
-    ReceiptImages, WorkerLifecycle, connect_worker_to_gateway_controlled,
+    ReceiptImages, WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled,
 };
 use anyhow::{Context, Result};
+use jcode_provider_core::{ExecutionEnvironment, ExecutionEnvironmentState, SessionApiCost};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -15,16 +16,25 @@ const MAX_DRAINING_WORKERS: usize = 32;
 struct Worker {
     task: AbortOnDropHandle<Result<()>>,
     retire: CancellationToken,
+    // Retirement can precede the last write. Recovery must wait for that
+    // write too, and must also wake on a worker I/O error, not just clean EOF.
+    exited: CancellationToken,
     images: Arc<ReceiptImages>,
-    // Progress polling may have overtaken a buffered SSE update. Keep the
-    // sequence and display name tied to this attachment, never a fork or reload.
+    // Polls can overtake buffered SSE. This legacy machine hint describes
+    // only the attached, live worker, unlike the hosted turn's history.
     machine: Option<(u64, String)>,
+}
+
+impl Worker {
+    fn accepting(&self) -> bool {
+        !self.retire.is_cancelled() && !self.task.is_finished()
+    }
 }
 
 enum Attach<'a> {
     Reuse,
-    NewTurn,
-    Recover { session: &'a str, generation: u64 },
+    NewTurn(Option<WorkerTransport>),
+    Recover(PendingWorker<'a>),
 }
 
 struct State {
@@ -33,7 +43,16 @@ struct State {
     worker: Option<Worker>,
     draining: Vec<AbortOnDropHandle<Result<()>>>,
     generation: u64,
+    display_epoch: u64,
+    // Hosted sandbox turns can proceed without this computer's reverse worker.
+    // Keep their history until the next turn, auth change or workspace rebind.
+    environments: Option<(u64, Vec<ExecutionEnvironment>)>,
+    // The amount is session-scoped. Only its progress sequence is per leg.
+    session_api_cost: Option<SessionApiCost>,
+    cost_seq: Option<u64>,
     attachment: Option<(String, String)>,
+    // A new submission supersedes recovery even on the same grant and URL.
+    attachment_epoch: u64,
 }
 
 impl State {
@@ -41,26 +60,195 @@ impl State {
         self.worker = None;
         self.draining.clear();
         self.attachment = None;
+        self.environments = None;
+        self.session_api_cost = None;
+        self.cost_seq = None;
+    }
+
+    fn clear_display(&mut self) {
+        self.environments = None;
+        self.cost_seq = None;
+        if let Some(worker) = &mut self.worker {
+            worker.machine = None;
+        }
     }
 }
 
 pub(super) struct ExecutionWorker {
     pub(super) client_env: uuid::Uuid,
+    pub(super) warmup: super::prewarm::Warmup,
     state: Mutex<State>,
     startup: tokio::sync::Mutex<()>,
+}
+
+/// Pinned before delivery. Only this turn's own recovery may rotate its
+/// authentication without revoking unrelated sockets still returning results.
+#[derive(Clone, Copy)]
+pub(super) struct PendingWorker<'a> {
+    execution: &'a ExecutionWorker,
+    gateway: &'a str,
+    session: &'a str,
+    turn_id: &'a str,
+    generation: u64,
+    epoch: u64,
+}
+
+impl PendingWorker<'_> {
+    fn original<'s>(&self, state: &'s State) -> Option<&'s Worker> {
+        (state.generation == self.generation
+            && state.session_id == self.session
+            && state.attachment_epoch == self.epoch
+            && state.attachment.as_ref()?.0 == self.gateway)
+            .then_some(state.worker.as_ref()?)
+    }
+
+    /// A closed socket can still belong to this turn. A rotated attachment
+    /// cannot, even when the session, workspace and grant all stayed the same.
+    pub(super) fn still_attached(self) -> bool {
+        let state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.original(&state).is_some()
+    }
+
+    pub(super) fn disconnected(self) -> bool {
+        let state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.original(&state)
+            .is_some_and(|worker| worker.task.is_finished())
+    }
+
+    pub(super) async fn wait_for_exit(self) -> bool {
+        let exited = {
+            let state = self
+                .execution
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(worker) = self.original(&state) else {
+                return false;
+            };
+            worker.exited.clone()
+        };
+        exited.cancelled().await;
+        true
+    }
+
+    pub(super) async fn reconnect(self, authenticated_grant: &str) -> Result<()> {
+        self.execution
+            .ensure_ready_inner(self.gateway, authenticated_grant, Attach::Recover(self))
+            .await
+            .map(|_| ())
+    }
+}
+
+/// Owned by the progress forwarder, not the longer-lived reverse socket.
+/// A cancelled/retiring call must not mark the next call idle or write its data.
+pub(super) struct TurnObservation {
+    execution: Arc<ExecutionWorker>,
+    generation: u64,
+    epoch: u64,
+}
+
+impl TurnObservation {
+    fn update(&self, edit: impl FnOnce(&mut State)) {
+        let mut state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.generation == self.generation && state.display_epoch == self.epoch {
+            edit(&mut state);
+        }
+    }
+
+    pub(super) fn progress(&self, progress: &super::Progress) {
+        use super::Progress;
+        let frame = match progress {
+            Progress::Handoff => {
+                self.update(State::clear_display);
+                return;
+            }
+            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => frame,
+            Progress::Connection(..) => return,
+        };
+        if frame.execution_machine.is_none()
+            && frame.execution_environments.is_none()
+            && frame.session_api_cost.is_none()
+        {
+            return;
+        }
+        // Clear and replacement are ordered per field, not per frame. A sparse
+        // machine-only update must never consume a history update's sequence.
+        self.update(|state| {
+            if let Some(name) = &frame.execution_machine
+                && let Some(worker) = state.worker.as_mut()
+                && worker
+                    .machine
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < frame.seq)
+            {
+                worker.machine = Some((frame.seq, name.clone()));
+            }
+            if let Some(rows) = &frame.execution_environments
+                && state
+                    .environments
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < frame.seq)
+            {
+                state.environments = Some((frame.seq, rows.clone()));
+            }
+            if let Some(cost) = frame.session_api_cost
+                && state.cost_seq.is_none_or(|prior| prior < frame.seq)
+            {
+                state.session_api_cost = Some(cost);
+                state.cost_seq = Some(frame.seq);
+            }
+        });
+    }
+
+    // The receiver is drained before this authoritative terminal snapshot.
+    pub(super) fn finish(&self, cost: Option<SessionApiCost>) {
+        self.update(|state| state.session_api_cost = cost);
+    }
+}
+
+impl Drop for TurnObservation {
+    fn drop(&mut self) {
+        self.update(|state| {
+            if let Some((_, rows)) = &mut state.environments {
+                for row in rows {
+                    if row.state == ExecutionEnvironmentState::Busy {
+                        row.state = ExecutionEnvironmentState::Idle;
+                    }
+                }
+            }
+        });
+    }
 }
 
 impl ExecutionWorker {
     pub(super) fn new(working_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             client_env: uuid::Uuid::new_v4(),
+            warmup: Default::default(),
             state: Mutex::new(State {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
                 working_dir,
                 worker: None,
                 draining: Vec::new(),
                 generation: 0,
+                display_epoch: 0,
+                environments: None,
+                session_api_cost: None,
+                cost_seq: None,
                 attachment: None,
+                attachment_epoch: 0,
             }),
             startup: tokio::sync::Mutex::new(()),
         })
@@ -73,6 +261,7 @@ impl ExecutionWorker {
             .generation
     }
 
+    #[cfg(test)]
     pub(super) fn session_binding(&self) -> (String, u64) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.session_id.clone(), state.generation)
@@ -82,7 +271,18 @@ impl ExecutionWorker {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let worker = state.worker.as_ref()?;
         let (_, name) = worker.machine.as_ref()?;
-        (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+        (worker.accepting() && !name.is_empty()).then(|| name.clone())
+    }
+
+    pub(super) fn environments(&self, session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, rows) = state.environments.as_ref()?;
+        (state.session_id == session_id).then(|| rows.clone())
+    }
+
+    pub(super) fn session_api_cost(&self, session_id: &str) -> Option<SessionApiCost> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.session_id == session_id).then_some(state.session_api_cost?)
     }
 
     pub(super) fn take_images(
@@ -97,37 +297,24 @@ impl ExecutionWorker {
             .map_or_else(Vec::new, |w| w.images.take(call, receipt))
     }
 
-    pub(super) fn observe_execution(&self, generation: u64, progress: &super::Progress) {
-        use super::Progress;
-        let update = match progress {
-            Progress::Handoff => None,
-            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => {
-                let Some(name) = frame.execution_machine.as_ref() else {
-                    return;
-                };
-                Some((frame.seq, name))
-            }
-            Progress::Connection(..) => return,
-        };
+    pub(super) fn observe_turn(self: &Arc<Self>) -> (String, u64, TurnObservation) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.generation != generation {
-            return;
-        }
-        let Some(worker) = state.worker.as_mut() else {
-            return;
+        state.display_epoch = state.display_epoch.wrapping_add(1);
+        state.environments = None;
+        state.cost_seq = None;
+        let observation = TurnObservation {
+            execution: self.clone(),
+            generation: state.generation,
+            epoch: state.display_epoch,
         };
-        match update {
-            None => worker.machine = None,
-            Some((seq, name))
-                if worker
-                    .machine
-                    .as_ref()
-                    .is_none_or(|(prior, _)| *prior < seq) =>
-            {
-                worker.machine = Some((seq, name.clone()));
-            }
-            _ => {}
-        }
+        (state.session_id.clone(), state.generation, observation)
+    }
+
+    pub(super) fn clear_display(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.display_epoch = state.display_epoch.wrapping_add(1);
+        state.clear_display();
+        state.session_api_cost = None;
     }
 
     pub(super) fn fork(&self) -> Arc<Self> {
@@ -171,30 +358,44 @@ impl ExecutionWorker {
     /// discovering missing tools after inference has already started. Never
     /// retry or replay an already submitted turn here.
     pub(super) async fn ensure_ready_for_turn(&self, gateway: &str, grant: &str) -> Result<String> {
-        self.ensure_ready_inner(gateway, grant, Attach::NewTurn)
-            .await
+        self.attach_for_turn(gateway, grant, None).await
     }
 
-    /// The gateway may still be waiting for this device for its next tool.
-    /// Never put an old turn's grant back after a rebind, or replace a live
-    /// socket that might be delivering a receipt for work already dispatched.
-    pub(super) async fn reconnect_pending(
+    pub(super) async fn attach_for_turn(
         &self,
         gateway: &str,
         grant: &str,
-        session: &str,
+        prepared: Option<WorkerTransport>,
+    ) -> Result<String> {
+        self.ensure_ready_inner(gateway, grant, Attach::NewTurn(prepared))
+            .await
+    }
+
+    /// Only a device attached with the original submission grant is eligible.
+    pub(super) fn pending_worker<'a>(
+        &'a self,
+        gateway: &'a str,
+        grant: &str,
+        session: &'a str,
         generation: u64,
-    ) -> Result<()> {
-        self.ensure_ready_inner(
+        turn_id: &'a str,
+    ) -> Option<PendingWorker<'a>> {
+        if !jcode_serverless::gateway::valid_session_id(session)
+            || !jcode_serverless::gateway::valid_session_id(turn_id)
+        {
+            return None;
+        }
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = PendingWorker {
+            execution: self,
             gateway,
-            grant,
-            Attach::Recover {
-                session,
-                generation,
-            },
-        )
-        .await
-        .map(|_| ())
+            session,
+            turn_id,
+            generation,
+            epoch: state.attachment_epoch,
+        };
+        pending.original(&state)?;
+        (state.attachment.as_ref()?.1 == grant).then_some(pending)
     }
 
     async fn ensure_ready_inner(
@@ -204,48 +405,53 @@ impl ExecutionWorker {
         mode: Attach<'_>,
     ) -> Result<String> {
         let _startup = self.startup.lock().await;
-        let (session_id, working_dir, generation) = {
+        let (session_id, working_dir, generation, images) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let same_attachment = state
-                .attachment
-                .as_ref()
-                .is_some_and(|(url, token)| url == gateway && token == grant);
-            if let Attach::Recover {
-                session,
-                generation,
-            } = mode
-            {
-                anyhow::ensure!(
-                    same_attachment
-                        && state.generation == generation
-                        && state.session_id == session,
-                    "original execution workspace is no longer attached"
-                );
-            }
-            let new_turn = matches!(mode, Attach::NewTurn);
             state.draining.retain(|task| !task.is_finished());
-            state.worker.take_if(|worker| worker.task.is_finished());
-            if !same_attachment {
-                // A renewed grant or endpoint revokes every prior generation.
-                state.abort_workers();
-            } else if !new_turn && state.worker.is_some() {
-                return Ok(state.session_id.clone());
-            } else if new_turn {
-                anyhow::ensure!(
-                    state.worker.is_none() || state.draining.len() < MAX_DRAINING_WORKERS,
-                    "too many execution workers still returning results before turn submission"
-                );
-                if let Some(worker) = state.worker.take() {
-                    worker.retire.cancel();
-                    state.draining.push(worker.task);
+            let images = if let Attach::Recover(pending) = mode {
+                // Recheck under the startup lock, after the authenticated GET.
+                // Never let a new token abort a live or half-closed original.
+                let worker = pending
+                    .original(&state)
+                    .context("original execution workspace is no longer attached")?;
+                if !worker.task.is_finished() {
+                    return Ok(state.session_id.clone());
                 }
-                // Keep the binding even if the next upgrade fails. A later
-                // change of grant/URL must still revoke these retiring tasks.
-            }
+                worker.images.clone()
+            } else {
+                let same_attachment = state
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|(url, token)| url == gateway && token == grant);
+                state.worker.take_if(|worker| worker.task.is_finished());
+                if !same_attachment {
+                    // A different preflight grant or endpoint revokes every
+                    // prior generation, unlike authenticated in-turn renewal.
+                    state.abort_workers();
+                } else if matches!(mode, Attach::Reuse)
+                    && state.worker.as_ref().is_some_and(Worker::accepting)
+                {
+                    return Ok(state.session_id.clone());
+                } else {
+                    anyhow::ensure!(
+                        state.worker.is_none() || state.draining.len() < MAX_DRAINING_WORKERS,
+                        "too many execution workers still returning results before turn submission"
+                    );
+                    if let Some(worker) = state.worker.take() {
+                        worker.retire.cancel();
+                        state.draining.push(worker.task);
+                    }
+                    // Keep the binding even if the next upgrade fails. A later
+                    // change of grant/URL must still revoke these retiring tasks.
+                }
+                state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
+                Arc::new(ReceiptImages::default())
+            };
             (
                 state.session_id.clone(),
                 state.working_dir.clone(),
                 state.generation,
+                images,
             )
         };
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -256,13 +462,29 @@ impl ExecutionWorker {
         let dir = working_dir.clone();
         let client_env = self.client_env;
         let retire = CancellationToken::new();
-        let images = Arc::new(ReceiptImages::default());
-        let lifecycle = WorkerLifecycle {
+        let exited = CancellationToken::new();
+        let exit = exited.clone().drop_guard();
+        let mut lifecycle = WorkerLifecycle {
             ready: Some(ready_tx),
             retire: retire.clone(),
             images: Some(images.clone()),
+            recovery: None,
+            prepared: None,
+        };
+        let admit = match mode {
+            Attach::Recover(pending) => {
+                let (admit, accepted) = tokio::sync::oneshot::channel();
+                lifecycle.recovery = Some((pending.turn_id.to_owned(), accepted));
+                Some(admit)
+            }
+            Attach::NewTurn(prepared) => {
+                lifecycle.prepared = prepared;
+                None
+            }
+            Attach::Reuse => None,
         };
         let mut task = AbortOnDropHandle::new(tokio::spawn(async move {
+            let _exit = exit;
             connect_worker_to_gateway_controlled(
                 &gateway,
                 &sid,
@@ -292,736 +514,30 @@ impl ExecutionWorker {
         {
             anyhow::bail!("session or workspace changed during execution worker attachment");
         }
-        if task.is_finished() {
+        // EOF may race the ready signal. Keep ownership of a flushing task so
+        // its receipts survive, but never report that socket ready for reuse.
+        let worker = Worker {
+            task,
+            retire,
+            exited,
+            images,
+            machine: None,
+        };
+        let accepting = worker.accepting();
+        state.worker = Some(worker);
+        state.attachment = Some(attachment);
+        // The new gateway can send work in the same packet as HTTP 101.
+        // Accept it only after rechecking and installing the original binding.
+        if !accepting || admit.is_some_and(|tx| tx.send(()).is_err()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotConnected,
                 "execution worker disconnected before turn submission",
             )
             .into());
         }
-        state.worker = Some(Worker {
-            task,
-            retire,
-            images,
-            machine: None,
-        });
-        state.attachment = Some(attachment);
         Ok(session_id)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::message::{Message, StreamEvent, ToolDefinition};
-    use crate::provider::{EventStream, NativeToolResult, NativeToolResultSender, Provider};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::{TcpListener, TcpStream};
-    use tokio::time::{Duration, timeout};
-
-    #[tokio::test]
-    async fn execution_machine_cannot_cross_handoff_or_attachment_boundaries() {
-        use super::super::Progress;
-        let execution = ExecutionWorker::new(PathBuf::new());
-        let attach = || {
-            execution.state.lock().unwrap().worker = Some(Worker {
-                task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
-                retire: CancellationToken::new(),
-                images: Default::default(),
-                machine: None,
-            });
-        };
-        let frame = |seq, machine: &str| {
-            Progress::Snapshot(jcode_serverless::gateway::LiveTurnProgress {
-                seq,
-                execution_machine: Some(machine.into()),
-                ..Default::default()
-            })
-        };
-        attach();
-        let generation = execution.generation();
-        execution.observe_execution(generation, &frame(4, "desk"));
-        execution.observe_execution(generation, &frame(3, "stale"));
-        assert_eq!(execution.machine().as_deref(), Some("desk"));
-        execution.observe_execution(generation, &Progress::Handoff);
-        assert!(execution.machine().is_none());
-        execution.observe_execution(generation, &frame(1, "jcode-cloud"));
-        assert_eq!(execution.machine().as_deref(), Some("jcode-cloud"));
-        execution.set_session_id("another-session");
-        attach();
-        execution.observe_execution(generation, &frame(5, "stale"));
-        execution.observe_execution(
-            execution.generation(),
-            &Progress::Snapshot(Default::default()),
-        );
-        assert!(execution.machine().is_none());
-    }
-
-    async fn headers(stream: &mut BufReader<TcpStream>) -> String {
-        let mut headers = String::new();
-        loop {
-            let mut line = String::new();
-            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
-            headers.push_str(&line);
-            if line == "\r\n" {
-                return headers;
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn standalone_retrying_worker_does_not_offer_idle_close() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let task = tokio::spawn(async move {
-            crate::tool::remote_exec::connect_worker_to_gateway(&addr, "session", "grant", None)
-                .await
-        });
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut socket = BufReader::new(socket);
-        let request = headers(&mut socket).await;
-        assert!(request.contains(jcode_serverless::gateway::CAP_EXEC_WORKER_V1));
-        assert!(!request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
-        drop(socket);
-        assert!(task.await.unwrap().is_err());
-    }
-
-    #[tokio::test]
-    async fn renewed_grant_reconnects_even_while_old_worker_is_live() {
-        assert_reattaches(["old-grant", "renewed-grant"], false).await;
-    }
-
-    #[tokio::test]
-    async fn new_turn_reattaches_to_current_gateway_even_with_same_grant() {
-        assert_reattaches(["same-grant", "same-grant"], true).await;
-    }
-
-    async fn assert_reattaches(grants: [&'static str; 2], fresh_turn: bool) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let server = tokio::spawn(async move {
-            let mut previous: Option<BufReader<TcpStream>> = None;
-            for grant in grants {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut socket = BufReader::new(socket);
-                let request = headers(&mut socket).await;
-                assert!(request.contains(&format!(
-                    "{}: {grant}",
-                    jcode_serverless::auth_proxy::GRANT_HEADER
-                )));
-                socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
-                if let Some(mut previous) = previous.take() {
-                    let mut line = String::new();
-                    assert_eq!(previous.read_line(&mut line).await.unwrap(), 0);
-                }
-                previous = Some(socket);
-            }
-            let mut line = String::new();
-            assert_eq!(previous.unwrap().read_line(&mut line).await.unwrap(), 0);
-        });
-        let sid = execution.ensure_ready(&gateway, grants[0]).await.unwrap();
-        let generation = execution.generation();
-        // Recovery must reuse the live socket. The server accepts exactly
-        // two connections, with the second reserved for normal rotation.
-        execution
-            .reconnect_pending(&gateway, grants[0], &sid, generation)
-            .await
-            .unwrap();
-        for (url, grant, session, epoch) in [
-            (gateway.as_str(), grants[0], "other", generation),
-            (&gateway, grants[0], &sid, generation + 1),
-            (&gateway, "different-grant", &sid, generation),
-            ("other-gateway", grants[0], &sid, generation),
-        ] {
-            let error = execution
-                .reconnect_pending(url, grant, session, epoch)
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains("no longer attached"));
-        }
-        if fresh_turn {
-            execution
-                .ensure_ready_for_turn(&gateway, grants[1])
-                .await
-                .unwrap();
-        } else {
-            execution.ensure_ready(&gateway, grants[1]).await.unwrap();
-        }
-        drop(execution);
-        tokio::time::timeout(std::time::Duration::from_secs(10), server)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn workspace_aba_change_rejects_inflight_attachment() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let original = std::env::current_dir().unwrap();
-        let execution = ExecutionWorker::new(original.clone());
-        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            headers(&mut socket).await;
-            accepted_tx.send(()).unwrap();
-            release_rx.await.unwrap();
-            socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
-            let mut line = String::new();
-            assert_eq!(socket.read_line(&mut line).await.unwrap(), 0);
-        });
-        let attach = tokio::spawn({
-            let execution = execution.clone();
-            async move { execution.ensure_ready(&gateway, "grant").await }
-        });
-        accepted_rx.await.unwrap();
-        execution.set_working_dir(&original.join("other"));
-        execution.set_working_dir(&original);
-        release_tx.send(()).unwrap();
-        assert!(
-            attach
-                .await
-                .unwrap()
-                .unwrap_err()
-                .to_string()
-                .contains("changed during")
-        );
-        assert!(execution.state.lock().unwrap().worker.is_none());
-        tokio::time::timeout(std::time::Duration::from_secs(10), server)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[test]
-    fn forks_use_independent_uuid_sessions() {
-        let original = ExecutionWorker::new(PathBuf::from("/tmp"));
-        original.set_session_id("actual_application_session");
-        let a = original.fork();
-        let b = original.fork();
-        let a = a.state.lock().unwrap();
-        let b = b.state.lock().unwrap();
-        assert_ne!(a.session_id, b.session_id);
-        assert_ne!(a.session_id, "actual_application_session");
-        uuid::Uuid::parse_str(a.session_id.strip_prefix("sess_").unwrap()).unwrap();
-        assert_eq!(a.working_dir, PathBuf::from("/tmp"));
-    }
-
-    #[tokio::test]
-    async fn reverse_worker_ready_bound_reconnect_and_drop() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let workspace = tempfile::tempdir().unwrap();
-        let execution = ExecutionWorker::new(workspace.path().to_path_buf());
-        execution.set_session_id("actual_mobile_session");
-        let expected_dir = workspace.path().to_path_buf();
-        let mut bus_events = crate::bus::Bus::global().subscribe();
-        let (close_tx, close_rx) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            for attempt in 0..2 {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let request = headers(&mut stream).await;
-                assert!(
-                    request.starts_with("POST /v1/sessions/actual_mobile_session/worker HTTP/1.1")
-                );
-                assert!(request.contains(&format!(
-                    "{}: {}",
-                    jcode_serverless::gateway::WORKDIR_HEADER,
-                    expected_dir.display()
-                )));
-                assert!(request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
-                // Coalescing a frame with upgrade headers must not lose it.
-                stream.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n{\"type\":\"probe_env\",\"id\":42,\"working_dir\":\"/wrong-directory\"}\n").await.unwrap();
-                let mut line = String::new();
-                stream.read_line(&mut line).await.unwrap();
-                let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(frame["type"], "env_info");
-                assert_eq!(
-                    frame["info"]["working_dir"],
-                    expected_dir.to_string_lossy().as_ref()
-                );
-                let call = serde_json::json!({
-                    "type": "call", "id": 43, "name": "write",
-                    "input": {"file_path": "worker-scope.txt", "content": "bound workspace"},
-                    "session_id": "spoofed_session", "message_id": "m", "tool_call_id": "tc",
-                    "working_dir": "/wrong-directory"
-                });
-                worker_write_frame(&mut stream, call).await;
-                line.clear();
-                stream.read_line(&mut line).await.unwrap();
-                let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(frame["type"], "result");
-                assert!(frame["error"].is_null(), "{frame}");
-                assert_eq!(
-                    std::fs::read_to_string(expected_dir.join("worker-scope.txt")).unwrap(),
-                    "bound workspace"
-                );
-                let mut saw_bound_session = false;
-                while let Ok(event) = bus_events.try_recv() {
-                    if let crate::bus::BusEvent::FileTouch(touch) = event {
-                        if touch.path == expected_dir.join("worker-scope.txt") {
-                            assert_eq!(touch.session_id, "actual_mobile_session");
-                            saw_bound_session = true;
-                        }
-                    }
-                }
-                assert!(
-                    saw_bound_session,
-                    "worker must publish actual bound session, not frame session"
-                );
-                if attempt == 1 {
-                    let _ = close_tx.send(());
-                    let mut line = String::new();
-                    assert_eq!(
-                        stream.read_line(&mut line).await.unwrap(),
-                        0,
-                        "dropping provider must close worker"
-                    );
-                    return;
-                }
-            }
-        });
-        assert_eq!(
-            execution.ensure_ready(&gateway, "grant").await.unwrap(),
-            "actual_mobile_session"
-        );
-        // Wait on task completion, not an arbitrary reconnect delay.
-        let worker = execution.state.lock().unwrap().worker.take().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !worker.task.is_finished() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        execution.state.lock().unwrap().worker = Some(worker);
-        execution.ensure_ready(&gateway, "grant").await.unwrap();
-        close_rx.await.unwrap();
-        drop(execution);
-        tokio::time::timeout(std::time::Duration::from_secs(10), server)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    async fn worker_write_frame(stream: &mut BufReader<TcpStream>, frame: serde_json::Value) {
-        stream
-            .get_mut()
-            .write_all(format!("{frame}\n").as_bytes())
-            .await
-            .unwrap();
-    }
-
-    async fn turn_socket(
-        execution: &ExecutionWorker,
-        listener: &TcpListener,
-        grant: &str,
-    ) -> BufReader<TcpStream> {
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let upgrade = async {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = BufReader::new(stream);
-            headers(&mut stream).await;
-            stream
-                .get_mut()
-                .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
-                .await
-                .unwrap();
-            stream
-        };
-        let (ready, socket) = tokio::join!(
-            execution.ensure_ready_for_turn(&gateway, grant),
-            timeout(Duration::from_secs(10), upgrade),
-        );
-        ready.unwrap();
-        socket.expect("each turn needs a new worker socket")
-    }
-
-    async fn reply(peer: &mut BufReader<TcpStream>) -> Option<serde_json::Value> {
-        let mut line = String::new();
-        let n = timeout(Duration::from_secs(5), peer.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap();
-        (n > 0).then(|| serde_json::from_str(&line).unwrap())
-    }
-
-    // A callback is an observable acceptance barrier and stays pending until
-    // its receipt or cancellation. No shell, timing delays or live provider.
-    #[derive(Clone)]
-    struct Callback(NativeToolResultSender);
-
-    #[async_trait::async_trait]
-    impl Provider for Callback {
-        fn name(&self) -> &str {
-            "drain-test"
-        }
-        fn fork(&self) -> Arc<dyn Provider> {
-            Arc::new(self.clone())
-        }
-        fn handles_tools_internally(&self) -> bool {
-            true
-        }
-        fn native_result_sender(&self) -> Option<NativeToolResultSender> {
-            Some(self.0.clone())
-        }
-        async fn complete(
-            &self,
-            _: &[Message],
-            _: &[ToolDefinition],
-            _: &str,
-            _: Option<&str>,
-        ) -> Result<EventStream> {
-            use jcode_message_types::cache::{CacheObservation, WireInput};
-            Ok(Box::pin(futures::stream::iter([
-                Ok(StreamEvent::MeteredCost(Some(50))),
-                Ok(StreamEvent::CacheObservation(CacheObservation::Input(
-                    WireInput {
-                        system: Some(1),
-                        tools: Some(2),
-                        items: vec![3],
-                    },
-                ))),
-                Ok(StreamEvent::NativeToolCall {
-                    request_id: "pending".into(),
-                    tool_name: "read".into(),
-                    input: serde_json::json!({}),
-                }),
-            ])))
-        }
-    }
-
-    async fn pending_callback(
-        execution: &ExecutionWorker,
-        peer: &mut BufReader<TcpStream>,
-        id: u64,
-    ) -> tokio::sync::mpsc::Receiver<NativeToolResult> {
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
-        let provider: Arc<dyn Provider> = Arc::new(Callback(tx));
-        let session = execution.state.lock().unwrap().session_id.clone();
-        let (models, _) = tokio::sync::watch::channel(Default::default());
-        let binding = super::super::inference::Binding::new(&session, &provider, models);
-        worker_write_frame(
-            peer,
-            serde_json::json!({
-                "type": "infer", "id": id, "binding": binding.0, "messages": [], "tools": [],
-                "system": "", "callback_v1": {"owns_loop": false, "handles_tools": true}
-            }),
-        )
-        .await;
-        // The provider's input hashes must not precede the callback on the wire.
-        let frame = reply(peer).await.unwrap();
-        assert_eq!(frame["type"], "infer_callback", "{frame}");
-        assert_eq!(frame["id"], id);
-        rx
-    }
-
-    #[tokio::test]
-    async fn rotation_drains_only_accepted_rpcs_and_keeps_cancels_on_the_old_socket() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let execution = ExecutionWorker::new(dir.path().into());
-        let mut old = turn_socket(&execution, &listener, "grant").await;
-        let mut first = pending_callback(&execution, &mut old, 1).await;
-        let cancelled = pending_callback(&execution, &mut old, 2).await;
-        let mut new = turn_socket(&execution, &listener, "grant").await;
-        // The same IDs can be active on both sockets. No late work is allowed
-        // on the old connection, even with a previously unused ID.
-        let mut current = pending_callback(&execution, &mut new, 2).await;
-        worker_write_frame(
-            &mut old,
-            serde_json::json!({
-                "type": "call", "id": 3, "name": "write", "session_id": "s",
-                "message_id": "m", "tool_call_id": "t",
-                "input": {"file_path": "late", "content": "must not run"}
-            }),
-        )
-        .await;
-        worker_write_frame(&mut old, serde_json::json!({"type":"cancel","id":2})).await;
-        let receipt = |id, content| {
-            serde_json::json!({
-                "type": "infer_receipt", "id": id, "request_id": "pending", "content": content, "is_error": false
-            })
-        };
-        worker_write_frame(&mut old, receipt(1, "original")).await;
-        let end = reply(&mut old).await.unwrap();
-        assert_eq!(end["type"], "infer_end", "{end}");
-        assert_eq!(end["id"], 1);
-        assert!(end["error"].is_null());
-        assert!(reply(&mut old).await.is_none());
-        assert_eq!(
-            first.try_recv().unwrap().result.output.as_deref(),
-            Some("original")
-        );
-        assert!(cancelled.is_closed() && cancelled.is_empty());
-        assert!(!dir.path().join("late").exists());
-        worker_write_frame(&mut new, receipt(2, "current")).await;
-        assert_eq!(reply(&mut new).await.unwrap()["type"], "infer_end");
-        assert_eq!(
-            current.try_recv().unwrap().result.output.as_deref(),
-            Some("current")
-        );
-    }
-
-    #[tokio::test]
-    async fn binding_change_or_drop_aborts_active_and_draining_sockets() {
-        for change in ["session", "workspace", "grant", "endpoint", "owner"] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let dir = tempfile::tempdir().unwrap();
-            let execution = ExecutionWorker::new(dir.path().into());
-            let mut old = turn_socket(&execution, &listener, "grant").await;
-            let mut prior = pending_callback(&execution, &mut old, 1).await;
-            let mut active = turn_socket(&execution, &listener, "grant").await;
-            let mut current = pending_callback(&execution, &mut active, 1).await;
-            assert!(!prior.is_closed());
-            match change {
-                "session" => assert!(execution.set_session_id("different")),
-                "workspace" => execution.set_working_dir(&dir.path().join("different")),
-                "grant" => drop(turn_socket(&execution, &listener, "renewed").await),
-                "endpoint" => {
-                    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    drop(turn_socket(&execution, &other, "grant").await);
-                }
-                "owner" => drop(execution),
-                _ => unreachable!(),
-            }
-            assert!(reply(&mut old).await.is_none(), "{change}");
-            assert!(reply(&mut active).await.is_none(), "{change}");
-            for channel in [&mut prior, &mut current] {
-                assert!(
-                    timeout(Duration::from_secs(5), channel.recv())
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn drain_timeout_bounds_a_stalled_callback() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let mut old = turn_socket(&execution, &listener, "grant").await;
-        let mut prior = pending_callback(&execution, &mut old, 1).await;
-        let _active = turn_socket(&execution, &listener, "grant").await;
-        let mut task = execution.state.lock().unwrap().draining.pop().unwrap();
-        tokio::time::pause();
-        assert!(timeout(Duration::from_secs(600), &mut task).await.is_err());
-        let error = timeout(Duration::from_secs(31), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap_err();
-        tokio::time::resume();
-        assert!(error.to_string().contains("drain timed out"));
-        assert!(reply(&mut old).await.is_none());
-        assert!(
-            timeout(Duration::from_secs(5), prior.recv())
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn saturated_drain_set_rejects_turn_without_evicting_any_worker() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let _active = turn_socket(&execution, &listener, "grant").await;
-        execution.state.lock().unwrap().draining = (0..MAX_DRAINING_WORKERS)
-            .map(|_| AbortOnDropHandle::new(tokio::spawn(std::future::pending())))
-            .collect();
-        let error = execution
-            .ensure_ready_for_turn(&gateway, "grant")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("before turn submission"));
-        let state = execution.state.lock().unwrap();
-        assert!(!state.worker.as_ref().unwrap().retire.is_cancelled());
-        assert_eq!(state.draining.len(), MAX_DRAINING_WORKERS);
-        assert!(state.draining.iter().all(|task| !task.is_finished()));
-    }
-
-    #[tokio::test]
-    async fn changing_workspace_aborts_previous_worker() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = BufReader::new(stream);
-            headers(&mut stream).await;
-            stream
-                .get_mut()
-                .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
-                .await
-                .unwrap();
-            let mut line = String::new();
-            assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
-        });
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        execution.ensure_ready(&gateway, "grant").await.unwrap();
-        execution.set_working_dir(Path::new("/new-workspace"));
-        assert!(execution.state.lock().unwrap().worker.is_none());
-        tokio::time::timeout(std::time::Duration::from_secs(10), server)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn rejected_attachment_fails_closed() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut stream = BufReader::new(stream);
-            headers(&mut stream).await;
-            stream
-                .get_mut()
-                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
-            // A failed attach must never submit a turn or silently run a local model.
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
-                    .await
-                    .is_err()
-            );
-        });
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let error = execution.ensure_ready(&gateway, "grant").await.unwrap_err();
-        assert!(format!("{error:#}").contains("403 Forbidden"));
-        assert!(execution.state.lock().unwrap().worker.is_none());
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn provider_reattaches_after_preflight_disconnect_before_only_turn() {
-        use futures::StreamExt;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let check = Arc::clone(&execution);
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut worker = BufReader::new(stream);
-            assert!(
-                headers(&mut worker)
-                    .await
-                    .starts_with("POST /v1/sessions/mobile_session/worker ")
-            );
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
-                    .await
-                    .is_err(),
-                "turn submitted before worker upgrade"
-            );
-            worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut health = BufReader::new(stream);
-            assert!(headers(&mut health).await.starts_with("GET /health "));
-            // Hold the preflight response until the initial worker has exited.
-            drop(worker);
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while !check
-                    .state
-                    .lock()
-                    .unwrap()
-                    .worker
-                    .as_ref()
-                    .unwrap()
-                    .task
-                    .is_finished()
-                {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            drop(check);
-            let body = r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#;
-            health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut worker = BufReader::new(stream);
-            assert!(
-                headers(&mut worker)
-                    .await
-                    .starts_with("POST /v1/sessions/mobile_session/worker ")
-            );
-            worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut turn = BufReader::new(stream);
-            assert!(
-                headers(&mut turn)
-                    .await
-                    .starts_with("POST /v1/sessions/mobile_session/turn ")
-            );
-            let body = r#"{"response":"remote agent response"}"#;
-            turn.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-            let mut line = String::new();
-            assert_eq!(worker.read_line(&mut line).await.unwrap(), 0);
-        });
-        let provider = super::super::ServerlessGatewayProvider {
-            inference: None,
-            gateway_url: gateway,
-            grant: "grant".to_string(),
-            grant_lifecycle: None,
-            selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
-                "anthropic".into(),
-            )),
-            serving: Default::default(),
-            interrupts: Default::default(),
-            execution,
-        };
-        provider.set_session_id("mobile_session");
-        assert!(provider.owns_agent_loop());
-        let mut events = provider
-            .complete(
-                &[crate::message::Message::user("hello")],
-                &[],
-                "",
-                Some("upstream_resume_not_session"),
-            )
-            .await
-            .unwrap();
-        assert!(
-            matches!(events.next().await.unwrap().unwrap(), crate::message::StreamEvent::TextDelta(text) if text == "remote agent response")
-        );
-        drop(events);
-        drop(provider);
-        tokio::time::timeout(std::time::Duration::from_secs(10), server)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn stalled_upgrade_has_bounded_startup_and_cancels_connection() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let attempt = tokio::spawn(async move {
-            let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-            execution.ensure_ready(&gateway, "grant").await
-        });
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut stream = BufReader::new(stream);
-        headers(&mut stream).await;
-        tokio::time::advance(std::time::Duration::from_secs(16)).await;
-        assert!(
-            attempt
-                .await
-                .unwrap()
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
-        let mut line = String::new();
-        assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
-    }
-}
+mod tests;

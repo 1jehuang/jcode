@@ -1,0 +1,154 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "The latest token report counts",
+  "caption": "When a provider revises the same response, /cache uses the corrected counts even if they decrease.",
+  "alt_before": "The original counts of 2,720 input and 159 output tokens are still shown.",
+  "alt_after": "The totals reflect the corrected 2,600 input and 120 output tokens.",
+  "size": [
+    72,
+    24
+  ],
+  "history": {
+    "provider_name": "openai",
+    "server_name": "atlas",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Check the parser."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ],
+    "provider_model": "gpt-5.4"
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "kv_cache_request",
+          "system_static_hash": 1,
+          "tools_hash": 2,
+          "messages_hash": 3,
+          "message_hashes": [
+            11
+          ],
+          "message_count": 1,
+          "tool_count": 1,
+          "system_static_chars": 10,
+          "tools_json_chars": 20,
+          "messages_json_chars": 30
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "tokens",
+          "input": 2720,
+          "prompt_tokens": 2720,
+          "output": 159,
+          "cache_read_input": 2048
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "tokens",
+          "input": 2600,
+          "prompt_tokens": 2600,
+          "output": 120,
+          "cache_read_input": 1024
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "message_end"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "done",
+          "id": 0
+        }
+      }
+    },
+    {
+      "wait": "partial usage|API rates"
+    },
+    {
+      "keys": "/cache\r"
+    },
+    {
+      "wait": "Cache stats"
+    },
+    {
+      "keys": "\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~"
+    },
+    {
+      "wait": "KV cache stats"
+    },
+    {
+      "keys": "\u001b[6~\u001b[6~\u001b[6~"
+    },
+    {
+      "wait": "Session token totals"
+    },
+    {
+      "keys": "\u001b[<64;32;12M"
+    }
+  ],
+  "ready": "Check the parser",
+  "expect": {
+    "before": "total_input_tokens: 2.72k \\(2,720\\)[^\\n]*\\n[^\\n]*total_output_tokens: 159",
+    "after": "total_input_tokens: 2.6k \\(2,600\\)[^\\n]*\\n[^\\n]*total_output_tokens: 120"
+  },
+  "focus": {
+    "first": "total_input_tokens:",
+    "last": "total_output_tokens:"
+  }
+}

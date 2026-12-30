@@ -22,8 +22,16 @@ fn rate(
     }
     // AWS Price List GetProducts: AmazonEC2, Shared, Linux, NA software, Used,
     // OnDemand, Hrs. Snapshot rather than a claim of live or negotiated pricing.
-    (region == "us-east-1" && kind == "t3.small")
-        .then_some((0.0208, "AWS Price List · 2026-12-03 · SKU QA3NBPZEQKZ2K9AR"))
+    match (region, kind) {
+        ("us-east-1", "t3.small") => {
+            Some((0.0208, "AWS Price List · 2026-12-03 · SKU QA3NBPZEQKZ2K9AR"))
+        }
+        ("us-east-1", "m8a.large") => Some((
+            0.12172,
+            "AWS Price List · 2026-12-29 · SKU 7XPSPN2NKJZCYEA4",
+        )),
+        _ => None,
+    }
 }
 
 /// Partial allocation of the bundled compute rate, never an additional CPU charge.
@@ -75,7 +83,7 @@ pub(super) fn summary(host: &AwsHostStatus) -> Option<String> {
         jcode_env::var_os(RATE_ENV).as_deref(),
     )?;
     Some(format!(
-        "  ·  Compute estimate ${usd:.4}/running hour (Cost tab)"
+        "  ·  Compute estimate ${usd:.5}/running hour (Cost tab)"
     ))
 }
 
@@ -93,7 +101,7 @@ pub(super) fn lines(host: Option<&AwsHostStatus>, width: usize) -> Vec<Line<'sta
             rate(&host.region, kind, jcode_env::var_os(RATE_ENV).as_deref())
         {
             row(format!(
-                "${hourly:.4}/h · ${:.2} for 730 running hours",
+                "${hourly:.5}/h · ${:.2} for 730 running hours",
                 hourly * 730.0
             ));
             row(source.into());
@@ -123,6 +131,23 @@ mod tests {
         assert!(rate("us-west-2", "t3.small", None).is_none());
         assert!(rate("us-east-1", "t3.micro", None).is_none());
         assert!(lines(None, 80)[1].to_string().contains("unavailable"));
+    }
+    #[test]
+    fn m8a_large_price_is_regional_and_respects_overrides() {
+        let lookup = |config| rate("us-east-1", "m8a.large", config);
+        assert_eq!(
+            lookup(None),
+            Some((
+                0.12172,
+                "AWS Price List · 2026-12-29 · SKU 7XPSPN2NKJZCYEA4"
+            ))
+        );
+        assert!(rate("us-west-2", "m8a.large", None).is_none());
+        assert_eq!(
+            lookup(Some("us-east-1:m8a.large:0.10".as_ref())).unwrap().0,
+            0.10
+        );
+        assert!(lookup(Some("us-east-1:t3.small:0.10".as_ref())).is_none());
     }
     #[test]
     fn allocation_needs_matching_running_host_rate_and_bounded_measurements() {

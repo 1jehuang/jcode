@@ -48,6 +48,7 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
                 images: Vec::new(),
                 system_reminder: None,
                 active_skill: None,
+                pending_check: None,
                 server_failover: false,
             },
             "session_guard",

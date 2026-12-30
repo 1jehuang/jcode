@@ -664,6 +664,69 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
 }
 
 #[test]
+fn native_fallback_ranks_implicit_oauth_and_rechecks_same_provider_consent() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for enabled in [true, false] {
+        with_temp_jcode_home(|| {
+            let configure = |enabled| {
+                write_test_config(&format!(
+                    "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\nsame_provider_account_failover = {enabled}\n"
+                ));
+            };
+            configure(enabled);
+            seed_failover_openai_accounts();
+            crate::provider::clear_provider_unavailable_for_account("openai-api");
+            let mut app = create_test_app();
+            app.is_remote = true;
+            app.remote_provider_name = Some("OpenAI".into());
+            app.remote_provider_model = Some("gpt-5.4".into());
+            app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+            app.session.route_api_method = Some("openai-oauth@openai-1".into());
+            let mut key = openai_oauth_route("gpt-5.4");
+            key.api_method = "openai-api".into();
+            let mut sibling = openai_oauth_route("gpt-5.4");
+            sibling.api_method = "openai-oauth@openai-2".into();
+            app.remote_model_options = vec![key, sibling];
+            crate::auth::account_pool::AccountPool {
+                members: vec!["openai-api".into()],
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+
+            assert!(app.offer_fallback_after_error_with_payload(
+                "429 usage limit reached; quota exhausted",
+                Some(failover_test_payload(Some("question"))),
+            ));
+            if !enabled {
+                assert!(app.pending_provider_failover.is_none());
+                assert_eq!(
+                    app.pending_fallback_offer
+                        .as_ref()
+                        .unwrap()
+                        .selection
+                        .api_method,
+                    "openai-oauth@openai-2"
+                );
+                return;
+            }
+            let pending = app.pending_provider_failover.as_mut().unwrap();
+            assert_eq!(
+                pending.prompt.target_route.as_deref(),
+                Some("openai-oauth@openai-2:gpt-5.4")
+            );
+            pending.deadline = Instant::now() - Duration::from_secs(1);
+            configure(false);
+            assert!(app.maybe_progress_provider_failover_countdown());
+            assert!(app.pending_provider_failover.is_none());
+            assert!(app.pending_automatic_failover_route.is_none());
+            assert_eq!(app.input, "question");
+        });
+    }
+}
+
+#[test]
 fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
     with_temp_jcode_home(|| {
         write_test_config(

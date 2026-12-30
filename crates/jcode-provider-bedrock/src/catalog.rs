@@ -70,6 +70,7 @@ impl BedrockProvider {
     // catalogs behave identically in both build modes (and for tests).
     #[cfg_attr(not(feature = "aws-sdk"), allow(dead_code))]
     pub(super) fn persist_catalog(
+        region: Option<String>,
         models: &[String],
         inference_profiles: &[String],
         profile_required_models: &HashSet<String>,
@@ -85,7 +86,7 @@ impl BedrockProvider {
             profile_required_models,
             inference_profile_routes,
             legacy_models,
-            region: Self::configured_region(),
+            region,
             fetched_at_rfc3339: chrono::Utc::now().to_rfc3339(),
         };
         if let Err(err) = jcode_storage::write_json(&path, &payload) {

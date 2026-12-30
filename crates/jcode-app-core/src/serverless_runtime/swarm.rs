@@ -213,7 +213,9 @@ impl Hub {
         let endpoint = Endpoint::coordinator(room, ctx.clone(), provider.clone(), queue)?
             .install(registry)
             .await;
-        endpoint.schedule_lanes();
+        if registry.turn_allows("swarm") && registry.turn_allows("todo") {
+            endpoint.schedule_lanes();
+        }
         Ok(endpoint)
     }
 }
@@ -238,7 +240,7 @@ fn worker_name(member: &AgentInfo) -> String {
     }
 }
 
-fn deliver(queue: &SoftInterruptQueue, content: String) {
+pub(super) fn deliver(queue: &SoftInterruptQueue, content: String) {
     queue
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -372,8 +374,10 @@ impl Room {
 }
 
 struct Coordinator {
+    todo_events: Arc<todo_events::Listeners>,
     ctx: TenantContext,
     provider: Arc<dyn Provider>,
+    tool_scope: Option<Arc<jcode_serverless::gateway::ToolScope>>,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     // Keep the queue alive until detach, even if the agent was cancelled.
     queue: SoftInterruptQueue,
@@ -491,21 +495,39 @@ impl Tool for HostedTodo {
         let mut schema = self.1.parameters_schema();
         // Gateway room wait IDs are not process-backed or daemon-local tasks.
         let fields = &mut schema["properties"]["add"]["items"]["properties"];
-        fields["waiting_on"]["description"] = "Pause on this session's background task IDs only. Hosted swarm wait IDs are not task IDs. null clears.".into();
-        fields["requires_user_auth"]["description"] = "Pause only for user authentication you cannot complete. Approvals, decisions, retries and waits on other agents do not qualify. null clears.".into();
+        let coordinator = self.0.upgrade().is_some_and(|e| e.launch.is_some());
+        fields["waiting_on"]["description"] = if coordinator {
+            "Resume on this session's background task IDs for up to 1h. No swarm IDs. null clears."
+        } else {
+            "This session's background task IDs only. No swarm IDs or auto-resume. null clears."
+        }
+        .into();
         schema
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let endpoint = self.0.upgrade().context("todo turn ended")?;
         let _guard = endpoint.room.spawn_lock.lock().await;
         endpoint.check(&ctx.session_id, false)?;
-        let result = self.1.execute(input, ctx).await?;
+        let result = endpoint
+            .with_todo_events(self.1.execute(input, ctx))
+            .await?;
         endpoint.room.rescan.send_replace(());
         Ok(result)
     }
 }
 
 impl Endpoint {
+    pub(super) async fn with_todo_events<F: std::future::Future>(&self, work: F) -> F::Output {
+        match &self.launch {
+            Some(root) => {
+                todo_events::CURRENT
+                    .scope(root.todo_events.clone(), work)
+                    .await
+            }
+            None => work.await,
+        }
+    }
+
     fn coordinator(
         room: Arc<Room>,
         ctx: TenantContext,
@@ -517,8 +539,10 @@ impl Endpoint {
             caller: room.root.clone(),
             room,
             launch: Some(Coordinator {
+                todo_events: Arc::default(),
                 ctx,
                 provider,
+                tool_scope: None,
                 vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
                 queue,
             }),
@@ -698,7 +722,10 @@ impl Endpoint {
             &["list", "message", "status"]
         }
     }
-    async fn install(self, registry: &Registry) -> Arc<Self> {
+    async fn install(mut self, registry: &Registry) -> Arc<Self> {
+        if let Some(root) = &mut self.launch {
+            root.tool_scope = registry.turn_scope();
+        }
         let endpoint = Arc::new(self);
         if let Some(todo) = registry.unregister("todo").await {
             registry
@@ -891,6 +918,8 @@ impl Endpoint {
             .as_ref()
             .context("only a coordinator can spawn")?;
         let room = self.room.clone();
+        // Limit simultaneous work, not the lifetime of a session. Terminal
+        // members remain in the journal for status, reports and waits.
         let permit = room
             .limit
             .clone()
@@ -911,10 +940,9 @@ impl Endpoint {
                 .any(|key| state.saved.members[key].detail.as_ref() == Some(&lane)),
             "lane already active"
         );
-        ensure!(
-            state.saved.members.len() < 256,
-            "session worker history limit reached"
-        );
+        // The coordinator may finish before the spawned task first runs.
+        // Stage its fixed child grant before making the assignment durable.
+        let worker_grant = coordinator.ctx.stage_worker_grant()?;
         let mut todos = crate::todo::load_todos(&room.root)?;
         // A manual retry can name an existing lane after it finished. Linking
         // alone would return its historical tasks even if none are open.
@@ -966,8 +994,9 @@ impl Endpoint {
             crate::logging::warn(&format!("swarm wait persistence failed: {e}"));
         }
         drop(state);
-        let ctx = coordinator.ctx.clone();
         let provider = coordinator.provider.clone();
+        // Worker setup can run after the parent agent and its policy are gone.
+        let scope = coordinator.tool_scope.clone();
         let id = child.clone();
         tokio::spawn(async move {
             use futures::FutureExt;
@@ -977,7 +1006,7 @@ impl Endpoint {
                 // already durable, so a panic must finish this worker, not
                 // strand it as active or cause the scheduler to replay it.
                 let provider = provider.fork();
-                let registry = serverless_registry(provider.clone()).await;
+                let registry = tool_scope::registry(provider.clone(), scope).await;
                 let _endpoint = Endpoint {
                     room: room.clone(),
                     caller: id.clone(),
@@ -1021,15 +1050,16 @@ impl Endpoint {
                     .run_once_capture_observed(&input, None, Some(&live))
                     .await
             };
-            let metered = jcode_serverless::gateway::meter_worker(&ctx, work);
+            // The grant enforces its deadline from staging, not from this
+            // task's first poll. A delayed task may already have timed out.
+            let metered = worker_grant.meter(work);
             let (status, report) = tokio::select! {
                 biased;
-                _=token.cancelled()=>("stopped",String::new()),
-                _=tokio::time::sleep(Duration::from_secs(3600))=>("failed","worker timed out".into()),
-                result=std::panic::AssertUnwindSafe(metered).catch_unwind()=>match result {
-                    Ok(Ok(text))=>("completed",text),
-                    Ok(Err(e))=>("failed",e.to_string()),
-                    Err(_)=>("failed","worker panicked".into()),
+                _ = token.cancelled() => ("stopped", String::new()),
+                result = std::panic::AssertUnwindSafe(metered).catch_unwind() => match result {
+                    Ok(Ok(text)) => ("completed", text),
+                    Ok(Err(e)) => ("failed", e.to_string()),
+                    Err(_) => ("failed", "worker panicked".into()),
                 }
             };
             drop(_permit);

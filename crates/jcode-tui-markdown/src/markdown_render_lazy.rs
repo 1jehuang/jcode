@@ -22,10 +22,9 @@ fn render_markdown_lazy_with_link_urls(
     let text = jcode_render_core::normalize_latex_math(text);
     let text = escape_currency_dollars(&text);
     let text = preserve_line_oriented_softbreaks(&text);
-    let text = text.as_str();
+    let text: &str = text.as_ref();
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut current_spans: Vec<Span<'static>> = Vec::new();
-    let deferred_mermaid_mode = deferred_mermaid_render_context_enabled();
     let spacing_mode = effective_markdown_spacing_mode();
     let latex_mode = config_snapshot().latex_rendering;
     let mut latex_hint_shown = false;
@@ -400,91 +399,22 @@ fn render_markdown_lazy_with_link_urls(
                 code_block_content.clear();
             }
             Event::End(TagEnd::CodeBlock) => {
-                let is_mermaid = should_render_mermaid_block(code_block_lang.as_deref());
-
-                if is_mermaid {
-                    let terminal_width = max_width.and_then(|w| u16::try_from(w).ok());
-                    let result = if deferred_mermaid_mode {
-                        mermaid::render_mermaid_deferred_with_registration(
-                            &code_block_content,
-                            terminal_width,
-                            mermaid_should_register_active(),
-                        )
-                    } else if mermaid_should_register_active() {
-                        Some(mermaid::render_mermaid_sized(
-                            &code_block_content,
-                            terminal_width,
-                        ))
-                    } else {
-                        Some(mermaid::render_mermaid_untracked(
-                            &code_block_content,
-                            terminal_width,
-                        ))
-                    };
-                    match result {
-                        Some(other) => {
-                            let mermaid_lines = mermaid::result_to_lines(other, max_width);
-                            lines.extend(mermaid_lines);
-                        }
-                        None => {
-                            lines.push(mermaid_sidebar_placeholder(
-                                MERMAID_PENDING_PLACEHOLDER_TEXT,
-                            ));
-                        }
-                    }
+                let lang = code_block_lang.as_deref();
+                if should_render_mermaid_block(lang)
+                    && let Some(diagram) =
+                        render_support::mermaid_block_lines(&code_block_content, max_width, None)
+                {
+                    lines.extend(diagram);
                 } else {
-                    // Calculate the line range this code block will occupy
                     let code_line_count = code_block_content.lines().count();
                     let block_range =
                         code_block_start_line..(code_block_start_line + code_line_count + 2);
-
-                    // Check if this block is visible
-                    let is_visible = ranges_overlap(block_range.clone(), visible_range.clone());
-
-                    let lang_label = code_block_lang.as_deref().unwrap_or("");
-
-                    let highlighted = if is_visible {
-                        let hl =
-                            highlight_code_cached(&code_block_content, code_block_lang.as_deref());
-                        Some(hl)
+                    let body = if ranges_overlap(block_range, visible_range.clone()) {
+                        highlight_code_cached(&code_block_content, lang)
                     } else {
-                        None
+                        placeholder_code_block(&code_block_content, lang)
                     };
-
-                    // Add header
-                    lines.push(
-                        Line::from(Span::styled(
-                            format!("┌─ {} ", lang_label),
-                            Style::default().fg(md_dim_color()),
-                        ))
-                        .left_aligned(),
-                    );
-
-                    if let Some(hl_lines) = highlighted {
-                        // Render highlighted code
-                        for hl_line in hl_lines {
-                            let mut spans =
-                                vec![Span::styled("│ ", Style::default().fg(md_dim_color()))];
-                            spans.extend(hl_line.spans);
-                            lines.push(Line::from(spans).left_aligned());
-                        }
-                    } else {
-                        // Use placeholder for off-screen blocks
-                        let placeholder =
-                            placeholder_code_block(&code_block_content, code_block_lang.as_deref());
-                        for pl_line in placeholder {
-                            let mut spans =
-                                vec![Span::styled("│ ", Style::default().fg(md_dim_color()))];
-                            spans.extend(pl_line.spans);
-                            lines.push(Line::from(spans).left_aligned());
-                        }
-                    }
-
-                    // Add footer
-                    lines.push(
-                        Line::from(Span::styled("└─", Style::default().fg(md_dim_color())))
-                            .left_aligned(),
-                    );
+                    render_support::push_code_frame(&mut lines, lang, body);
                 }
                 exit_centered_structured_block(&mut centered_blocks, lines.len());
                 in_code_block = false;

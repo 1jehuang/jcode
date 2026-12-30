@@ -58,7 +58,9 @@ impl Evidence {
     }
 }
 
-pub(super) fn observe(session: &Session, count: usize) {
+pub(super) const OBSERVATION_ROWS: usize = 2048;
+
+pub(super) fn observe(session: &Session, count: usize, loaded_snapshot: bool) {
     let Ok(mut cache) = RECENT.lock() else { return };
     let prior = cache
         .iter()
@@ -68,9 +70,11 @@ pub(super) fn observe(session: &Session, count: usize) {
     // A full load replaces all previous evidence. A journal suffix can only
     // extend the precise sequence boundary it was validated against.
     let mut evidence = prior
-        .filter(|(_, e)| e.count > 0 && e.count + session.messages.len() == count)
+        .filter(|(_, e)| {
+            !loaded_snapshot && e.count > 0 && e.count + session.messages.len() == count
+        })
         .map_or_else(Evidence::default, |(_, e)| e);
-    for message in session.messages.iter().rev().take(2048).rev() {
+    for message in session.messages.iter().rev().take(OBSERVATION_ROWS).rev() {
         if message.timestamp.is_some_and(|t| t < session.created_at) {
             continue;
         }
@@ -123,7 +127,7 @@ fn creation_evidence_survives_partial_journal_and_resets_on_rewrite() {
             call("c", "git commit -m no"),
         ],
     );
-    observe(&chat, 1);
+    observe(&chat, 1, true);
     chat.messages.clear();
     chat.add_message(
         Role::User,
@@ -133,9 +137,13 @@ fn creation_evidence_survives_partial_journal_and_resets_on_rewrite() {
             result("c", "ddddddd", true),
         ],
     );
-    observe(&chat, 2);
+    observe(&chat, 2, false);
     assert_eq!(receipts(&chat.id), ["aabbccd"]);
     assert!(receipts("other-session").is_empty());
-    observe(&chat, 1);
+    // The last observation window of a replacement snapshot can look like a
+    // suffix by count, but it must not preserve receipts from the old file.
+    observe(&chat, 3, true);
+    assert!(receipts(&chat.id).is_empty());
+    observe(&chat, 1, true);
     assert!(receipts(&chat.id).is_empty());
 }

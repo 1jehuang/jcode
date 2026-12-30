@@ -4,8 +4,36 @@ use super::*;
 #[derive(Clone)]
 struct FreshRouteMemo {
     key: (String, u64, u64, crate::auth::account_pool::AccountPool),
+    usage_generation: u64,
     at: std::time::Instant,
-    spec: Option<String>,
+    binding: Option<FreshPoolRoute>,
+}
+
+/// The pool always chooses a login, but only sometimes chooses the model.
+/// Keep that distinction on a memo hit, even for identical model IDs.
+#[derive(Clone)]
+struct FreshPoolRoute {
+    selection: RouteSelection,
+    automatic: bool,
+}
+
+fn pool_model_override(provider: &str) -> Option<String> {
+    let key = match provider {
+        "claude" | "anthropic-api" => "JCODE_ANTHROPIC_MODEL",
+        "openai" | "openai-api" => "JCODE_OPENAI_MODEL",
+        "bedrock" => "JCODE_BEDROCK_MODEL",
+        "cursor" => "JCODE_CURSOR_MODEL",
+        "copilot" => "JCODE_COPILOT_MODEL",
+        _ => return None,
+    };
+    match jcode_env::var(key) {
+        Ok(model) => Some(model),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::debug(&format!("Ignoring non-UTF-8 model override in {key}"));
+            None
+        }
+    }
 }
 
 impl MultiProvider {
@@ -309,7 +337,14 @@ impl MultiProvider {
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
             active: RwLock::new(active),
-            startup_notices: RwLock::new(Vec::new()),
+            startup_notices: RwLock::new(
+                // Set when a serverless launch fell back to a local runtime.
+                jcode_env::var("JCODE_SERVERLESS_FALLBACK_NOTICE")
+                    .ok()
+                    .filter(|notice| !notice.is_empty())
+                    .into_iter()
+                    .collect(),
+            ),
             initial_provider,
             catalog_scope: next_catalog_scope(),
             routes_memo: Mutex::new(None),
@@ -465,8 +500,8 @@ impl MultiProvider {
         // saved credential and pool approval across the whole route catalog, so 40
         // parallel forks took seconds. Identical forks pick the same route, so share
         // one recent decision. The key covers the inputs that matter (pre-selection
-        // provider state, auth and catalog generations). A short TTL bounds how stale
-        // quota and cooldown state can get.
+        // provider state, auth, catalog and usage generations). The TTL also
+        // covers time-based expiry when no new observation has arrived.
         const FRESH_ROUTE_MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(3);
         static FRESH_ROUTE_MEMO: Mutex<Option<FreshRouteMemo>> = Mutex::new(None);
         static FRESH_ROUTE_BUILD_LOCK: Mutex<()> = Mutex::new(());
@@ -477,15 +512,20 @@ impl MultiProvider {
             crate::auth::account_pool::AccountPool::load(),
         );
         let cached = || {
-            FRESH_ROUTE_MEMO
-                .lock()
-                .ok()
-                .and_then(|memo| memo.clone())
-                .filter(|memo| memo.key == key && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL)
+            let memo = match FRESH_ROUTE_MEMO.lock() {
+                Ok(memo) => memo.clone(),
+                // Recompute from live credentials rather than trusting a poisoned memo.
+                Err(_) => return None,
+            };
+            memo.filter(|memo| {
+                memo.key == key
+                    && memo.usage_generation == crate::usage::routing_usage_generation()
+                    && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL
+            })
         };
-        let apply = |memo: FreshRouteMemo| match memo.spec {
+        let apply = |memo: FreshRouteMemo| match memo.binding {
             None => true,
-            Some(spec) => self.apply_fresh_pool_model(&spec).is_ok(),
+            Some(binding) => self.apply_fresh_pool_model(&binding).is_ok(),
         };
         if let Some(memo) = cached()
             && apply(memo)
@@ -500,37 +540,39 @@ impl MultiProvider {
         {
             return;
         }
-        let spec = self.compute_fresh_session_pool_route(key.3.clone());
+        // Sample before computing: a racing quota change must invalidate this
+        // decision, not stamp an old choice with the new generation.
+        let usage_generation = crate::usage::routing_usage_generation();
+        let binding = self.compute_fresh_session_pool_route(key.3.clone());
         if let Ok(mut memo) = FRESH_ROUTE_MEMO.lock() {
             *memo = Some(FreshRouteMemo {
                 key,
+                usage_generation,
                 at: std::time::Instant::now(),
-                spec,
+                binding,
             });
         }
     }
 
-    fn apply_fresh_pool_model(&self, spec: &str) -> Result<()> {
-        if let Some(id) = spec.strip_prefix("copilot:") {
-            // The pool binds a login, not a model pin. Tier detection may
-            // still be in flight when a fresh worker sees offline routes.
-            let route = build_copilot_route(id, true, "");
-            return self.set_onboarding_route(&RouteSelection::from_model_route(&route));
+    fn apply_fresh_pool_model(&self, binding: &FreshPoolRoute) -> Result<()> {
+        if binding.automatic {
+            self.set_onboarding_route(&binding.selection)
+        } else {
+            self.set_route_selection(&binding.selection)
         }
-        self.set_model(spec)
     }
 
-    /// Bind the first ready pool route and return its spec (None if nothing bound).
+    /// Bind the first ready pool route and return it for identical forks.
     fn compute_fresh_session_pool_route(
         &self,
         pool: crate::auth::account_pool::AccountPool,
-    ) -> Option<String> {
+    ) -> Option<FreshPoolRoute> {
         let routes: Vec<_> = self
             .model_routes()
             .into_iter()
             .filter_map(|route| {
-                let spec = jcode_provider_core::RouteSelection::from_model_route(&route)
-                    .routed_model_spec();
+                let selection = RouteSelection::from_model_route(&route);
+                let spec = selection.routed_model_spec();
                 let approved = route.available && Self::is_failover_route_pool_approved(&spec);
                 let (method, _) = spec.split_once(':')?;
                 let mut exhausted = false;
@@ -569,11 +611,11 @@ impl MultiProvider {
                 if !approved && !exhausted {
                     return None;
                 }
-                Some((key, route.model, spec, approved && !exhausted))
+                Some((key, selection, approved && !exhausted))
             })
             .collect();
         let mut keys = Vec::new();
-        for (key, _, _, _) in &routes {
+        for (key, _, _) in &routes {
             if !keys.iter().any(|(existing, _)| existing == key) {
                 keys.push((key.clone(), true));
             }
@@ -602,27 +644,38 @@ impl MultiProvider {
                 }
                 let mut candidates: Vec<_> = routes
                     .iter()
-                    .filter(|route| route.0 == key && route.3 == ready)
+                    .filter(|route| route.0 == key && route.2 == ready)
                     .collect();
                 let candidate_models: Vec<&str> = candidates
                     .iter()
-                    .map(|(_, model, _, _)| model.as_str())
+                    .map(|(_, selection, _)| selection.model.as_str())
                     .collect();
                 let provider_key = key.split(':').next().unwrap_or(key);
+                // An environment model applies within its own login only. It
+                // must neither change pool priority nor become an auto pick.
+                let env_model = pool_model_override(provider_key);
+                let pin = configured_model
+                    .filter(|m| candidate_models.contains(m))
+                    .or_else(|| env_model.as_deref().map(str::trim));
                 let provider_preferred = crate::auth::lifecycle::preferred_model_for_provider(
                     provider_key,
                     &candidate_models,
                 );
-                candidates.sort_by_key(|(_, model, _, _)| {
+                candidates.sort_by_key(|(_, selection, _)| {
+                    let model = selection.model.as_str();
                     (
-                        configured_model != Some(model.as_str()),
-                        provider_preferred.as_deref() != Some(model.as_str()),
+                        pin != Some(model),
+                        provider_preferred.as_deref() != Some(model),
                         jcode_provider_core::model_generation_rank(model),
                     )
                 });
-                for (_, _, spec, _) in candidates {
-                    if self.apply_fresh_pool_model(spec).is_ok() {
-                        return Some(spec.clone());
+                for (_, selection, _) in candidates {
+                    let binding = FreshPoolRoute {
+                        automatic: pin != Some(selection.model.as_str()),
+                        selection: selection.clone(),
+                    };
+                    if self.apply_fresh_pool_model(&binding).is_ok() {
+                        return Some(binding);
                     }
                 }
             }
@@ -687,6 +740,15 @@ impl MultiProvider {
 
     pub fn from_auth_status(auth_status: auth::AuthStatus) -> Self {
         Self::new_with_auth_status(auth_status)
+    }
+
+    /// `--model` is explicit even without `--provider`. Record its resolved
+    /// route on the daemon template only after validation succeeds. Ordinary
+    /// picker changes and config defaults must not pin future sessions.
+    pub fn set_initial_model(&mut self, spec: &str) -> Result<()> {
+        self.set_model(spec)?;
+        self.initial_provider = Some(self.active_provider());
+        Ok(())
     }
 
     /// Create with explicit initial provider preference

@@ -3,7 +3,7 @@ pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to 
 mod agentgrep;
 pub mod ambient;
 mod apply_patch;
-mod bash;
+pub(crate) mod bash;
 mod batch;
 mod bg;
 #[cfg(unix)]
@@ -66,14 +66,18 @@ use crate::provider::Provider;
 use crate::skill::SkillRegistry;
 use anyhow::Result;
 use jcode_message_types::ToolDefinition;
+use jcode_serverless::gateway::ToolScope;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod foreground_receipts;
+pub(crate) use foreground_receipts::{FOREGROUND_RECEIPTS, ReceiptReporter};
+
 #[path = "name_policy.rs"]
 mod name_policy;
-pub(crate) use name_policy::tool_name_is_allowed;
+pub(crate) use name_policy::{hosted_tool_scope, tool_name_is_allowed};
 /// The unified schema may be exposed for a restricted MCP allowlist. That
 /// must not grant management privileges or bypass a disabled legacy surface.
 fn ensure_mcp_action_allowed(session_id: &str, surface: &str) -> Result<()> {
@@ -122,9 +126,16 @@ struct SessionToolPolicy {
     owner: Option<u64>,
 }
 
-static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<HashMap<String, SessionToolPolicy>>> =
+type SessionPolicies = HashMap<String, SessionToolPolicy>;
+static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<SessionPolicies>> =
     LazyLock::new(|| StdRwLock::new(HashMap::new()));
 static NEXT_SESSION_TOOL_POLICY_OWNER: AtomicU64 = AtomicU64::new(1);
+
+fn session_policies_mut() -> std::sync::RwLockWriteGuard<'static, SessionPolicies> {
+    SESSION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Removes an Agent-owned policy when that Agent actually leaves memory.
 ///
@@ -137,9 +148,7 @@ pub(crate) struct SessionToolPolicyRegistration {
 
 impl Drop for SessionToolPolicyRegistration {
     fn drop(&mut self) {
-        let mut policies = SESSION_TOOL_POLICIES
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut policies = session_policies_mut();
         if policies
             .get(&self.session_id)
             .is_some_and(|policy| policy.owner == Some(self.owner))
@@ -156,9 +165,7 @@ pub(crate) fn register_session_tool_policy(
     disabled_tools: HashSet<String>,
 ) -> SessionToolPolicyRegistration {
     let owner = NEXT_SESSION_TOOL_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut policies = session_policies_mut();
     policies.insert(
         session_id.to_string(),
         SessionToolPolicy {
@@ -180,10 +187,7 @@ pub(crate) fn set_session_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
 ) {
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    policies.insert(
+    session_policies_mut().insert(
         session_id.to_string(),
         SessionToolPolicy {
             creation_ceiling: None,
@@ -196,18 +200,11 @@ pub(crate) fn set_session_tool_policy(
 
 #[cfg(test)]
 pub(crate) fn clear_session_tool_policy(session_id: &str) {
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    policies.remove(session_id);
+    session_policies_mut().remove(session_id);
 }
 
 pub(crate) fn install_creation_ceiling(session_id: &str, names: Option<&[String]>) {
-    if let Some(policy) = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(session_id)
-    {
+    if let Some(policy) = session_policies_mut().get_mut(session_id) {
         policy.creation_ceiling = names.map(|names| names.iter().cloned().collect());
     }
 }
@@ -227,9 +224,7 @@ pub(crate) fn restrict_swarm_child(parent: &str, child: &str) -> Result<()> {
     let Some(source) = session_tool_policy(parent) else {
         return Ok(());
     };
-    let mut map = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut map = session_policies_mut();
     let dest = map
         .get_mut(child)
         .ok_or_else(|| anyhow::anyhow!("missing worker policy"))?;
@@ -335,6 +330,8 @@ struct McpPolicyIndex {
 /// message history tracking. Tools and skills are shared via Arc.
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
+    // Independent of session policy: detached calls can outlive their Agent.
+    turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     mcp_manager: Arc<Mutex<Option<registry_mcp::RegisteredMcpManager>>>,
     skills: Arc<RwLock<SkillRegistry>>,
@@ -348,6 +345,7 @@ pub struct Registry {
 #[derive(Clone)]
 pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
+    turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     mcp_manager: Arc<Mutex<Option<registry_mcp::RegisteredMcpManager>>>,
     skills: Arc<RwLock<SkillRegistry>>,
@@ -358,6 +356,7 @@ impl WeakRegistry {
     pub(super) fn upgrade(&self) -> Option<Registry> {
         Some(Registry {
             tools: self.tools.upgrade()?,
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: Arc::clone(&self.mcp_manager),
             skills: Arc::clone(&self.skills),
@@ -370,6 +369,7 @@ impl Clone for Registry {
     fn clone(&self) -> Self {
         Self {
             tools: self.tools.clone(),
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: Arc::clone(&self.mcp_manager),
             skills: self.skills.clone(),
@@ -411,6 +411,7 @@ impl Registry {
     fn downgrade(&self) -> WeakRegistry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: Arc::clone(&self.mcp_manager),
             skills: Arc::clone(&self.skills),
@@ -447,6 +448,7 @@ impl Registry {
     pub fn empty() -> Self {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
+            turn_scope: None,
             mcp_policy: Arc::default(),
             mcp_manager: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
@@ -528,12 +530,6 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
-            Self::insert_tool_timed(
-                &mut m,
-                &mut timings,
-                "session_search",
-                session_search::SessionSearchTool::new,
-            );
             Self::insert_tool_timed(&mut m, &mut timings, "memory", memory::MemoryTool::new);
             // Initiative is temporarily unavailable. Keep its implementation and
             // saved data intact so it can be restored without a migration.
@@ -582,7 +578,23 @@ impl Registry {
         tools
     }
 
-    pub async fn new(_provider: Arc<dyn Provider>) -> Self {
+    pub async fn new(provider: Arc<dyn Provider>) -> Self {
+        let registry = Self::new_with_turn_scope(provider, None).await;
+        // Never put ambient history access in the shared base map. Gateway
+        // registries start without search, even when the turn has no tool mask.
+        registry
+            .register(
+                "session_search".into(),
+                Arc::new(session_search::SessionSearchTool::Local),
+            )
+            .await;
+        registry
+    }
+
+    pub(crate) async fn new_with_turn_scope(
+        _provider: Arc<dyn Provider>,
+        turn_scope: Option<Arc<ToolScope>>,
+    ) -> Self {
         let start = std::time::Instant::now();
         let skills_start = std::time::Instant::now();
         let skills = Self::shared_skills_registry();
@@ -593,6 +605,7 @@ impl Registry {
         let registry_struct_start = std::time::Instant::now();
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
+            turn_scope,
             mcp_policy: Arc::default(),
             mcp_manager: Arc::default(),
             skills: skills.clone(),
@@ -651,6 +664,7 @@ impl Registry {
         let tools = self.tools.read().await;
         let mut defs: Vec<ToolDefinition> = tools
             .iter()
+            .filter(|(name, _)| self.turn_allows(name))
             .filter(|(_, tool)| tool.model_visible())
             .filter(|(name, _)| allowed_tools.is_none_or(|set| self.tool_is_allowed(set, name)))
             .map(|(name, tool)| {
@@ -789,6 +803,20 @@ impl Registry {
         }
     }
 
+    fn check_builtin_policy(&self, session: &str, name: &str) -> Result<()> {
+        if let Some(policy) = session_tool_policy(session) {
+            if let Some(allowed) = policy.allowed_tools.as_ref()
+                && !self.tool_is_allowed(allowed, name)
+            {
+                anyhow::bail!("Tool '{}' is not allowed", name);
+            }
+            if self.tool_is_disabled(&policy.disabled_tools, name) {
+                anyhow::bail!("Tool '{}' is disabled", name);
+            }
+        }
+        Ok(())
+    }
+
     /// Execute a tool by name
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let _runtime_activity =
@@ -800,6 +828,7 @@ impl Registry {
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        self.check_turn_scope(resolved_name)?;
         remote_exec::sandbox::check(&ctx.session_id, resolved_name)?;
         let is_custom = sdk::custom(&ctx.session_id, resolved_name);
         anyhow::ensure!(
@@ -843,15 +872,8 @@ impl Registry {
                 anyhow::bail!("Tool 'desktop_selfdev' requires a Jcode Desktop source checkout.");
             }
         }
-        if !is_custom && let Some(policy) = session_tool_policy(&ctx.session_id) {
-            if let Some(allowed) = policy.allowed_tools.as_ref()
-                && !self.tool_is_allowed(allowed, resolved_name)
-            {
-                return Err(anyhow::anyhow!("Tool '{}' is not allowed", resolved_name));
-            }
-            if self.tool_is_disabled(&policy.disabled_tools, resolved_name) {
-                return Err(anyhow::anyhow!("Tool '{}' is disabled", resolved_name));
-            }
+        if !is_custom {
+            self.check_builtin_policy(&ctx.session_id, resolved_name)?;
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
@@ -863,7 +885,11 @@ impl Registry {
                 None => {
                     // List available tools so the model can recover instead of
                     // spiraling through hallucinated names like "ToolSearch" (#104).
-                    let mut available: Vec<&str> = tools.keys().map(|k| k.as_str()).collect();
+                    let mut available: Vec<&str> = tools
+                        .keys()
+                        .filter(|k| self.turn_allows(k))
+                        .map(|k| k.as_str())
+                        .collect();
                     available.sort_unstable();
                     let suggestions = Self::closest_tool_names(name, &available);
                     let mut msg = format!("Unknown tool: {name}.");
@@ -933,10 +959,17 @@ impl Registry {
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
         let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
-            remote_exec::execute(resolved_name, input.clone(), &ctx).await
+            remote_exec::execute_registered(self, resolved_name, input.clone(), &ctx).await
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
+        // A compound caller may still be draining siblings when Stop arrives.
+        if let Err(error) = &result
+            && error.is::<remote_exec::UnknownToolOutcome>()
+            && let Some(report) = foreground_receipts::current()
+        {
+            report(error);
+        }
         let latency_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
         crate::telemetry::record_tool_execution(resolved_name, &input, result.is_ok(), latency_ms);
@@ -1207,29 +1240,6 @@ impl Registry {
         self.policy_names(name)
             .iter()
             .any(|name| tool_name_is_disabled(disabled, name))
-    }
-
-    /// Original `(server, tool)` for a registered MCP alias. Aliases are
-    /// sanitized for providers, so they cannot be split back reliably.
-    pub(crate) fn mcp_identity_for_alias(&self, alias: &str) -> Option<(String, String)> {
-        self.mcp_policy
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .get(alias)
-            .cloned()
-    }
-
-    /// Whether this exact configured server has registered tools. Dispatch
-    /// aliases are normalized and may be collision-suffixed, so callers must
-    /// not infer server membership by matching a name prefix.
-    pub fn has_mcp_tools_for_server(&self, server: &str) -> bool {
-        self.mcp_policy
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .values()
-            .any(|(owner, _)| owner == server)
     }
 
     fn mcp_dispatch_is_allowed(
