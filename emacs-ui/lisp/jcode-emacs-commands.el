@@ -629,6 +629,66 @@ and places point at the end so the user can type and press RET."
             (select-window win))))
       buf)))
 
+(defun jcode-emacs-commands--side-window-enabled-p (session)
+  "Return non-nil when SESSION has side-window content enabled.
+A configured side-window source or a live side-panel/todo buffer means
+the side window belongs to the session's layout."
+  (or (jcode-emacs--session-side-window-source session)
+      (and (boundp 'jcode-emacs-panels-side-panel-buffer-name)
+           (get-buffer jcode-emacs-panels-side-panel-buffer-name))
+      (and (boundp 'jcode-emacs-panels-todos-buffer-name)
+           (get-buffer jcode-emacs-panels-todos-buffer-name))))
+
+(defun jcode-emacs-restore-layout (&optional session)
+  "Restore SESSION's canonical window layout.
+SESSION defaults to `jcode-emacs-session-current' and may be a session
+struct or session id.  In interactive use collapse the frame to the
+transcript window above and the input window below (height from
+`jcode-emacs-input-window-height'), put focus at the end of the input
+buffer, and restore the session's side window when it is enabled and not
+hidden.  Invoking this from any buffer uses the current session rather
+than the current buffer.  In batch/noninteractive use the window layout
+is left untouched.  Returns the session's input buffer."
+  (interactive)
+  (let* ((session (cond
+                   ((jcode-emacs--session-p session) session)
+                   ((stringp session) (jcode-emacs-session-get session))
+                   (t (jcode-emacs-session-current))))
+         (input nil))
+    (unless session
+      (user-error "jcode-emacs: no current session; run M-x jcode-emacs first"))
+    (jcode-emacs-sessions--ensure-buffers session)
+    (let ((chat (jcode-emacs--session-buffer session)))
+      (unless (buffer-live-p chat)
+        (user-error "jcode-emacs: transcript buffer is not available"))
+      (setq input (jcode-emacs--session-input-buffer session))
+      (unless (buffer-live-p input)
+        (user-error "jcode-emacs: input buffer is not available"))
+      (with-current-buffer input
+        (goto-char (point-max)))
+      (unless noninteractive
+        (condition-case nil
+            (delete-other-windows)
+          (error nil))
+        (set-window-buffer (selected-window) chat)
+        (jcode-emacs-sessions--show-input-below input)
+        (when (and (not (jcode-emacs--session-side-window-hidden session))
+                   (jcode-emacs-commands--side-window-enabled-p session)
+                   (fboundp 'jcode-emacs-side-window--show-source))
+          (let ((source (or (jcode-emacs--session-side-window-source session)
+                            'side-panel)))
+            (when (or (not (fboundp 'jcode-emacs-side-window--source-available-p))
+                      (jcode-emacs-side-window--source-available-p source))
+              (condition-case nil
+                  (jcode-emacs-side-window--show-source session source)
+                (user-error nil)))))
+        (let ((win (get-buffer-window input)))
+          (when (window-live-p win)
+            (select-window win)))
+        (with-current-buffer input
+          (goto-char (point-max)))))
+    input))
+
 ;;; Command map
 
 (defvar jcode-emacs-command-map
@@ -652,6 +712,7 @@ and places point at the end so the user can type and press RET."
     (define-key map (kbd "o") #'jcode-emacs-todos)
     (define-key map (kbd "I") #'jcode-emacs-insert-todos)
     (define-key map (kbd "e") #'jcode-emacs-focus-input)
+    (define-key map (kbd "L") #'jcode-emacs-restore-layout)
     (define-key map (kbd "S") #'jcode-emacs-side-window-toggle)
     (define-key map (kbd "C") #'jcode-emacs-side-window-cycle-source)
     (define-key map (kbd "+") #'jcode-emacs-side-window-resize)

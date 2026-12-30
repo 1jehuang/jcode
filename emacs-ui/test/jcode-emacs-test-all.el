@@ -26,6 +26,7 @@
                   "jcode-emacs-test-input-window"
                   "jcode-emacs-test-ui"
                   "jcode-emacs-test-side-window"
+                  "jcode-emacs-test-restore-layout"
                   "jcode-emacs-test-models"
                   "jcode-emacs-test-info"
                   "jcode-emacs-test-faces"
