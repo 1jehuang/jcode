@@ -198,15 +198,23 @@ signal only a message when the frame is too small to split."
             (progn
               (message "jcode-emacs: frame too small to open file window")
               nil)
-          (let ((new (condition-case err
-                         (split-window target nil 'below)
-                       (error
-                        (message "jcode-emacs: cannot open file window: %s"
-                                 (error-message-string err))
-                        nil))))
-            (when (window-live-p new)
-              (set-window-buffer new buf))
-            (when (window-live-p new) new)))))))
+            (let ((new (condition-case err
+                           (split-window target nil 'below)
+                         (error
+                          (message "jcode-emacs: cannot open file window: %s"
+                                   (error-message-string err))
+                           nil))))
+              (when (window-live-p new)
+                (set-window-buffer new buf)
+                ;; Mirror `display-buffer-pop-up-window': no previous
+                ;; buffer history and a `quit-restore' descriptor so
+                ;; `quit-window'/`q' deletes this window instead of
+                ;; replacing it with a duplicate transcript buffer.
+                (set-window-prev-buffers new nil)
+                (set-window-next-buffers new nil)
+                (set-window-parameter new 'quit-restore
+                                      (list 'window 'window selected buf)))
+              (when (window-live-p new) new)))))))
 
 (defun jcode-emacs-side-window-treemacs--node-path (node)
   "Extract the filesystem path from treemacs NODE, or nil."

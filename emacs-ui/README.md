@@ -165,8 +165,10 @@ treemacs），`treemacs-mode-map` 的 `RET` / `TAB` / `<mouse-1>` 会临时
   不替换 transcript / input 窗口、不改变 `selected-window`，已打开的文件
   复用已有窗口不叠窗；frame 过小时降级为一条 message 而不报错）。
 - **目录节点**：仍使用 treemacs 原有的展开/打开行为。
-- 弹窗只是普通窗口，可用 `quit-window`（或文件 buffer 自身支持时按 `q`）
-  关闭；再次选中同一文件会复用原窗口。
+- 弹窗只是普通窗口，用 `quit-window`（`M-x quit-window` / `C-x 0`）关闭，
+  关闭后窗口数回到打开前；文件 buffer 自身支持 `q` 时（如 info/special
+  模式）按 `q` 也可关闭（普通文件多为 `fundamental-mode`，`q` 仍是自插入）。
+  再次选中同一文件会复用原窗口，不会叠窗。
 
 退出 treemacs 侧窗（`C-c j S` 隐藏）或切换到其它侧窗源后，
 `treemacs-mode-map` 的原始绑定会自动恢复，不会污染全局 treemacs 配置。

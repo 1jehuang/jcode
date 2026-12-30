@@ -117,6 +117,43 @@
       (ignore-errors (delete-file file))
       (jcode-emacs-test--cleanup ctx))))
 
+(ert-deftest jcode-emacs-test-side-window-treemacs-popup-quit-window-closes ()
+  "`quit-window' closes the file popup and leaves transcript/input intact."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-tree-quit"))
+         (file (make-temp-file "jcode-tree-quit-" nil ".txt"))
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil))
+          (write-region "quit me\n" nil file nil 'quiet)
+          (let* ((buffers (jcode-emacs-test-treemacs--show-session ctx))
+                 (chat (nth 0 buffers))
+                 (input (nth 1 buffers))
+                 (chat-win (get-buffer-window chat))
+                 (input-win (get-buffer-window input))
+                 (before (length (window-list)))
+                 (file-buf (jcode-emacs-side-window-treemacs-visit file))
+                 (file-win (get-buffer-window file-buf))
+                 (after-open (length (window-list))))
+            (should (= after-open (1+ before)))
+            (should file-win)
+            (quit-window nil file-win)
+            (should-not (get-buffer-window file-buf))
+            (should (= (length (window-list)) before))
+            (should (eq (window-buffer chat-win) chat))
+            (should (eq (window-buffer input-win) input))
+            ;; Re-opening the same file after quit still opens exactly
+            ;; one popup window instead of stacking a second one.
+            (let ((file-buf2 (jcode-emacs-side-window-treemacs-visit file)))
+              (should (eq file-buf2 file-buf))
+              (should (= (length (window-list)) after-open))
+              (should (get-buffer-window file-buf2)))))
+      (jcode-emacs-side-window-treemacs--deactivate)
+      (set-window-configuration config)
+      (jcode-emacs-test-treemacs--cleanup-buffers (list file))
+      (ignore-errors (delete-file file))
+      (jcode-emacs-test--cleanup ctx))))
+
 (ert-deftest jcode-emacs-test-side-window-treemacs-directory-delegates ()
   "Directory nodes delegate to the original treemacs command, not popup."
   (let* ((ctx (jcode-emacs-test--new-session-ctx "s-tree-dir"))
