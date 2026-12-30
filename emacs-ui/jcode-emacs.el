@@ -60,6 +60,13 @@ half and last half separated by a hidden-lines marker."
   :type 'integer
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-fold-hint t
+  "When non-nil, folded header lines end with a short TAB expansion hint.
+Set to nil to hide the `（TAB 展开）' suffix while keeping the fold
+glyphs and key bindings."
+  :type 'boolean
+  :group 'jcode-emacs)
+
 (defcustom jcode-emacs-follow-output t
   "When non-nil, keep transcript windows that are at the bottom following output.
 Windows scrolled into history are left alone until

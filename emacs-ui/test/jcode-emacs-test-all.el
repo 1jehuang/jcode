@@ -30,6 +30,7 @@
                   "jcode-emacs-test-info"
                   "jcode-emacs-test-faces"
                   "jcode-emacs-test-folds"
+                  "jcode-emacs-test-fold-affordances"
                   "jcode-emacs-test-history-tools"
                   "jcode-emacs-test-tool-preview"
                   "jcode-emacs-test-header-split"

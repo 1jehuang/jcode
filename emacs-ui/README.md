@@ -94,6 +94,24 @@ bundled `lisp/` directory automatically.
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.
 
+## 折叠与展开
+
+Transcript buffer 中的工具卡（运行时与历史重建）和思考块都可以折叠：
+折叠态 header 以 `▸` 开头，展开态以 `▾` 开头（思考块沿用
+`▸ 思考过程 · N 行` / `▾ 思考过程`）。折叠态工具卡行尾默认显示
+`（TAB 展开）` 提示；设置 `jcode-emacs-fold-hint` 为 `nil` 可关闭该提示，
+`▸`/`▾` 与操作方式保持不变。
+
+- `TAB`：光标放在折叠行（工具卡 header 或思考块 header）任意位置切换折叠。
+- `C-c j TAB`：与 `TAB` 等价，切换当前行折叠。
+- `C-c j E`：展开当前会话中的所有折叠（运行时工具卡、历史卡、思考块）。
+- `C-c j X`：折叠当前会话中的所有折叠。
+- 鼠标 `mouse-1`：左键点击折叠行 header 即切换该折叠（通过 header 文本属性的
+  keymap 实现，无需第三方包）。
+
+在没有可折叠内容的行上按 `TAB` 不会报错，只在 echo area 提示
+「此处没有可折叠内容；在折叠行上按 TAB」。
+
 ## Working directory
 
 `M-x jcode-emacs` resolves the working directory **before** it starts the
@@ -169,6 +187,7 @@ local session is closed per ADR-0008).
 | `jcode-emacs-stream-flush-interval` | `0.05` | Coalescing interval for streaming events |
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
 | `jcode-emacs-tool-preview-lines` | `12` | Max changed lines shown in an edit tool's inline diff preview (TUI parity; longer diffs show first/last halves) |
+| `jcode-emacs-fold-hint` | `t` | Show the `（TAB 展开）` suffix on folded tool-card headers |
 | `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
 | `jcode-emacs-working-directory` | `nil` | Working directory for new sessions (nil = invocation buffer's `default-directory`) |
 | `jcode-emacs-prompt-working-directory` | `t` | Prompt for the working directory on interactive startup; nil uses the buffer directory (also `C-u M-x jcode-emacs`) |
