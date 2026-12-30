@@ -52,7 +52,8 @@ bundled `lisp/` directory automatically.
    `M-x jcode-emacs-install-keybindings` to apply.
 4. Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
    walks the send history. Transcript buffer: `TAB` folds/unfolds cards
-   and reasoning blocks. Completed tool output and reasoning fold by
+   and reasoning blocks. Completed tool output (including tool cards
+   rebuilt from session history) and reasoning fold by
    default; `C-c j E` expands all folds and `C-c j X` collapses all folds.
    Transcript windows at the bottom follow new
    output; scrolling into history pauses follow and shows a header hint.
@@ -229,7 +230,12 @@ Tool output lines are prefixed with a dim `│ ` (each prefix keeps
 `jcode-emacs-border-face`, only the line body uses `jcode-emacs-tool-face`);
 tool-card headers show the status glyph, tool name, input summary and
 `+N −M` diff counts plus line/byte stats.  Completed output is folded by
-default; streamed/running output stays visible.  Reasoning shows
+default; streamed/running output stays visible.  Cards never render
+literal `input:` / `output:` labels: the input is only the header
+summary and the output body is the `│ `-prefixed lines.  History
+`role="tool"` rows are rebuilt as the same foldable cards (registered
+under `tool.id`, or `history-<index>` when the id is missing) and are
+folded by default.  Reasoning shows
 `▸ 思考过程 · N 行` while folded and `▾ 思考过程` when expanded, and `C-c j
 E` / `C-c j X` apply to both reasoning and tool-output folds.  Todo
 checkboxes changed from the previous

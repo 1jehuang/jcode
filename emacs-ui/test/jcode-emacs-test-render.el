@@ -132,8 +132,8 @@
                          (concat "› hi\n"
                                  "hello there\n"
                                  "[usage] input=10 output=3 duration=1.50s\n"
-                                 "[tool read (c1)]\n"
-                                 "file contents\n"
+                                 "[tool read ✓ done · {\"path\":\"x\"} · 1 行 · 13 B]\n"
+                                 "│ file contents\n"
                                  "[system] note\n")))
           (let ((imenu (with-current-buffer (jcode-emacs--session-buffer session)
                          (jcode-emacs-chat-mode--imenu))))

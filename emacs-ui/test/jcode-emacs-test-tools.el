@@ -105,15 +105,19 @@
             ;; Card 1 own args/output, no crosstalk.
             (should (string-match-p "\\[tool read [^]]*\\]" card1))
             (should (string-match-p "✓ done" card1))
-            (should (string-match-p (regexp-quote "input: {\"path\":\"x\"}") card1))
-            (should (string-match-p (regexp-quote "output:\n│ AAACCCDDD") card1))
+            (should (string-match-p (regexp-quote "{\"path\":\"x\"}") card1))
+            (should (string-match-p (regexp-quote "│ AAACCCDDD") card1))
+            (should-not (string-match-p "input:" card1))
+            (should-not (string-match-p "output:" card1))
             (should-not (string-match-p (regexp-quote "{\"cmd\":\"ls\"}") card1))
             (should-not (string-match-p "BBB" card1))
             ;; Card 2 own args/output, no crosstalk.
             (should (string-match-p "\\[tool bash [^]]*\\]" card2))
             (should (string-match-p "✓ done" card2))
-            (should (string-match-p (regexp-quote "input: {\"cmd\":\"ls\"}") card2))
-            (should (string-match-p (regexp-quote "output:\n│ BBBEEE") card2))
+            (should (string-match-p (regexp-quote "{\"cmd\":\"ls\"}") card2))
+            (should (string-match-p (regexp-quote "│ BBBEEE") card2))
+            (should-not (string-match-p "input:" card2))
+            (should-not (string-match-p "output:" card2))
             (should-not (string-match-p (regexp-quote "{\"path\":\"x\"}") card2))
             (should-not (string-match-p "AAA" card2)))
           ;; Cards isolated in the session registry too.
@@ -136,8 +140,9 @@
           (jcode-emacs-test-tools--feed
            ctx "tool_input_delta" '((call_id . "") (delta . "{\"a\":1}")))
           (jcode-emacs-test-tools--flush ctx)
-          (should (string-match-p (regexp-quote "input: {\"a\":1}")
-                                  (jcode-emacs-test-tools--text ctx))))
+          (let ((text (jcode-emacs-test-tools--text ctx)))
+            (should (string-match-p (regexp-quote "{\"a\":1}") text))
+            (should-not (string-match-p "input:" text))))
       (jcode-emacs-test--cleanup ctx))))
 
 (ert-deftest jcode-emacs-test-tools-spinner-and-error-status ()
