@@ -1,6 +1,5 @@
 use super::*;
 use crate::protocol::{MemoryStateSnapshot, NotificationType};
-use std::collections::HashSet;
 
 fn memory_state_key(state: &MemoryStateSnapshot) -> &'static str {
     match state {
@@ -33,7 +32,6 @@ impl EventMapper {
         session_id: String,
         profile: AcpProfile,
         notices_enabled: bool,
-        subagents_supported: bool,
         compaction_enabled: bool,
         plan_supported: bool,
     ) -> Self {
@@ -49,11 +47,7 @@ impl EventMapper {
             current_tool_id: None,
             tool_inputs: HashMap::new(),
             tool_contents: HashMap::new(),
-            subagents_supported,
             plan_supported,
-            announced_subagents: HashSet::new(),
-            subagent_states: HashMap::new(),
-            working_dir: None,
         }
     }
 
@@ -172,7 +166,6 @@ impl EventMapper {
             ServerEvent::SidePaneImages { session_id, images } if session_id == self.session_id => {
                 self.map_images(images)
             }
-            ServerEvent::SwarmStatus { members } => self.map_swarm_status(&members),
             // A peer client's prompt on a shared session is conversation
             // history: report it as a user message chunk so a multi-client
             // attach shows what the other side asked.
@@ -421,136 +414,6 @@ impl EventMapper {
             }),
         ]
     }
-
-    /// Map a daemon swarm snapshot to ACP `subagent_update` notifications for
-    /// the members this session spawned. The ACP spec requires the client to
-    /// advertise the `subagents` capability first, an announcing update before
-    /// any state patch, and one state snapshot per lifecycle change rather
-    /// than one per broadcast.
-    fn map_swarm_status(&mut self, members: &[crate::protocol::SwarmMemberStatus]) -> Vec<Value> {
-        if !self.subagents_supported {
-            return Vec::new();
-        }
-        // Same ownership rule as the TUI inline gallery: only members whose
-        // report-back chain reaches this session, excluding the session
-        // itself. Nested workers report to their parent member, so resolve
-        // the chain transitively from the snapshot; unrelated swarms stay
-        // invisible. Previously announced members stay reachable: a terminal
-        // parent ages out of broadcasts while its children still update.
-        let session_id = self.session_id.clone();
-        let mut ours: Vec<&crate::protocol::SwarmMemberStatus> = Vec::new();
-        let mut reachable: Vec<String> = Vec::with_capacity(self.announced_subagents.len() + 1);
-        reachable.push(session_id.clone());
-        reachable.extend(self.announced_subagents.iter().cloned());
-        // Fixed-point walk: a member becomes reachable once its parent is.
-        let mut grew = true;
-        while grew {
-            grew = false;
-            for member in members {
-                if ours.iter().any(|m| m.session_id == member.session_id)
-                    || member.session_id == session_id
-                {
-                    continue;
-                }
-                let parent = member
-                    .report_back_to_session_id
-                    .as_deref()
-                    .unwrap_or_default();
-                if reachable.iter().any(|id| id == parent) {
-                    reachable.push(member.session_id.clone());
-                    ours.push(member);
-                    grew = true;
-                }
-            }
-        }
-        let mut updates = Vec::new();
-        for member in ours {
-            let state = subagent_state(&member.status);
-            let snapshot = state_json(state, &member.status);
-            let snapshot_key = snapshot.to_string();
-            if self.announced_subagents.insert(member.session_id.clone()) {
-                let mut update = json!({
-                    "sessionUpdate": "subagent_update",
-                    "sessionId": member.session_id,
-                    "state": snapshot,
-                    // Advertise what the client may do with this child:
-                    // jcode cancels spawned workers through the swarm stop
-                    // path, so `session/cancel` on the child id is honored.
-                    "capabilities": { "cancel": {} },
-                });
-                if let Some(object) = update.as_object_mut() {
-                    // Spawned workers inherit the parent session's root.
-                    if let Some(cwd) = self.working_dir.clone() {
-                        object.insert("cwd".to_string(), json!(cwd));
-                    }
-                    let title = member
-                        .task_label
-                        .clone()
-                        .or_else(|| member.friendly_name.clone());
-                    if let Some(title) = title {
-                        object.insert("title".to_string(), json!(title));
-                    }
-                    let description = member.detail.clone();
-                    if let Some(description) = description {
-                        object.insert("description".to_string(), json!(description));
-                    }
-                }
-                self.subagent_states
-                    .insert(member.session_id.clone(), snapshot_key.clone());
-                updates.push(update);
-                continue;
-            }
-            // Dedup on the full snapshot: state alone hides ready->stopped or
-            // completed->failed transitions that share the same coarse state.
-            if self.subagent_states.get(&member.session_id) != Some(&snapshot_key) {
-                updates.push(json!({
-                    "sessionUpdate": "subagent_update",
-                    "sessionId": member.session_id,
-                    "state": snapshot,
-                }));
-                self.subagent_states
-                    .insert(member.session_id.clone(), snapshot_key);
-            }
-        }
-        // Vanish rule: broadcasts are full snapshots; a non-empty snapshot
-        // missing an announced member means the daemon GC'd it (empty
-        // snapshots may precede spawn completion, so those never vanish).
-        if !members.is_empty() {
-            let vanished: Vec<String> = self
-                .announced_subagents
-                .iter()
-                .filter(|id| !members.iter().any(|member| member.session_id == **id))
-                .cloned()
-                .collect();
-            for id in vanished {
-                self.announced_subagents.remove(&id);
-                let Some(snapshot) = self.subagent_states.remove(&id) else {
-                    continue;
-                };
-                // Already-terminal members GC'd out of retention need no
-                // second stop reason; only stuck ones do.
-                if snapshot.contains("stopReason") {
-                    continue;
-                }
-                // Absence alone is not proof of failure: swarm stops
-                // remove the member before the next broadcast, so a
-                // vanished running worker reads as cancelled, matching a
-                // deliberate stop rather than a crash the client cannot
-                // distinguish anyway.
-                let stop_reason = "cancelled";
-                updates.push(json!({
-                    "sessionUpdate": "subagent_update",
-                    "sessionId": id,
-                    "state": {
-                        "state": "idle",
-                        "stopReason": stop_reason,
-                    },
-                }));
-            }
-        }
-        updates
-    }
-
     /// Map a daemon todo snapshot payload to an ACP `plan` update. The payload
     /// carries `todos: [{content, status, priority, ...}]`; ACP plan entries
     /// accept pending/in_progress/completed, so cancelled todos are dropped the
@@ -656,50 +519,6 @@ impl EventMapper {
             }
         }
         updates
-    }
-}
-
-/// Map a daemon swarm member lifecycle status onto the ACP subagent state
-/// vocabulary. Active statuses are `running`; terminal statuses report
-/// `idle` with a stop reason; anything unrecognized stays `unknown` instead
-/// of inventing activity.
-fn subagent_state(status: &str) -> &'static str {
-    match status {
-        "running" | "streaming" | "thinking" | "queued" => "running",
-        // Stale heartbeat: liveness is unknown, do not keep claiming running.
-        "running_stale" => "unknown",
-        "ready" | "completed" | "done" => "idle",
-        "failed" | "crashed" => "idle",
-        "stopped" => "idle",
-        "closed" | "disconnected" => "idle",
-        _ => "unknown",
-    }
-}
-
-/// Build the ACP state snapshot for a subagent. Terminal states carry a stop
-/// reason so clients can tell success (`end_turn`) from cancellation and
-/// failure.
-fn state_json(state: &'static str, status: &str) -> Value {
-    match (state, status) {
-        ("idle", "completed" | "done") => json!({
-            "state": "idle",
-            "stopReason": "end_turn",
-        }),
-        ("idle", "failed" | "crashed") => json!({
-            "state": "idle",
-            "stopReason": "error",
-        }),
-        ("idle", "stopped") => json!({
-            "state": "idle",
-            "stopReason": "cancelled",
-        }),
-        ("idle", "closed" | "disconnected") => json!({
-            "state": "idle",
-            "stopReason": "cancelled",
-        }),
-        ("idle", _) => json!({ "state": "idle" }),
-        ("running", _) => json!({ "state": "running" }),
-        _ => json!({ "state": "unknown" }),
     }
 }
 

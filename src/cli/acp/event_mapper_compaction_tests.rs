@@ -20,14 +20,7 @@ fn compaction_event(trigger: &str) -> ServerEvent {
 }
 
 fn mapper(profile: AcpProfile, compaction_enabled: bool) -> EventMapper {
-    EventMapper::new(
-        "s1".to_string(),
-        profile,
-        false,
-        false,
-        compaction_enabled,
-        false,
-    )
+    EventMapper::new("s1".to_string(), profile, false, compaction_enabled, false)
 }
 
 /// Clients without `session.compaction` on the extended profile get the
@@ -147,14 +140,7 @@ fn memory_injected_event() -> ServerEvent {
 /// structured notice with the `_meta` payload (event_mapper.rs:255-288).
 #[test]
 fn memory_injected_with_notices_capability_becomes_notice_event() {
-    let mut mapper = EventMapper::new(
-        "s1".to_string(),
-        AcpProfile::Standard,
-        true,
-        false,
-        false,
-        false,
-    );
+    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, true, false, false);
 
     let updates = mapper.map_event(memory_injected_event());
 
@@ -188,14 +174,7 @@ fn memory_injected_with_notices_capability_becomes_notice_event() {
 /// message chunk (event_mapper.rs:289-293).
 #[test]
 fn memory_injected_without_notices_capability_falls_back_to_chunk() {
-    let mut mapper = EventMapper::new(
-        "s1".to_string(),
-        AcpProfile::Standard,
-        false,
-        false,
-        false,
-        false,
-    );
+    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, false, false, false);
 
     let updates = mapper.map_event(memory_injected_event());
 
@@ -223,7 +202,6 @@ fn mapper_construction_uses_advertised_compaction_capability() {
         "s1".to_string(),
         AcpProfile::Extended,
         caps.notices,
-        caps.subagents,
         caps.compaction,
         caps.plan,
     );
@@ -245,7 +223,6 @@ fn mapper_construction_without_compaction_capability_downgrades_to_text() {
         "s1".to_string(),
         AcpProfile::Extended,
         caps.notices,
-        caps.subagents,
         caps.compaction,
         caps.plan,
     );

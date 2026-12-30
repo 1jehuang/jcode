@@ -81,7 +81,6 @@ impl AcpRuntime {
             session.session_id.clone(),
             self.profile,
             caps.notices,
-            caps.subagents,
             caps.compaction,
             caps.plan,
         )

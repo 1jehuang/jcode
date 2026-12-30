@@ -16,18 +16,11 @@ fn swarm_status(members: Vec<Value>) -> ServerEvent {
 }
 
 fn subagent_mapper() -> EventMapper {
-    EventMapper::new(
-        "root".into(),
-        AcpProfile::Standard,
-        false,
-        true,
-        false,
-        false,
-    )
-    .with_client_capabilities(AcpClientCapabilities {
-        subagents: true,
-        ..AcpClientCapabilities::default()
-    })
+    EventMapper::new("root".into(), AcpProfile::Standard, false, false, false)
+        .with_client_capabilities(AcpClientCapabilities {
+            subagents: true,
+            ..AcpClientCapabilities::default()
+        })
 }
 
 #[test]
@@ -42,14 +35,7 @@ fn initialize_reads_subagents_client_capability() {
 
 #[test]
 fn swarm_status_is_withheld_without_the_subagents_capability() {
-    let mut mapper = EventMapper::new(
-        "root".into(),
-        AcpProfile::Standard,
-        false,
-        false,
-        false,
-        false,
-    );
+    let mut mapper = EventMapper::new("root".into(), AcpProfile::Standard, false, false, false);
     let event = swarm_status(vec![member("child", Some("root"), "running")]);
     assert!(mapper.map_event_routed(event).is_empty());
 }
@@ -129,14 +115,7 @@ fn subagent_roster_survives_across_prompt_mappers() {
 
 #[test]
 fn reasoning_and_todos_map_to_thoughts_and_plan() {
-    let mut mapper = EventMapper::new(
-        "root".into(),
-        AcpProfile::Standard,
-        false,
-        false,
-        false,
-        false,
-    );
+    let mut mapper = EventMapper::new("root".into(), AcpProfile::Standard, false, false, false);
     assert_eq!(
         mapper.map_event(ServerEvent::ReasoningDelta {
             text: "weighing options".into()

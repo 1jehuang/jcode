@@ -333,7 +333,6 @@ fn event_mapper_maps_tool_lifecycle() {
         false,
         false,
         false,
-        false,
     );
     let start = mapper.map_event(ServerEvent::ToolStart {
         id: "tool1".to_string(),
@@ -363,7 +362,6 @@ fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
     let mut mapper = EventMapper::new(
         "session1".to_string(),
         AcpProfile::Standard,
-        false,
         false,
         false,
         false,
@@ -413,7 +411,6 @@ fn event_mapper_suppresses_incomplete_legacy_tool_input() {
     let mut mapper = EventMapper::new(
         "session1".to_string(),
         AcpProfile::Standard,
-        false,
         false,
         false,
         false,

@@ -18,18 +18,11 @@ fn background_notification(message: &str) -> ServerEvent {
 }
 
 fn notice_mapper() -> EventMapper {
-    EventMapper::new(
-        "root".into(),
-        AcpProfile::Standard,
-        true,
-        false,
-        false,
-        false,
-    )
-    .with_client_capabilities(AcpClientCapabilities {
-        notices: true,
-        ..AcpClientCapabilities::default()
-    })
+    EventMapper::new("root".into(), AcpProfile::Standard, true, false, false)
+        .with_client_capabilities(AcpClientCapabilities {
+            notices: true,
+            ..AcpClientCapabilities::default()
+        })
 }
 
 #[test]
@@ -144,15 +137,8 @@ fn identical_consecutive_notifications_are_deduplicated() {
 
 #[test]
 fn notifications_fall_back_to_message_chunks_without_the_notices_capability() {
-    let updates = EventMapper::new(
-        "root".into(),
-        AcpProfile::Standard,
-        false,
-        false,
-        false,
-        false,
-    )
-    .map_event(background_notification(BACKGROUND_DONE));
+    let updates = EventMapper::new("root".into(), AcpProfile::Standard, false, false, false)
+        .map_event(background_notification(BACKGROUND_DONE));
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
     let text = updates[0]["content"]["text"].as_str().unwrap();

@@ -4,7 +4,7 @@ use crate::protocol::{Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1852,22 +1852,10 @@ struct EventMapper {
     tool_inputs: HashMap<String, String>,
     /// Last content sent per tool call, so later images keep its text.
     tool_contents: HashMap<String, Vec<Value>>,
-    /// Whether the ACP client advertised the `subagents` capability, gating
-    /// `subagent_update` notifications per the ACP v1 spec.
-    subagents_supported: bool,
     /// Whether the ACP client advertised the unstable `plan` capability,
     /// switching todo snapshots from the baseline `plan` update to the
     /// identified `plan_update` form.
     plan_supported: bool,
-    /// Child session IDs already announced with a `subagent_update`, so the
-    /// announcement (title/description) is sent once before state patches.
-    announced_subagents: HashSet<String>,
-    /// Last full state snapshot per child, so repeated broadcasts of the
-    /// same lifecycle state do not spam identical patch updates.
-    subagent_states: HashMap<String, String>,
-    /// Session working directory reported by the ACP client, announced as
-    /// the `cwd` of spawned subagents (they inherit the parent's root).
-    working_dir: Option<String>,
 }
 
 mod event_mapper;
