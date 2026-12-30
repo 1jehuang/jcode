@@ -781,7 +781,7 @@ impl App {
 
         // Pre-compute context info so it shows on startup
         let available_skills: Vec<crate::prompt::SkillInfo> = skills
-            .list()
+            .list_for_prompt()
             .iter()
             .map(|s| crate::prompt::SkillInfo {
                 name: s.name.clone(),
