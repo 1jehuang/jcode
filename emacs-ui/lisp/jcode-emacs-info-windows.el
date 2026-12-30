@@ -29,6 +29,31 @@
 (defvar-local jcode-emacs-info--session nil
   "Session struct associated with the current info buffer.")
 
+(defvar jcode-emacs-auto-info-windows '(overview)
+  "Info windows to open automatically on session open/switch.
+This variable is `defcustom'-ed in `jcode-emacs.el'.")
+
+(defvar jcode-emacs-info--auto-opened-session nil
+  "Session for which automatic info windows were last opened.
+Repeated `jcode-emacs-sessions-show' calls for the same session do not
+reopen windows the user closed; opening or switching to another session
+triggers the automatic windows again.")
+
+(defun jcode-emacs-info--auto-kinds ()
+  "Return the deduplicated list of configured automatic info kinds."
+  (let ((value (if (boundp 'jcode-emacs-auto-info-windows)
+                   jcode-emacs-auto-info-windows
+                 '(overview))))
+    (delete-dups (copy-sequence (append value nil)))))
+
+(defun jcode-emacs-info--buffer-name-for-kind (kind)
+  "Return the info buffer name for KIND, or nil."
+  (pcase kind
+    ('overview jcode-emacs-info-overview-buffer-name)
+    ('memory jcode-emacs-info-memory-buffer-name)
+    ('commits jcode-emacs-info-commits-buffer-name)
+    (_ nil)))
+
 (defvar jcode-emacs-info-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
@@ -108,22 +133,79 @@
       (goto-char (point-min))))
   buf)
 
-(defun jcode-emacs-info--display (buf)
-  "Display BUF interactively as a floating info window and select it.
+(defun jcode-emacs-info--pop-up-without-replacing (buf)
+  "Display BUF in a new window without selecting it or replacing buffers.
+Returns the new window, or nil (with a message) when the frame cannot
+be split safely."
+  (let* ((selected (selected-window))
+         (min-height (max 1 window-min-height))
+         (candidates
+          (cl-remove-if-not
+           (lambda (win)
+             (and (not (eq win selected))
+                  (not (window-parameter win 'window-side))
+                  (not (window-minibuffer-p win))
+                  (>= (window-total-height win) (* 2 min-height))))
+           (window-list (selected-frame) 'nomini)))
+         (sorted (sort candidates
+                       (lambda (a b)
+                         (> (* (window-total-height a) (window-total-width a))
+                            (* (window-total-height b) (window-total-width b))))))
+         (target (or (car sorted)
+                     (and (not (window-parameter selected 'window-side))
+                          (not (window-minibuffer-p selected))
+                          (>= (window-total-height selected) (* 2 min-height))
+                          selected))))
+    (if (not target)
+        (progn
+          (message "jcode-emacs: frame too small to open info window")
+          nil)
+      (let ((new (condition-case err
+                     (split-window target nil 'below)
+                   (error
+                    (message "jcode-emacs: cannot open info window: %s"
+                             (error-message-string err))
+                    nil))))
+        (when (window-live-p new)
+          (set-window-buffer new buf))
+        (when (window-live-p new) new)))))
+
+(defun jcode-emacs-info--display (buf &optional no-select)
+  "Display BUF interactively as a floating info window.
 If BUF is already shown in a window, reuse and select that window
 instead of calling `display-buffer', so refreshing does not replace a
-neighbouring session input/transcript window."
+neighbouring session input/transcript window.  With NO-SELECT non-nil
+display the window without moving focus.  Display failures degrade to a
+message instead of signaling."
   (unless noninteractive
     (let ((existing (get-buffer-window buf)))
       (if existing
-          (select-window existing)
-        (let ((win (display-buffer
-                    buf '((display-buffer-reuse-window
-                            display-buffer-pop-up-window)
-                          (inhibit-same-window . t)))))
-          (when (window-live-p win)
-            (select-window win))))))
+          (unless no-select
+            (select-window existing))
+        (if no-select
+            (jcode-emacs-info--pop-up-without-replacing buf)
+          (let ((win (condition-case err
+                         (display-buffer
+                          buf '((display-buffer-reuse-window
+                                  display-buffer-pop-up-window)
+                                (inhibit-same-window . t)))
+                       (error
+                        (message "jcode-emacs: cannot display info window: %s"
+                                 (error-message-string err))
+                        nil))))
+            (when (window-live-p win)
+              (select-window win)))))))
   buf)
+
+(defun jcode-emacs-info--display-result (buf display)
+  "Display BUF according to DISPLAY mode and return BUF.
+DISPLAY nil selects the window, `no-select' shows without selecting,
+and `none' leaves display untouched."
+  (cond
+   ((eq display 'none) buf)
+   ((eq display 'no-select)
+    (jcode-emacs-info--display buf t))
+   (t (jcode-emacs-info--display buf))))
 
 ;;; Overview
 
@@ -225,8 +307,10 @@ neighbouring session input/transcript window."
       (jcode-emacs-info--write buf (jcode-emacs-info--format-overview session))))
   session)
 
-(defun jcode-emacs-overview (&optional session)
-  "Show a read-only overview window for SESSION (default: current session)."
+(defun jcode-emacs-overview (&optional session display)
+  "Show a read-only overview window for SESSION (default: current session).
+DISPLAY follows `jcode-emacs-info--display-result': nil selects the
+window, `no-select' does not move focus, `none' only updates the buffer."
   (interactive)
   (let* ((session (jcode-emacs-info--resolve-session session))
          (conn (jcode-emacs--session-connection session))
@@ -247,7 +331,7 @@ neighbouring session input/transcript window."
              (let ((msg (or (gethash "message" frame) "unknown error")))
                (message "jcode-emacs: get_runtime_info error: %s" msg)))))
          5)))
-    (jcode-emacs-info--display buf)))
+    (jcode-emacs-info--display-result buf display)))
 
 ;;; Memory
 
@@ -305,10 +389,11 @@ neighbouring session input/transcript window."
         (jcode-emacs-info--write buf (jcode-emacs-info--format-memory session frame)))))
   session)
 
-(defun jcode-emacs-memory (&optional session)
+(defun jcode-emacs-memory (&optional session display)
   "Open the read-only memory info window for SESSION.
 Sends `runtime_command' with command \"memory\" and renders its
-`message' and `data'; capability/connection/errors show readable text."
+`message' and `data'; capability/connection/errors show readable text.
+DISPLAY is handled as in `jcode-emacs-overview'."
   (interactive)
   (let* ((session (jcode-emacs-info--resolve-session session))
          (conn (jcode-emacs--session-connection session))
@@ -354,7 +439,7 @@ Sends `runtime_command' with command \"memory\" and renders its
              (jcode-emacs-info--render-memory-error
               session "Memory query returned an unexpected reply."))))
          15))))
-    (jcode-emacs-info--display buf)))
+    (jcode-emacs-info--display-result buf display)))
 
 ;;; Commits
 
@@ -460,22 +545,65 @@ or an error string."
 ;;; Refresh
 
 (defun jcode-emacs-info-refresh ()
-  "Refresh the current info buffer (`g')."
+  "Refresh the current info buffer (`g').
+If the buffer has no visible window, only its contents are updated;
+refreshing never reopens a window the user closed."
   (interactive)
   (let ((kind jcode-emacs-info--kind)
-        (session jcode-emacs-info--session))
+        (session jcode-emacs-info--session)
+        (display (if (get-buffer-window (current-buffer))
+                     'no-select
+                   'none)))
     (pcase kind
-      ('overview (jcode-emacs-overview session))
-      ('memory (jcode-emacs-memory session))
-      ('commits (jcode-emacs-commits session))
+      ('overview (jcode-emacs-overview session display))
+      ('memory (jcode-emacs-memory session display))
+      ('commits (jcode-emacs-commits session display))
       (_ (user-error "jcode-emacs: current buffer is not a jcode info buffer")))))
 
-(defun jcode-emacs-commits (&optional session)
-  "Show recent git commits for SESSION's working directory."
+(defun jcode-emacs-commits (&optional session display)
+  "Show recent git commits for SESSION's working directory.
+DISPLAY is handled as in `jcode-emacs-overview'."
   (interactive)
   (let* ((session (jcode-emacs-info--resolve-session session))
          (buf (jcode-emacs-info--render-commits session)))
-    (jcode-emacs-info--display buf)))
+    (jcode-emacs-info--display-result buf display)))
+
+(defun jcode-emacs-info-auto-open (session)
+  "Open configured automatic info windows for SESSION without selecting.
+Runs only once per session open/switch in interactive use, respects
+`jcode-emacs-auto-info-windows', and degrades to a message on errors.
+Returns the list of info buffers opened."
+  (let (opened)
+    (when (and session
+               (not noninteractive)
+               (not (eq jcode-emacs-info--auto-opened-session session)))
+      (setq jcode-emacs-info--auto-opened-session session)
+      (dolist (kind (jcode-emacs-info--auto-kinds))
+        (condition-case err
+            (let ((buf (pcase kind
+                         ('overview (jcode-emacs-overview session 'no-select))
+                         ('memory (jcode-emacs-memory session 'no-select))
+                         ('commits (jcode-emacs-commits session 'no-select))
+                         (_ nil))))
+              (when buf
+                (push buf opened)))
+          (error
+           (message "jcode-emacs: cannot open %s info window: %s"
+                    kind (error-message-string err))))))
+    (nreverse opened)))
+
+(defun jcode-emacs-info-restore-windows (session)
+  "Redisplay existing automatic info buffers for SESSION without selecting.
+Only buffers for SESSION that are still live and listed in
+`jcode-emacs-auto-info-windows' are shown; new buffers are not created."
+  (when (and session (not noninteractive))
+    (dolist (kind (jcode-emacs-info--auto-kinds))
+      (let* ((name (jcode-emacs-info--buffer-name-for-kind kind))
+             (buf (and name (get-buffer name))))
+        (when (and (buffer-live-p buf)
+                   (eq (buffer-local-value 'jcode-emacs-info--session buf)
+                       session))
+          (jcode-emacs-info--display buf t))))))
 
 (provide 'jcode-emacs-info-windows)
 

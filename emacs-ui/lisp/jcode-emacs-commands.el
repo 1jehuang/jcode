@@ -685,6 +685,11 @@ is left untouched.  Returns the session's input buffer."
         (let ((win (get-buffer-window input)))
           (when (window-live-p win)
             (select-window win)))
+        (when (fboundp 'jcode-emacs-info-restore-windows)
+          (ignore-errors (jcode-emacs-info-restore-windows session)))
+        (let ((win (get-buffer-window input)))
+          (when (window-live-p win)
+            (select-window win)))
         (with-current-buffer input
           (goto-char (point-max)))))
     input))

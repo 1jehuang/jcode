@@ -103,7 +103,8 @@
          (input (jcode-emacs--session-input-buffer session))
          (config (current-window-configuration)))
     (unwind-protect
-        (let ((noninteractive nil))
+        (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil))
           (delete-other-windows)
           (jcode-emacs-sessions-show session)
           (let ((chat-win (get-buffer-window chat))
@@ -223,7 +224,8 @@
          (input (jcode-emacs--session-input-buffer session))
          (config (current-window-configuration)))
     (unwind-protect
-        (let ((noninteractive nil))
+        (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil))
           (delete-other-windows)
           (jcode-emacs-sessions-show session)
           (let ((initial-count (length (window-list))))
@@ -251,7 +253,8 @@
          (sessions (mapcar #'jcode-emacs-test--ctx-session ctxs))
          (config (current-window-configuration)))
     (unwind-protect
-        (let ((noninteractive nil))
+        (let ((noninteractive nil)
+              (jcode-emacs-auto-info-windows nil))
           (ignore-errors (set-frame-width frame 80))
           (ignore-errors (set-frame-height frame 25))
           (delete-other-windows)
