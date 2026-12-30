@@ -20,8 +20,8 @@
 
 | # | jcode-tui 能力 | Emacs 等价实现 | 优先级 | 说明 |
 | --- | --- | --- | --- | --- |
-| 9 | 工具卡片头（名称 + 运行状态） | `jcode-emacs-tool-face` 标题行 + spinner（`jcode-emacs--spinner` timer） | P0 | `tool_start` → `tool_exec` → `tool_done` |
-| 10 | 参数增量展示 | 等宽折叠块，按键展开 | P0 | `tool_input_delta` 可能是不完整 JSON，**不要**边流边解析 |
+| 9 | 工具卡片头（名称 + 运行状态） | `jcode-emacs-tool-face` 标题行 + spinner（`jcode-emacs--spinner` timer） | P0 | `tool_start` → `tool_exec` → `tool_done`；历史 `role="tool"` 复用同一卡片并默认折叠（call-id 取 `tool.id`，缺失用 `history-<index>`） |
+| 10 | 参数增量展示 | 等宽折叠块，按键展开 | P0 | `tool_input_delta` 可能是不完整 JSON，**不要**边流边解析；输入只放 header 摘要，不渲染 `input:` / `output:` 字面标签 |
 | 11 | 大工具输出分块下发 + 截断 | 合并 `tool_output_delta` 分块，超过 limit 折叠并提示行数 | P0 | 需 hello 显式 `supports_tool_output_delta: true`；bridge 只把 >8 KiB 的**最终**输出切块，并非实时 token 流 |
 | 12 | diff 高亮（edit/write 类工具） | 检测 `output` 中的 unified diff，套 `diff-mode` face | P0 | 非 diff 输出按普通等宽 |
 | 13 | 并行工具调用互不串扰 | 以 `call_id` 为键的 buffer-local hash 管理卡片 | P0 | `tool_input_delta` 空 `call_id` 属 legacy，回落到最近一个 |

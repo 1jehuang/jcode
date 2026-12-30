@@ -14,6 +14,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'json)
 (require 'subr-x)
 (require 'diff-mode)
 (require 'jcode-emacs-session)
@@ -206,24 +207,19 @@ dim/diff/warning segments."
           (insert (jcode-emacs-tools--header-text name 'running 0))
           (let ((header-end (copy-marker (point) nil)))
             (insert "\n")
-            (insert "input: ")
-            (let ((input-end (copy-marker (point) nil)))
+            (let ((output-start (copy-marker (point) nil))
+                  (output-end (copy-marker (point) nil)))
               (insert "\n")
-              (insert "output:\n")
-              (let ((output-start (copy-marker (point) nil))
-                    (output-end (copy-marker (point) nil)))
-                (insert "\n")
-                (jcode-emacs--tool-card-create
-                 :call-id call-id :name name
-                 :start (copy-marker start-pos nil)
-                 :header-end header-end
-                 :input-end input-end
-                 :output-start output-start
-                 :output-end output-end
-                 :status 'running
-                 :spinner-index 0
-                 :output-full ""
-                 :input-text "")))))))))
+              (jcode-emacs--tool-card-create
+               :call-id call-id :name name
+               :start (copy-marker start-pos nil)
+               :header-end header-end
+               :output-start output-start
+               :output-end output-end
+               :status 'running
+               :spinner-index 0
+               :output-full ""
+               :input-text ""))))))))
 
 (defun jcode-emacs-tools--get-card (session call-id &optional name)
   "Return the tool card for CALL-ID on SESSION, creating it when absent.
@@ -317,20 +313,13 @@ Also stop when SESSION's transcript buffer is dead or detached."
 ;;; Input and output regions
 
 (defun jcode-emacs-tools--append-input (session card delta)
-  "Append DELTA to CARD's input line on SESSION."
+  "Append DELTA to CARD's input text on SESSION.
+The input is summarized in the card header (never rendered as a
+separate body line or literal `input:' label)."
   (when (and (stringp delta) (not (string-empty-p delta)))
-    (let ((buf (jcode-emacs--session-buffer session))
-          (marker (jcode-emacs--tool-card-input-end card)))
-      (with-current-buffer buf
-        (let ((pos (marker-position marker)))
-          (jcode-emacs--with-ui
-            (goto-char pos)
-            (insert delta)
-            (add-text-properties pos (+ pos (length delta))
-                                 '(face jcode-emacs-tool-face))
-            (set-marker marker (+ pos (length delta)))))
-        (setf (jcode-emacs--tool-card-input-text card)
-              (concat (or (jcode-emacs--tool-card-input-text card) "") delta))))))
+    (setf (jcode-emacs--tool-card-input-text card)
+          (concat (or (jcode-emacs--tool-card-input-text card) "") delta))
+    (jcode-emacs-tools--update-header session card)))
 
 (defun jcode-emacs-tools--insert-output (text)
   "Insert TEXT with a dim `│ ' prefix on every line.
@@ -412,7 +401,9 @@ per-card user-expanded state."
               (setf (jcode-emacs--tool-card-output-fold-overlay card) ov)))
           (when (and error-text (not (string-empty-p error-text)))
             (let ((es (point)))
-              (insert "\n")
+              (unless (or (= (point) s)
+                          (eq (char-before (point)) ?\n))
+                (insert "\n"))
               (add-text-properties es (point) '(face jcode-emacs-error-face))
               (let ((icon-start (point)))
                 (insert (propertize "✗ " 'face 'jcode-emacs-error-icon-face))
@@ -487,6 +478,33 @@ Returns the new invisible state."
   (if (or (null call-id) (string-empty-p (format "%s" call-id)))
       (jcode-emacs--session-tool-last-call-id session)
     call-id))
+
+(defun jcode-emacs-tools--history-input-text (input)
+  "Return a summary input string for history tool INPUT, or nil."
+  (cond
+   ((stringp input) input)
+   ((hash-table-p input)
+    (condition-case nil
+        (json-encode input)
+      (error nil)))
+   ((null input) nil)
+   (t (format "%s" input))))
+
+(defun jcode-emacs-tools-insert-history-card (session call-id name input content)
+  "Append a completed, default-folded history card for SESSION.
+CALL-ID is the stable history key, NAME is the tool name, INPUT is
+summarized in the header, and CONTENT is the folded `│ ' body."
+  (let* ((input-text (or (jcode-emacs-tools--history-input-text input) ""))
+         (output (if (stringp content) content (format "%s" content)))
+         (card (jcode-emacs-tools--get-card session call-id (or name "tool"))))
+    (setf (jcode-emacs--tool-card-name card) (or name "tool")
+          (jcode-emacs--tool-card-input-text card) input-text
+          (jcode-emacs--tool-card-output-full card) output
+          (jcode-emacs--tool-card-output-done card) t
+          (jcode-emacs--tool-card-output-user-expanded card) nil)
+    (jcode-emacs-tools--set-status session card 'done)
+    (jcode-emacs-tools--render-output session card)
+    card))
 
 (defun jcode-emacs-tools-handle-start (session frame)
   "Handle `tool_start' for SESSION."

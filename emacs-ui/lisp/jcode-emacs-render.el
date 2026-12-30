@@ -20,6 +20,9 @@
 (require 'jcode-emacs-faces)
 (require 'jcode-emacs-session)
 
+(declare-function jcode-emacs-tools-insert-history-card "jcode-emacs-tools"
+                  (session call-id name input content))
+
 (defvar jcode-emacs-follow-output t
   "Whether transcript windows at the bottom follow new output.
 This variable is `defcustom'-ed in `jcode-emacs.el'.")
@@ -659,18 +662,6 @@ KIND may be `error', `warning', `success', or nil (system)."
           (add-text-properties start (point) (list 'face face)))
         (insert "\n")))))
 
-(defun jcode-emacs-render--format-tool (tool content)
-  "Format a history tool row from TOOL metadata and CONTENT."
-  (let* ((name (or (and (hash-table-p tool) (gethash "name" tool)) "tool"))
-         (id (and (hash-table-p tool) (gethash "id" tool)))
-         (header (format "[tool %s%s]" name
-                         (if (and id (not (string-empty-p (format "%s" id))))
-                             (format " (%s)" id)
-                           ""))))
-    (if (and (stringp content) (not (string-empty-p content)))
-        (concat header "\n" content)
-      header)))
-
 (defun jcode-emacs-render--format-usage (stats)
   "Format a `response_stats' snapshot STATS as a compact usage line."
   (when (hash-table-p stats)
@@ -692,13 +683,29 @@ KIND may be `error', `warning', `success', or nil (system)."
 (defun jcode-emacs-render-history (session messages)
   "Rebuild SESSION's transcript from history MESSAGES.
 The transcript is cleared first, so repeated history frames are
-idempotent.  Tool rows and `response_stats' snapshots are rendered."
-  (let ((buf (jcode-emacs--session-buffer session)))
+idempotent.  Tool rows are rebuilt as the same folded tool cards used
+at runtime (keyed by `tool.id', or `history-<index>' when absent);
+`response_stats' snapshots are rendered as before."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (windows nil)
+        (window-starts nil))
     (when (buffer-live-p buf)
       (with-current-buffer buf
+        (setq windows
+              (cl-remove-if-not (lambda (w) (eq (window-buffer w) buf))
+                                (get-buffer-window-list buf nil t)))
+        (setq window-starts
+              (mapcar (lambda (w) (cons w (window-start w))) windows))
         (jcode-emacs--with-ui
+          (remove-overlays)
           (erase-buffer))))
+    (when (fboundp 'jcode-emacs-tools-stop-spinner)
+      (jcode-emacs-tools-stop-spinner session))
     (clrhash (jcode-emacs--session-blocks session))
+    (when (fboundp 'jcode-emacs--session-tools)
+      (clrhash (jcode-emacs--session-tools session)))
+    (when (fboundp 'jcode-emacs--session-tool-last-call-id)
+      (setf (jcode-emacs--session-tool-last-call-id session) nil))
     (setf (jcode-emacs--session-messages session) nil
           (jcode-emacs--session-pending-user-bubbles session) nil
           (jcode-emacs--session-stream-key session) nil
@@ -707,13 +714,31 @@ idempotent.  Tool rows and `response_stats' snapshots are rendered."
           (jcode-emacs--session-turn session) (list :active nil :stopped nil :keys nil))
     (let ((chunks nil)
           (pos 1)
-          (mblocks nil))
-      (dolist (msg messages)
-        (let* ((role (or (gethash "role" msg) "system"))
-               (content (or (gethash "content" msg) ""))
-               (tool (gethash "tool" msg))
-               (stats (gethash "response_stats" msg)))
-          (pcase role
+          (mblocks nil)
+          (message-index 0))
+      (cl-labels
+          ((flush-chunks ()
+             (when chunks
+               (let ((text (mapconcat #'identity (nreverse chunks) "")))
+                 (setq chunks nil)
+                 (when (buffer-live-p buf)
+                   (with-current-buffer buf
+                     (jcode-emacs--with-ui
+                       (goto-char (point-max))
+                       (insert text)))))))
+           (history-call-id (tool index)
+             (let ((id (and (hash-table-p tool) (gethash "id" tool))))
+               (if (and id
+                        (not (and (stringp id)
+                                  (string-empty-p (string-trim id)))))
+                   (format "%s" id)
+                 (format "history-%d" index)))))
+        (dolist (msg messages)
+          (let* ((role (or (gethash "role" msg) "system"))
+                 (content (or (gethash "content" msg) ""))
+                 (tool (gethash "tool" msg))
+                 (stats (gethash "response_stats" msg)))
+            (pcase role
             ("user"
              (let ((rendered (concat "› " content)))
                (push (propertize rendered 'face 'jcode-emacs-user-face) chunks)
@@ -737,10 +762,17 @@ idempotent.  Tool rows and `response_stats' snapshots are rendered."
                (push "\n" chunks)
                (setq pos (+ pos (length rendered) 1))))
             ("tool"
-             (let ((rendered (jcode-emacs-render--format-tool tool content)))
-               (push (propertize rendered 'face 'jcode-emacs-tool-face) chunks)
-               (push "\n" chunks)
-               (setq pos (+ pos (length rendered) 1))))
+             (flush-chunks)
+             (require 'jcode-emacs-tools)
+             (when (buffer-live-p buf)
+               (with-current-buffer buf
+                 (jcode-emacs-tools-insert-history-card
+                  session
+                  (history-call-id tool message-index)
+                  (or (and (hash-table-p tool) (gethash "name" tool)) "tool")
+                  (and (hash-table-p tool) (gethash "input" tool))
+                  content))
+               (setq pos (with-current-buffer buf (point-max)))))
             ((or "system" "error")
              (let* ((is-error (equal role "error"))
                     (face (if is-error 'jcode-emacs-error-face
@@ -755,17 +787,26 @@ idempotent.  Tool rows and `response_stats' snapshots are rendered."
                (push (propertize rendered 'face 'jcode-emacs-system-face) chunks)
                (push "\n" chunks)
                (setq pos (+ pos (length rendered) 1)))))
-          (when stats
-            (let ((usage (jcode-emacs-render--format-usage stats)))
-              (when usage
-                (push (propertize usage 'face 'jcode-emacs-system-face) chunks)
-                (push "\n" chunks)
-                (setq pos (+ pos (length usage) 1)))))))
+            (when stats
+              (let ((usage (jcode-emacs-render--format-usage stats)))
+                (when usage
+                  (push (propertize usage 'face 'jcode-emacs-system-face) chunks)
+                  (push "\n" chunks)
+                  (setq pos (+ pos (length usage) 1)))))
+            (setq message-index (1+ message-index))))
+        (flush-chunks))
       (setf (jcode-emacs--session-messages session) mblocks)
-      (with-current-buffer buf
-        (jcode-emacs--with-ui
-          (goto-char (point-min))
-          (insert (mapconcat #'identity (nreverse chunks) "")))))))
+      (when (buffer-live-p buf)
+        (dolist (pair window-starts)
+          (let ((window (car pair))
+                (start (cdr pair)))
+            (when (and (window-live-p window)
+                       (eq (window-buffer window) buf))
+              (set-window-start
+               window
+               (min (max 1 start)
+                    (with-current-buffer buf (point-max)))
+               t))))))))
 
 (defun jcode-emacs-render-discard-turn-assistant (session)
   "Remove assistant and reasoning blocks created during SESSION's turn."
