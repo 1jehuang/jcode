@@ -620,10 +620,12 @@ Signals an error when SESSION has no live connection."
 ;;; Header line
 
 (defun jcode-emacs-session-header-line (session)
-  "Return the header-line string for SESSION."
+  "Return the header-line string for SESSION.
+Includes the session's `working_dir' (with a warning when it no longer
+exists) and the paused-follow hint when applicable."
   (if (null session)
       ""
-    (let ((line (if (fboundp 'jcode-emacs-panels-header-line)
+    (let* ((line (if (fboundp 'jcode-emacs-panels-header-line)
                     (jcode-emacs-panels-header-line session)
                   (let* ((status (or (jcode-emacs--session-status session) "idle"))
                          (phase (jcode-emacs--session-connection-phase session))
@@ -637,7 +639,18 @@ Signals an error when SESSION has no live connection."
                       (let ((bg (jcode-emacs-tools-background-summary session)))
                         (when bg
                           (setq parts (append parts (list bg))))))
-                    (mapconcat #'identity parts " · ")))))
+                    (mapconcat #'identity parts " · "))))
+          (dir (jcode-emacs--session-working-dir session))
+          (dir-part
+           (cond
+            ((not (and (stringp dir) (not (string-empty-p dir)))) nil)
+            ((file-directory-p dir)
+             (propertize dir 'face 'jcode-emacs-link-face))
+            (t
+             (concat (propertize dir 'face 'jcode-emacs-warning-face)
+                     (propertize " (目录不存在)"
+                                 'face 'jcode-emacs-warning-face)))))
+          (line (if dir-part (concat line " · " dir-part) line)))
       (if (and (fboundp 'jcode-emacs-render-follow-paused-p)
                (jcode-emacs-render-follow-paused-p
                 (jcode-emacs--session-buffer session)))

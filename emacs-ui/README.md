@@ -25,7 +25,10 @@ bundled `lisp/` directory automatically.
    UI: if visible daemon sessions exist it opens the session picker
    (`M-x jcode-emacs-session-picker`, `C-c j s`); otherwise it creates a
    new session in `default-directory` (`M-x jcode-emacs-new-session`,
-   `C-c j n`; prefix arg prompts for a directory).
+   `C-c j n`; prefix arg prompts for a directory). `C-c j d`
+   (`M-x jcode-emacs-set-working-directory`) switches directories by
+   creating a new session in the chosen directory and replacing the
+   current session.
 2. Opening/attaching/creating a session shows two buffers in the current
    frame: the read-only transcript on top and the input area below, with
    focus in the input buffer so you can type and press `RET` to send.
@@ -120,17 +123,31 @@ Run `M-x customize-group RET jcode-emacs` to see both working-directory
 options together with the rest of the client settings.
 
 The resolved directory is recorded on the connection and becomes the
-session's `working_dir`; the overview, header line, and commits window
-(`git log`'s `default-directory`) use it.  Invoking `M-x jcode-emacs`
+session's `working_dir`; it is shown in the transcript and input
+buffer header lines (next to model/status/usage and the paused-follow
+warning), in the session-picker candidates, in the overview, and in the
+commits window (`git log`'s `default-directory`).  If an attached
+session's recorded directory no longer exists on disk, the session is
+still opened and its header line shows the directory with a warning
+suffix (`目录不存在`) instead of silently falling back to the current
+buffer's directory.  Invoking `M-x jcode-emacs`
 again while a live ready connection exists compares the requested
 directory with the connection's recorded directory: the same directory
 just reports the connection status, while a different directory starts a
-new session in that directory instead of silently reusing the old one
-(the previous session stays open).  The connection record is updated when
+new session in that directory instead of silently reusing the old one;
+the single-session model closes the previous session.  The connection record is updated when
 the session is created, so repeated `M-x jcode-emacs` calls in that
 directory do not create duplicate sessions.  `M-x
 jcode-emacs-new-session` uses the same default directory rules and still
 accepts a `C-u` prompt.
+
+`C-c j d` (`M-x jcode-emacs-set-working-directory`) prompts with
+`read-directory-name` defaulting to the current session's directory
+(`mustmatch` non-nil) and creates a new session with that absolute
+`working_dir`; choosing the same directory only reports that it is
+already active.  The harness API has no "change working_dir" request,
+so switching directories always means a new daemon session (the old
+local session is closed per ADR-0008).
 
 ## Configuration
 

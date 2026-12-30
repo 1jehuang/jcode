@@ -44,7 +44,7 @@
 | # | jcode-tui 能力 | Emacs 等价实现 | 优先级 | 说明 |
 | --- | --- | --- | --- | --- |
 | 22 | `/resume` 会话选择器 | `jcode-emacs-session-picker`（`completing-read` + 注释显示标题/目录/时间/saved） | P0 | `list_sessions` |
-| 23 | 新建会话（可指定目录） | `jcode-emacs-new-session`（读 `default-directory`） | P0 | `create_session` |
+| 23 | 新建会话（可指定目录）/ 切换工作目录 | `jcode-emacs-new-session`（读 `default-directory`）、`C-c j d` `jcode-emacs-set-working-directory`（新目录创建新会话替换旧会话；header-line/候选项显示 working_dir） | P0 | `create_session{working_dir}` |
 | 24 | fork / transfer | `jcode-emacs-fork-session` / `-transfer-session` | P1 | `session_fork` capability |
 | 25 | archive / restore / rename | `C-c j a` / `r` / `R`（`jcode-emacs-archive/restore/rename-session`；attach-image 为 `v`） | P1 | 对齐命令表（picker 用 `completing-read`，不单独建键位） |
 | 26 | session recovery 续跑提示 | 转录内提示卡 + `y/n` 确认后 `send_message` | P1 | `session_recovery` |
