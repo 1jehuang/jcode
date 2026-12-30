@@ -192,6 +192,13 @@ fn markdown_to_plain_text_keeps_words_and_drops_markup() {
         markdown_to_plain_text("## Status\n\\*literal\\*"),
         "Status\n*literal*"
     );
+    // A glob inside a code span is text even when it contains asterisks.
+    assert_eq!(
+        markdown_to_plain_text("**Use `**/*.rs` files**"),
+        "Use **/*.rs files"
+    );
+    // An escaped marker is text too, and cannot close the emphasis.
+    assert_eq!(markdown_to_plain_text("*a \\* b*"), "a * b");
 }
 
 #[test]

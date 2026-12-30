@@ -195,9 +195,27 @@ fn parse_link(chars: &[char], start: usize) -> Option<(String, usize)> {
 }
 
 /// The matching closing run for emphasis opened just before `from`.
+///
+/// Code spans and escaped punctuation are text, so a `*` or `_` inside them
+/// can never close the emphasis, which keeps a glob like `**/*.rs` intact.
 fn find_closing_emphasis(chars: &[char], from: usize, marker: char, run: usize) -> Option<usize> {
     let mut j = from + 1;
     while j < chars.len() {
+        match chars[j] {
+            '\\' if chars.get(j + 1).is_some_and(char::is_ascii_punctuation) => {
+                j += 2;
+                continue;
+            }
+            '`' => {
+                let len = chars[j..].iter().take_while(|&&c| c == '`').count();
+                j = match find_closing_backticks(chars, j + len, len) {
+                    Some(end) => end + len,
+                    None => j + len,
+                };
+                continue;
+            }
+            _ => {}
+        }
         if chars[j] != marker {
             j += 1;
             continue;
