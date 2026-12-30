@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 struct WaitingModel {
     task: String,
     calls: Arc<AtomicUsize>,
+    lost: bool,
 }
 
 #[async_trait]
@@ -76,6 +77,11 @@ impl Provider for WaitingModel {
             1 => reply("Waiting."),
             2 => {
                 // Check the new model input, not the earlier tool call containing the ID.
+                let expected = if self.lost {
+                    "outcome unknown"
+                } else {
+                    "completed"
+                };
                 let receipt = messages
                     .iter()
                     .rev()
@@ -83,9 +89,10 @@ impl Provider for WaitingModel {
                     .flat_map(|m| &m.content)
                     .any(|b| {
                         matches!(b, ContentBlock::Text { text, .. }
-                        if text.contains(&self.task) && text.to_lowercase().contains("completed"))
+                        if text.contains(&self.task) && text.to_lowercase().contains(expected)
+                            && !text.contains("private diagnostic"))
                     });
-                anyhow::ensure!(receipt, "missing terminal task receipt on resume");
+                anyhow::ensure!(receipt, "missing task update on resume");
                 // Deliberately leave both todos unchanged. This receipt is consumed.
                 reply("Reviewed.")
             }
@@ -100,6 +107,19 @@ async fn hosted_todo_streams_then_resumes_once_for_shared_background_task() -> R
     if !isolated_gateway_test("hosted_todo_streams_then_resumes_once_for_shared_background_task")? {
         return Ok(());
     }
+    shared_background_task(false).await
+}
+
+#[tokio::test]
+async fn hosted_todo_resumes_after_task_receipt_loss_without_restarting_it() -> Result<()> {
+    if !isolated_gateway_test("hosted_todo_resumes_after_task_receipt_loss_without_restarting_it")?
+    {
+        return Ok(());
+    }
+    shared_background_task(true).await
+}
+
+async fn shared_background_task(lost: bool) -> Result<()> {
     let storage = tempfile::tempdir()?;
     let signer = TenantGrantSigner::new(SecretString::new("todo-wait-test"));
     let tenant = TenantId::remote("todo-wait")?;
@@ -109,6 +129,9 @@ async fn hosted_todo_streams_then_resumes_once_for_shared_background_task() -> R
     let task = crate::background::global()
         .spawn("build", &scoped, move |_| async move {
             gate.await?;
+            if lost {
+                return Err(jcode_tool_types::UnknownToolOutcome::new("private diagnostic").into());
+            }
             Ok(crate::background::TaskResult::completed(Some(0)))
         })
         .await;
@@ -116,6 +139,7 @@ async fn hosted_todo_streams_then_resumes_once_for_shared_background_task() -> R
     let model = WaitingModel {
         task: task.task_id.clone(),
         calls: calls.clone(),
+        lost,
     };
     let gateway = start_agent_gateway(
         "127.0.0.1:0".parse()?,

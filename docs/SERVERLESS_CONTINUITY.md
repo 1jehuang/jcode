@@ -18,16 +18,26 @@ start a Cloud chat to retrieve a reply.
   checkout first. No local files, unpushed commits, unsaved edits, credentials
   or running processes move to a guest. If the task needs that computer, wait.
   Never silently select a different one.
-* **A dispatched tool lost its receipt.** It may have run, including a write
-  whose result never arrived. Execution stops with an unknown outcome. Check
-  the original file, job or service before considering another attempt. Neither
-  reconnecting nor starting a sandbox makes it safe to repeat the operation.
+* **A dispatched tool lost its result.** The computer can finish a write and
+  disconnect before confirming it. The live hosted agent gets an error for
+  that call, skips any remaining calls planned in the same response, and
+  continues in the same turn. It can check the original file, job or service
+  and work on independent steps. Jcode does not automatically repeat the call.
+  You don't need to send “keep going.”
+* **The turn itself stopped.** If the agent also lost its inference connection
+  or was stopped before it could finish, the gateway may not have a final
+  answer. Follow any [review warning](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome)
+  in the original chat. Reconnecting doesn't undo a write or retry a command.
 * **The reply finished.** When the computer is offline and the hosted session
   is ready, send a follow-up in place, including photos, files or a voice
   transcript. Mobile sends video frames without audio. Stop, model switch,
   computer selection and borrowed computer shares aren't available on this path.
   A phone follow-up needs explicit sandbox selection for workspace tasks.
   While the computer is live, its ordinary relay and delivery receipts apply.
+* **The chat is still loading.** On a supported runtime, Send starts an upload
+  without waiting for the history page. Once Mobile shows that the runtime
+  queued the message, the phone can disconnect. The gateway will check the
+  route and wait for the previous reply to commit. Sending is not a receipt.
 * **The phone is checking delivery.** Keep the draft. Mobile checks the exact
   turn ID without resubmitting. A new draft is not erased by an old response.
   **Create Cloud copy** uses the last computer sync, which may be stale. It
@@ -61,14 +71,21 @@ result must not trigger an automatic copy, a different computer or a retry.
    and a supported execution mode. A pending handoff, failed or interrupted
    attempt, unknown outcome, unsupported mode or legacy checkpoint blocks
    continuation. A read conflict during a transition is not permission to send.
-4. An explicit send checks the login, tab, draft, outstanding deliveries,
+4. With [the runtime inbox](SERVERLESS.md#send-before-history-or-a-previous-reply-is-ready-nativeinboxv1),
+   `POST /v1/mobile/native-inbox` sends the message and its new turn UUID
+   without a client-selected parent. The gateway saves the exact predecessor,
+   checks relay delivery, account and provider, and admits only on the matching
+   committed revision. Resolve a lost response by exact inbox receipt, not
+   by a second POST. If the predecessor stops, dependent work cannot silently
+   follow another turn.
+5. The original exact-revision path checks the login, tab, draft, outstanding deliveries,
    offline relay, provider and current revision. `POST /v1/mobile/native-turn`
    accepts only the session ID, committed revision, new content and optional
    `images` (up to four validated MIME/base64 pairs), with a fresh turn UUID
    in the headers. The gateway checks again under the
    desktop's session lease. Acceptance is not completion. The phone never
    supplies history, policy, a worker binding or an execution result.
-5. The desktop view returns at most 32 contiguous identified committed pairs.
+6. The desktop view returns at most 32 contiguous identified committed pairs.
    Recovery needs an exact anchor in that chain. A revision check rejects
    stale desktop submissions after mobile activity. The gateway retains the
    tool history the desktop never saw. Do not bypass this check by replacing

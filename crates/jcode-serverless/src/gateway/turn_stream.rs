@@ -176,6 +176,7 @@ impl Emitter {
             committed,
             preview,
             omission,
+            speech,
             mut identities,
             machine_changed,
             environments_changed,
@@ -217,6 +218,7 @@ impl Emitter {
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
                 p.video_preview_omitted && !self.sent_omission,
+                std::mem::take(&mut p.pending_speech),
                 identities,
                 machine_changed,
                 environments_changed,
@@ -231,6 +233,7 @@ impl Emitter {
             && !committed
             && !preview
             && !omission
+            && speech.is_empty()
             && identities.is_empty()
             && !machine_changed
             && !environments_changed;
@@ -262,6 +265,10 @@ impl Emitter {
             serde_json::json!({})
         };
         event["type"] = "progress".into();
+        if !speech.is_empty() {
+            event["mobile_speech"] = speech.into();
+            event["seq"] = self.seq.into();
+        }
         if let Some(cost) = changed_cost {
             event["session_api_cost"] = serde_json::json!(cost);
             event["seq"] = self.seq.into();
@@ -407,6 +414,48 @@ mod tests {
     };
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpStream;
+
+    #[test]
+    fn mobile_speech_is_ordered_bounded_and_never_replayed() {
+        for format in [Format::Sse, Format::Form] {
+            let p = Arc::new(LiveProgress::default());
+            let mut emitter = Emitter::with_format(p.clone(), format);
+            p.update(|snapshot| {
+                for text in ["", " \n", "x\0y", &"a".repeat(2001), &"界".repeat(1500)] {
+                    assert!(!snapshot.queue_speech(text));
+                }
+                for i in 0..16 {
+                    assert!(snapshot.queue_speech(&format!("Reply {i}")));
+                }
+                assert!(!snapshot.queue_speech("over capacity"));
+                assert!(!serde_json::to_string(snapshot).unwrap().contains("Reply"));
+            });
+            let frames = emitter.progress_frames().unwrap().unwrap();
+            let body = match format {
+                Format::Sse => frames.strip_prefix(b"data: ").unwrap(),
+                Format::Form => {
+                    let (tag, len) = wire::decode_header(
+                        frames[..wire::HEADER_LEN].try_into().unwrap(),
+                        wire::Channel::Turn,
+                        frames.len(),
+                    )
+                    .unwrap();
+                    assert_eq!(tag, Tag::Progress);
+                    assert_eq!(len, frames.len() - wire::HEADER_LEN);
+                    &frames[wire::HEADER_LEN..]
+                }
+            };
+            let frame: serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(frame["seq"], 16);
+            assert_eq!(frame["mobile_speech"][0], "Reply 0");
+            assert_eq!(frame["mobile_speech"][15], "Reply 15");
+            assert!(frame.get("events").is_none());
+            assert!(emitter.progress_frames().unwrap().is_none());
+            assert!(Emitter::new(p.clone()).progress_frames().unwrap().is_none());
+            p.response_failed();
+            assert!(!p.snapshot().queue_speech("late"));
+        }
+    }
 
     #[tokio::test]
     async fn preview_notices_are_independent_and_coalesce_on_reconnect() {

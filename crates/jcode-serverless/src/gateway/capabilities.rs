@@ -4,8 +4,12 @@ use std::collections::HashSet;
 pub const CAP_TURNS_V1: &str = "turns.v1";
 /// Direct Cloud chat, independent of a mobile SSH relay or execution lease.
 pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
+/// Opt in a single direct, streamed phone turn to the fixed Jarvis speech tool.
+pub const CAP_MOBILE_VOICE_V1: &str = "mobile.voice.v1";
 /// Observe an original hosted session and continue only its verified revision.
 pub const CAP_NATIVE_CONTINUITY_V1: &str = "native.continuity.v1";
+/// Durable, ordered, revision-independent phone input to the original session.
+pub const CAP_NATIVE_INBOX_V1: &str = "native.inbox.v1";
 /// Explicitly shared, account-verified laptop workers for direct Cloud chats.
 pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
 /// A separate, locally enrolled computer for account-verified hosted turns.
@@ -53,7 +57,9 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     CAP_MOBILE_CLOUD_V1,
+    CAP_MOBILE_VOICE_V1,
     CAP_NATIVE_CONTINUITY_V1,
+    CAP_NATIVE_INBOX_V1,
     CAP_MOBILE_DEVICE_V1,
     CAP_OWNER_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,

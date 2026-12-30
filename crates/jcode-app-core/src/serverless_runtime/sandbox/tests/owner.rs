@@ -5,6 +5,8 @@ use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, DeviceS
 use std::net::SocketAddr;
 use tokio_util::task::AbortOnDropHandle;
 
+mod receipt;
+
 const A: &str = "owner-a";
 const B: &str = "owner-aa";
 const NATIVE: &str = "session_otter_1770000000000_00aabbccdeeff099";
@@ -193,6 +195,21 @@ impl Harness {
         seconds: u64,
     ) -> Result<(String, Vec<String>)> {
         let start = self.plan(steps);
+        let (turn, text) = self.turn_stream(tenant, id, verified, seconds).await?;
+        ensure!(
+            text.contains("200 OK") && text.contains("done") && !text.contains("account-owner-"),
+            "{text}"
+        );
+        Ok((turn, self.receipts(start)?))
+    }
+
+    async fn turn_stream(
+        &self,
+        tenant: &str,
+        id: &str,
+        verified: bool,
+        seconds: u64,
+    ) -> Result<(String, String)> {
         let turn = uuid::Uuid::new_v4().to_string();
         let mut req = if id.starts_with("session_exec-") {
             self.request_for(tenant, "mobile/turn", seconds)
@@ -218,11 +235,7 @@ impl Harness {
             .error_for_status()?
             .text()
             .await?;
-        ensure!(
-            text.contains("200 OK") && text.contains("done") && !text.contains("account-owner-"),
-            "{text}"
-        );
-        Ok((turn, self.receipts(start)?))
+        Ok((turn, text))
     }
 
     async fn continuation(

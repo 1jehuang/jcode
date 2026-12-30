@@ -84,10 +84,12 @@ pub(super) async fn read_frame<R: AsyncRead + Unpin>(
     if bytes == 0 {
         return Ok(None);
     }
-    anyhow::ensure!(
-        line.last() == Some(&b'\n'),
-        "oversized or incomplete worker frame"
-    );
+    if line.last() != Some(&b'\n') {
+        anyhow::ensure!(bytes < MAX_FRAME, "oversized worker frame");
+        // Only a transport loss may trigger a separate receipt lookup. A
+        // full malformed frame or an oversized prefix remains a protocol error.
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
     json(&line).map(Some)
 }
 
@@ -214,7 +216,9 @@ async fn bytes<R: AsyncRead + Unpin>(reader: &mut R, len: usize) -> Result<Vec<u
     }
     let mut data = Vec::with_capacity(FAST_LIMIT);
     reader.take(len as u64).read_to_end(&mut data).await?;
-    anyhow::ensure!(data.len() == len, "incomplete worker payload");
+    if data.len() != len {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
     Ok(data)
 }
 

@@ -252,6 +252,18 @@ pub(crate) fn allowed(name: &str) -> bool {
 
 pub(crate) fn check(session: &str, name: &str) -> Result<()> {
     if managed(session) && !allowed(name) {
+        // Never retain a host tool named `speak` in the base registry. The
+        // gateway installs its own sink after filtering, for this turn only.
+        if name == "speak"
+            && SESSION_ENVS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(session)
+                .and_then(|entry| entry.sandbox_turn.upgrade())
+                .is_some_and(|p| p.workspace.as_ref().is_some_and(|w| w.spoken_replies()))
+        {
+            return Ok(());
+        }
         anyhow::bail!(
             "Tool '{name}' is unavailable in Cloud chat. For shell or file operations use env action=sandbox and a supported workspace tool."
         );

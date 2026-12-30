@@ -688,6 +688,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             worker_attach: None,
             mobile_device: None,
             account_verifier: None,
+            inbox_check: None,
             reload_handler: None,
             admin_token: Some(SecretString::new("super-secret-admin")),
             max_turns_per_minute: Some(2),

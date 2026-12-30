@@ -1,7 +1,6 @@
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-const REVIEW_AFTER: Duration = Duration::from_secs(5 * 60);
 /// Reviews repeat with doubling gaps (5m, then +10m, +20m, ...) capped here,
 /// so a forgotten long-running task keeps surfacing without spamming.
 const MAX_REVIEW_GAP: Duration = Duration::from_secs(60 * 60);
@@ -56,6 +55,24 @@ fn review_gap_doubles_up_to_cap() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_distinguishes_an_elapsed_review_from_a_stall() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
+        let info = manager
+            .spawn("bash", "elapsed-wait", |_| std::future::pending())
+            .await;
+        std::fs::write(&info.output_file, "still compiling")?;
+        let result = manager
+            .wait(&info.task_id, REVIEW_AFTER * 2, false)
+            .await
+            .unwrap();
+        assert_eq!(result.reason, BackgroundTaskWaitReason::ElapsedReview);
+        assert_eq!(result.task.status, BackgroundTaskStatus::Running);
+        assert!(manager.cancel(&info.task_id).await?);
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn elapsed_review_recurs_with_backoff_for_an_active_command() -> Result<()> {

@@ -1,12 +1,63 @@
-//! Multi-task waits consume task events, not a fixed-rate status scan.
+//! Foreground wait checkpoints and event-driven multi-task waits.
 use super::{ToolContext, is_terminal, require_wait_receipt, task_label, task_wait_reason};
 use crate::background;
-use crate::bus::{BackgroundTaskStatus, Bus, BusEvent};
+use crate::bus::{BackgroundTaskStalled, BackgroundTaskStatus, Bus, BusEvent};
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
+
+fn oldest_running_secs(tasks: &[background::TaskStatusFile]) -> u64 {
+    let now = Utc::now();
+    tasks
+        .iter()
+        .filter(|task| !is_terminal(&task.status))
+        .filter_map(|task| task.started_at.parse::<DateTime<Utc>>().ok())
+        .filter_map(|start| (now - start).to_std().ok())
+        .map(|age| age.as_secs())
+        .max()
+        .unwrap_or_default()
+}
+
+/// Match the first two command reviews (5m, 15m), then keep a blocked
+/// model's gaps at 10m even as idle notifications back off. Anchor to task
+/// age so short waits don't reset the clock. One deadline per group, fixed
+/// on entry: a completion or a status rescan must not slide it forward.
+pub(super) fn review_after(tasks: &[background::TaskStatusFile]) -> Duration {
+    let age = oldest_running_secs(tasks);
+    let first = background::REVIEW_AFTER.as_secs();
+    let gap = 2 * first;
+    Duration::from_secs(if age < first {
+        first - age
+    } else {
+        gap - (age - first) % gap
+    })
+}
+
+pub(super) fn review_note(tasks: &[background::TaskStatusFile], waited: Duration) -> String {
+    let seconds = waited.as_secs();
+    let age = oldest_running_secs(tasks);
+    let total = if age > seconds {
+        format!(
+            ", longest active task running {}m {}s total",
+            age / 60,
+            age % 60
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Long wait review: waited {}m {}s{total}. Only the wait ended. Background work continues.\n\
+         Before waiting again, check progress or `bg tail`. What is taking the time? \
+         Look for a faster approach or do independent work now. If an external dependency \
+         really blocks you, identify the next signal and use a completion wake or a bounded wait. \
+         Do not restart healthy work.\n\n",
+        seconds / 60,
+        seconds % 60
+    )
+}
 
 /// Events only prompt a fresh status read. Explicit local waits can include
 /// other sessions' tasks, so match the persisted owner, not the caller.
@@ -15,29 +66,38 @@ async fn wait_for_task_change(
     tasks: &[background::TaskStatusFile],
     return_on_progress: bool,
     recheck_at: Instant,
-) {
+) -> Option<BackgroundTaskStalled> {
     let timer = tokio::time::sleep_until(recheck_at);
     tokio::pin!(timer);
     loop {
         let event = tokio::select! {
             biased;
-            _ = &mut timer => return,
+            _ = &mut timer => return None,
             event = events.recv() => event,
         };
-        let (task_id, session_id) = match event {
-            Ok(BusEvent::BackgroundTaskCompleted(event)) => (event.task_id, event.session_id),
-            Ok(BusEvent::BackgroundTaskProgress(event)) if return_on_progress => {
-                (event.task_id, event.session_id)
+        let matches = |id: &str, owner: &str| {
+            tasks
+                .iter()
+                .any(|task| task.task_id == id && task.session_id == owner)
+        };
+        match event {
+            Ok(BusEvent::BackgroundTaskCompleted(e)) if matches(&e.task_id, &e.session_id) => {
+                return None;
+            }
+            Ok(BusEvent::BackgroundTaskProgress(e))
+                if return_on_progress && matches(&e.task_id, &e.session_id) =>
+            {
+                return None;
+            }
+            Ok(BusEvent::BackgroundTaskStalled(e)) if matches(&e.task_id, &e.session_id) => {
+                return Some(e);
             }
             Ok(_) => continue,
-            Err(broadcast::error::RecvError::Lagged(_)) => return,
-            Err(broadcast::error::RecvError::Closed) => return timer.await,
-        };
-        if tasks
-            .iter()
-            .any(|task| task.task_id == task_id && task.session_id == session_id)
-        {
-            return;
+            Err(broadcast::error::RecvError::Lagged(_)) => return None,
+            Err(broadcast::error::RecvError::Closed) => {
+                timer.await;
+                return None;
+            }
         }
     }
 }
@@ -72,7 +132,10 @@ pub(super) async fn wait_many(
     return_on_progress: bool,
     mode: &str,
 ) -> Result<(String, Vec<background::TaskStatusFile>)> {
-    let deadline = Instant::now() + max_wait;
+    let start = Instant::now();
+    let deadline = start + max_wait;
+    let mut review_at = None;
+    let mut watchdog: Option<BackgroundTaskStalled> = None;
     // Subscribe before reading any status so changes during the scan queue up.
     let mut events = Bus::global().subscribe();
     let mut initial_progress = None;
@@ -109,6 +172,24 @@ pub(super) async fn wait_many(
             }
         }
 
+        if let Some(event) = watchdog.take()
+            && tasks.iter().any(|task| {
+                task.task_id == event.task_id
+                    && task.session_id == event.session_id
+                    && !is_terminal(&task.status)
+            })
+        {
+            let reason = if event.elapsed_review {
+                "elapsed_review"
+            } else {
+                "stalled"
+            };
+            return Ok((reason.into(), tasks));
+        }
+        let review = *review_at.get_or_insert_with(|| start + review_after(&tasks));
+        if review <= deadline && Instant::now() >= review {
+            return Ok(("elapsed_review".into(), tasks));
+        }
         if Instant::now() >= deadline {
             return Ok(("timeout".to_string(), tasks));
         }
@@ -139,8 +220,8 @@ pub(super) async fn wait_many(
         } else {
             Duration::from_secs(1)
         };
-        let recheck_at = deadline.min(Instant::now() + fallback);
-        wait_for_task_change(&mut events, &tasks, return_on_progress, recheck_at).await;
+        let recheck_at = deadline.min(review).min(Instant::now() + fallback);
+        watchdog = wait_for_task_change(&mut events, &tasks, return_on_progress, recheck_at).await;
     }
 }
 

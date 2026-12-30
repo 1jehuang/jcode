@@ -1818,11 +1818,15 @@ impl Agent {
                                 blocks,
                                 Some(tool_elapsed.as_millis() as u64),
                             );
-                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
-                                self.checkpoint_stopped_tools()?;
-                                return Err(e);
-                            }
                             tool_results_dirty = true;
+                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                                self.finish_uncertain_round(
+                                    e,
+                                    &tool_calls[tool_index + 1..],
+                                    Some(&event_tx),
+                                )?;
+                                break;
+                            }
                         }
                     }
                 } else if self.is_graceful_shutdown() {

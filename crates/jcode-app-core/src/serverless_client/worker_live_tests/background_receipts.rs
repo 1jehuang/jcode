@@ -261,14 +261,15 @@ async fn check_receipt(session: &str, follow_up: FollowUp) -> Result<()> {
             let saved = manager.status(id).await.context("missing EOF receipt")?;
             assert!(saved.outcome_unknown() && !saved.wake);
         } else if follow_up == FollowUp::WaitAfterEof {
-            let error = reply(second).await.unwrap_err().to_string();
-            assert!(error.starts_with("turn failed (409 Conflict):"), "{error}");
-            assert_eq!(
-                crate::network_retry::hosted_turn_stop(&error),
-                Some(crate::network_retry::HostedTurnStop::Unknown),
-                "{error}"
+            let output = reply(second).await?;
+            assert!(
+                output.contains(id) && output.contains("Status: unknown"),
+                "{output}"
             );
-            assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+            assert!(output.contains("Do not rerun"), "{output}");
+            assert_eq!(model.calls.load(Ordering::SeqCst), 4);
+            let saved = manager.status(id).await.context("missing EOF receipt")?;
+            assert!(saved.outcome_unknown() && !saved.wake);
         } else {
             let mut answer = std::pin::pin!(reply(second));
             // The second turn must reach bg wait while the old worker is still busy.

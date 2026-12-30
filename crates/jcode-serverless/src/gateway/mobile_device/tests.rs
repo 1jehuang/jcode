@@ -128,6 +128,9 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         format!("{enrolled}\r\nAuthorization: Bearer alice"),
         format!("{enrolled}\r\n{MOBILE_SHARE_HEADER}: *"),
         format!("{enrolled}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1:broken"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-receipts: v1"),
+        format!("{good}\r\nx-jcode-owner-receipts: v1"),
         format!("{good}\r\n{MOBILE_SHARE_HEADER}: @owner-v1"),
     ] {
         let reply = request(bad).await?;
@@ -140,10 +143,22 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
     assert!(reply.contains(&format!("Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\n")));
     assert!(!reply.contains("X-Jcode-Worker-Wire"));
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    let reply = request(enrolled).await?;
+    let reply = request(enrolled.clone()).await?;
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
     assert!(reply.contains("\r\nX-Jcode-Worker-Wire: form.v1\r\n"));
     assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert!(!reply.contains(MobileDevice::RECEIPT_HEADER));
+    let mut offer = "v1".to_owned();
+    for _ in 0..2 {
+        let response = request(format!("{enrolled}\r\nx-jcode-owner-receipts: {offer}")).await?;
+        let nonce = response
+            .lines()
+            .find_map(|line| line.strip_prefix("x-jcode-owner-receipts: "))
+            .unwrap();
+        assert_eq!(Uuid::parse_str(nonce)?.get_version_num(), 4);
+        assert_ne!(offer, format!("v1:{nonce}"));
+        offer = format!("v1:{nonce}");
+    }
     Ok(())
 }
 
@@ -165,6 +180,7 @@ fn owner_admission_needs_live_independent_device_and_turn_proofs() -> Result<()>
         directory: "/work".into(),
         status: false,
         form_v1: false,
+        receipts: None,
         expires: Instant::now() + Duration::from_secs(ttl),
         draining: Default::default(),
     };

@@ -201,6 +201,15 @@ enum Frame {
     EnvPong {
         id: u64,
     },
+    // Return an already completed owner Bash result. Neither frame can
+    // describe or start a tool. The id is the original gateway RPC id.
+    ReceiptLookup {
+        id: u64,
+        session_id: String,
+    },
+    ReceiptMiss {
+        id: u64,
+    },
     EnvResources {
         id: u64,
         session_id: String,
@@ -237,6 +246,16 @@ enum Frame {
         #[serde(default)]
         error: Option<String>,
     },
+}
+
+impl Frame {
+    // Owner Bash produces exactly this metadata after waiting for exit.
+    // Never recover a partial result, handoff or apparent success by text.
+    fn completed_owner_bash(&self) -> bool {
+        matches!(self, Self::Result { metadata: Some(Value::Object(m)), images, error: None, .. }
+            if images.is_empty() && m.len() == 1 && m.get("exit_code").is_some_and(|v|
+                v.is_null() || v.as_i64().is_some_and(|code| i32::try_from(code).is_ok())))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -716,7 +735,7 @@ pub(crate) use inference::{Callbacks, infer};
 mod video;
 pub(crate) use video::RemoteVideoReader;
 mod speech;
-pub(crate) use speech::register_speech;
+pub(crate) use speech::{register_mobile_speech, register_speech};
 
 /// Model context and attachments belong to the submitting reverse worker.
 /// Never follow the active workspace, a swarm alias or a command worker.
@@ -963,7 +982,7 @@ async fn receive_watched(
     } else {
         OTHER_TOOL_REPLY_TIMEOUT
     };
-    let frame = request.recv(limit).await.map_err(|err| {
+    let frame = request.recv_tool(limit).await.map_err(|err| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {

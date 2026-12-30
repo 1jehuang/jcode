@@ -252,6 +252,54 @@ After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
 The separate phone progress endpoint still returns only injection receipts.
 
+#### Send before history or a previous reply is ready (`native.inbox.v1`)
+
+An eligible Mobile client can hand a new message to the original hosted
+chat without first loading its history. Advertise `native.inbox.v1` alongside
+`native.continuity.v1`. Require both the hosted tenant grant and matching
+account bearer, `X-Jcode-Capabilities: native.inbox.v1` and a fresh canonical
+UUID in `X-Jcode-Turn-Id`. `POST /v1/mobile/native-inbox` accepts just
+`session_id`, `content` and optional `images` using the native media limits.
+The client cannot choose history, provider, revision or active turn. This is
+not an injection into a running turn and never creates a new session.
+
+`202` acknowledges durable receipt, **not** execution. The response identifies
+`tenant_id`, `session_id`, `turn_id` and `state`. The gateway saves the payload
+and ordered manifest under the tenant's `native-inbox/` before responding.
+It owns the wait even if the phone disconnects. Each chat holds at most eight
+outstanding messages and 64 MiB of queued payloads. A duplicate ID and the
+same message bytes return the existing receipt. Changed bytes conflict.
+Keep only the latest 64 completed inbox receipts. Never reuse an old ID.
+
+After a lost acknowledgement use the tenant grant and
+`X-Jcode-Continuity-View: mobile` on the read-only, uncached
+`GET /v1/sessions/<session>/inbox/<turn>`. Only the exact identity counts.
+`queued` and `running` are pending. `committed` means the saved turn won.
+`blocked` or `failed` requires review. A missing receipt, timeout or malformed
+response is **not** permission to resend. Only an unsupported capability or
+a definite missing checkpoint on the original POST permits legacy routing.
+
+The gateway checks account eligibility, the saved provider and pending
+computer delivery, checking again after a wait. It revalidates the exact
+committed predecessor under the existing turn lease. A stopped, uncertain or
+superseded predecessor cannot release a dependent turn onto a different base.
+Queueing never extends the submitting grant. Live tasks hold their own payload
+lock and count toward drain. A new generation may adopt only unlocked entries.
+An already attempted turn is reconciled, never submitted again. Without the
+original in-memory authorization, only an unattempted entry with an unexpired
+grant and clearance less than five seconds old can start. No account bearer,
+GitHub permission or device authority is restored from the queue.
+
+Roll the gateway first and verify its revision and both capabilities before
+enabling the phone path. No relay migration or auth proxy upgrade is required.
+To test locally, build both library test binaries with `justrust test --lib
+--no-run` for `-p jcode-mobile-core` and `-p jcode-serverless` in their own
+checkouts. Run the latter with `JCODE_TEST_SESSION=1`, isolated `JCODE_HOME`
+and `TMPDIR`, `JCODE_INBOX_CLIENT` pointing to the first executable and
+`--ignored --exact gateway::continuity::tests::native_inbox::paired_mobile_process`.
+The phone process exits before the busy turn releases. The test checks both
+commits by UUID and their order without any further client request.
+
 #### Follow up during an active native reply
 
 An active continuity snapshot is not a writable inbox. A phone must check
@@ -408,6 +456,22 @@ or use its account's device. The laptop checks the pinned account, login,
 local enrollment, grant lifetime, private worker namespace and directory on
 every call. Neither the service file nor the enrollment stores a bearer token.
 See `verification/hosted/README.md` for the exact bounded policy checks.
+
+If Wi-Fi drops after Bash has exited, an upgraded owner laptop can return
+the completed result to the original turn. Both peers must support this.
+The gateway waits up to 10 seconds within the original deadline. It asks
+only for the original request ID in the original chat. It never sends the
+command again or selects the reconnected laptop for subsequent work.
+
+The device keeps up to 16 small Bash replies per connection in memory
+(64 KiB each, available for 60 seconds). Only the immediately preceding
+connection is eligible. The `x-jcode-owner-receipts` upgrade header offers
+`v1` or `v1:<previous socket UUID>`. A fresh UUID in the authenticated 101
+enables this path. The gateway checks both device grants, the turn, owner,
+directory, name and socket identities. Logout, sleep, a changed enrollment,
+or an absent or incomplete result cannot authorize recovery. If the outcome
+remains unknown, the live agent gets a tool error and can check the original
+workspace. If the whole turn stopped, [review the original chat](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome).
 
 To revoke, run `jcode server laptop disable` on the laptop. With an older
 launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes
@@ -662,6 +726,15 @@ the roll. A failed second check removes only the unexposed candidate. Wait
 for the older processes to drain or add capacity. Never stop a live owner to
 make room for a rollout.
 
+On Linux, `jcode server serverless-gateway` checks for freed heap pages once
+a minute, including while draining. The default threshold is 64 MiB of
+retention growth above the post-trim baseline. Set `JCODE_HEAP_RETENTION_TRIM_MB=0`
+to disable these checks. They neither close workers nor release live data.
+Only newly started binaries pick up this change. The rollout checks above
+still apply. To exercise a draining glibc build with synthetic sessions, run
+`python3 scripts/serverless/test_gateway_heap.py --binary /path/to/jcode`.
+Repeat with `--disabled` for a control.
+
 ### Last error in the Sessions dashboard
 
 **Last error** shows when the gateway last sent a turn error for that session,
@@ -738,7 +811,7 @@ Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and re
 Link a session-owned background verifier to a coordinator todo using [waiting_on](HARNESS.md#resume-when-a-user-or-device-takes-an-observable-step). The hosted request streams its reply and can then wait for completion without another user message. The model is idle during the wait. The gateway releases the coordinator's session-hour reservation while parked and rechecks the allowance before resuming. Tool execution, explicit `bg wait`, active workers and continuation remain subject to normal metering.
 
 * Only dependencies newly activated in this request count. An old card, an auth-only pause, an ordinary `wake` flag or a hosted swarm wait ID cannot open a turn. Completed, cancelled and impossible work does not subscribe.
-* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. Unknown remote outcomes stop execution rather than prompting a retry.
+* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. If a result is unavailable, the live coordinator receives an unverified notice, not a completion or an automatic retry.
 * User input can interrupt the wait. Stop drops the listener with the original request, not necessarily the device process. A single one-hour window from the first parked reply bounds the request's listeners. Expiry reports an unverified result, not success. The verifier or device may have a shorter runtime limit.
 * This is not a durable scheduler. It preserves the current session lease during rolling drain, never persists credentials for a future call, and does not restart a finished, stopped or lost turn.
 
@@ -760,8 +833,9 @@ before creating a todo lane. Todo lanes use the normal worker link and mirror.
 
 If `Promise.all` rejects in `codemode`, already dispatched calls can still
 finish. The sandbox waits for their receipts within the original script
-deadline. Check their effects before retrying a failed group. A genuinely
-missing receipt still stops the turn rather than replaying the work.
+deadline. A missing result ends the group, not the hosted turn. The agent
+receives the uncertainty and any available partial results. Check the original
+effects before retrying anything. Do not repeat the whole group.
 
 While a coordinator turn is attached, the gateway checks `owner: "worker"`
 lanes on attachment, todo updates (including `codemode` and worker mirrors)
@@ -1083,6 +1157,14 @@ the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
 
 ## Why a hosted turn stopped
+
+An empty output is a valid tool result. A lost connection or an expired wait
+after dispatch is different: the gateway may not know if the tool ran. In a
+live hosted turn that is a tool error, not a turn failure. The agent gets the
+error under the original call ID. Calls not yet started in the same response
+are marked **not run** so the agent can reconsider them. The gateway neither
+reissues the command nor restarts the turn. A stopped agent or a closed
+inference callback cannot use this path.
 
 A **cause** explains what failed. A **receipt** tells you whether an action
 might already have run. For example, a video preview can fail after a file

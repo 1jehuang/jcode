@@ -30,6 +30,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 
 pub(super) struct Submission {
     pub(super) native: bool,
+    pub(super) inbox: Option<continuity::inbox::Runtime>,
     pub(super) grant_expires: u64,
     pub(super) inline_html: bool,
     pub(super) github: bool,
@@ -59,13 +60,34 @@ pub struct MobileWorkspace {
 #[derive(Debug, Clone)]
 enum WorkspaceOrigin {
     Native,
-    Mobile { directory: Option<String> },
+    Mobile {
+        directory: Option<String>,
+        spoken_replies: bool,
+    },
     // Retain the native conversation identity, never the native device slot
     // or any direct Cloud computer share (including --all-chats).
     Continuation(continuity::Base),
 }
 
 impl MobileWorkspace {
+    pub(super) fn inbox(
+        ctx: &TenantContext,
+        session: &str,
+        account: Weak<SecretString>,
+        grant_expires: u64,
+        base: continuity::Base,
+    ) -> Self {
+        Self {
+            account,
+            grant_expires,
+            github: Weak::new(),
+            tenant: ctx.tenant_id().clone(),
+            session_id: session.to_owned(),
+            scoped_session: ctx.tenant_id().session_key(&format!("mobile::{session}")),
+            origin: WorkspaceOrigin::Continuation(base),
+        }
+    }
+
     pub(super) fn native(
         ctx: &TenantContext,
         session: &str,
@@ -148,10 +170,39 @@ impl MobileWorkspace {
         matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
+    pub fn spoken_replies(&self) -> bool {
+        self.is_live()
+            && matches!(
+                self.origin,
+                WorkspaceOrigin::Mobile {
+                    spoken_replies: true,
+                    ..
+                }
+            )
+    }
+
+    /// Only the submitting phone's live response can carry speech. No reverse
+    /// worker, selected computer, checkpoint or history reader can acquire it.
+    pub fn speech_sink(&self) -> Option<impl Fn(&str) -> bool + Send + Sync + use<>> {
+        if !self.spoken_replies() {
+            return None;
+        }
+        let owner = self.account.clone();
+        let progress = Arc::downgrade(&cancellation::current_progress()?);
+        Some(move |text: &str| {
+            let Some(progress) = progress.upgrade() else {
+                return false;
+            };
+            owner.strong_count() != 0 && progress.update(|p| p.queue_speech(text))
+        })
+    }
+
     pub fn directory(&self) -> &str {
         match &self.origin {
             WorkspaceOrigin::Native | WorkspaceOrigin::Continuation(_) => "/home/jcode",
-            WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
+            WorkspaceOrigin::Mobile { directory, .. } => {
+                directory.as_deref().unwrap_or("/home/jcode")
+            }
         }
     }
 
@@ -196,11 +247,18 @@ impl MobileWorkspace {
     }
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
+pub(super) async fn bounded_json(response: reqwest::Response) -> Result<serde_json::Value> {
+    limited_json(response, 64 * 1024).await
+}
+
+pub(super) async fn limited_json(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         anyhow::ensure!(
-            chunk.len() <= 64 * 1024 - bytes.len(),
+            chunk.len() <= limit - bytes.len(),
             "oversize metadata reply"
         );
         bytes.extend_from_slice(&chunk);
@@ -208,7 +266,10 @@ async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Val
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Result<serde_json::Value> {
+pub(super) async fn vault_metadata(
+    ctx: &TenantContext,
+    resource: &'static str,
+) -> Result<serde_json::Value> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
         anyhow::bail!("missing auth proxy transport");
     };
@@ -451,6 +512,7 @@ pub(super) async fn handle(
     }
     let Some(Submission {
         native,
+        inbox,
         grant_expires,
         inline_html,
         github,
@@ -596,6 +658,20 @@ pub(super) async fn handle(
     } else {
         (body, None)
     };
+    if let Some(runtime) = inbox {
+        return runtime
+            .post(
+                stream,
+                ctx,
+                body,
+                turn_id,
+                grant_expires,
+                account,
+                access,
+                inline_html,
+            )
+            .await;
+    }
     let prepared = if native {
         continuity::message(provider, body)
             .await
@@ -612,9 +688,24 @@ pub(super) async fn handle(
         };
         let prepare_ctx = ctx.clone();
         let provider = provider.to_owned();
+        let spoken_replies = stream_events.is_some()
+            && caps.is_some_and(|header| {
+                header
+                    .split(',')
+                    .any(|cap| cap.trim() == capabilities::CAP_MOBILE_VOICE_V1)
+            });
         tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
             .await?
-            .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { directory }))
+            .map(|(id, req, directory)| {
+                (
+                    id,
+                    req,
+                    WorkspaceOrigin::Mobile {
+                        directory,
+                        spoken_replies,
+                    },
+                )
+            })
     };
     let Ok((id, mut request, origin)) = prepared else {
         return respond(
@@ -648,7 +739,7 @@ pub(super) async fn handle(
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.
     handle_live_turn(
-        stream,
+        Some(stream),
         &ctx,
         &id,
         &serde_json::to_vec(&request)?,

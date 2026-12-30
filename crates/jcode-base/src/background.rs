@@ -43,6 +43,9 @@ use model::{
     progress_event_record, progress_wait_reason, push_task_event, task_dir, terminal_event_record,
 };
 
+/// First elapsed-runtime checkpoint for command notifications and foreground waits.
+pub const REVIEW_AFTER: Duration = Duration::from_secs(5 * 60);
+
 /// Stopping the owner of a receipt need not stop the underlying process.
 pub enum CancelOutcome {
     NotRunning,
@@ -1246,11 +1249,18 @@ impl BackgroundTaskManager {
                             }
                         }
                         Ok(BusEvent::BackgroundTaskStalled(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
-                            // A stall is always worth returning: the caller
-                            // should decide whether to keep waiting or act.
+                            // Elapsed reviews share the watchdog channel but do not
+                            // imply silence. Neither should hide a concurrent exit.
                             let task = self.status(task_id).await?;
+                            let reason = if task.status != BackgroundTaskStatus::Running {
+                                BackgroundTaskWaitReason::Finished
+                            } else if event.elapsed_review {
+                                BackgroundTaskWaitReason::ElapsedReview
+                            } else {
+                                BackgroundTaskWaitReason::Stalled
+                            };
                             return Some(BackgroundTaskWaitResult {
-                                reason: BackgroundTaskWaitReason::Stalled,
+                                reason,
                                 task,
                                 progress_event: None,
                                 event_record: None,

@@ -1108,7 +1108,12 @@ async fn start_gateway_with(
                 };
                 served.set_automatic_model_fallback(policy);
             }
-            if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
+            if let Some(sink) = mobile.and_then(|phone| phone.speech_sink()) {
+                // This phone submits only final, gated utterances or deliberate
+                // typed messages. It has no desktop microphone or worker slot.
+                remote_exec::register_mobile_speech(&registry, &scoped, sink).await;
+                agent.hosted_jarvis = Some(jcode_serverless::gateway::JarvisMode::SpokenReplies);
+            } else if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
                 let origin = submitting_env
                     .as_deref()
                     .context("Jarvis requires a submitting client")?;

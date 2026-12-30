@@ -260,12 +260,12 @@ pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_ENV_STATUS_V1,
     CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
-    CAP_SANDBOX_GITHUB_RELAY_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1,
-    CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1,
-    CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1,
-    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, CAP_WORKER_WIRE_V1, HOSTED_NO_REPLAY,
-    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_NATIVE_INBOX_V1, CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1,
+    CAP_RUN_HOOK_V1, CAP_SANDBOX_GITHUB_RELAY_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1,
+    CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
+    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
+    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, CAP_WORKER_WIRE_V1,
+    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -436,7 +436,10 @@ async fn handle_request(
                     || !(path == MOBILE_DEVICE_PATH
                         || path == github_oauth::TOKEN
                         || path == git_delivery::PATH
-                        || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
+                        || matches!(
+                            path,
+                            "/v1/mobile/turn" | "/v1/mobile/native-turn" | continuity::inbox::PATH
+                        )
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
                 {
@@ -493,7 +496,7 @@ async fn handle_request(
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
                 if capabilities_header.is_some()
-                    && (path == "/v1/mobile/cloud"
+                    && (matches!(path, "/v1/mobile/cloud" | continuity::inbox::PATH)
                         || (path.starts_with("/v1/sessions/") && path.ends_with("/worker")))
                 {
                     return respond(
@@ -707,6 +710,7 @@ async fn handle_request(
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
                 CAP_MOBILE_CLOUD_V1
+                | CAP_NATIVE_INBOX_V1
                 | CAP_NATIVE_CONTINUITY_V1
                 | CAP_SANDBOX_GITHUB_V1
                 | jcode_form_wire::ATTACH_CAP => sandbox && handlers.mobile_models.is_some(),
@@ -1279,6 +1283,26 @@ async fn handle_request(
             )
             .await;
     }
+    let inbox = if method == "POST" && path == continuity::inbox::PATH {
+        let Some(runtime) = continuity::inbox::Runtime::new(
+            &storage_root,
+            &proxy_endpoint,
+            &signer,
+            &handlers,
+            &metrics,
+        ) else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"inbox unavailable",
+            )
+            .await;
+        };
+        Some(runtime)
+    } else {
+        None
+    };
     // This fixed grant serves ordinary requests, not the lifetime of a turn.
     // Only the metered executor can renew the authenticated grant's exact scope.
     let Ok(mut ctx) = TenantContext::hosted(
@@ -1303,20 +1327,27 @@ async fn handle_request(
     if method == "POST"
         && matches!(
             path,
-            "/v1/mobile/cloud" | "/v1/mobile/turn" | "/v1/mobile/native-turn"
+            "/v1/mobile/cloud"
+                | "/v1/mobile/turn"
+                | "/v1/mobile/native-turn"
+                | continuity::inbox::PATH
         )
     {
-        let native = path == "/v1/mobile/native-turn";
+        let native = path == "/v1/mobile/native-turn" || inbox.is_some();
+        let required = if inbox.is_some() {
+            CAP_NATIVE_INBOX_V1
+        } else {
+            CAP_NATIVE_CONTINUITY_V1
+        };
         if native
             && (stream_turn
                 || migration.enabled
                 || migration.resume.is_some()
                 || supersede_stale_turn.is_some()
                 || viewer.revision.is_some()
-                || !capabilities_header.as_deref().is_some_and(|raw| {
-                    raw.split(',')
-                        .any(|cap| cap.trim() == CAP_NATIVE_CONTINUITY_V1)
-                }))
+                || !capabilities_header
+                    .as_deref()
+                    .is_some_and(|raw| raw.split(',').any(|cap| cap.trim() == required)))
         {
             return respond(
                 &mut stream,
@@ -1336,6 +1367,7 @@ async fn handle_request(
             (capabilities_header.as_deref(), grant_expires),
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
                 native,
+                inbox,
                 grant_expires,
                 account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
@@ -1373,6 +1405,17 @@ async fn handle_request(
     }
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some((session, turn)) = rest.split_once("/inbox/") {
+            if method != "GET"
+                || !viewer.mobile
+                || !body.is_empty()
+                || turn_id_header.is_some()
+                || !matches!(grant_provider.as_str(), "openai" | "anthropic")
+            {
+                return respond(&mut stream, "404 Not Found", "text/plain", b"no receipt").await;
+            }
+            return continuity::inbox::receipt(&mut stream, &ctx, session, turn).await;
+        }
         // Reserve marked turn requests before any desktop read or worker
         // routing. A malformed view must not claim the original /result or
         // fall through to an unfiltered progress response.
@@ -1675,7 +1718,7 @@ async fn handle_request(
             migration.grant_expires = grant_expires;
             migration.expected_revision = viewer.revision;
             return handle_live_turn(
-                &mut stream,
+                Some(&mut stream),
                 &ctx,
                 session_id,
                 &body,

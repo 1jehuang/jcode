@@ -170,7 +170,14 @@ impl Agent {
                 Err(mut error) => {
                     crate::telemetry::record_tool_failure();
                     if error.is::<UnknownToolOutcome>() {
-                        let (_, blocks) = super::tool_error_result(&request_id, &mut error);
+                        let (message, blocks) = super::tool_error_result(&request_id, &mut error);
+                        // A live callback owns the next model step. If it is gone
+                        // there is nowhere to send the result, and restarting
+                        // that inference could replay the original command.
+                        if self.can_report_lost_receipt() && !sender.is_closed() {
+                            permit.send(NativeToolResult::error(request_id, message));
+                            return Ok(());
+                        }
                         self.add_message(
                             Role::Assistant,
                             vec![super::ContentBlock::ToolUse {
@@ -196,9 +203,47 @@ impl Agent {
         Ok(())
     }
 
-    /// Once a remote effect is uncertain, preserve the error for the user,
-    /// close unstarted sibling calls and stop instead of asking the model to
-    /// solve a transport problem by potentially repeating the command.
+    fn can_report_lost_receipt(&self) -> bool {
+        crate::tool::remote_exec::reserved_worker_scope(&self.session.id)
+            && !self.is_graceful_shutdown()
+    }
+
+    /// The failed result is already in history. End the *round*, not the
+    /// hosted turn: let the model inspect the original workspace before it
+    /// decides what to do next. Later calls were planned without this result.
+    pub(super) fn finish_uncertain_round(
+        &mut self,
+        error: anyhow::Error,
+        remaining: &[ToolCall],
+        events: Option<&crate::stream_batching::BatchingSender>,
+    ) -> anyhow::Result<()> {
+        if !self.can_report_lost_receipt() {
+            self.checkpoint_stopped_tools()?;
+            return Err(error);
+        }
+        const SKIPPED: &str = "Skipped: not run because an earlier tool's outcome is unknown. Check its effects before continuing dependent work.";
+        for call in remaining {
+            if let Some(tx) = events {
+                let _ = tx.send(ServerEvent::ToolDone {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    output: SKIPPED.into(),
+                    error: Some(SKIPPED.into()),
+                });
+            }
+            self.add_message(
+                Role::User,
+                vec![super::ContentBlock::ToolResult {
+                    tool_use_id: call.id.clone(),
+                    content: SKIPPED.into(),
+                    is_error: Some(true),
+                }],
+            );
+        }
+        Ok(())
+    }
+
+    /// Close dangling calls when the turn itself cannot continue.
     pub(super) fn checkpoint_stopped_tools(&mut self) -> anyhow::Result<()> {
         self.repair_missing_tool_outputs();
         self.session

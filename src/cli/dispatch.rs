@@ -726,7 +726,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     "jcode serverless-gateway (agent runtime) listening on {}",
                     gw.addr()
                 );
-                tokio::signal::ctrl_c().await?;
+                server_lifecycle::wait_for_gateway_shutdown().await?;
             }
             ServerCommand::Keepalive => {
                 run_server_keepalive(
@@ -1201,7 +1201,7 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
     const LOCAL_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const REMOTE_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const WORKER_PORT: u16 = 19788;
-    const DEFAULT_HOST: &str = "ubuntu@18.234.83.103";
+    const DEFAULT_HOST: &str = "ubuntu@runtime.jcode.sh";
 
     // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
     if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
