@@ -27,6 +27,13 @@
   "Whether transcript windows at the bottom follow new output.
 This variable is `defcustom'-ed in `jcode-emacs.el'.")
 
+(defvar jcode-emacs-render-fold-header-keymap
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] #'jcode-emacs-render-mouse-toggle-fold)
+    map)
+  "Keymap attached to foldable header text.
+`mouse-1' toggles the fold at the clicked header position.")
+
 (defface jcode-emacs-user-face
   '((t :weight bold))
   "Face for user message blocks.")
@@ -482,7 +489,8 @@ An empty TEXT retracts the message; replacement works after `text_done'."
               (insert header "\n")
               (add-text-properties s (point)
                                    (list 'face 'jcode-emacs-reasoning-face
-                                         'jcode-emacs-reasoning-block block))
+                                         'jcode-emacs-reasoning-block block
+                                         'keymap jcode-emacs-render-fold-header-keymap))
               (set-marker start s)
               (let ((body-start-pos (point))
                     (body-end-pos (+ (point)
@@ -594,13 +602,15 @@ An empty TEXT retracts the message; replacement works after `text_done'."
         (block (get-text-property (point) 'jcode-emacs-reasoning-block)))
     (cond
      ((and card (fboundp 'jcode-emacs-tools--toggle-card))
-      (jcode-emacs-tools--toggle-card card))
+      (jcode-emacs-tools--toggle-card card (jcode-emacs-session-current)))
      (block
       (jcode-emacs-render--toggle-block-fold block))
      (t
       (let ((overlay (jcode-emacs-render-fold-overlay-at-point)))
         (if (not overlay)
-            (user-error "jcode-emacs: no foldable block at point")
+            (progn
+              (message "此处没有可折叠内容；在折叠行上按 TAB")
+              nil)
           (let ((new (not (overlay-get overlay 'invisible)))
                 (block (overlay-get overlay 'jcode-emacs-reasoning-block)))
             (overlay-put overlay 'invisible new)
@@ -609,11 +619,29 @@ An empty TEXT retracts the message; replacement works after `text_done'."
             (message "%s" (if new "Folded" "Expanded"))
             new)))))))
 
+(defun jcode-emacs-render-mouse-toggle-fold (&optional event)
+  "Toggle the fold at the header clicked by EVENT.
+Without EVENT, toggle the fold at point."
+  (interactive "e")
+  (if (not event)
+      (jcode-emacs-render-toggle-fold-at-point)
+    (let* ((posn (event-start event))
+           (window (posn-window posn))
+           (position (posn-point posn)))
+      (when (and (windowp window)
+                 (or (integerp position) (markerp position)))
+        (with-current-buffer (window-buffer window)
+          (save-excursion
+            (goto-char position)
+            (jcode-emacs-render-toggle-fold-at-point)))))))
+
 (defun jcode-emacs-render--toggle-block-fold (block)
   "Toggle reasoning BLOCK's fold overlay and refresh its header."
   (let ((overlay (jcode-emacs--block-fold-overlay block)))
     (if (not overlay)
-        (user-error "jcode-emacs: no foldable block at point")
+        (progn
+          (message "此处没有可折叠内容；在折叠行上按 TAB")
+          nil)
       (let ((new (not (overlay-get overlay 'invisible))))
         (overlay-put overlay 'invisible new)
         (jcode-emacs-render--refresh-reasoning-header block)
@@ -638,7 +666,10 @@ explicit user state so later streaming updates do not undo it."
                 (jcode-emacs-render--refresh-reasoning-header block))
               (when (and card
                          (fboundp 'jcode-emacs-tools--set-user-expanded))
-                (jcode-emacs-tools--set-user-expanded card (not invisible))))))))
+                (jcode-emacs-tools--set-user-expanded card (not invisible)))
+              (when (and card
+                         (fboundp 'jcode-emacs-tools--update-header))
+                (jcode-emacs-tools--update-header session card)))))))
     count))
 
 ;;; Status lines, tools, usage, history

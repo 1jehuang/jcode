@@ -28,6 +28,10 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   "Maximum diff preview lines shown for edit tool cards.
 This variable is `defcustom'-ed in `jcode-emacs.el'.")
 
+(defvar jcode-emacs-fold-hint t
+  "When non-nil, folded tool-card headers end with a TAB expansion hint.
+This variable is `defcustom'-ed in `jcode-emacs.el'.")
+
 (defconst jcode-emacs-tools-spinner-frames
   '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
   "Spinner frames used in running tool card headers.")
@@ -120,17 +124,33 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
             (jcode-emacs-render--line-count text)
             (jcode-emacs-tools--human-bytes (string-bytes text)))))
 
+(defun jcode-emacs-tools--card-fold-state (card)
+  "Return CARD's fold state as `folded', `expanded', or nil when absent.
+The state reflects whether CARD currently has foldable overlays and
+whether the user expanded them."
+  (when (or (jcode-emacs--tool-card-output-overlay card)
+            (jcode-emacs--tool-card-output-fold-overlay card))
+    (if (jcode-emacs--tool-card-output-user-expanded card)
+        'expanded
+      'folded)))
+
 (defun jcode-emacs-tools--header-text (name status _spinner-index
                                             &optional summary diff
-                                            output-stats error-text)
+                                            output-stats error-text
+                                            fold-state)
   "Return the header line for tool NAME with STATUS.
 SPINNER-INDEX is kept for animation bookkeeping but is not rendered;
 SUMMARY, DIFF (ADDED . REMOVED), OUTPUT-STATS and ERROR-TEXT are optional
-dim/diff/warning segments."
+dim/diff/warning segments.  FOLD-STATE is `folded', `expanded', or nil;
+folded headers get a leading `▸' and, when `jcode-emacs-fold-hint' is
+non-nil, a trailing `（TAB 展开）' hint, while expanded headers get `▾'."
   (let* ((icon (jcode-emacs-tools--status-glyph status))
          (icon-face (jcode-emacs-tools--status-icon-face status))
          (label-face (jcode-emacs-tools--status-label-face status)))
     (concat
+     (when fold-state
+       (propertize (if (eq fold-state 'folded) "▸ " "▾ ")
+                   'face 'jcode-emacs-border-face))
      "[tool "
      (propertize name 'face 'jcode-emacs-tool-name-face)
      " "
@@ -153,7 +173,12 @@ dim/diff/warning segments."
      (when (and error-text (not (string-empty-p error-text)))
        (concat " " (propertize "✗ 1 error"
                                'face 'jcode-emacs-error-icon-face)))
-     "]")))
+     "]"
+     (when (and (eq fold-state 'folded)
+                (if (boundp 'jcode-emacs-fold-hint)
+                    jcode-emacs-fold-hint
+                  t))
+       (propertize " （TAB 展开）" 'face 'jcode-emacs-idle-face)))))
 
 (defun jcode-emacs-tools--prefix-bytes (string max-bytes)
   "Return the character count of the longest prefix of STRING within MAX-BYTES."
@@ -537,7 +562,8 @@ Also stop when SESSION's transcript buffer is dead or detached."
                (jcode-emacs-tools--summary input)
                (jcode-emacs-tools--diff-counts output)
                (jcode-emacs-tools--output-stats output)
-               (jcode-emacs--tool-card-error card))))
+               (jcode-emacs--tool-card-error card)
+               (jcode-emacs-tools--card-fold-state card))))
     (when (and buf (buffer-live-p buf))
       (with-current-buffer buf
         (jcode-emacs--with-ui
@@ -548,7 +574,8 @@ Also stop when SESSION's transcript buffer is dead or detached."
               (delete-region s e)
               (insert text)
               (add-text-properties s (point)
-                                   (list 'jcode-emacs-tool-card card))
+                                   (list 'jcode-emacs-tool-card card
+                                         'keymap jcode-emacs-render-fold-header-keymap))
               (set-marker header-end (point)))))))))
 
 (defun jcode-emacs-tools--set-status (session card status &optional error)
@@ -626,6 +653,7 @@ per-card user-expanded state."
          (expanded (jcode-emacs--tool-card-output-user-expanded card))
          (foldp (and (jcode-emacs--tool-card-output-done card)
                      (not (string-empty-p full))))
+         (old-fold-state (jcode-emacs-tools--card-fold-state card))
          (ostart (jcode-emacs--tool-card-output-start card))
          (oend (jcode-emacs--tool-card-output-end card)))
     (with-current-buffer buf
@@ -676,7 +704,9 @@ per-card user-expanded state."
             (jcode-emacs-tools--apply-diff-faces s (point)))
           (set-marker ostart s)
           (set-marker oend (point))))
-      (setf (jcode-emacs--tool-card-output-folded card) foldp))))
+      (setf (jcode-emacs--tool-card-output-folded card) foldp)
+      (unless (eq old-fold-state (jcode-emacs-tools--card-fold-state card))
+        (jcode-emacs-tools--update-header session card)))))
 
 (defun jcode-emacs-tools--append-output (session card text)
   "Append TEXT to CARD's output on SESSION and re-render it."
@@ -694,17 +724,22 @@ per-card user-expanded state."
   "Set CARD's output user-expanded state to VALUE."
   (setf (jcode-emacs--tool-card-output-user-expanded card) value))
 
-(defun jcode-emacs-tools--toggle-card (card)
+(defun jcode-emacs-tools--toggle-card (card &optional session)
   "Toggle all output folds for CARD and remember the user's choice.
 Returns the new invisible state."
   (let* ((overlays (jcode-emacs-tools--card-overlays card))
          (overlay (car overlays)))
     (if (not overlay)
-        (user-error "jcode-emacs: no foldable output at point")
+        (progn
+          (message "此处没有可折叠内容；在折叠行上按 TAB")
+          nil)
       (let ((new (not (overlay-get overlay 'invisible))))
         (dolist (ov overlays)
           (overlay-put ov 'invisible new))
         (jcode-emacs-tools--set-user-expanded card (not new))
+        (let ((session (or session (jcode-emacs-session-current))))
+          (when session
+            (jcode-emacs-tools--update-header session card)))
         (message "%s" (if new "Folded" "Expanded"))
         new))))
 
