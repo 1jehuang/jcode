@@ -51,7 +51,10 @@
   (add-hook 'completion-at-point-functions
             #'jcode-emacs-slash-completion-at-point nil t)
   (setq-local mode-line-process '(:eval (jcode-emacs-input-status-line
-                                         jcode-emacs-input--session))))
+                                         jcode-emacs-input--session)))
+  (setq-local header-line-format
+              '(:eval (jcode-emacs-session-header-line
+                       jcode-emacs-input--session))))
 
 (defun jcode-emacs-input-status-line (session)
   "Return the input mode-line status for SESSION.

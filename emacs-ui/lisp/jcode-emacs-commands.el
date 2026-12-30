@@ -636,6 +636,7 @@ and places point at the end so the user can type and press RET."
     (define-key map (kbd "h") #'jcode-emacs-help)
     (define-key map (kbd "s") #'jcode-emacs-session-picker)
     (define-key map (kbd "n") #'jcode-emacs-new-session)
+    (define-key map (kbd "d") #'jcode-emacs-set-working-directory)
     (define-key map (kbd "f") #'jcode-emacs-fork-session)
     (define-key map (kbd "t") #'jcode-emacs-transfer-session)
     (define-key map (kbd "a") #'jcode-emacs-archive-session)

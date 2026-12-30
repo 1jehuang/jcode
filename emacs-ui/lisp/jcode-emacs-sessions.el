@@ -185,8 +185,7 @@ Falls back to `working_dir' and then to \"未命名\"."
          (flags (concat (if saved " [saved]" "")
                         (if archived " [archived]" "")))
          (dir-part (if (and (stringp dir)
-                            (not (string-empty-p dir))
-                            (not (equal dir title)))
+                            (not (string-empty-p dir)))
                        (format " — %s" dir)
                      "")))
     (concat title flags dir-part
@@ -288,6 +287,9 @@ INCLUDE-ARCHIVED includes archived sessions; PROMPT overrides the prompt."
             (jcode-emacs--session-archived session) (eq archived t))
       (when (and (stringp dir) (not (string-empty-p dir)))
         (setf (jcode-emacs--session-working-dir session) dir)
+        (unless (file-directory-p dir)
+          (message "jcode-emacs: session working directory does not exist: %s"
+                   dir))
         (let ((chat (jcode-emacs--session-buffer session))
               (input (jcode-emacs--session-input-buffer session)))
           (when (buffer-live-p chat)
@@ -775,6 +777,39 @@ then to `default-directory'.  When SOURCE has no live connection,
                                            default-dir)
                     default-dir))))
     (jcode-emacs-sessions-create source dir)))
+
+(defun jcode-emacs-set-working-directory (&optional directory)
+  "Switch to a new session in DIRECTORY, replacing the current session.
+Interactively prompts with `read-directory-name' defaulting to the
+current session's working directory (or `default-directory'), with
+`mustmatch' non-nil.  The harness API cannot change an existing session's
+working directory, so a different directory creates a new session and
+the single-session model closes the old one.  Choosing the current
+directory only reports that it is already active."
+  (interactive)
+  (let* ((session (jcode-emacs-session-current))
+         (current (and session (jcode-emacs--session-working-dir session)))
+         (default-dir
+          (if (and (stringp current) (not (string-empty-p current)))
+              (file-name-as-directory (expand-file-name current))
+            (file-name-as-directory (expand-file-name default-directory))))
+         (chosen (or directory
+                     (if (called-interactively-p 'any)
+                         (read-directory-name "Working directory: "
+                                              default-dir nil t)
+                       (user-error "jcode-emacs: working directory required"))))
+         (dir (file-name-as-directory (expand-file-name chosen))))
+    (unless (file-directory-p dir)
+      (user-error "Working directory does not exist or is not a directory: %s"
+                  dir))
+    (if (and (stringp current)
+             (equal dir
+                    (file-name-as-directory (expand-file-name current))))
+        (progn
+          (message "jcode-emacs: already using working directory %s" dir)
+          dir)
+      (jcode-emacs-new-session session dir)
+      dir)))
 
 (defun jcode-emacs-fork-session (&optional source session-id)
   "Fork SESSION-ID (default: current session) into a new session."

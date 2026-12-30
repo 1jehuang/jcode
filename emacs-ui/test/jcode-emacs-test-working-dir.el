@@ -517,6 +517,269 @@ ENTRY's fake connection is installed by a stubbed
       (jcode-emacs-test--cleanup ctx)
       (ignore-errors (delete-directory dir t)))))
 
+(defun jcode-emacs-test-working-dir--feed-attached (ctx id dir)
+  "Answer CTX's latest create_session with an attached session ID in DIR."
+  (let* ((request (jcode-emacs-test-working-dir--last-create ctx))
+         (frame (make-hash-table :test 'equal))
+         (info (make-hash-table :test 'equal)))
+    (should request)
+    (puthash "session_id" id info)
+    (puthash "title" id info)
+    (puthash "working_dir" dir info)
+    (puthash "status" "idle" info)
+    (puthash "v" 1 frame)
+    (puthash "reply_to" (gethash "id" request) frame)
+    (puthash "ev" "attached" frame)
+    (puthash "session" info frame)
+    (jcode-emacs-transport-feed
+     (jcode-emacs-test--ctx-conn ctx)
+     (concat (json-encode frame) "\n"))))
+
+(defun jcode-emacs-test-working-dir--create-count (ctx)
+  "Return how many create_session requests CTX has sent."
+  (cl-count-if (lambda (frame)
+                 (equal (gethash "req" frame) "create_session"))
+               (jcode-emacs-test--sent-frames-ctx ctx)))
+
+(ert-deftest jcode-emacs-test-working-dir-header-line-visible ()
+  "Transcript and input header lines show the session working_dir."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-header"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (dir (file-name-as-directory (make-temp-file "jcode-wd-header-" t)))
+         (other (file-name-as-directory (make-temp-file "jcode-wd-other-" t)))
+         (default-directory other))
+    (unwind-protect
+        (progn
+          (should (string-empty-p (jcode-emacs-session-header-line nil)))
+          (setf (jcode-emacs--session-working-dir session) dir)
+          (let ((header (jcode-emacs-session-header-line session)))
+            (should (string-match-p (regexp-quote dir) header))
+            (should-not (string-match-p (regexp-quote other) header)))
+          (with-current-buffer (jcode-emacs--session-buffer session)
+            (should (string-match-p
+                     (regexp-quote dir)
+                     (eval (cadr header-line-format) t))))
+          (with-current-buffer (jcode-emacs--session-input-buffer session)
+            (should header-line-format)
+            (should (string-match-p
+                     (regexp-quote dir)
+                     (eval (cadr header-line-format) t)))))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory dir t))
+      (ignore-errors (delete-directory other t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-set-command-binding-args-same ()
+  "C-c j d prompts once with the session dir default; same dir is a no-op."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-set-same"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (dir (file-name-as-directory (make-temp-file "jcode-wd-same-" t)))
+         (args nil)
+         (calls 0)
+         (before (jcode-emacs-test-working-dir--create-count ctx)))
+    (unwind-protect
+        (progn
+          (setf (jcode-emacs--session-working-dir session) dir)
+          (with-current-buffer (jcode-emacs--session-buffer session)
+            (should (eq (key-binding (kbd "C-c j d"))
+                        #'jcode-emacs-set-working-directory)))
+          (cl-letf (((symbol-function 'called-interactively-p)
+                     (lambda (&optional _kind) t))
+                    ((symbol-function 'read-directory-name)
+                     (lambda (&rest a)
+                       (setq calls (1+ calls)
+                             args a)
+                       dir)))
+            (jcode-emacs-set-working-directory))
+          (should (= calls 1))
+          (should (equal args
+                         (list "Working directory: " dir nil t)))
+          (should (= (jcode-emacs-test-working-dir--create-count ctx)
+                     before))
+          (should (eq (jcode-emacs-session-get "s-wd-set-same") session)))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-set-command-creates-replacement ()
+  "Selecting a new directory creates a session there and closes the old one."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-set-old"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (old-chat (jcode-emacs--session-buffer session))
+         (old-input (jcode-emacs--session-input-buffer session))
+         (old-dir (file-name-as-directory (make-temp-file "jcode-wd-old-" t)))
+         (new-dir (file-name-as-directory (make-temp-file "jcode-wd-new-" t)))
+         (default-directory old-dir))
+    (unwind-protect
+        (progn
+          (setf (jcode-emacs--session-working-dir session) old-dir)
+          (cl-letf (((symbol-function 'called-interactively-p)
+                     (lambda (&optional _kind) t))
+                    ((symbol-function 'read-directory-name)
+                     (lambda (&rest _) new-dir)))
+            (jcode-emacs-set-working-directory))
+          (let* ((request (jcode-emacs-test-working-dir--last-create ctx))
+                 (wd (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal wd new-dir))
+            (should (file-name-absolute-p wd)))
+          (should-not (jcode-emacs-session-get "s-wd-set-old"))
+          (should-not (buffer-live-p old-chat))
+          (should-not (buffer-live-p old-input))
+          (jcode-emacs-test-working-dir--feed-attached ctx "s-wd-set-new" new-dir)
+          (should (= (length (jcode-emacs-session-list)) 1))
+          (let ((new (jcode-emacs-session-get "s-wd-set-new")))
+            (should new)
+            (should (string-match-p
+                     (regexp-quote new-dir)
+                     (jcode-emacs-session-header-line new)))
+            (should (buffer-live-p (jcode-emacs--session-buffer new)))
+            (should (buffer-live-p (jcode-emacs--session-input-buffer new)))
+            (should (= 2
+                       (cl-count-if
+                        (lambda (buf)
+                          (with-current-buffer buf
+                            (or (and (bound-and-true-p jcode-emacs--session)
+                                     (memq jcode-emacs--session
+                                           (list session new)))
+                                (and (bound-and-true-p jcode-emacs-input--session)
+                                     (memq jcode-emacs-input--session
+                                           (list session new))))))
+                        (buffer-list))))))
+      (jcode-emacs-session--close-others nil)
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory old-dir t))
+      (ignore-errors (delete-directory new-dir t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-set-command-noninteractive ()
+  "Explicit directory argument never prompts."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-set-noninteractive"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (old-dir (file-name-as-directory (make-temp-file "jcode-wd-old-" t)))
+         (new-dir (file-name-as-directory (make-temp-file "jcode-wd-new-" t)))
+         (read-called nil))
+    (unwind-protect
+        (progn
+          (setf (jcode-emacs--session-working-dir session) old-dir)
+          (cl-letf (((symbol-function 'read-directory-name)
+                     (lambda (&rest _) (setq read-called t) new-dir)))
+            (jcode-emacs-set-working-directory new-dir))
+          (should-not read-called)
+          (let* ((request (jcode-emacs-test-working-dir--last-create ctx))
+                 (wd (and request (gethash "working_dir" request))))
+            (should request)
+            (should (equal wd new-dir))))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory old-dir t))
+      (ignore-errors (delete-directory new-dir t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-candidate-always-has-dir ()
+  "Session picker candidate always includes working_dir."
+  (let ((info (make-hash-table :test 'equal)))
+    (puthash "session_id" "s-cand" info)
+    (puthash "title" "/tmp/proj" info)
+    (puthash "working_dir" "/tmp/proj" info)
+    (puthash "updated_at_ms" 1700000000000 info)
+    (should (string-match-p
+             "/tmp/proj"
+             (jcode-emacs-sessions-format-candidate info)))))
+
+(ert-deftest jcode-emacs-test-working-dir-attach-header-uses-session-dir ()
+  "Attach displays the SessionInfo working_dir, not the current buffer dir."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-attach"))
+         (conn (jcode-emacs-test--ctx-conn ctx))
+         (dir (file-name-as-directory (make-temp-file "jcode-wd-attach-" t)))
+         (other (file-name-as-directory (make-temp-file "jcode-wd-other-" t)))
+         (default-directory other)
+         (frame (make-hash-table :test 'equal))
+         (info (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (puthash "session_id" "s-wd-attach" info)
+          (puthash "title" "Attached" info)
+          (puthash "working_dir" dir info)
+          (puthash "status" "idle" info)
+          (puthash "v" 1 frame)
+          (puthash "ev" "attached" frame)
+          (puthash "session" info frame)
+          (jcode-emacs-sessions-handle-attached frame conn)
+          (let ((session (jcode-emacs-session-get "s-wd-attach")))
+            (should session)
+            (should (equal (jcode-emacs--session-working-dir session) dir))
+            (should-not (equal (jcode-emacs--session-working-dir session)
+                               default-directory))
+            (let ((header (jcode-emacs-session-header-line session)))
+              (should (string-match-p (regexp-quote dir) header))
+              (should-not (string-match-p (regexp-quote other) header)))
+            (with-current-buffer (jcode-emacs--session-buffer session)
+              (should (string-match-p
+                       (regexp-quote dir)
+                       (eval (cadr header-line-format) t))))
+            (with-current-buffer (jcode-emacs--session-input-buffer session)
+              (should (string-match-p
+                       (regexp-quote dir)
+                       (eval (cadr header-line-format) t))))))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory dir t))
+      (ignore-errors (delete-directory other t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-missing-dir-warns-in-header ()
+  "Attached session with a missing directory stays usable with a warning."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-missing"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (root (file-name-as-directory (make-temp-file "jcode-wd-missing-" t)))
+         (dir (expand-file-name "gone/" root))
+         (other (file-name-as-directory (make-temp-file "jcode-wd-other-" t)))
+         (default-directory other)
+         (info (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (puthash "session_id" "s-wd-missing" info)
+          (puthash "title" "Missing" info)
+          (puthash "working_dir" dir info)
+          (puthash "status" "idle" info)
+          (jcode-emacs-sessions-apply-info session info)
+          (should (equal (jcode-emacs--session-working-dir session) dir))
+          (should-not (equal (jcode-emacs--session-working-dir session)
+                             default-directory))
+          (let ((header (jcode-emacs-session-header-line session)))
+            (should (string-match-p (regexp-quote dir) header))
+            (should (string-match-p "目录不存在" header))
+            (should-not (string-match-p (regexp-quote other) header))))
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory root t))
+      (ignore-errors (delete-directory other t)))))
+
+(ert-deftest jcode-emacs-test-working-dir-header-coexists-with-follow-pause ()
+  "Directory and paused-follow hint appear together in one header line."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-wd-follow"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (buffer (jcode-emacs--session-buffer session))
+         (dir (file-name-as-directory (make-temp-file "jcode-wd-follow-" t)))
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil)
+              (jcode-emacs-follow-output t))
+          (setf (jcode-emacs--session-working-dir session) dir)
+          (delete-other-windows)
+          (set-window-buffer (selected-window) buffer)
+          (select-window (selected-window))
+          (set-buffer buffer)
+          (with-current-buffer buffer
+            (jcode-emacs-render-user-message
+             session (mapconcat (lambda (i) (format "line %02d" i))
+                                (number-sequence 1 40) "\n")))
+          (set-window-start (selected-window) 1)
+          (set-window-point (selected-window) 1)
+          (with-current-buffer buffer
+            (jcode-emacs-render-follow-post-command))
+          (should (window-parameter (selected-window)
+                                    'jcode-emacs-follow-paused))
+          (let ((header (jcode-emacs-session-header-line session)))
+            (should (string-match-p (regexp-quote dir) header))
+            (should (string-match-p "暂停跟随" header))))
+      (set-window-configuration config)
+      (jcode-emacs-test--cleanup ctx)
+      (ignore-errors (delete-directory dir t)))))
+
 (provide 'jcode-emacs-test-working-dir)
 
 ;;; jcode-emacs-test-working-dir.el ends here
