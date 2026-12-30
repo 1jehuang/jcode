@@ -301,6 +301,9 @@ impl EventMapper {
                 notification_type,
                 message,
             } => {
+                if message.trim().is_empty() {
+                    return Vec::new();
+                }
                 let type_tag = match &notification_type {
                     NotificationType::Message { scope, .. } => {
                         format!("message:{}", scope.as_deref().unwrap_or(""))
@@ -333,12 +336,16 @@ impl EventMapper {
                     } else {
                         title
                     };
+                    let body = super::notices::strip_repeated_heading(&message, title);
                     let mut notice = json!({
                         "sessionUpdate": "notice",
                         "severity": "info",
                         "title": title,
-                        "description": notice_plain_description(&message, title),
                     });
+                    let description = super::notices::markdown_to_plain_text(body);
+                    if !description.is_empty() {
+                        notice["description"] = json!(description);
+                    }
                     // Background-task notices keep their plain-text
                     // description for hosts that only render that, and carry
                     // the structured id/state pair under `_meta` so capable
@@ -704,122 +711,6 @@ fn agent_thought_chunk(text: String) -> Value {
             "text": text,
         }
     })
-}
-
-/// ACP notice descriptions are plain text (session-notices RFD), while daemon
-/// notifications carry markdown; drop the markers without losing content.
-fn notice_plain_description(message: &str, title: &str) -> String {
-    let text = strip_repeated_notice_heading(message, title);
-    let mut out = String::new();
-    let mut in_fence = false;
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            out.push_str(line);
-        } else {
-            out.push_str(&strip_inline_markdown(line));
-        }
-        out.push('\n');
-    }
-    while out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-fn strip_inline_markdown(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    // Inline code is verbatim: emphasis and link markers inside it are text,
-    // and only the backtick delimiters themselves are dropped.
-    while let Some(open) = rest.find('`') {
-        out.push_str(&strip_emphasis(&strip_links(&rest[..open])));
-        let after = &rest[open + 1..];
-        match after.find('`') {
-            Some(close) => {
-                out.push_str(&after[..close]);
-                rest = &after[close + 1..];
-            }
-            None => rest = after,
-        }
-    }
-    out.push_str(&strip_emphasis(&strip_links(rest)));
-    out
-}
-
-fn strip_links(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        match after.find("](").and_then(|close| {
-            after[close + 2..]
-                .find(')')
-                .map(|end| (&after[..close], &after[close + 2 + end + 1..]))
-        }) {
-            Some((label, tail)) => {
-                out.push_str(label);
-                rest = tail;
-            }
-            None => {
-                out.push('[');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn strip_emphasis(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    // Pairing, not literal dropping: `_word_` loses both underscores while
-    // snake_case keeps its inner underscores as plain text.
-    let mut open_underscore = false;
-    let mut prev_alnum = false;
-    while let Some(c) = chars.next() {
-        match c {
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                }
-                prev_alnum = false;
-            }
-            '_' => {
-                if chars.peek() == Some(&'_') {
-                    chars.next();
-                } else if open_underscore {
-                    open_underscore = false;
-                } else if !prev_alnum && chars.peek().is_some_and(|n| !n.is_whitespace()) {
-                    open_underscore = true;
-                } else {
-                    out.push(c);
-                }
-                prev_alnum = false;
-            }
-            _ => {
-                out.push(c);
-                prev_alnum = c.is_alphanumeric();
-            }
-        }
-    }
-    out
-}
-
-/// The notice title already says what the message is; drop a first line that only
-/// repeats it as bold markdown. Exact match keeps "Background task stalled" style.
-fn strip_repeated_notice_heading<'a>(message: &'a str, title: &str) -> &'a str {
-    let heading = format!("**{title}**");
-    let Some(rest) = message.strip_prefix(&heading) else {
-        return message;
-    };
-    let rest = rest.trim_start();
-    if rest.is_empty() { message } else { rest }
 }
 
 /// Extract `{taskId, state}` from a background-task notification message.
