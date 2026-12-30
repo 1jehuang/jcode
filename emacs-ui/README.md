@@ -29,6 +29,10 @@ bundled `lisp/` directory automatically.
 2. Opening/attaching/creating a session shows two buffers in the current
    frame: the read-only transcript on top and the input area below, with
    focus in the input buffer so you can type and press `RET` to send.
+   Each Emacs keeps **one** jcode session: creating, restoring or
+   switching sessions first closes the current transcript/input pair and
+   stops its bridge, so only one session buffer pair and one
+   `api-bridge` process remain.
    The input area defaults to about 20% of the window height (customize
    `jcode-emacs-input-window-height` for a fraction or line count).
    - Transcript buffer: `*jcode: <title> (<short-id>)*`.
@@ -218,18 +222,34 @@ updated.  Working-directory paths use `jcode-emacs-link-face`.
 
 ## Lifecycle
 
-- One session = one connection = one transcript buffer (ADR-0004).
-  Opening a second session never steals the first session's connection;
-  sending from either buffer uses that session's own attached bridge.
+- One Emacs = one session = one connection = one transcript + one input
+  buffer (ADR-0008). `M-x jcode-emacs` (new session, different directory),
+  `C-c j n`, the session picker (`C-c j s`), fork/transfer, and `/new`
+  close the current session before entering the new one: detach, stop
+  its bridge, cancel flush/spinner/reconnect timers, kill the old
+  transcript and input buffers, and unregister it. The session picker is
+  therefore a switcher: choosing an existing session replaces the
+  current one.
+- `M-x jcode-emacs` with the same directory as the current session only
+  reports connection status; a different directory replaces the session
+  instead of silently reusing or duplicating it.
+- The active session connection is also the global
+  `jcode-emacs--connection` (or tracked in the session registry), so one
+  Emacs never keeps a stale bootstrap bridge beside the session bridge.
 - Disconnects retry with bounded exponential backoff; the current
   attempt count is shown in the connection status string.
-- `kill-buffer` on a transcript sends `detach_session`, stops the bridge
-  process (or closes the socket), cancels flush/spinner/reconnect timers
-  and removes the session from the registry. It archives the daemon
-  session only when `jcode-emacs-archive-on-kill` is non-nil **and** the
-  session was created by this client via a successful `create_session`
+- Killing either the transcript buffer or the input buffer sends
+  `detach_session`, stops the bridge process (or closes the socket),
+  cancels flush/spinner/reconnect timers, closes the paired buffer, and
+  removes the session from the registry. It archives the daemon session
+  only when `jcode-emacs-archive-on-kill` is non-nil **and** the session
+  was created by this client via a successful `create_session`
   (`created-by-client` is never set by `attach_session`, so attaching an
   existing session can never archive it on kill).
+- Emacs exit (`kill-emacs-hook`) stops **all** active connections —
+  global and per-session — after silencing their status callbacks, so no
+  `api-bridge` process is left behind and no `disconnected` noise is
+  printed during batch/exit.
 
 ## Known gaps
 
@@ -237,7 +257,7 @@ updated.  Working-directory paths use `jcode-emacs-link-face`.
   execution is **unattended**. `jcode-emacs` provides no "approve" UI
   (ADR-0006).
 - Workspace/tab layout from `jcode-tui` is not implemented; use native
-  Emacs windows and one buffer per session.
+  Emacs windows with the single active jcode session (ADR-0008).
 - `applet_state` is currently ignored (not rendered) in v1; only todo/side-panel snapshots and command/panel state are shown.
 - Tested on GNU Emacs 30.2; Emacs 27.1 compatibility is static only in
   this environment.

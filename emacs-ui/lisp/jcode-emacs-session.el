@@ -219,6 +219,34 @@ Removes SESSION from the registry; archives only when
           (jcode-emacs--session-queue-tail session) nil)
     (jcode-emacs-session-unregister session)))
 
+(defun jcode-emacs-session--close (session)
+  "Close SESSION locally: detach, stop its connection, kill its buffers.
+The session is removed from the registry and cannot be reused; the
+daemon session itself is not deleted unless `jcode-emacs-archive-on-kill'
+requests archiving as in `jcode-emacs-session--detach-and-close'."
+  (when (jcode-emacs--session-p session)
+    (let ((chat (jcode-emacs--session-buffer session))
+          (input (jcode-emacs--session-input-buffer session)))
+      (setf (jcode-emacs--session-buffer session) nil
+            (jcode-emacs--session-input-buffer session) nil)
+      (jcode-emacs-session--detach-and-close session)
+      (when (buffer-live-p chat)
+        (with-current-buffer chat
+          (when (local-variable-p 'jcode-emacs--session)
+            (set (make-local-variable 'jcode-emacs--session) nil)))
+        (kill-buffer chat))
+      (when (buffer-live-p input)
+        (with-current-buffer input
+          (when (local-variable-p 'jcode-emacs-input--session)
+            (set (make-local-variable 'jcode-emacs-input--session) nil)))
+        (kill-buffer input)))))
+
+(defun jcode-emacs-session--close-others (&optional keep)
+  "Close every registered session except KEEP (single-session model)."
+  (dolist (session (jcode-emacs-session-list))
+    (unless (eq session keep)
+      (jcode-emacs-session--close session))))
+
 (defun jcode-emacs-session-current ()
   "Return the session bound to the current buffer.
 Falls back to the sole registered session when the buffer is not bound."
@@ -241,14 +269,18 @@ an independent input buffer in `jcode-emacs-input-mode'."
                                   (1+ jcode-emacs--session-counter)))))
          (existing (jcode-emacs-session-get id)))
     (or existing
-        (let ((session (jcode-emacs--session-create
-                        :id id
-                        :status "idle"
-                        :turn (list :active nil :stopped nil :keys nil))))
-          (jcode-emacs-session-register session)
-          (jcode-emacs-chat-mode--open-buffer session)
-          (jcode-emacs-input-open session)
-          session))))
+        (progn
+          ;; Single-session model: a new session replaces every existing
+          ;; one, including its connection/process and buffers.
+          (jcode-emacs-session--close-others nil)
+          (let ((session (jcode-emacs--session-create
+                          :id id
+                          :status "idle"
+                          :turn (list :active nil :stopped nil :keys nil))))
+            (jcode-emacs-session-register session)
+            (jcode-emacs-chat-mode--open-buffer session)
+            (jcode-emacs-input-open session)
+            session)))))
 
 ;;; Event queue and coalescing
 

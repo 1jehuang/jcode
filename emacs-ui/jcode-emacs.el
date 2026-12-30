@@ -233,13 +233,27 @@ Killing the buffer stops its bridge process.")
     (add-hook 'kill-buffer-hook #'jcode-emacs--kill-buffer-cleanup nil t)))
 
 (defun jcode-emacs--kill-emacs-cleanup ()
-  "Stop any active bridge process when Emacs exits, without status noise.
-Normal disconnects still report through `jcode-emacs--display-status'."
-  (when jcode-emacs--connection
+  "Stop every active bridge connection when Emacs exits, without status noise.
+This includes the global connection and per-session connections kept
+outside `jcode-emacs--connection'.  Normal disconnects still report
+through `jcode-emacs--display-status'."
+  (let (connections)
+    (when (and (boundp 'jcode-emacs--connection) jcode-emacs--connection)
+      (push jcode-emacs--connection connections))
+    (when (fboundp 'jcode-emacs-session-list)
+      (dolist (session (jcode-emacs-session-list))
+        (let ((conn (jcode-emacs--session-connection session)))
+          (when conn (push conn connections)))))
+    (dolist (buffer (buffer-list))
+      (when (buffer-live-p buffer)
+        (let ((conn (buffer-local-value 'jcode-emacs--buffer-connection buffer)))
+          (when (jcode-emacs--connection-p conn)
+            (push conn connections)))))
     ;; Exit cleanup must not print `jcode-emacs: disconnected' to the
     ;; minibuffer/batch output; normal disconnect paths keep the callback.
-    (setf (jcode-emacs--connection-status-callback jcode-emacs--connection) nil)
-    (ignore-errors (jcode-emacs-transport-stop jcode-emacs--connection))
+    (dolist (conn (delete-dups connections))
+      (setf (jcode-emacs--connection-status-callback conn) nil)
+      (ignore-errors (jcode-emacs-transport-stop conn)))
     (setq jcode-emacs--connection nil)))
 
 (add-hook 'kill-emacs-hook #'jcode-emacs--kill-emacs-cleanup)

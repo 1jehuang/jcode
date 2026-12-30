@@ -80,9 +80,18 @@ Shows whether a turn is active and how many soft interrupts are pending."
          (buffer (get-buffer-create name)))
     (with-current-buffer buffer
       (jcode-emacs-input-mode)
-      (setq-local jcode-emacs-input--session session))
+      (setq-local jcode-emacs-input--session session)
+      (add-hook 'kill-buffer-hook #'jcode-emacs-input--kill-buffer nil t))
     (setf (jcode-emacs--session-input-buffer session) buffer)
     buffer))
+
+(defun jcode-emacs-input--kill-buffer ()
+  "Close the bound session when its input buffer is killed."
+  (let ((session jcode-emacs-input--session))
+    (when session
+      (setq jcode-emacs-input--session nil)
+      (setf (jcode-emacs--session-input-buffer session) nil)
+      (jcode-emacs-session--close session))))
 
 (defun jcode-emacs-input--replace-buffer (text)
   "Replace the current input buffer contents with TEXT."
@@ -111,6 +120,7 @@ Clears the input buffer and records the message in the send ring only
 on success; a send failure keeps the draft intact."
   (interactive)
   (let ((session jcode-emacs-input--session)
+        (input-buffer (current-buffer))
         (text (jcode-emacs-input--current-text)))
     (unless session
       (user-error "jcode-emacs: input buffer is not bound to a session"))
@@ -119,11 +129,14 @@ on success; a send failure keeps the draft intact."
     (let ((slash-result (jcode-emacs-slash-execute-input session text)))
       (cond
        ((eq slash-result 'executed)
-        (when (buffer-live-p (current-buffer))
-          (let ((inhibit-read-only t))
-            (erase-buffer))
-          (setq jcode-emacs-input--ring-index nil
-                jcode-emacs-input--draft "")
+        ;; `/new' and `/quit' close this input buffer; never erase whichever
+        ;; buffer happens to become current after the kill.
+        (when (buffer-live-p input-buffer)
+          (with-current-buffer input-buffer
+            (let ((inhibit-read-only t))
+              (erase-buffer))
+            (setq jcode-emacs-input--ring-index nil
+                  jcode-emacs-input--draft ""))
           (jcode-emacs-input--push-ring session text)))
        ((eq slash-result 'did-you-mean) nil)
        (t
