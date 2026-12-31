@@ -662,7 +662,9 @@ impl Registry {
             .filter(|(name, _)| allowed_tools.is_none_or(|set| self.tool_is_allowed(set, name)))
             .map(|(name, tool)| {
                 let mut def = tool.to_definition();
-                // Use the qualified registry key, not the raw MCP tool name.
+                // Use registry key as the tool name (important for MCP tools where
+                // the registry key is "mcp__server__tool" but Tool::name() returns
+                // just the raw tool name)
                 if def.name != *name {
                     def.name = name.clone();
                 }
@@ -873,8 +875,7 @@ impl Registry {
             match tools.get(resolved_name) {
                 Some(tool) => tool.clone(),
                 None => {
-                    // List available tools so the model can recover instead of
-                    // spiraling through hallucinated names like "ToolSearch" (#104).
+                    // List tools to recover from hallucinated names like ToolSearch (#104).
                     let mut available: Vec<&str> = tools
                         .keys()
                         .filter(|k| self.turn_allows(k))
@@ -910,7 +911,6 @@ impl Registry {
         )
         .await;
 
-        // The pre_tool gate can block a call, rewrite its input or attach context.
         let mut input = input;
         let mut gate_context: Vec<String> = Vec::new();
         if crate::hooks::hook_configured("pre_tool") {
