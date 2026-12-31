@@ -59,6 +59,8 @@ pub struct DisplayConfig {
     /// it scrolls, like the sticky previous-prompt preview (default: true)
     #[serde(default = "default_true")]
     pub pin_todos: bool,
+    /// Ask for a request progress estimate every N tool calls (0 disables it).
+    pub request_progress_every: u16,
     /// Show idle animation before first prompt (default: false)
     pub idle_animation: bool,
     /// Briefly animate user prompt line when it enters viewport (default: true)
@@ -213,6 +215,7 @@ impl Default for DisplayConfig {
             show_diffs: None,
             pin_images: true,
             pin_todos: true,
+            request_progress_every: 0,
             queue_mode: false,
             auto_server_reload: true,
             mouse_capture: true,
@@ -398,6 +401,15 @@ mod tests {
         let roundtrip: DisplayConfig =
             serde_json::from_str(&serde_json::to_string(&enabled).unwrap()).unwrap();
         assert!(roundtrip.compact_thinking);
+    }
+
+    #[test]
+    fn request_progress_defaults_off_and_accepts_a_cadence() {
+        let defaults: DisplayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.request_progress_every, 0);
+        let enabled: DisplayConfig =
+            serde_json::from_str(r#"{"request_progress_every":3}"#).unwrap();
+        assert_eq!(enabled.request_progress_every, 3);
     }
 
     #[test]

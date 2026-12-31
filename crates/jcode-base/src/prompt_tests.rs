@@ -17,6 +17,17 @@ fn test_default_system_prompt_no_claude_code_identity() {
 }
 
 #[test]
+fn request_progress_prompt_only_when_enabled() {
+    let mut capabilities = PromptCapabilities::default();
+    let parts = base_system_prompt_parts(capabilities, None);
+    assert!(!parts.join("\n").contains("progress_pct"));
+    capabilities.request_progress_every = 4;
+    let enabled = base_system_prompt_parts(capabilities, None);
+    assert_eq!(enabled.len(), parts.len() + 1);
+    assert!(enabled.last().unwrap().contains("every 4 calls"));
+}
+
+#[test]
 fn mermaid_prompt_module_follows_capability() {
     let (enabled, _) = build_system_prompt_split_with_capabilities(
         None,
@@ -24,7 +35,7 @@ fn mermaid_prompt_module_follows_capability() {
         false,
         None,
         None,
-        PromptCapabilities { mermaid: true },
+        PromptCapabilities::default(),
     );
     assert!(enabled.static_part.contains(MERMAID_PROMPT));
 
@@ -34,7 +45,10 @@ fn mermaid_prompt_module_follows_capability() {
         false,
         None,
         None,
-        PromptCapabilities { mermaid: false },
+        PromptCapabilities {
+            mermaid: false,
+            ..Default::default()
+        },
     );
     assert!(!disabled.static_part.contains("Mermaid diagrams"));
     assert!(!disabled.static_part.contains("fenced `mermaid` code block"));

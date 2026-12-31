@@ -44,6 +44,7 @@ mod panel;
 mod patch;
 mod read;
 pub mod remote_exec;
+pub mod request_progress;
 pub(crate) mod sdk;
 pub mod selfdev;
 pub(crate) mod serde_coerce;
@@ -652,6 +653,7 @@ impl Registry {
         &self,
         allowed_tools: Option<&HashSet<String>>,
     ) -> Vec<ToolDefinition> {
+        let progress = crate::config::config().display.request_progress_every > 0;
         let tools = self.tools.read().await;
         let mut defs: Vec<ToolDefinition> = tools
             .iter()
@@ -660,11 +662,12 @@ impl Registry {
             .filter(|(name, _)| allowed_tools.is_none_or(|set| self.tool_is_allowed(set, name)))
             .map(|(name, tool)| {
                 let mut def = tool.to_definition();
-                // Use registry key as the tool name (important for MCP tools where
-                // the registry key is "mcp__server__tool" but Tool::name() returns
-                // just the raw tool name)
+                // Use the qualified registry key, not the raw MCP tool name.
                 if def.name != *name {
                     def.name = name.clone();
+                }
+                if progress {
+                    request_progress::advertise(&mut def);
                 }
                 def
             })
@@ -812,10 +815,7 @@ impl Registry {
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&ctx.session_id)?;
-        // Mark this call in-flight for the whole execution so the missing
-        // tool-output repair paths do not mistake a slow tool for an
-        // interrupted one and inject a duplicate synthetic result. See
-        // `tool::inflight`.
+        // Keep output repair from injecting a duplicate result for a slow tool.
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
@@ -835,8 +835,7 @@ impl Registry {
                 resolved_name
             );
         }
-        // Enforce product separation here too: batch/subcalls dispatch through
-        // the registry without going through Agent::validate_tool_allowed.
+        // Batch subcalls bypass Agent::validate_tool_allowed, so recheck product separation.
         if !is_custom
             && matches!(
                 resolved_name,
@@ -893,9 +892,12 @@ impl Registry {
             }
         };
 
-        // Drop the lock before executing
         drop(tools);
 
+        let mut input = input;
+        if !is_custom {
+            request_progress::strip(resolved_name, &mut input);
+        }
         let working_dir = ctx
             .working_dir
             .as_ref()
@@ -908,9 +910,7 @@ impl Registry {
         )
         .await;
 
-        // User-configured pre_tool gate: external policy hook that can block
-        // this call (exit 2 or JSON deny), rewrite its input, or attach
-        // context for the model. Skipped entirely when not configured.
+        // The pre_tool gate can block a call, rewrite its input or attach context.
         let mut input = input;
         let mut gate_context: Vec<String> = Vec::new();
         if crate::hooks::hook_configured("pre_tool") {
