@@ -301,6 +301,16 @@ pub(super) struct Selection {
     connection: Option<Arc<Connection>>,
 }
 
+impl Selection {
+    /// A recovery hint, not a binding. A namesake could be a different
+    /// computer, so list and check ownership before a new explicit switch.
+    pub(super) fn lost_owner(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|link| link.device.is_owner_device())
+    }
+}
+
 enum Binding<'a> {
     Device(&'a MobileDevice, &'a MobileWorkspace),
     Sandbox(Option<&'a MobileWorkspace>),

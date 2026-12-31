@@ -110,13 +110,13 @@ fn valid_login(login: &str) -> bool {
 
 impl MobileWorkspace {
     pub fn github_enabled(&self) -> bool {
-        self.is_live() && self.github.strong_count() != 0
+        self.git_authority().active(now_unix_s()) && self.github.strong_count() != 0
     }
 
     /// Called after selecting the private sandbox socket, never while making
     /// a model-visible tool call or addressing a reverse-attached computer.
     pub fn github_command(&self, command: &mut String) -> Option<GitHubCommand> {
-        if !self.is_live() {
+        if !self.git_authority().active(now_unix_s()) {
             return None;
         }
         self.github

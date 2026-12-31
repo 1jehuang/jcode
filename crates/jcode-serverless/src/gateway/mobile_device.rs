@@ -77,14 +77,16 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        workspace.device_authorized()
-            && !self.remaining().is_zero()
-            && self.scope.permits_turn(
+        workspace.device_authority().permits_device(
+            self.scope.permits_turn(
                 self.owner.as_key(),
                 workspace.tenant().as_key(),
                 workspace.session_id(),
                 workspace.mobile_id().is_some(),
-            )
+            ),
+            !self.remaining().is_zero(),
+            now_unix_s(),
+        )
     }
 
     /// Derive this from the verified turn, never an env argument, device

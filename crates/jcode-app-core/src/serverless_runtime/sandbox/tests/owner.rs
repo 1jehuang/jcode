@@ -41,6 +41,19 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Result<Self> {
+        Self::with_verifier(Arc::new(|value| {
+            Box::pin(async move {
+                let id = value
+                    .strip_prefix("account-")
+                    .context("not a fixture account")?;
+                ensure!(matches!(id, A | B));
+                TenantId::remote(id)
+            })
+        }))
+        .await
+    }
+
+    async fn with_verifier(verify: jcode_serverless::gateway::AccountVerifier) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let signer = TenantGrantSigner::new(SecretString::new("owner-test-only"));
         let driver = Arc::new(native::Driver {
@@ -55,15 +68,7 @@ impl Harness {
             "http://127.0.0.1:1".into(),
             signer.clone(),
             Arc::new(move |_, _| Ok(provider.clone())),
-            Arc::new(|value| {
-                Box::pin(async move {
-                    let id = value
-                        .strip_prefix("account-")
-                        .context("not a fixture account")?;
-                    ensure!(matches!(id, A | B));
-                    TenantId::remote(id)
-                })
-            }),
+            verify,
             Arc::new(Pool {
                 connector: guest.clone(),
                 ..Default::default()
@@ -565,42 +570,92 @@ async fn replacement_cannot_take_over_a_choice_or_fall_back_to_a_namesake() -> R
 }
 
 #[tokio::test]
-async fn original_grant_expiry_closes_an_active_choice_even_on_a_live_socket() -> Result<()> {
+async fn renewal_keeps_the_same_selected_laptop_on_native_and_mobile_turns() -> Result<()> {
     let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
-    let h = Harness::start().await?;
+    for mobile in [true, false] {
+        exercise_renewal(mobile, true).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn denied_renewal_closes_an_active_choice_even_on_a_live_socket() -> Result<()> {
+    let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    exercise_renewal(false, false).await
+}
+
+async fn exercise_renewal(mobile: bool, allow: bool) -> Result<()> {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = Harness::with_verifier(Arc::new({
+        let checks = calls.clone();
+        let release = release.clone();
+        move |value| {
+            let check = checks.fetch_add(1, Ordering::SeqCst);
+            let release = release.clone();
+            Box::pin(async move {
+                ensure!(value == format!("account-{A}"));
+                // One socket registration, one turn admission, then renewal.
+                // Let the selected device serve a read before account denial.
+                if check == 2 && !allow {
+                    release.notified().await;
+                    anyhow::bail!("fixture account revoked");
+                }
+                TenantId::remote(A)
+            })
+        }
+    }))
+    .await?;
     let _owner = h.publish(A, "live").await?;
+    let (session, selector) = if mobile {
+        (h.create(A).await?, "laptop")
+    } else {
+        (NATIVE.to_owned(), OWNER_SELECTOR)
+    };
     let gate = Arc::new(tokio::sync::Barrier::new(2));
     *h.driver.before_list.lock().unwrap() = Some(gate.clone());
     let expire = async {
         gate.wait().await;
+        release.notify_one();
         sleep(Duration::from_secs(4)).await;
         gate.wait().await;
         Ok::<_, anyhow::Error>(())
     };
     let act = h.turn_for(
         A,
-        NATIVE,
+        &session,
         true,
-        vec![switch(OWNER_SELECTOR), read(), list(), write()],
+        vec![switch(selector), read(), list(), write()],
         4,
     );
     let ((_, seen), ()) = timeout(Duration::from_secs(12), async {
         tokio::try_join!(act, expire)
     })
     .await??;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert!(seen[2].contains("marker-from-live"), "{seen:?}");
-    assert!(!seen[3].contains("owner:laptop: online"));
-    assert!(seen[4].contains("unavailable"), "{seen:?}");
-    assert!(!h.root.path().join("live/proof").exists());
+    let proof = h.root.path().join("live/proof");
+    if allow {
+        assert!(
+            seen[3].contains(&format!("{selector} (active): online")),
+            "{seen:?}"
+        );
+        assert_eq!(std::fs::read_to_string(proof)?, "confirmed");
+    } else {
+        assert!(!seen[3].contains("laptop (active)"));
+        assert!(seen[4].contains("unavailable"), "{seen:?}");
+        assert!(!proof.exists());
+    }
+    // A valid renewal is not a sticky selection for a subsequent turn.
     let (_, fresh) = h
         .turn(
             A,
-            NATIVE,
+            &session,
             true,
-            vec![list(), read(), switch(OWNER_SELECTOR), read()],
+            vec![list(), read(), switch(selector), read()],
         )
         .await?;
-    assert!(fresh[1].contains("owner:laptop: online"));
+    assert!(fresh[1].contains(&format!("{selector}: online")));
     assert!(fresh[2].contains("not run"), "{fresh:?}");
     assert!(fresh[4].contains("marker-from-live"));
     Ok(())

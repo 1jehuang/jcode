@@ -4,6 +4,10 @@ use super::*;
 use crate::CredentialTransport;
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
 use std::sync::Weak;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod renewal;
+pub use renewal::AccountCheckUnavailable;
 
 // This request has no daemon hello. A missing capability header must not
 // grant anything, even for an established account or reattached session.
@@ -45,9 +49,10 @@ pub(super) struct Submission {
 #[derive(Debug, Clone)]
 pub struct MobileWorkspace {
     account: Weak<SecretString>,
-    // Device access must not outlive the original, verified client grant, even
-    // if inference renews its separate proxy credentials during a long turn.
+    // Git credentials never inherit a renewal. All tools for this request
+    // observe one computer lease, distinct from the inference proxy grant.
     grant_expires: u64,
+    device_expires: Arc<AtomicU64>,
     pub(super) github: Weak<github::Access>,
     tenant: TenantId,
     session_id: String,
@@ -74,6 +79,7 @@ impl MobileWorkspace {
         Self {
             account: Arc::downgrade(account),
             grant_expires,
+            device_expires: Arc::new(AtomicU64::new(grant_expires)),
             github: Weak::new(),
             tenant: ctx.tenant_id().clone(),
             session_id: session.to_owned(),
@@ -114,16 +120,40 @@ impl MobileWorkspace {
         &self.session_id
     }
 
+    pub(super) fn device_authority(&self) -> workspace_access::Turn<'_> {
+        workspace_access::Turn {
+            tenant: self.tenant.as_key(),
+            session: self.session(),
+            live: self.is_live(),
+            expires: self.device_expires.load(Ordering::Acquire),
+        }
+    }
+
+    pub(super) fn git_authority(&self) -> workspace_access::Turn<'_> {
+        let mut turn = self.device_authority();
+        turn.expires = turn.expires.min(self.grant_expires);
+        turn
+    }
+
     pub fn device_authorized(&self) -> bool {
-        self.is_live() && !self.tenant.is_local() && self.grant_expires > now_unix_s()
+        self.device_authority().active(now_unix_s())
+    }
+
+    pub fn permits_selection(&self, current: Option<&Self>, env_allowed: bool) -> bool {
+        self.device_authority().permits_selection(
+            env_allowed,
+            current.is_some_and(|other| self.same_turn(other)),
+            now_unix_s(),
+        )
     }
 
     /// A second HTTP turn, even in the same chat with the same bearer bytes,
     /// cannot reuse an env tool or selection captured from the first.
     pub fn same_turn(&self, other: &Self) -> bool {
-        self.account.ptr_eq(&other.account)
-            && self.tenant == other.tenant
-            && self.scoped_session == other.scoped_session
+        self.device_authority().same(
+            &other.device_authority(),
+            self.account.ptr_eq(&other.account),
+        )
     }
 
     /// Unscoped, validated ID for matching a chat-specific device share.
@@ -539,6 +569,7 @@ pub(super) async fn handle(
     ctx.sandbox = Some(MobileWorkspace {
         account: Arc::downgrade(&owner),
         grant_expires,
+        device_expires: Arc::new(AtomicU64::new(grant_expires)),
         github: access.as_ref().map(Arc::downgrade).unwrap_or_default(),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),

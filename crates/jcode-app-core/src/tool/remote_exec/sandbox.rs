@@ -49,12 +49,7 @@ impl Permit {
         &self,
         workspace: &jcode_serverless::gateway::MobileWorkspace,
     ) -> bool {
-        self.env_allowed
-            && workspace.device_authorized()
-            && self
-                .workspace
-                .as_ref()
-                .is_some_and(|w| w.same_turn(workspace))
+        workspace.permits_selection(self.workspace.as_ref(), self.env_allowed)
     }
 }
 
@@ -234,6 +229,13 @@ pub(super) fn not_run(session: &str, entry: Option<&SessionEnvs>) -> anyhow::Err
     };
     let hint = match (permit.is_some_and(|p| p.env_allowed), active) {
         (true, Some(SLOT)) => SANDBOX_RECOVERY,
+        (true, _)
+            if entry
+                .and_then(|e| e.shared.as_ref())
+                .is_some_and(mobile_device::Selection::lost_owner) =>
+        {
+            "For work on that computer, use env action=list now. If needed, use env action=wait for its exact name. Once listed as owner-enrolled, use env action=switch separately and verify the checkout. No new user message is needed for a reconnect. Only for portable work, call env action=sandbox next. Device files are not copied."
+        }
         (true, _) => DEVICE_RECOVERY,
         (false, _) => {
             "Wait for the original environment to reconnect. Do not substitute another workspace."

@@ -37,11 +37,12 @@ mod metrics;
 mod mobile;
 mod mobile_device;
 mod mobile_http;
+mod workspace_access;
 pub use mobile_device::{
     DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
     MobileDeviceHandler, valid_device_name, valid_mobile_id,
 };
-pub use mobile_http::MobileWorkspace;
+pub use mobile_http::{AccountCheckUnavailable, MobileWorkspace};
 mod onboarding;
 pub mod oplog;
 pub use onboarding::{
@@ -477,7 +478,16 @@ impl ServerlessGateway {
             initial_metrics.session_usage.start_release_refresh();
         }
         handlers.turn_executor = handlers.turn_executor.take().map(|executor| {
-            TenantContext::with_turn_grants(initial_metrics.hardware.wrap(executor), signer.clone())
+            let executor = TenantContext::with_turn_grants(
+                initial_metrics.hardware.wrap(executor),
+                signer.clone(),
+            );
+            match (&handlers.mobile_device, &handlers.account_verifier) {
+                (Some(_), Some(verify)) => {
+                    MobileWorkspace::with_device_renewal(executor, verify.clone())
+                }
+                _ => executor,
+            }
         });
         initial_metrics.idle = idle.clone();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
@@ -1323,7 +1333,7 @@ async fn handle_request(
             .await;
         }
         let store = crate::TenantStore::for_tenant(&storage_root, tenant_id.clone())?;
-        const GRANT_TTL_SECS: u64 = 3600;
+        use workspace_access::GRANT_TTL_SECS;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
         let mut imported_providers = 0usize;
         let mut stored_providers: Vec<String> = Vec::new();
