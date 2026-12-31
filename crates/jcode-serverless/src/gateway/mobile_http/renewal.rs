@@ -26,41 +26,42 @@ impl std::error::Error for AccountCheckUnavailable {}
 // The executor owns the only writer. Closing the request or cancelling its
 // future drops the timer AND any in-flight account check, even if a tool or
 // a response writer still holds a copy of the workspace.
-struct Execution(MobileWorkspace);
+struct Execution<'a>(&'a MobileWorkspace);
 
-impl Drop for Execution {
+impl Drop for Execution<'_> {
     fn drop(&mut self) {
         self.0.device_expires.store(0, Ordering::Release);
     }
 }
 
 impl MobileWorkspace {
-    pub(in crate::gateway) fn with_device_renewal(
-        executor: TurnExecutor,
-        verify: AccountVerifier,
-    ) -> TurnExecutor {
-        Arc::new(move |ctx, session, request| {
-            let Some(workspace) = ctx.sandbox_workspace(&session).filter(|w| {
-                w.device_authorized() && request.tool_scope().is_none_or(|s| s.permits("env"))
-            }) else {
-                return executor(ctx, session, request);
-            };
-            let lease = Execution(workspace.clone());
-            let verify = verify.clone();
-            let mut work = executor(ctx, session, request);
-            Box::pin(async move {
-                tokio::select! {
-                    biased;
-                    _ = lease.0.renew_devices(&verify, now_unix_s) => {
-                        // A rejected account check disables computer access,
-                        // not unrelated inference. Never retry the turn.
-                        drop(lease);
-                        work.await
-                    }
-                    output = &mut work => output,
-                }
-            })
-        })
+    pub(in crate::gateway) async fn meter_turn<T>(
+        ctx: &TenantContext,
+        session: &str,
+        request: &TurnRequest,
+        verifier: Option<AccountVerifier>,
+        executor: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let device = ctx.sandbox_workspace(session).filter(|w| {
+            w.device_authorized() && request.tool_scope().is_none_or(|s| s.permits("env"))
+        });
+        let (Some(workspace), Some(verify)) = (device, verifier) else {
+            return usage::meter(ctx, executor).await;
+        };
+        // The meter deliberately stops polling the executor while parked
+        // on a passive todo. Keep only this check and the listener awake.
+        let work = usage::reserved(ctx, executor)?;
+        tokio::pin!(work);
+        let lease = Execution(workspace);
+        tokio::select! {
+            biased;
+            _ = workspace.renew_devices(&verify, now_unix_s) => {
+                // A rejection disables the computer, not unrelated inference.
+                drop(lease);
+                work.await
+            }
+            output = &mut work => output,
+        }
     }
 
     async fn renew_devices(&self, verify: &AccountVerifier, now: impl Fn() -> u64) {

@@ -737,9 +737,17 @@ pub(super) async fn handle_live_turn(
                 if checkpoint.pending_dispatch.is_some() {
                     seal_dispatch(ctx, &checkpoint, Outcome::Executing)?;
                 }
-                super::usage::meter(ctx, super::cancellation::with_live_progress(
-                    Arc::clone(&active.progress),
-                    boundary.run(execute_turn(ctx, session_id, &req, executor)),
+                let verify = ctx.sandbox_workspace(session_id).and_then(|_| {
+                    metrics.lock().unwrap_or_else(|e| e.into_inner()).device_verifier.clone()
+                });
+                // Keep the metered executor out of the already large HTTP
+                // state machine, including on default-stack runtime threads.
+                Box::pin(MobileWorkspace::meter_turn(
+                    ctx, session_id, &req, verify,
+                    super::cancellation::with_live_progress(
+                        Arc::clone(&active.progress),
+                        boundary.run(execute_turn(ctx, session_id, &req, executor)),
+                    ),
                 )).await
             } => {
                 // A returned failure is terminal, not an interrupted process.

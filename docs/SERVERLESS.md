@@ -458,7 +458,9 @@ computer permission expires, or immediately if a cached grant is already
 in that window. A matching response **before** expiry renews that permission
 for one hour from confirmation without a phone prompt. Timeouts and transient
 failures retry with bounded backoff inside the old lease. A denial or changed
-identity closes access. There is no grace period, replay or renewal after
+identity closes access. The check starts only after the first usage reservation.
+It continues during a passive todo wait without polling the executor or
+waiving the next reservation. There is no grace period, replay or renewal after
 the executor stops, and no credentials are saved for restart. This does not
 renew GitHub, handoff, inference or the laptop connection. If the laptop
 reconnects on the same gateway, the agent can list, wait and explicitly
