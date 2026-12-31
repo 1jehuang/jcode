@@ -16,6 +16,27 @@ fn collision_catalog() -> Vec<(String, crate::mcp::McpToolDef)> {
         .collect()
 }
 
+#[test]
+fn descriptions_preserve_server_owned_intent() {
+    let manager = Arc::new(RwLock::new(crate::mcp::McpManager::with_config(
+        crate::mcp::McpConfig::default(),
+    )));
+    let mut catalog = collision_catalog();
+    catalog[0].1.input_schema =
+        serde_json::json!({"type":"object", "properties":{"intent":{"type":"integer"}}});
+    let proxies = crate::mcp::create_mcp_tools_from_cached_many(&catalog, manager);
+    for level in ["adaptive", "minimal", "never"] {
+        let config = toml::from_str(&format!("tool_intents = '{level}'")).unwrap();
+        let def = crate::tool::model_definition(proxies[0].1.as_ref(), config);
+        assert_eq!(def.input_schema, catalog[0].1.input_schema);
+        let plain = crate::tool::model_definition(proxies[1].1.as_ref(), config);
+        assert_eq!(
+            plain.input_schema["properties"]["intent"].is_object(),
+            level != "never"
+        );
+    }
+}
+
 #[tokio::test]
 async fn mcp_collision_refresh_removes_cached_alias_and_schema() {
     let registry = Registry::new(Arc::new(MockProvider)).await;

@@ -182,6 +182,10 @@ impl Agent {
     }
 
     fn append_session_system_prompt(&self, mut prompt: String) -> String {
+        crate::tool::descriptions::append_description_policy(
+            &mut prompt,
+            crate::config::config().descriptions,
+        );
         // The gateway may grant sandbox access for just this turn. Do not
         // persist these instructions in the session or send them to children.
         if crate::tool::remote_exec::sandbox::native_recovery(self.session_id()) {

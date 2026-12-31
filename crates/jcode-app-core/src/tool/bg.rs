@@ -138,6 +138,20 @@ fn infer_action_from_intent(intent: Option<&str>) -> Option<&'static str> {
     }
 }
 
+fn parse_bg_input(mut input: Value, config: crate::config::DescriptionConfig) -> Result<BgInput> {
+    // Strict providers send null for omitted optional fields. Use the explicit
+    // action locally so the original nonblank and action checks still run.
+    if config
+        .tool_intents
+        .is_some_and(|level| level != crate::config::DescriptionFrequency::Always)
+        && input["intent"].is_null()
+        && input["action"].is_string()
+    {
+        input["intent"] = input["action"].clone();
+    }
+    Ok(serde_json::from_value(input)?)
+}
+
 fn resolve_action(params: &BgInput) -> Result<String> {
     if let Some(action) = params
         .action
@@ -481,7 +495,7 @@ impl Tool for BgTool {
                 "notify": { "type": "boolean", "description": "delivery: default true." },
                 "wake": { "type": "boolean", "description": "delivery: default true." },
                 "stall_wake_seconds": { "type": "integer", "description": "delivery: also wake after N seconds without output (min 30)." },
-                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks only. Long waits return for review at 5m of runtime, then every 10m." },
+                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks only. Review after 5m of runtime, then every 10m." },
                 "return_on_progress": { "type": "boolean", "description": "wait: also return on first progress event. Default true." },
                 "wait_mode": { "type": "string", "enum": ["any", "all", "first_failure"], "description": "Multi-task wait. Default any." },
                 "tail_lines": { "type": "integer", "description": "Last N lines for output/tail/wait preview." },
@@ -501,7 +515,7 @@ impl BgTool {
         input: Value,
         ctx: ToolContext,
     ) -> Result<ToolOutput> {
-        let params: BgInput = serde_json::from_value(input)?;
+        let params = parse_bg_input(input, crate::config::config().descriptions)?;
         let action = resolve_action(&params)?;
 
         match action.as_str() {
@@ -996,6 +1010,10 @@ mod ownership_tests;
 mod review_tests;
 
 #[cfg(test)]
+#[path = "bg_intent_tests.rs"]
+mod intent_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
@@ -1116,45 +1134,6 @@ mod tests {
         assert_eq!(hidden.dry_run, Some(true));
         assert_eq!(hidden.graceful_timeout_ms, Some(1000));
         Ok(())
-    }
-
-    #[test]
-    fn bg_intent_is_required_and_nonblank() {
-        for action in [
-            "list",
-            "status",
-            "output",
-            "tail",
-            "cancel",
-            "cleanup",
-            "watch",
-            "delivery",
-            "subscribe",
-            "wait",
-        ] {
-            assert!(serde_json::from_value::<BgInput>(json!({"action": action})).is_err());
-            for intent in [
-                Value::Null,
-                json!(""),
-                json!(" \t\n"),
-                json!("\u{2003}"),
-                json!(7),
-                json!(false),
-                json!([]),
-                json!({}),
-            ] {
-                assert!(
-                    serde_json::from_value::<BgInput>(json!({"action": action, "intent": intent}))
-                        .is_err(),
-                    "accepted invalid intent for {action}"
-                );
-            }
-            let params: BgInput = serde_json::from_value(
-                json!({"action": action, "intent": " Inspect background work "}),
-            )
-            .unwrap();
-            assert_eq!(resolve_action(&params).unwrap(), action);
-        }
     }
 
     #[test]

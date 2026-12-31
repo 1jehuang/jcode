@@ -592,17 +592,19 @@ impl Agent {
     }
 
     pub(in crate::agent) fn add_inline_html(&self, tools: &mut ToolSnapshot) {
-        use crate::tool::{Tool, inline_html};
+        use crate::tool::inline_html;
         if inline_html::enabled(&self.session.id)
             && self.validate_tool_allowed(inline_html::NAME).is_ok()
             && !tools.iter().any(|tool| tool.name == inline_html::NAME)
         {
-            Arc::make_mut(tools).push(inline_html::InlineHtml.to_definition());
+            Arc::make_mut(tools).push(crate::tool::model_definition(
+                &inline_html::InlineHtml,
+                crate::config::config().descriptions,
+            ));
         }
     }
 
     pub(super) async fn tool_definitions(&mut self) -> ToolSnapshot {
-        use crate::tool::Tool;
         let mut tools = self.cached_tool_definitions().await;
         // Apply after the locked snapshot so another client resuming this
         // session neither inherits nor misses the issuing client's renderer.
@@ -615,7 +617,10 @@ impl Agent {
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {
-            Arc::make_mut(&mut tools).push(crate::tool::clock::Clock.to_definition());
+            Arc::make_mut(&mut tools).push(crate::tool::model_definition(
+                &crate::tool::clock::Clock,
+                crate::config::config().descriptions,
+            ));
         }
         tools
     }
@@ -630,6 +635,11 @@ impl Agent {
         // connect, reconnect, or register late. Refresh the deferred subset
         // every turn instead of unlocking.
         let native = self.native_deferred_mcp();
+        let descriptions = crate::config::config().descriptions;
+        if self.locked_descriptions != descriptions {
+            self.locked_descriptions = descriptions;
+            self.unlock_tools();
+        }
         if self.locked_tools.is_some() && self.locked_tools_native_deferred != native {
             // The active provider's deferred-loading capability changed (model
             // or provider switch). The prefix changes with the provider anyway,

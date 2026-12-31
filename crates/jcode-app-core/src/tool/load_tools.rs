@@ -69,7 +69,8 @@ pub(crate) fn apply_deferral(
         return;
     }
     deferred.sort();
-    let mut loader = LoadToolsTool::new().to_definition();
+    let mut loader =
+        super::model_definition(&LoadToolsTool::new(), crate::config::config().descriptions);
     loader.description = format!(
         "Load these tools before first use: {}.",
         deferred.join(", ")
