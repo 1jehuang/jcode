@@ -306,7 +306,16 @@ fn test_schema_only_requires_tool() {
             crate::compaction::CompactionManager::new(),
         )),
     };
-    let schema = BatchTool::new(registry.downgrade()).parameters_schema();
+    let batch = BatchTool::new(registry.downgrade());
+    let schema = batch.parameters_schema();
+    for level in ["adaptive", "minimal", "never"] {
+        let policy = toml::from_str(&format!("tool_intents = '{level}'")).unwrap();
+        let def = crate::tool::model_definition(&batch, policy);
+        assert!(!def.description.contains("intent"));
+        let items = &def.input_schema["properties"]["tool_calls"]["items"];
+        assert_eq!(items["required"], serde_json::json!(["tool"]));
+        assert_eq!(items["properties"]["intent"].is_object(), level != "never");
+    }
 
     assert_eq!(
         schema["properties"]["tool_calls"]["items"]["required"],

@@ -113,6 +113,8 @@ fn is_mcp_tool_name(name: &str) -> bool {
 use std::sync::{LazyLock, RwLock as StdRwLock};
 use tokio::sync::RwLock;
 
+pub mod descriptions;
+pub(crate) use descriptions::model_definition;
 pub(crate) use jcode_tool_core::intent_schema_property;
 pub use jcode_tool_core::{StdinInputRequest, Tool, ToolContext, ToolExecutionMode};
 pub use jcode_tool_types::{ToolImage, ToolOutput};
@@ -653,13 +655,14 @@ impl Registry {
         allowed_tools: Option<&HashSet<String>>,
     ) -> Vec<ToolDefinition> {
         let tools = self.tools.read().await;
+        let policy = crate::config::config().descriptions;
         let mut defs: Vec<ToolDefinition> = tools
             .iter()
             .filter(|(name, _)| self.turn_allows(name))
             .filter(|(_, tool)| tool.model_visible())
             .filter(|(name, _)| allowed_tools.is_none_or(|set| self.tool_is_allowed(set, name)))
             .map(|(name, tool)| {
-                let mut def = tool.to_definition();
+                let mut def = model_definition(tool.as_ref(), policy);
                 // Use registry key as the tool name (important for MCP tools where
                 // the registry key is "mcp__server__tool" but Tool::name() returns
                 // just the raw tool name)
@@ -680,11 +683,8 @@ impl Registry {
         tools.keys().cloned().collect()
     }
 
-    /// Tool definitions a session may call, honoring its registered allow and
-    /// deny policy. Per-server MCP tools are always listed individually and
-    /// legacy `mcp_search`/`mcp_call` aliases stay hidden. Scripts may use
-    /// unified `mcp` discovery/calls or address server tools directly.
-    /// Used by `codemode`.
+    /// Codemode: session-filtered tools including per-server MCP definitions,
+    /// excluding legacy mcp_search and mcp_call aliases.
     pub(crate) async fn definitions_for_session(&self, session_id: &str) -> Vec<ToolDefinition> {
         let policy = session_tool_policy(session_id);
         let allowed = policy.as_ref().and_then(|p| p.allowed_tools.clone());

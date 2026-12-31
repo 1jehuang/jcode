@@ -590,6 +590,7 @@ pub struct Config {
 
     /// Built-in tool exposure configuration
     pub tools: ToolConfig,
+    pub descriptions: DescriptionConfig,
 
     /// Agent Client Protocol adapter configuration
     pub acp: AcpConfig,
@@ -765,6 +766,24 @@ impl McpToolsMode {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DescriptionFrequency {
+    Always,
+    Adaptive,
+    Minimal,
+    Never,
+}
+
+/// None keeps the original model instructions and tool schemas unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DescriptionConfig {
+    pub titles: Option<DescriptionFrequency>,
+    pub tool_intents: Option<DescriptionFrequency>,
+    pub intermediate_explanations: Option<DescriptionFrequency>,
 }
 
 /// Controls which tools are sent to the model.

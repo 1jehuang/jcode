@@ -26,12 +26,16 @@ impl App {
                 description: s.description.clone(),
             })
             .collect();
-        let (split, context_info) = crate::prompt::build_system_prompt_split(
+        let (mut split, context_info) = crate::prompt::build_system_prompt_split(
             skill_prompt.as_deref(),
             &available_skills,
             self.session.is_canary,
             memory_prompt,
             None,
+        );
+        crate::tool::descriptions::append_description_policy(
+            &mut split.static_part,
+            crate::config::config().descriptions,
         );
         self.context_info = context_info;
         split

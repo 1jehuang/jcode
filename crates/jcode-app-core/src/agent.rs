@@ -194,6 +194,7 @@ pub struct Agent {
     /// would get a surface built for the other path (for example
     /// `mcp_search` without `mcp_call` or any MCP tools).
     locked_tools_native_deferred: bool,
+    locked_descriptions: crate::config::DescriptionConfig,
     /// MCP tools already described to the model, either in the locked tool
     /// snapshot or by a late-tool transcript announcement.
     announced_mcp_tools: HashSet<String>,
@@ -412,6 +413,7 @@ impl Agent {
             mcp_late_register_resolved: false,
             last_recovery_compaction: None,
             locked_tools_native_deferred: false,
+            locked_descriptions: Default::default(),
             announced_mcp_tools: HashSet::new(),
             announced_mcp_scan_index: 0,
             agents_md_snapshot,
