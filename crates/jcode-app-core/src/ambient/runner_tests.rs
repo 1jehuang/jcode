@@ -329,3 +329,59 @@ async fn spawn_target_creates_one_child_session_and_runs_task() {
                 .contains("Spawned session handled task.")
     }));
 }
+
+#[test]
+fn headless_resume_drops_the_persisted_copy_of_its_own_reminder() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+
+    let session_id = "session_persisted_reminder_test";
+    let reminder = "[Scheduled task]\nA scheduled task for this session is now due.\n\nTask: Recover dropped watch";
+    let pending = "an unrelated queued interrupt";
+
+    let item = ScheduledItem {
+        id: "sched_persisted_reminder".to_string(),
+        scheduled_for: chrono::Utc::now(),
+        context: "Recover dropped watch".to_string(),
+        priority: Priority::Normal,
+        target: ScheduleTarget::Session {
+            session_id: session_id.to_string(),
+        },
+        created_by_session: session_id.to_string(),
+        created_at: chrono::Utc::now(),
+        working_dir: None,
+        task_description: None,
+        relevant_files: Vec::new(),
+        git_branch: None,
+        additional_context: None,
+    };
+    assert_eq!(
+        crate::ambient::format_scheduled_session_message(&item),
+        reminder
+    );
+
+    for content in [reminder, pending] {
+        crate::soft_interrupt_store::append(
+            session_id,
+            jcode_agent_runtime::SoftInterruptMessage {
+                content: content.to_string(),
+                images: Vec::new(),
+                urgent: false,
+                source: jcode_agent_runtime::SoftInterruptSource::System,
+                client_id: None,
+            },
+        )
+        .expect("persist interrupt");
+    }
+
+    super::drop_persisted_scheduled_reminder(session_id, reminder);
+
+    let remaining = crate::soft_interrupt_store::load(session_id).expect("load persisted");
+    assert_eq!(
+        remaining.len(),
+        1,
+        "only the reminder this resume delivers itself must be dropped"
+    );
+    assert_eq!(remaining[0].content, pending);
+}

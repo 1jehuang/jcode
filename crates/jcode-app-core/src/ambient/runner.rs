@@ -400,11 +400,16 @@ impl AmbientRunnerHandle {
             registry.register_selfdev_tools().await;
         }
 
+        // The failed live notify persisted its copy for a reconnect backstop.
+        // This resume delivers the reminder itself, so take the copy now:
+        // restore_session would otherwise queue it and run it a second time.
+        let reminder = ambient::format_scheduled_session_message(item);
+        drop_persisted_scheduled_reminder(session_id, &reminder);
+
         let mut agent = Agent::new(cycle_provider, registry);
         agent.set_debug(session.is_debug);
         agent.restore_session(session_id)?;
 
-        let reminder = ambient::format_scheduled_session_message(item);
         let _ = agent
             .run_once_capture_with_display_role(
                 &reminder,
@@ -1106,6 +1111,38 @@ impl AmbientRunnerHandle {
 enum VisibleCycleOutcome {
     Completed(Box<AmbientCycleResult>),
     FallBackHeadless,
+}
+
+/// Drop the persisted copy of a scheduled reminder that this headless resume is
+/// about to deliver itself, so `restore_session` does not queue it again. Other
+/// pending interrupts are preserved.
+fn drop_persisted_scheduled_reminder(session_id: &str, reminder: &str) {
+    let persisted = match crate::soft_interrupt_store::take(session_id) {
+        Ok(items) => items,
+        Err(err) => {
+            logging::warn(&format!(
+                "Ambient runner: failed to read persisted interrupts for {}: {}",
+                session_id, err
+            ));
+            return;
+        }
+    };
+    if persisted.is_empty() {
+        return;
+    }
+    let leftover: Vec<_> = persisted
+        .into_iter()
+        .filter(|entry| entry.content != reminder)
+        .collect();
+    if leftover.is_empty() {
+        return;
+    }
+    if let Err(err) = crate::soft_interrupt_store::overwrite(session_id, &leftover) {
+        logging::warn(&format!(
+            "Ambient runner: failed to keep pending interrupts for {}: {}",
+            session_id, err
+        ));
+    }
 }
 
 // ---------------------------------------------------------------------------
