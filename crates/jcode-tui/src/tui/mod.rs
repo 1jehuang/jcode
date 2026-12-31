@@ -815,6 +815,9 @@ pub trait TuiState {
     }
     fn cursor_pos(&self) -> usize;
     fn is_processing(&self) -> bool;
+    fn request_progress_pct(&self) -> Option<u8> {
+        None
+    }
     fn queued_messages(&self) -> &[String];
     /// Slash/shell commands queued with Ctrl+Enter to run after the turn.
     fn queued_commands(&self) -> &[String] {

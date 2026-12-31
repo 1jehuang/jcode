@@ -26,6 +26,8 @@ pub(super) struct PokeTiming {
 
 impl App {
     pub(super) fn start_visible_turn(&mut self) {
+        self.request_progress =
+            (crate::config::config().display.request_progress_every > 0).then(Default::default);
         self.poke_timing = PokeTiming::default();
         self.visible_turn_started = Some(Instant::now());
     }

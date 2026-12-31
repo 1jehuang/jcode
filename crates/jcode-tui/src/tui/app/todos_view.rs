@@ -38,6 +38,17 @@ impl App {
         ))
     }
 
+    // A previous request's completed plan may still be pinned. Only adopt a
+    // plan once this request has successfully used Todo.
+    pub(super) fn track_request_todos(&mut self) {
+        if self.request_progress.is_some() {
+            let state = self.current_todo_state();
+            if let Some(progress) = &mut self.request_progress {
+                progress.update_todos(&state.0);
+            }
+        }
+    }
+
     pub(super) fn remote_todos_refresh_due(&mut self) -> bool {
         // Any client that renders from a server snapshot must keep polling it.
         // A local resume seeds `remote_todos_payload` before History, and from
@@ -45,6 +56,7 @@ impl App {
         // froze at the resume snapshot while the stored plan kept advancing.
         if !(crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some())
             || !(self.todos_view_enabled
+                || self.request_progress.is_some()
                 || self.latest_todo_card_index().is_some()
                 || crate::config::config().display.pin_todos)
             || self
@@ -110,6 +122,11 @@ impl App {
         }
         self.remote_todos_payload = Some((session_id.clone(), payload));
         let state = self.current_todo_state();
+        if let Some(progress) = &mut self.request_progress
+            && progress.tracking_todos
+        {
+            progress.update_todos(&state.0);
+        }
         self.live_todo_worker_session = state
             .3
             .iter()

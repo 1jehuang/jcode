@@ -107,6 +107,9 @@ impl App {
     /// same logical tool surfaces under several aliases (e.g. `bash`/`shell`,
     /// `write`/`write_file`).
     pub(super) fn note_tool_completed(&mut self, tool_call: &ToolCall, is_error: bool) {
+        if let Some(progress) = &mut self.request_progress {
+            progress.observe(tool_call, is_error);
+        }
         if is_error {
             // A failed tool did not change the working tree or todos.
             return;
@@ -142,6 +145,7 @@ impl App {
             && let Some(session_id) = self.active_client_session_id().map(str::to_string)
         {
             super::helpers::invalidate_todos_cache(&session_id);
+            self.track_request_todos();
             self.request_remote_todos_refresh_soon();
             // Local sessions also receive TodoUpdated, while remote sessions only
             // observe the completed tool call. Refresh here as well so both paths

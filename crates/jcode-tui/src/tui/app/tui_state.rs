@@ -687,6 +687,12 @@ impl crate::tui::TuiState for App {
         self.is_processing || self.pending_queued_dispatch || self.split_launch_in_flight()
     }
 
+    fn request_progress_pct(&self) -> Option<u8> {
+        self.request_progress
+            .as_ref()
+            .map(|progress| progress.percent())
+    }
+
     fn queued_messages(&self) -> &[String] {
         &self.queued_messages
     }
