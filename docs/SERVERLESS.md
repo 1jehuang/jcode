@@ -452,7 +452,20 @@ chat ID, old receipt or matching directory cannot authorize a call.
 
 The gateway checks the independently verified account against the signed
 grant on both connections. Only the current authorized workspace can select
-or use its account's device. The laptop checks the pinned account, login,
+or use its account's device. During an admitted turn with `env` access,
+the gateway rechecks the original account 45 seconds before the turn's
+computer permission expires, or immediately if a cached grant is already
+in that window. A matching response **before** expiry renews that permission
+for one hour from confirmation without a phone prompt. Timeouts and transient
+failures retry with bounded backoff inside the old lease. A denial or changed
+identity closes access. There is no grace period, replay or renewal after
+the executor stops, and no credentials are saved for restart. This does not
+renew GitHub, handoff, inference or the laptop connection. If the laptop
+reconnects on the same gateway, the agent can list, wait and explicitly
+switch again in the same turn. A connection on a different gateway is not
+automatically visible to the old turn.
+
+The laptop checks the pinned account, login,
 local enrollment, grant lifetime, private worker namespace and directory on
 every call. Neither the service file nor the enrollment stores a bearer token.
 See `verification/hosted/README.md` for the exact bounded policy checks.

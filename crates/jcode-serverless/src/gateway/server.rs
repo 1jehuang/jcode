@@ -177,7 +177,16 @@ impl ServerlessGateway {
             initial_metrics.session_usage.start_release_refresh();
         }
         handlers.turn_executor = handlers.turn_executor.take().map(|executor| {
-            TenantContext::with_turn_grants(initial_metrics.hardware.wrap(executor), signer.clone())
+            let executor = TenantContext::with_turn_grants(
+                initial_metrics.hardware.wrap(executor),
+                signer.clone(),
+            );
+            match (&handlers.mobile_device, &handlers.account_verifier) {
+                (Some(_), Some(verify)) => {
+                    MobileWorkspace::with_device_renewal(executor, verify.clone())
+                }
+                _ => executor,
+            }
         });
         initial_metrics.idle = idle.clone();
         let metrics = Arc::new(StdMutex::new(initial_metrics));

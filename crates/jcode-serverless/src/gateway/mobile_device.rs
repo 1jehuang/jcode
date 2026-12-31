@@ -109,7 +109,7 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        workspace.authority().permits_device(
+        workspace.device_authority().permits_device(
             self.scope.permits_turn(
                 self.owner.as_key(),
                 workspace.tenant().as_key(),

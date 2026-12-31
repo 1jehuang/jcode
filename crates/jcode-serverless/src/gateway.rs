@@ -43,7 +43,7 @@ pub use mobile_device::{
     DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
     MobileDeviceHandler, valid_device_name, valid_mobile_id,
 };
-pub use mobile_http::MobileWorkspace;
+pub use mobile_http::{AccountCheckUnavailable, MobileWorkspace};
 mod onboarding;
 pub mod oplog;
 pub use onboarding::{
@@ -1119,7 +1119,7 @@ async fn handle_request(
             .await;
         }
         let store = crate::TenantStore::for_tenant(&storage_root, tenant_id.clone())?;
-        const GRANT_TTL_SECS: u64 = 3600;
+        use workspace_access::GRANT_TTL_SECS;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
         let mut imported_providers = 0usize;
         let mut stored_providers: Vec<String> = Vec::new();
