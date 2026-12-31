@@ -1115,31 +1115,12 @@ enum VisibleCycleOutcome {
 
 /// Drop the persisted copy of a scheduled reminder that this headless resume is
 /// about to deliver itself, so `restore_session` does not queue it again. Other
-/// pending interrupts are preserved.
+/// pending interrupts are preserved, and the store is only replaced once the new
+/// file is written, so a failed write keeps the old contents.
 fn drop_persisted_scheduled_reminder(session_id: &str, reminder: &str) {
-    let persisted = match crate::soft_interrupt_store::take(session_id) {
-        Ok(items) => items,
-        Err(err) => {
-            logging::warn(&format!(
-                "Ambient runner: failed to read persisted interrupts for {}: {}",
-                session_id, err
-            ));
-            return;
-        }
-    };
-    if persisted.is_empty() {
-        return;
-    }
-    let leftover: Vec<_> = persisted
-        .into_iter()
-        .filter(|entry| entry.content != reminder)
-        .collect();
-    if leftover.is_empty() {
-        return;
-    }
-    if let Err(err) = crate::soft_interrupt_store::overwrite(session_id, &leftover) {
+    if let Err(err) = crate::soft_interrupt_store::remove_by_content(session_id, reminder) {
         logging::warn(&format!(
-            "Ambient runner: failed to keep pending interrupts for {}: {}",
+            "Ambient runner: failed to drop the persisted reminder for {}: {}",
             session_id, err
         ));
     }
