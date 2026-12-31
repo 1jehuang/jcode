@@ -2,7 +2,7 @@
 //! connection may take replies from its immediate predecessor, never from
 //! itself or an older socket. Store only the chat, RPC ID, output and exit
 //! status. In particular, Bash titles can contain the full command.
-use super::{Duration, Frame, Instant, SystemTime};
+use super::{DeviceLease, Duration, Frame, Instant};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -19,7 +19,7 @@ struct Entry {
 
 struct Window {
     socket: Uuid,
-    expires: SystemTime,
+    lease: DeviceLease,
     entries: VecDeque<Entry>,
 }
 
@@ -40,18 +40,18 @@ impl Cache {
     pub(super) fn origin(&self) -> Option<Uuid> {
         let state = self.0.lock().unwrap();
         let current = state.current.as_ref()?;
-        (SystemTime::now() < current.expires).then_some(current.socket)
+        (!current.lease.remaining().is_zero()).then_some(current.socket)
     }
 
     pub(super) fn enabled(&self) -> bool {
         self.origin().is_some()
     }
 
-    pub(super) fn connected(&self, socket: Uuid, expires: SystemTime) {
+    pub(super) fn connected(&self, socket: Uuid, lease: DeviceLease) {
         let mut state = self.0.lock().unwrap();
         state.previous = state.current.replace(Window {
             socket,
-            expires,
+            lease,
             entries: VecDeque::new(),
         });
     }
@@ -80,7 +80,7 @@ impl Cache {
             let Some(window) = state.current.as_mut() else {
                 return;
             };
-            if window.socket != socket || SystemTime::now() >= window.expires {
+            if window.socket != socket || window.lease.remaining().is_zero() {
                 return;
             }
             if window.entries.len() == COUNT {
@@ -104,7 +104,7 @@ impl Cache {
     pub(super) fn take(&self, id: u64, session: &str) -> Option<Frame> {
         let mut state = self.0.lock().unwrap();
         let previous = state.previous.as_mut()?;
-        if SystemTime::now() >= previous.expires {
+        if previous.lease.remaining().is_zero() {
             return None;
         }
         let index = previous.entries.iter().position(|entry| {
@@ -124,7 +124,7 @@ impl Cache {
             for window in [current, previous].into_iter().flatten() {
                 window
                     .entries
-                    .retain(|e| e.at.elapsed() < KEEP && SystemTime::now() < window.expires);
+                    .retain(|e| e.at.elapsed() < KEEP && !window.lease.remaining().is_zero());
             }
         }
     }
@@ -133,6 +133,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     fn reply(id: u64) -> Frame {
         Frame::Result {
@@ -150,20 +151,20 @@ mod tests {
         let cache = Cache::default();
         assert!(cache.recorder("a").is_none());
         let expires = SystemTime::now() + Duration::from_secs(300);
-        cache.connected(Uuid::new_v4(), expires);
+        cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false));
         for id in 1..=COUNT as u64 + 1 {
             cache.recorder("a").unwrap()(&reply(id));
         }
         let late = cache.recorder("a").unwrap();
         assert!(cache.take(2, "a").is_none());
-        cache.connected(Uuid::new_v4(), expires);
+        cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false));
         late(&reply(100));
         assert!(cache.take(1, "a").is_none());
         assert!(cache.take(2, "b").is_none());
         assert!(cache.take(2, "a").is_some());
         assert!(cache.take(2, "a").is_none());
         cache.recorder("a").unwrap()(&reply(4));
-        cache.connected(Uuid::new_v4(), expires);
+        cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false));
         assert!(cache.take(100, "a").is_none());
         assert!(cache.take(3, "a").is_none());
         tokio::time::advance(KEEP).await;
@@ -174,7 +175,7 @@ mod tests {
     fn no_recovery_of_unconfirmed_results_or_expired_leases() {
         let cache = Cache::default();
         let expires = SystemTime::now() + Duration::from_secs(60);
-        cache.connected(Uuid::new_v4(), expires);
+        cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false));
         for metadata in [
             None,
             Some(serde_json::json!({"exit_code":0,"background":true})),
@@ -197,7 +198,7 @@ mod tests {
             *title = Some("x".repeat(MAX_BYTES));
         }
         cache.recorder("a").unwrap()(&titled);
-        cache.connected(Uuid::new_v4(), expires);
+        cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false));
         assert!(cache.take(1, "a").is_none());
         assert!(cache.take(2, "a").is_none());
         assert!(matches!(
@@ -205,9 +206,10 @@ mod tests {
             Some(Frame::Result { title: None, .. })
         ));
         cache.recorder("a").unwrap()(&reply(3));
-        cache.0.lock().unwrap().current.as_mut().unwrap().expires = SystemTime::UNIX_EPOCH;
+        cache.0.lock().unwrap().current.as_mut().unwrap().lease =
+            DeviceLease::new(SystemTime::UNIX_EPOCH, false);
         assert!(cache.recorder("a").is_none());
-        cache.connected(Uuid::new_v4(), expires);
+        cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false));
         assert!(cache.take(3, "a").is_none());
     }
 }

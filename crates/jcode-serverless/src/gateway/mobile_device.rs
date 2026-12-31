@@ -3,7 +3,9 @@
 //! may publish a device. No worker-supplied string ever selects a tenant.
 use super::*;
 
+mod lease;
 mod scope;
+pub use lease::{DeviceCheck, DeviceLease};
 pub use scope::DeviceScope;
 
 #[cfg(test)]
@@ -47,7 +49,7 @@ pub struct MobileDevice {
     status: bool,
     form_v1: bool,
     receipts: Option<ReceiptLink>,
-    expires: Instant,
+    lease: DeviceLease,
     draining: Arc<AtomicBool>,
 }
 
@@ -89,7 +91,7 @@ impl MobileDevice {
         self.form_v1
     }
     pub fn remaining(&self) -> Duration {
-        self.expires.saturating_duration_since(Instant::now())
+        self.lease.remaining()
     }
     pub fn draining(&self) -> bool {
         self.draining.load(Ordering::Acquire)
@@ -159,6 +161,12 @@ impl MobileDevice {
         }
         let mut headers =
             WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
+        if self.lease.renewable() {
+            headers.insert_str(
+                headers.len() - 2,
+                &format!("{}: {}\r\n", DeviceLease::HEADER, DeviceLease::VERSION),
+            );
+        }
         if let Some(link) = &self.receipts {
             headers.insert_str(
                 headers.len() - 2,
@@ -191,6 +199,7 @@ pub(super) struct Headers {
     status: Option<bool>,
     form_v1: bool,
     receipts: bool,
+    renewable: bool,
     previous: Option<Uuid>,
 }
 
@@ -200,6 +209,9 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            DeviceLease::HEADER => {
+                val == DeviceLease::VERSION && !std::mem::replace(&mut self.renewable, true)
+            }
             MobileDevice::RECEIPT_HEADER => {
                 if std::mem::replace(&mut self.receipts, true) {
                     return false;
@@ -313,11 +325,15 @@ impl Headers {
         }
         let verified =
             tokio::time::timeout(REQUEST_READ_TIMEOUT, verify(account.expose().to_owned())).await;
-        drop(account);
-        let remaining = expires.saturating_sub(now_unix_s()).min(3600);
-        let account = verified.ok().and_then(Result::ok);
-        if !workspace_access::authenticated(tenant.as_key(), account.as_ref().map(TenantId::as_key))
-            || remaining == 0
+        let until = UNIX_EPOCH
+            .checked_add(Duration::from_secs(expires))
+            .unwrap_or(UNIX_EPOCH);
+        let lease = DeviceLease::new(until, self.renewable);
+        let identity = verified.ok().and_then(Result::ok);
+        if !workspace_access::authenticated(
+            tenant.as_key(),
+            identity.as_ref().map(TenantId::as_key),
+        ) || lease.remaining().is_zero()
         {
             return respond(
                 &mut stream,
@@ -328,7 +344,7 @@ impl Headers {
             .await;
         }
         let device = MobileDevice {
-            owner: tenant,
+            owner: tenant.clone(),
             scope,
             name,
             directory,
@@ -339,8 +355,28 @@ impl Headers {
                 previous: self.previous,
             }),
             draining,
-            expires: Instant::now() + Duration::from_secs(remaining),
+            lease: lease.clone(),
         };
-        attach(device, stream).await
+        // No bearer in MobileDevice, the RPC dispatcher, or any detached task.
+        // The original authenticated request alone owns both futures. This
+        // also works while a gateway drains and new HTTP traffic goes elsewhere.
+        let credential = self.renewable.then_some(account);
+        let maintain = lease.maintain(|| async {
+            let Some(token) = &credential else {
+                return DeviceCheck::Denied;
+            };
+            match verify(token.expose().to_owned()).await {
+                Ok(checked) if checked == tenant => DeviceCheck::Confirmed(
+                    SystemTime::now() + Duration::from_secs(workspace_access::GRANT_TTL_SECS),
+                ),
+                Err(e) if e.is::<AccountCheckUnavailable>() => DeviceCheck::Unavailable,
+                _ => DeviceCheck::Denied,
+            }
+        });
+        tokio::select! {
+            biased;
+            _ = maintain => Ok(()),
+            result = attach(device, stream) => result,
+        }
     }
 }

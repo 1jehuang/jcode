@@ -5,7 +5,9 @@ use super::{Frame, ROUTED, Wire, WorkerLifecycle, serve_worker};
 use crate::serverless_client::{DEFAULT_SERVERLESS_URL, SERVERLESS_URL_ENV};
 use crate::subscription_catalog as catalog;
 use anyhow::{Context, Result, bail, ensure};
-use jcode_serverless::gateway::{DeviceScope, valid_device_name, valid_mobile_id};
+use jcode_serverless::gateway::{
+    DeviceCheck, DeviceLease, DeviceScope, valid_device_name, valid_mobile_id,
+};
 use jcode_serverless::{SecretString, TenantId};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -158,10 +160,45 @@ impl Device {
         .await
     }
 
+    /// One serving task per registration, not one per authorization period.
+    async fn serve_authorized<S, F>(
+        &self,
+        stream: S,
+        wire: Wire,
+        login: &Login,
+        awake: Awake,
+        lease: &DeviceLease,
+        check: impl FnMut() -> F + Send,
+    ) -> Result<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        F: Future<Output = DeviceCheck> + Send,
+    {
+        let serving = self.serve(
+            stream,
+            wire,
+            Lease::SignedIn {
+                login,
+                permission: lease.clone(),
+                awake,
+            },
+        );
+        tokio::select! {
+            biased;
+            denied = lease.maintain(check) => {
+                if denied && !awake.resumed() {
+                    bail!("Jcode Cloud refused device renewal. Check your sign-in.");
+                }
+                Ok(())
+            }
+            result = serving => result,
+        }
+    }
+
     async fn run<S>(
         &self,
         login: &Login,
-        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, Wire, SystemTime), http::Failure>,
+        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, Wire, DeviceLease), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -187,7 +224,7 @@ impl Device {
         &self,
         login: &Login,
         awake: Awake,
-        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, Wire, SystemTime), http::Failure>,
+        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, Wire, DeviceLease), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -203,37 +240,31 @@ impl Device {
             // Login verification may outlast a grant. Drop that socket before
             // polling the worker even once and use the usual retry backoff.
             let connection = match connection {
-                Ok(Ok((stream, wire, expires))) => {
+                Ok(Ok((stream, wire, lease))) => {
                     login.refresh()?;
-                    expires
-                        .duration_since(SystemTime::now())
-                        .map(|remaining| (stream, wire, expires, remaining))
-                        .map_err(|_| http::Failure::Retry)
+                    Ok((stream, wire, lease))
                 }
                 Ok(Err(failure)) => Err(failure),
                 Err(_) => Err(http::Failure::Retry),
             };
             match connection {
-                Ok((stream, wire, expires, remaining)) if !remaining.is_zero() => {
+                Ok((stream, wire, lease)) if !lease.remaining().is_zero() => {
                     previously_connected = true;
                     eprintln!(
                         "Connected. Select {} with the env tool in Cloud.",
                         self.name
                     );
                     let connected = Instant::now();
-                    // Drop active work and obtain a fresh grant even if the gateway
-                    // does not close the socket at the end of the lease.
-                    let serving = self.serve(
-                        stream,
-                        wire,
-                        Lease::SignedIn {
-                            login,
-                            expires,
-                            awake,
-                        },
-                    );
-                    if let Ok(Err(error)) = timeout(remaining, serving).await
-                        && SystemTime::now() < expires
+                    let result = self
+                        .serve_authorized(stream, wire, login, awake, &lease, || {
+                            http::renew(login, awake)
+                        })
+                        .await;
+                    if result.is_err() && lease.remaining().is_zero() && !awake.resumed() {
+                        return result;
+                    }
+                    if let Err(error) = result
+                        && !lease.remaining().is_zero()
                         && !awake.resumed()
                         && !error.is::<std::io::Error>()
                         && !error.is::<tokio::time::error::Elapsed>()
@@ -356,7 +387,7 @@ impl Login {
 enum Lease<'a> {
     SignedIn {
         login: &'a Login,
-        expires: SystemTime,
+        permission: DeviceLease,
         awake: Awake,
     },
     #[cfg(test)]
@@ -368,7 +399,7 @@ impl Lease<'_> {
         match self {
             Self::SignedIn {
                 login,
-                expires,
+                permission,
                 awake,
             } => {
                 // Never authorize a call from the identity in the frame or wait
@@ -376,7 +407,7 @@ impl Lease<'_> {
                 // too, since the async timer may not advance during suspend.
                 login.refresh()?;
                 ensure!(
-                    !awake.resumed() && SystemTime::now() < *expires,
+                    !awake.resumed() && !permission.remaining().is_zero(),
                     "Device grant expired"
                 );
                 Ok(&login.tenant)

@@ -117,12 +117,11 @@ impl Pool {
                 }
                 let _presence = device.presence(&client.alive);
                 pool.changed.notify_waiters();
-                let expiration = tokio::time::sleep(device.remaining());
-                tokio::pin!(expiration);
+                // The authenticated upgrade owns the renewable deadline. A
+                // second, fixed timer here would tear down a renewed link.
                 loop {
                     tokio::select! {
                         _ = &mut disconnected => break,
-                        _ = &mut expiration => break,
                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
                             // During a rolling deployment an idle CLI reconnects to
                             // the new generation. Don't sever an attached turn.

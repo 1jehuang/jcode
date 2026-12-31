@@ -358,7 +358,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     let conflict = timeout(
         Duration::from_secs(1),
         device(home.root()).run(&login, async |_| {
-            Err::<(DuplexStream, Wire, SystemTime), _>(http::Failure::Conflict)
+            Err::<(DuplexStream, Wire, DeviceLease), _>(http::Failure::Conflict)
         }),
     )
     .await?
@@ -374,7 +374,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
                 1 => Ok((
                     tokio::io::duplex(256).0,
                     Wire::Json,
-                    SystemTime::now() + Duration::from_secs(60),
+                    DeviceLease::new(SystemTime::now() + Duration::from_secs(60), false),
                 )),
                 2 => Err(http::Failure::Conflict), // old slot not yet released
                 8 => Err(http::Failure::Stop("denied")),

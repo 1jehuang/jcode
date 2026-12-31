@@ -51,6 +51,7 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         assert_eq!(headers[AUTHORIZATION], "Bearer token-canary");
         assert!(headers[AUTHORIZATION].is_sensitive() && headers[GRANT_HEADER].is_sensitive());
         assert_eq!(headers[UPGRADE], MOBILE_DEVICE_PROTOCOL);
+        assert_eq!(headers[DeviceLease::HEADER], DeviceLease::VERSION);
         assert_eq!(headers[CONNECTION], "Upgrade");
         assert_eq!(headers[ENV_NAME_HEADER], "xps14");
         assert_eq!(headers[WORKDIR_HEADER], "/work dir");
@@ -163,7 +164,7 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\nfirst\n"
     );
     let (response, mut peer) = loopback(request, reply).await;
-    let (mut stream, wire) = upgraded(
+    let (mut stream, wire, lease) = upgraded(
         response,
         &device,
         SystemTime::now() + Duration::from_secs(60),
@@ -171,6 +172,7 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
     .await
     .unwrap();
     assert_eq!(wire, Wire::Json);
+    assert!(!lease.renewable());
     let mut bytes = [0; 6];
     timeout(Duration::from_secs(5), stream.read_exact(&mut bytes))
         .await
@@ -208,7 +210,7 @@ async fn shared_worker_wire_keeps_scope_checks_after_upgrade() -> anyhow::Result
         String::from_utf8(bytes)?
     );
     let (response, peer) = loopback(request, reply).await;
-    let (stream, wire) = upgraded(
+    let (stream, wire, _) = upgraded(
         response,
         &device,
         SystemTime::now() + Duration::from_secs(60),
@@ -271,6 +273,12 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         "HTTP/1.1 307 Moved\r\nLocation: https://other.invalid".to_owned(),
         "HTTP/1.1 200 OK".to_owned(),
         "HTTP/1.1 403 Denied".to_owned(),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-device-lease: v2"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-device-lease: v1\r\nx-jcode-device-lease: v1"
+        ),
         format!(
             "HTTP/1.0 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}"
         ),
@@ -368,7 +376,7 @@ async fn owner_returns_actual_exit_after_broken_frame_without_reexecuting() -> a
         let (response, stream) = loopback(request, format!(
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nX-Jcode-Worker-Wire: form.v1\r\nx-jcode-owner-receipts: {nonce}\r\n\r\n"
         )).await;
-        let (worker, wire) = upgraded(response, &device, expires).await.unwrap();
+        let (worker, wire, _) = upgraded(response, &device, expires).await.unwrap();
         assert_eq!(wire, Wire::FormV1);
         (worker, BufReader::new(stream), wire)
     };
