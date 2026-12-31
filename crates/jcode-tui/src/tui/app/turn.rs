@@ -1022,6 +1022,7 @@ impl App {
                     return Ok(());
                 }
                 if let Some(message) = self.interleave_message.take() {
+                    self.reset_request_progress();
                     self.poke_timing.guard = Default::default();
                     let user = Message::user_with_images(
                         &message,

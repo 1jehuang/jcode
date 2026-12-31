@@ -181,6 +181,37 @@ fn rollback() -> StreamEvent {
 mod usage;
 
 #[tokio::test]
+async fn request_progress_resets_on_inline_redirect() -> Result<()> {
+    use crate::tui::TuiState;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let (mut app, _) = fixture(&Script::new(Mode::Raw, vec![end()])).await;
+    let progress = app.request_progress.insert(Default::default());
+    progress.update_todos(&[]);
+    progress.observe(
+        &ToolCall {
+            id: "step".into(),
+            name: "read".into(),
+            input: serde_json::json!({"progress_pct":90}),
+            intent: None,
+            thought_signature: None,
+        },
+        false,
+    );
+    assert_eq!(app.request_progress_pct(), Some(90));
+    app.interleave_message = Some("Change scope".into());
+    app.run_inline_turn(
+        wait::InlineView::default(),
+        &mut futures::stream::pending(),
+        None,
+    )
+    .await?;
+    assert!(app.interleave_message.is_none());
+    assert_eq!(app.request_progress_pct(), Some(0));
+    assert!(!app.request_progress.as_ref().unwrap().tracking_todos);
+    Ok(())
+}
+
+#[tokio::test]
 async fn inline_provider_block_follows_partial_output_without_inventing_an_answer() -> Result<()> {
     use jcode_core::provider_block::ProviderBlock;
 

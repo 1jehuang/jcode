@@ -1,5 +1,39 @@
-use super::ToolCall;
+use super::{App, ToolCall};
+use crate::bus::{BatchProgress, BatchSubcallState};
 use crate::todo::TodoItem;
+
+impl App {
+    // Human input can change the scope without starting a new turn.
+    pub(super) fn reset_request_progress(&mut self) {
+        if let Some(progress) = &mut self.request_progress {
+            *progress = Default::default();
+        }
+    }
+
+    pub(super) fn receive_batch_progress(&mut self, batch: BatchProgress) {
+        // Snapshots are cumulative. A later sibling must not re-adopt a pre-redirect write.
+        let previous = self.batch_progress.as_ref().filter(|old| {
+            old.session_id == batch.session_id && old.tool_call_id == batch.tool_call_id
+        });
+        if self.request_progress.is_some()
+            && self.active_client_session_id() == Some(batch.session_id.as_str())
+            && batch.subcalls.iter().enumerate().any(|(i, child)| {
+                matches!(child.state, BatchSubcallState::Succeeded)
+                    && crate::tool::request_progress::writes_todos(
+                        &child.tool_call.name,
+                        &child.tool_call.input,
+                    )
+                    && !previous
+                        .and_then(|old| old.subcalls.get(i))
+                        .is_some_and(|prior| matches!(prior.state, BatchSubcallState::Succeeded))
+            })
+        {
+            self.track_request_todos();
+            self.request_remote_todos_refresh_soon();
+        }
+        self.batch_progress = Some(batch);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct RequestProgress {

@@ -22,10 +22,12 @@ not time remaining. It starts at zero and can go backwards.
 - A successful `agentgrep`, `apply_patch`, `bash`, `batch`, `edit`, `read`,
   `todo` or `write` call can carry an integer `progress_pct`. Missing or invalid
   estimates are ignored. A failed call clears the model estimate.
-- After this request updates Todo, completed items divided by total items
-  supply a second estimate, even if the pinned card is hidden. When both
+- A successful Todo write, including one inside `batch`, starts tracking the
+  plan. Reading an earlier plan does not. Completed items divided by total
+  items supply a second estimate, even if the pinned card is hidden. When both
   estimates are available, the row shows their mean. Adding tasks or reopening
   work can lower it. An old pinned plan alone cannot start a new turn at 99%.
+- Redirecting a running request resets both estimates in local and remote sessions.
 - The indicator is live only. It stops with the turn, including on error or
   interruption. It never goes above 99% or substitutes for an actual result.
 

@@ -15,7 +15,7 @@ fn request_progress_tracks_the_visible_turn_and_changing_plan() {
     let mut call = ToolCall {
         id: "step".into(),
         name: "todo".into(),
-        input: serde_json::json!({"progress_pct":70}),
+        input: serde_json::json!({"progress_pct":70,"update":[{"name":"Task","status":"completed"}]}),
         intent: None,
         thought_signature: None,
     };
@@ -60,4 +60,87 @@ fn request_progress_tracks_the_visible_turn_and_changing_plan() {
     assert_eq!(app.request_progress_pct(), None);
     app.start_visible_turn();
     assert_ne!(app.request_progress_pct(), Some(99));
+}
+
+fn progress_with_saved_plan() -> (App, ToolCall) {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("progress-session".into());
+    app.is_processing = true;
+    app.request_progress = Some(Default::default());
+    app.receive_remote_todos(
+        "progress-session".into(),
+        serde_json::json!({"todos":[pinned_band_todo("1", "Old", "completed")]}).to_string(),
+    );
+    let call = ToolCall {
+        id: "step".into(),
+        name: "todo".into(),
+        input: serde_json::json!({"intent":"Read plan","phases":null,"update":null}),
+        intent: None,
+        thought_signature: None,
+    };
+    (app, call)
+}
+
+#[test]
+fn request_progress_does_not_adopt_a_plan_on_read_or_failure() {
+    use crate::tui::TuiState;
+    let _env = crate::storage::lock_test_env();
+    let (mut app, mut call) = progress_with_saved_plan();
+    app.note_tool_completed(&call, false);
+    assert_eq!(app.request_progress_pct(), Some(0));
+    call.input = serde_json::json!({"update":[{"name":"Old","status":"completed"}]});
+    app.note_tool_completed(&call, true);
+    assert_eq!(app.request_progress_pct(), Some(0));
+    app.note_tool_completed(&call, false);
+    assert_eq!(app.request_progress_pct(), Some(99));
+}
+
+#[test]
+fn request_progress_adopts_only_successful_batched_writes() {
+    use crate::bus::{BatchProgress, BatchSubcallProgress, BatchSubcallState};
+    use crate::tui::TuiState;
+    let _env = crate::storage::lock_test_env();
+    let (mut app, mut call) = progress_with_saved_plan();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    let mut send = |app: &mut App, call: &ToolCall, state| {
+        let running = matches!(state, BatchSubcallState::Running);
+        let progress = BatchProgress {
+            session_id: "progress-session".into(),
+            tool_call_id: "batch".into(),
+            total: 1,
+            completed: usize::from(!running),
+            last_completed: (!running).then(|| call.name.clone()),
+            running: if running { vec![call.clone()] } else { vec![] },
+            subcalls: vec![BatchSubcallProgress {
+                index: 1,
+                tool_call: call.clone(),
+                state,
+            }],
+        };
+        app.handle_server_event(
+            crate::protocol::ServerEvent::BatchProgress { progress },
+            &mut remote,
+        );
+    };
+    send(&mut app, &call, BatchSubcallState::Succeeded);
+    assert_eq!(app.request_progress_pct(), Some(0));
+    call.input = serde_json::json!({"add":[{"name":"New","status":"pending"}]});
+    send(&mut app, &call, BatchSubcallState::Running);
+    assert_eq!(app.request_progress_pct(), Some(0));
+    send(&mut app, &call, BatchSubcallState::Failed);
+    assert_eq!(app.request_progress_pct(), Some(0));
+    send(&mut app, &call, BatchSubcallState::Succeeded);
+    app.receive_remote_todos(
+        "progress-session".into(),
+        serde_json::json!({"todos":[pinned_band_todo("1", "Old", "completed"),
+            pinned_band_todo("2", "New", "pending")]})
+        .to_string(),
+    );
+    assert_eq!(app.request_progress_pct(), Some(50));
+    app.reset_request_progress();
+    send(&mut app, &call, BatchSubcallState::Succeeded);
+    assert_eq!(app.request_progress_pct(), Some(0)); // Replayed snapshot, not another write.
 }

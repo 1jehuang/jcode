@@ -39,7 +39,7 @@ impl App {
     }
 
     // A previous request's completed plan may still be pinned. Only adopt a
-    // plan once this request has successfully used Todo.
+    // plan once this request has successfully written to Todo.
     pub(super) fn track_request_todos(&mut self) {
         if self.request_progress.is_some() {
             let state = self.current_todo_state();

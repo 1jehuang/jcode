@@ -30,6 +30,11 @@ pub(super) fn strip(name: &str, input: &mut Value) {
     }
 }
 
+pub fn writes_todos(name: &str, input: &Value) -> bool {
+    jcode_tool_types::resolve_tool_name(name) == "todo"
+        && super::todo::todo_write_mode(input) != "read"
+}
+
 pub fn estimate(name: &str, input: &Value) -> Option<u8> {
     if !eligible(jcode_tool_types::resolve_tool_name(name)) {
         return None;

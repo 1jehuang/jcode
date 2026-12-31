@@ -145,7 +145,9 @@ impl App {
             && let Some(session_id) = self.active_client_session_id().map(str::to_string)
         {
             super::helpers::invalidate_todos_cache(&session_id);
-            self.track_request_todos();
+            if crate::tool::request_progress::writes_todos(&name, &tool_call.input) {
+                self.track_request_todos();
+            }
             self.request_remote_todos_refresh_soon();
             // Local sessions also receive TodoUpdated, while remote sessions only
             // observe the completed tool call. Refresh here as well so both paths

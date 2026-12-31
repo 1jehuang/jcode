@@ -374,7 +374,7 @@ fn handle_server_event_inner(
             revised_prompt,
         ),
         ServerEvent::BatchProgress { progress } => {
-            app.batch_progress = Some(progress);
+            app.receive_batch_progress(progress);
             false
         }
         ServerEvent::KvCacheMiss {
