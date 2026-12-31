@@ -350,7 +350,21 @@ async fn pre_tool_gate_fails_closed_on_timeout_and_kill() {
         );
     }
 
-    // Hook that exits 137 (e.g. SIGKILL): must fail closed by default.
+    // Hook that dies from a signal has no exit code: must fail closed by default.
+    let signalled = write_executable_script(temp.path(), "signal.sh", "#!/bin/sh\nkill -KILL $$\n");
+    {
+        let _env = gate_test_config(&signalled.to_string_lossy(), 5000);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { ref reason } if reason.contains("signal")),
+            "expected signal death to fail closed, got {decision:?}"
+        );
+    }
+
+    // Hook that exits 137 on its own (a shell reporting a killed child): must
+    // fail closed by default.
     let killed = write_executable_script(temp.path(), "kill137.sh", "#!/bin/sh\nexit 137\n");
     {
         let _env = gate_test_config(&killed.to_string_lossy(), 5000);

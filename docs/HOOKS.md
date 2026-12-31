@@ -199,9 +199,10 @@ ignored, so plain exit-code scripts keep working. Recognized fields:
 - `additionalContext` and `systemMessage` are appended to the tool result
   (or block error) under a `[pre_tool context]` marker.
 
-Fail-open is deliberate: a broken policy script should degrade to "no policy"
-rather than brick every session. If you need fail-closed semantics, make the
-hook itself robust (it is your trust boundary, not jcode).
+Fail-closed is the default because a gate that cannot answer is not a policy: a
+crashed or missing hook must not silently allow every call. A broken hook
+therefore blocks tool calls until it is fixed. Set `pre_tool_fail_mode = "open"`
+only if you would rather degrade to "no policy" than stop the session.
 
 ## Tool-input transformers: `pre_tool_transform`
 
