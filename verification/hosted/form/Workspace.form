@@ -49,6 +49,21 @@ theorem ws_across (s t : LsState) (o : Nat) (turn target : WsRef) (first last : 
     (ws_at s o turn target first (ws_first (wsAt s o turn target first) (wsAt t o turn target last) h))
     (ws_at t o turn target last (ws_second (wsAt s o turn target first) (wsAt t o turn target last) h))
 
+# A renewal does not count as a selection. Even a successful refresh cannot
+# transfer the selected socket or the turn to a replacement registration.
+def wsRefresh (before after : LsState) (o : Nat) (turn link : WsRef)
+    (picked live remote inTime present sameOwner extends : Bit) : Bit :=
+  wsAcross before after o turn link picked
+    (wsRenew (wsActive live remote inTime) (wsAccount present remote sameOwner) extends)
+
+theorem ws_refresh (before after : LsState) (o : Nat) (turn link : WsRef)
+    (picked live remote inTime present sameOwner extends : Bit) :
+    Holds (wsRefresh before after o turn link picked live remote inTime present sameOwner extends) ->
+    WsAcross before after o turn link picked
+      (wsRenew (wsActive live remote inTime) (wsAccount present remote sameOwner) extends) :=
+  ws_across before after o turn link picked
+    (wsRenew (wsActive live remote inTime) (wsAccount present remote sameOwner) extends)
+
 # Laptop: an actual selection (not enumeration) precedes dispatch. The
 # request/env permit is checked at selection, device authority at dispatch.
 def wsLaptop (picked now : LsState) (o : Nat) (turn link : WsRef)

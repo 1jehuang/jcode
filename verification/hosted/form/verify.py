@@ -20,8 +20,8 @@ THEOREMS = """
 first second pair nonzero pin_valid join present valid_pin revoked replacement changed unchanged
 nil append projection projected_history observation interleaved
 search_scope search_allowed search_solo
-required rule account turn active selection device guest git bound source
-at turn_pin target_pin stable across laptop peer_owner upload guard upload_source upload_origin
+required rule account turn active renew selection device guest git bound source
+at turn_pin target_pin stable across refresh laptop peer_owner upload guard upload_source upload_origin
 change_in_trace dispatch_ok upload_ok no_implicit no_inherit no_reconnect no_owner_git wrong_peer
 upload_cancelled ticket_reused
 """.split()
@@ -36,6 +36,8 @@ FAULTS = {
     'wrong-owner': ('Registry', 'wsPin', '(beq (lsOwner s (wsSlot r)) owner)', 'yes', 'ws_pin_valid'),
     'name-not-pin': ('Registry', 'wsPin', '(beq (lsGen s (wsSlot r)) (wsGen r))', 'yes', 'ws_pin_valid'),
     'implicit-device': ('Workspace', 'wsLaptop', 'andB explicit', 'andB yes', 'ws_laptop'),
+    'late-refresh': ('Workspace', 'wsRefresh', 'live remote inTime)', 'live remote yes)', 'ws_refresh'),
+    'unverified-renewal': ('Gates', 'wsRenew', 'andB authenticated', 'andB yes', 'ws_renew'),
     'omit-turn': ('Workspace', 'wsAt', '(wsPin s o turn)', 'yes', 'ws_at'),
     'old-snapshot': ('Workspace', 'wsAcross', 'wsAt t o', 'wsAt s o', 'ws_across'),
     'public-guest': ('Workspace', 'wsIssue', 'andB private', 'andB yes', 'ws_upload'),

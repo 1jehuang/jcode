@@ -72,6 +72,25 @@ fn hosted_device_requires_current_selection() {
     );
 }
 
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_device_renewal_requires_live_owner() {
+    let origin = turn();
+    let now: u64 = kani::any();
+    let verified = kani::any::<bool>().then(label);
+    let remote = origin.tenant != "local";
+    let (next, overflow) = now.overflowing_add(3600);
+    let authorized = form_gates::renew(
+        form_gates::active(origin.live, remote, now < origin.expires),
+        form_gates::account(verified.is_some(), remote, verified == Some(origin.tenant)),
+        !overflow && next > origin.expires,
+    );
+    assert!(
+        origin.renewed_device_expiry(verified, now) == authorized.then_some(next),
+        "only a freshly verified live owner gains one bounded device lease"
+    );
+}
+
 fn ipv4() -> Ipv4Addr {
     Ipv4Addr::from(kani::any::<[u8; 4]>())
 }
