@@ -478,6 +478,10 @@ async fn metadata(
     Ok(output)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "HTTP dispatch entry point: the header state is already paired, and bundling further would push the caller past its code-size budget"
+)]
 pub(super) async fn handle(
     stream: &mut TcpStream,
     ctx: &TenantContext,

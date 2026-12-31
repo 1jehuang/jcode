@@ -94,6 +94,10 @@ mod tests {
     const SCOPE: &str = "owner::mobile::session_exec-a";
 
     #[tokio::test]
+    #[expect(
+        clippy::async_yields_async,
+        reason = "the receiver is handed out of the join and awaited after the ack, so awaiting it inside would deadlock"
+    )]
     async fn only_one_admitted_call_can_acknowledge_a_request() {
         let registry = Arc::new(TurnCancellations::default());
         let active = registry

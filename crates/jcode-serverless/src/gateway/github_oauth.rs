@@ -4,7 +4,7 @@
 use super::{AccountVerifier, SecretString, TenantId};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Semaphore};
 use zeroize::Zeroizing;
 
@@ -82,7 +82,7 @@ impl Broker {
             .redirect(reqwest::redirect::Policy::none())
             // Both authorization codes and refresh tokens are single-use.
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(10))
             .build()
             .ok()?;
         Some(Self {

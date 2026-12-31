@@ -1,7 +1,7 @@
 use super::*;
 use crate::gateway::{GatewayHandlers, GatewayMetrics, TenantGrantSigner, handle_request};
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::Mutex};
+use std::{net::SocketAddr, sync::Mutex, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     net::TcpListener,
@@ -177,7 +177,7 @@ async fn listen(root: &std::path::Path, upstream: Option<SocketAddr>) -> SocketA
         account_verifier: Some(Arc::new(|account| {
             Box::pin(async move {
                 anyhow::ensure!(account == "account-fixture");
-                Ok(TenantId::remote("fixture")?)
+                TenantId::remote("fixture")
             })
         })),
         ..Default::default()

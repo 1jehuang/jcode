@@ -32,6 +32,10 @@ pub(super) fn uuid(id: &str) -> bool {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the variant mirrors the wire's unknown_outcome reason, not the enum name"
+)]
 pub(super) enum Outcome {
     Executing,
     Committed,
