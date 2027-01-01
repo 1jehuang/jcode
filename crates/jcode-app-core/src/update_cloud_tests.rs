@@ -171,3 +171,95 @@ fn only_one_update_publisher_at_a_time() -> Result<()> {
     assert!(install_lock(dir.path()).is_ok());
     Ok(())
 }
+
+#[test]
+fn older_official_cache_is_not_a_pin_but_source_custom_and_newer_versions_are() {
+    let allowed = |meta: &UpdateMetadata| metadata_allows(meta, "v1.3.0", Stable);
+    let mut meta = UpdateMetadata::default();
+    assert!(allowed(&meta));
+    for (tag, ok) in [
+        ("v1.2.0", true),
+        ("v1.3.0", true),
+        ("v1.4.0", false),
+        ("v1.2.0-preview.1", false),
+        ("main-local", false),
+    ] {
+        meta.installed_version = Some(tag.into());
+        meta.installed_from = Some(official_source(tag));
+        assert_eq!(allowed(&meta), ok, "{tag}");
+    }
+    meta.installed_version = Some("v1.2.0".into());
+    for source in [
+        "source",
+        "https://example.com/release",
+        &official_source("v1.1.0"),
+    ] {
+        meta.installed_from = Some(source.into());
+        assert!(!allowed(&meta));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_default_home_only_falls_back_to_missing_standard_launcher() -> Result<()> {
+    use jcode_env::EnvVarGuard as Env;
+    let _guard = crate::storage::lock_test_env();
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let _user = Env::set("HOME", home);
+    let _install = Env::remove("JCODE_INSTALL_DIR");
+    let _default = Env::set("JCODE_HOME", home.join(".jcode"));
+    let layout = Layout::load()?;
+    assert_eq!(layout.launcher, home.join(".local/bin/jcode"));
+    assert!(!layout.builds.exists());
+    {
+        let _private = Env::set("JCODE_HOME", home.join("other"));
+        assert_eq!(Layout::load()?.launcher, home.join("other/bin/jcode"));
+    }
+    {
+        let _custom = Env::set("JCODE_INSTALL_DIR", home.join("custom"));
+        assert_eq!(Layout::load()?.launcher, home.join("custom/jcode"));
+    }
+    let pinned = home.join(".jcode/bin/jcode");
+    fs::create_dir_all(pinned.parent().unwrap())?;
+    std::os::unix::fs::symlink("missing", &pinned)?;
+    assert_eq!(Layout::load()?.launcher, pinned);
+    Ok(())
+}
+
+#[test]
+fn windows_copy_install_recognizes_immutable_reexec_but_not_edited_channels() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let layout = Layout {
+        builds: tmp.path().join("builds"),
+        launcher: tmp.path().join("jcode.exe"),
+    };
+    let tag = "v1.2.3";
+    let binary = layout.binary(tag);
+    let digest = assets::digest(&b"official"[..], std::io::sink())?;
+    let files = Digests::from([(build::binary_name().to_string(), digest)]);
+    let channel = |name: &str| layout.builds.join(name).join(build::binary_name());
+    let paths = [
+        binary,
+        layout.launcher.clone(),
+        channel("stable"),
+        channel("current"),
+    ];
+    for path in &paths {
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"official")?;
+    }
+    for name in ["stable", "current"] {
+        fs::write(layout.builds.join(format!("{name}-version")), "1.2.3")?;
+    }
+    let tracks = |running: &Path| layout.tracks_layout(tag, Some(&files), Some(running), true);
+    for path in &paths {
+        assert_eq!(tracks(&path.canonicalize()?), Some(false));
+    }
+    let copy = tmp.path().join("other.exe");
+    fs::copy(&paths[0], &copy)?;
+    assert!(tracks(&copy.canonicalize()?).is_none());
+    fs::write(channel("current"), b"edited")?;
+    assert!(tracks(&paths[0].canonicalize()?).is_none());
+    Ok(())
+}

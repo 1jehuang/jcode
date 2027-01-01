@@ -164,6 +164,12 @@ fn pool_path_for_relay(
         SERVERLESS_VAULT_KEYS_ENV,
         "JCODE_NO_AUTO_UPDATE",
         "JCODE_CLOUD_NO_UPDATE",
+        "JCODE_VERSION",
+        "JCODE_CHANNEL",
+        "JCODE_CHECK_UPDATES",
+        "JCODE_INSTALL_DIR",
+        "JCODE_RELEASE_METADATA_BASE",
+        "JCODE_UPDATE_RELEASE_URL",
         "JCODE_UPDATE_CHANNEL",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_RUNTIME_PROVIDER",
@@ -308,6 +314,26 @@ mod tests {
                 assert_ne!(old, fresh);
                 assert!(is_pool_path(&old));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn protocol_update_preferences_are_relay_local() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for key in [
+            "JCODE_CLOUD_NO_UPDATE",
+            "JCODE_NO_AUTO_UPDATE",
+            "JCODE_VERSION",
+            "JCODE_CHECK_UPDATES",
+            "JCODE_UPDATE_CHANNEL",
+            "JCODE_CHANNEL",
+        ] {
+            let _unset = Env::remove(key);
+            let original = pool_path("auto")?;
+            let _pin = Env::set(key, "pinned");
+            assert_ne!(original, pool_path("auto")?, "{key}");
         }
         Ok(())
     }

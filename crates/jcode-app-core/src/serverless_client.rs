@@ -44,6 +44,7 @@ mod routing_manifest;
 mod turn_events;
 mod upgrade;
 use turn_events::read_turn_events;
+pub(crate) use upgrade::protocol_still_required;
 mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";

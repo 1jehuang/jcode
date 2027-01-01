@@ -104,6 +104,33 @@ pub(super) async fn guidance(gateway: &str, runtime: &Runtime) -> String {
     runtime.instruction(PROTOCOL)
 }
 
+fn still_front(health: &Value, target: &Runtime) -> bool {
+    // Drain targets include the routes independently checked by the controller.
+    // /health advertises these separately, not as part of its build identity.
+    let mut expected = target.clone();
+    let routes = std::mem::take(&mut expected.handoffs);
+    health["ok"] == true
+        && incompatible(health).ok().flatten().as_ref() == Some(&expected)
+        && health["capabilities"]
+            .as_array()
+            .is_some_and(|caps| routes.iter().all(|route| caps.iter().any(|c| c == route)))
+}
+
+/// The installer may spend minutes downloading the current and new archives.
+/// A rollback during that interval must leave the existing installation alone.
+pub(crate) fn protocol_still_required(
+    client: &reqwest::blocking::Client,
+    minimum: u16,
+) -> Result<bool> {
+    let url = format!("{DEFAULT_SERVERLESS_URL}/health");
+    let reply = client.get(&url).send()?;
+    if reply.status() != reqwest::StatusCode::OK || reply.url().as_str() != url {
+        return Ok(false);
+    }
+    let health: Value = serde_json::from_reader(std::io::Read::take(reply, 128 * 1024))?;
+    Ok(health["ok"] == true && incompatible(&health)?.is_some_and(|r| r.min_protocol == minimum))
+}
+
 /// Verify that the advertised successor is still the public front. A buffered
 /// frame from a rolled-back deployment must not start a stale update. Do not
 /// delay draining SSE or hold a sender that would keep a finished turn open.
@@ -135,7 +162,7 @@ pub(super) fn live(notice: &Notice) {
         if reply.status() == reqwest::StatusCode::OK
             && reply.url().as_str() == url
             && let Ok(health) = reply.json::<Value>().await
-            && incompatible(&health).ok().flatten().as_ref() == Some(&target)
+            && still_front(&health, &target)
         {
             let message = guidance(DEFAULT_SERVERLESS_URL, &target).await;
             crate::logging::info(&message);
@@ -218,6 +245,22 @@ mod tests {
         assert!(incompatible(&health).is_err());
         health["capabilities"] = json!([]);
         assert!(incompatible(&health).unwrap().is_none());
+    }
+    #[test]
+    fn a_live_upgrade_requires_the_same_front_including_verified_routes() {
+        use jcode_serverless::gateway::upgrade::{MOBILE, WORKSPACE};
+        let mut target = runtime(PROTOCOL + 1);
+        let mut health =
+            json!({"ok":true, "capabilities":[CAPABILITY, MOBILE, WORKSPACE], "runtime":target});
+        target.handoffs = vec![MOBILE.into(), WORKSPACE.into()];
+        assert!(still_front(&health, &target));
+        health["runtime"]["revision"] = json!("123456789");
+        assert!(!still_front(&health, &target));
+        health["runtime"] = json!(runtime(PROTOCOL + 1));
+        health["capabilities"] = json!([CAPABILITY, WORKSPACE]);
+        assert!(!still_front(&health, &target));
+        health["runtime"] = json!(runtime(PROTOCOL));
+        assert!(!still_front(&health, &target));
     }
     #[test]
     fn only_an_exact_upgrade_envelope_is_evidence() {
