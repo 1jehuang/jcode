@@ -173,6 +173,14 @@ enum Frame {
     Cancel {
         id: u64,
     },
+    // Negotiated owner control, not a tool. Never treat an intentional
+    // gateway shutdown of the registration as a recoverable I/O gap.
+    DeviceRevoke,
+    // Stop during a transport gap addresses only the predecessor's job.
+    ReceiptCancel {
+        id: u64,
+        session_id: String,
+    },
     ProbeEnv {
         id: u64,
         working_dir: Option<PathBuf>,
@@ -201,7 +209,7 @@ enum Frame {
     EnvPong {
         id: u64,
     },
-    // Return an already completed owner Bash result. Neither frame can
+    // Return the original owner Bash result. Neither frame can
     // describe or start a tool. The id is the original gateway RPC id.
     ReceiptLookup {
         id: u64,
@@ -1155,9 +1163,9 @@ pub(super) use worker::RequestGroup;
 #[cfg(target_os = "linux")]
 pub use worker::laptop;
 #[cfg(test)]
-pub(crate) use worker::serve_test_share;
-#[cfg(test)]
 use worker::*;
+#[cfg(test)]
+pub(crate) use worker::{TestOwner, serve_test_share};
 pub(crate) use worker::{WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,

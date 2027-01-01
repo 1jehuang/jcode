@@ -283,14 +283,30 @@ async fn shared_shell_does_not_detach_or_promote_a_timeout() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancel_and_disconnect_terminate_the_shared_shell_group() {
-    for disconnect in [false, true] {
+    for reason in [
+        "stop",
+        "eof",
+        "owner_stop",
+        "legacy_eof",
+        "revoke",
+        "bad_frame",
+    ] {
         let dir = tempfile::tempdir().unwrap();
-        let device = device(dir.path());
+        let mut device = device(dir.path());
         let mut bash = call(
             &device.workdir,
             "bash",
             json!({"command":"sleep 60 & echo $! > child; wait"}),
         );
+        if !matches!(reason, "stop" | "eof") {
+            device.scope = DeviceScope::Owner;
+            device.receipts.connected(
+                uuid::Uuid::new_v4(),
+                DeviceLease::new(SystemTime::now() + Duration::from_secs(120), true),
+                reason != "legacy_eof",
+            );
+            bash["session_id"] = json!(format!("{OWNER}::owner::native"));
+        }
         let (mut peer, task) = start(device);
         send(&mut peer, bash.clone()).await;
         let child: u32 = timeout(Duration::from_secs(10), async {
@@ -305,7 +321,11 @@ async fn cancel_and_disconnect_terminate_the_shared_shell_group() {
         })
         .await
         .expect("shared shell did not start");
-        if disconnect {
+        if reason == "revoke" {
+            send(&mut peer, json!({"type":"device_revoke"})).await;
+        } else if reason == "bad_frame" {
+            peer.write_all(b"this isn't a valid frame\n").await.unwrap();
+        } else if matches!(reason, "eof" | "legacy_eof") {
             peer.shutdown().await.unwrap();
         } else {
             send(&mut peer, json!({"type":"cancel", "id":1})).await;
@@ -314,7 +334,8 @@ async fn cancel_and_disconnect_terminate_the_shared_shell_group() {
             send(&mut peer, bash).await;
             assert_eq!(receive(&mut peer).await["output"], "still-connected\n");
         }
-        timeout(Duration::from_secs(10), async {
+        // Shorter than the reconnect window: a delayed orphan kill is wrong.
+        timeout(Duration::from_secs(3), async {
             while crate::platform::is_process_running(child) {
                 sleep(Duration::from_millis(10)).await;
             }
@@ -322,8 +343,120 @@ async fn cancel_and_disconnect_terminate_the_shared_shell_group() {
         .await
         .expect("shared descendant survived cancellation");
         drop(peer);
-        task.await.unwrap().unwrap();
+        assert_eq!(
+            task.await.unwrap().is_err(),
+            reason == "bad_frame",
+            "{reason}"
+        );
     }
+}
+
+#[tokio::test]
+async fn incomplete_call_before_admission_is_neither_run_nor_replayed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut device = device(dir.path());
+    device.scope = DeviceScope::Owner;
+    let register = || {
+        device.receipts.connected(
+            uuid::Uuid::new_v4(),
+            DeviceLease::new(SystemTime::now() + Duration::from_secs(120), true),
+            true,
+        )
+    };
+    register();
+    let session = format!("{OWNER}::owner::native");
+    let mut request = call(
+        &device.workdir,
+        "bash",
+        json!({"command":"printf x >> marker"}),
+    );
+    request["session_id"] = json!(session);
+    let (mut peer, worker) = tokio::io::duplex(8192);
+    // A complete-looking JSON prefix without a delimiter is not a request.
+    peer.write_all(request.to_string().as_bytes()).await?;
+    peer.shutdown().await?;
+    let error = device
+        .serve(worker, Wire::Json, Lease::Fixture(OWNER))
+        .await
+        .unwrap_err();
+    assert!(super::super::transport::link_error(&error));
+    register();
+    assert!(matches!(
+        device.receipts.lookup(1, session).await,
+        Frame::ReceiptMiss { id: 1 }
+    ));
+    assert!(!dir.path().join("marker").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_recovers_a_still_running_command_without_another_call() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut device = device(dir.path());
+    device.scope = DeviceScope::Owner;
+    let session = format!("{OWNER}::owner::native");
+    let register = || {
+        let (peer, worker) = tokio::io::duplex(8192);
+        device.receipts.connected(
+            uuid::Uuid::new_v4(),
+            DeviceLease::new(SystemTime::now() + Duration::from_secs(120), true),
+            true,
+        );
+        (
+            BufReader::new(peer),
+            device.serve(worker, Wire::Json, Lease::Fixture(OWNER)),
+        )
+    };
+    let (mut original, first) = register();
+    let mut request = call(
+        &device.workdir,
+        "bash",
+        json!({
+            "command":"printf x >> starts; while [ ! -e finish ]; do sleep 0.02; done; printf saved; exit 17"
+        }),
+    );
+    request["session_id"] = json!(session);
+    let disconnect = async {
+        send(&mut original, request).await;
+        while !dir.path().join("starts").exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        original.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(first, disconnect)
+    })
+    .await??;
+    let (mut fresh, second) = register();
+    let wait = async {
+        send(
+            &mut fresh,
+            json!({"type":"receipt_lookup","id":1,"session_id":session}),
+        )
+        .await;
+        send(&mut fresh, json!({"type":"env_ping","id":2})).await;
+        assert_eq!(receive(&mut fresh).await, json!({"type":"env_pong","id":2}));
+        // A claimed job outlives the short reconnect allowance. It retains
+        // its original hard timeout and is not reissued on the new channel.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+        std::fs::write(dir.path().join("finish"), b"")?;
+        let reply = receive(&mut fresh).await;
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["output"], "saved\n\n\nExit code: 17");
+        assert_eq!(reply["metadata"]["exit_code"], 17);
+        assert_eq!(std::fs::read(dir.path().join("starts"))?, b"x");
+        fresh.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(30), async {
+        tokio::try_join!(second, wait)
+    })
+    .await??;
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

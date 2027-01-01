@@ -58,8 +58,10 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         assert_eq!(headers[MOBILE_SHARE_HEADER], scope);
         if scope == "@owner-v1" {
             assert_eq!(headers[MobileDevice::RECEIPT_HEADER], "v1");
+            assert_eq!(headers[MobileDevice::JOB_HEADER], "v1");
         } else {
             assert!(!headers.contains_key(MobileDevice::RECEIPT_HEADER));
+            assert!(!headers.contains_key(MobileDevice::JOB_HEADER));
         }
         assert_eq!(
             headers[CAPABILITIES_HEADER],
@@ -273,6 +275,9 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         "HTTP/1.1 307 Moved\r\nLocation: https://other.invalid".to_owned(),
         "HTTP/1.1 200 OK".to_owned(),
         "HTTP/1.1 403 Denied".to_owned(),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-owner-jobs: v1"
+        ),
         format!(
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-device-lease: v2"
         ),

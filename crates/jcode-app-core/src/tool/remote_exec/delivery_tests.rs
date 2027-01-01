@@ -10,6 +10,33 @@ mod liveness;
 type Peer = BufReader<DuplexStream>;
 const LIMIT: Duration = Duration::from_secs(5);
 
+#[tokio::test]
+async fn negotiated_device_revocation_never_flushes_a_queued_call() -> Result<()> {
+    for wire in [Wire::Json, Wire::FormV1] {
+        for jobs in [false, true] {
+            let (client, peer) = duplex(8192);
+            let (r, w) = split(client);
+            let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, wire);
+            if jobs {
+                client.enable_device_revoke();
+            }
+            let mut request = client.submit(hook(42))?;
+            client.revoke();
+            let mut peer = BufReader::new(peer);
+            if jobs {
+                assert!(matches!(
+                    timeout(LIMIT, wire.read(&mut peer)).await??,
+                    Some(Frame::DeviceRevoke)
+                ));
+            }
+            assert!(timeout(LIMIT, wire.read(&mut peer)).await??.is_none());
+            assert!(request.recv(LIMIT).await.is_err());
+            let _ = timeout(LIMIT, closed).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn attach(session: &str) -> (Arc<Client>, Peer) {
     let (client, peer) = duplex(8192);
     let (r, w) = split(client);

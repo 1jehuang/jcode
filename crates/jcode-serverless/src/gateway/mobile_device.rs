@@ -31,12 +31,13 @@ pub type MobileDeviceHandler = Arc<
         + Sync,
 >;
 
-// An owner may carry a completed Bash receipt through one reconnect. The
+// An owner may carry a Bash receipt through one reconnect. The
 // gateway chooses a fresh, opaque socket identity after authentication. This
 // is neither a worker registration credential nor authority to route calls.
 struct ReceiptLink {
     socket: Uuid,
     previous: Option<Uuid>,
+    jobs: bool,
 }
 
 /// Issued only after a matching account bearer and signed worker grant.
@@ -55,9 +56,16 @@ pub struct MobileDevice {
 
 impl MobileDevice {
     pub const RECEIPT_HEADER: &'static str = "x-jcode-owner-receipts";
+    pub const JOB_HEADER: &'static str = "x-jcode-owner-jobs";
+    pub const RECONNECT: Duration = Duration::from_secs(10);
 
     pub fn supports_receipts(&self) -> bool {
         self.is_owner_device() && self.receipts.is_some()
+    }
+
+    /// Both the issuing and retrieving connections must offer this behavior.
+    pub fn supports_running_receipts(&self) -> bool {
+        self.is_owner_device() && self.receipts.as_ref().is_some_and(|link| link.jobs)
     }
 
     /// The caller also checks the original turn and both live grants. Never
@@ -172,6 +180,9 @@ impl MobileDevice {
                 headers.len() - 2,
                 &format!("{}: {}\r\n", Self::RECEIPT_HEADER, link.socket),
             );
+            if link.jobs {
+                headers.insert_str(headers.len() - 2, &format!("{}: v1\r\n", Self::JOB_HEADER));
+            }
         }
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
@@ -199,6 +210,7 @@ pub(super) struct Headers {
     status: Option<bool>,
     form_v1: bool,
     receipts: bool,
+    jobs: bool,
     renewable: bool,
     previous: Option<Uuid>,
 }
@@ -212,6 +224,7 @@ impl Headers {
             DeviceLease::HEADER => {
                 val == DeviceLease::VERSION && !std::mem::replace(&mut self.renewable, true)
             }
+            MobileDevice::JOB_HEADER => val == "v1" && !std::mem::replace(&mut self.jobs, true),
             MobileDevice::RECEIPT_HEADER => {
                 if std::mem::replace(&mut self.receipts, true) {
                     return false;
@@ -291,7 +304,7 @@ impl Headers {
             )
             .await;
         };
-        if self.receipts && scope != DeviceScope::Owner {
+        if (self.receipts && scope != DeviceScope::Owner) || (self.jobs && !self.receipts) {
             return respond(
                 &mut stream,
                 "400 Bad Request",
@@ -353,6 +366,7 @@ impl Headers {
             receipts: self.receipts.then(|| ReceiptLink {
                 socket: Uuid::new_v4(),
                 previous: self.previous,
+                jobs: self.jobs,
             }),
             draining,
             lease: lease.clone(),

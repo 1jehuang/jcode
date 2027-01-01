@@ -132,6 +132,11 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-receipts: v1"),
         format!("{enrolled}\r\nx-jcode-device-lease: v1\r\nx-jcode-device-lease: v1"),
         format!("{enrolled}\r\nx-jcode-device-lease: v2"),
+        format!("{enrolled}\r\nx-jcode-owner-jobs: v1"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v2"),
+        format!(
+            "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v1\r\nx-jcode-owner-jobs: v1"
+        ),
         format!("{good}\r\nx-jcode-owner-receipts: v1"),
         format!("{good}\r\n{MOBILE_SHARE_HEADER}: @owner-v1"),
     ] {
@@ -153,9 +158,17 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
     assert!(!reply.contains(DeviceLease::HEADER));
     let reply = request(format!("{enrolled}\r\nx-jcode-device-lease: v1")).await?;
     assert!(reply.contains("\r\nx-jcode-device-lease: v1\r\n"));
+    assert!(!reply.contains(MobileDevice::JOB_HEADER));
+    let jobs = request(format!(
+        "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v1"
+    ))
+    .await?;
+    assert!(jobs.contains("\r\nx-jcode-owner-jobs: v1\r\n"));
+    assert!(!jobs.contains(DeviceLease::HEADER));
     let mut offer = "v1".to_owned();
     for _ in 0..2 {
         let response = request(format!("{enrolled}\r\nx-jcode-owner-receipts: {offer}")).await?;
+        assert!(!response.contains(MobileDevice::JOB_HEADER));
         let nonce = response
             .lines()
             .find_map(|line| line.strip_prefix("x-jcode-owner-receipts: "))

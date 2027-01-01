@@ -325,7 +325,7 @@ async fn renewal_preserves_the_running_shell_its_receipt_and_the_next_rpc() -> R
     let session = "owner-a::owner::turn";
     let lease = DeviceLease::new(SystemTime::now() + Duration::from_secs(10), true);
     let epoch = uuid::Uuid::new_v4();
-    device.receipts.connected(epoch, lease.clone());
+    device.receipts.connected(epoch, lease.clone(), true);
     let confirm = Notify::new();
     let serving =
         device.serve_authorized(worker, wire, &login, Awake::default(), &lease, || async {

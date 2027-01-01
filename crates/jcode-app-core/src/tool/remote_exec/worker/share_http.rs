@@ -166,7 +166,9 @@ fn upgrade(
         None => HeaderValue::from_static("v1"),
     };
     offer.set_sensitive(true);
-    request.header(MobileDevice::RECEIPT_HEADER, offer)
+    request
+        .header(MobileDevice::RECEIPT_HEADER, offer)
+        .header(MobileDevice::JOB_HEADER, "v1")
 }
 
 async fn upgraded(
@@ -217,10 +219,16 @@ async fn upgraded(
     } else {
         None
     };
+    let mut jobs = response.headers().get_all(MobileDevice::JOB_HEADER).iter();
+    let running = match jobs.next() {
+        None => false,
+        Some(value) if value == "v1" && socket.is_some() && jobs.next().is_none() => true,
+        _ => return Err(BAD_UPGRADE),
+    };
     // Hyper preserves any frame bytes that followed the headers in one read.
     let stream = response.upgrade().await?;
     match socket {
-        Some(id) => device.receipts.connected(id, lease.clone()),
+        Some(id) => device.receipts.connected(id, lease.clone(), running),
         None => device.receipts.clear(), // Legacy peer or downgraded connection.
     }
     Ok((stream, wire, lease))

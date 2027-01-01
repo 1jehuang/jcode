@@ -149,7 +149,7 @@ impl Device {
             lease,
         };
         let (reader, writer) = tokio::io::split(stream);
-        serve_worker(
+        let result = serve_worker(
             reader,
             writer,
             None,
@@ -157,7 +157,17 @@ impl Device {
             Some(access),
             wire,
         )
-        .await
+        .await;
+        if result
+            .as_ref()
+            .err()
+            .is_none_or(super::transport::link_error)
+        {
+            self.receipts.disconnected();
+        } else {
+            self.receipts.clear();
+        }
+        result
     }
 
     /// One serving task per registration, not one per authorization period.
@@ -186,6 +196,7 @@ impl Device {
         tokio::select! {
             biased;
             denied = lease.maintain(check) => {
+                self.receipts.clear();
                 if denied && !awake.resumed() {
                     bail!("Jcode Cloud refused device renewal. Check your sign-in.");
                 }
@@ -203,6 +214,15 @@ impl Device {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
+        // The enrollment owns jobs across short connection failures. Dropping
+        // the enclosing service (including Ctrl-C) revokes them immediately.
+        struct EnrollmentGuard<'a>(&'a receipts::Cache);
+        impl Drop for EnrollmentGuard<'_> {
+            fn drop(&mut self) {
+                self.0.clear();
+            }
+        }
+        let _guard = EnrollmentGuard(&self.receipts);
         loop {
             // A wake or a new enrollment starts without any old receipts.
             self.receipts.clear();
@@ -266,8 +286,7 @@ impl Device {
                     if let Err(error) = result
                         && !lease.remaining().is_zero()
                         && !awake.resumed()
-                        && !error.is::<std::io::Error>()
-                        && !error.is::<tokio::time::error::Elapsed>()
+                        && !super::transport::link_error(&error)
                     {
                         bail!("Sharing stopped: invalid or out-of-scope device request");
                     }
@@ -428,11 +447,36 @@ impl Access<'_> {
         self.device.receipts.recorder(session)
     }
 
-    pub(super) fn lookup(&self, id: u64, session: &str) -> Frame {
-        self.device
-            .receipts
-            .take(id, session)
-            .unwrap_or(Frame::ReceiptMiss { id })
+    pub(super) fn start<F: Future<Output = u64> + Send + 'static>(
+        &self,
+        id: u64,
+        session: &str,
+        work: F,
+    ) -> Result<(), F> {
+        if self.device.scope != DeviceScope::Owner {
+            return Err(work);
+        }
+        self.device.receipts.start(id, session, work)
+    }
+
+    pub(super) fn cancel(&self, id: u64) {
+        self.device.receipts.cancel(id);
+    }
+
+    pub(super) fn revoke(&self) {
+        self.device.receipts.clear();
+    }
+
+    pub(super) fn cancel_previous(&self, id: u64, session: &str) {
+        self.device.receipts.cancel_previous(id, session);
+    }
+
+    pub(super) fn lookup(
+        &self,
+        id: u64,
+        session: String,
+    ) -> impl Future<Output = Frame> + Send + use<> {
+        self.device.receipts.lookup(id, session)
     }
 
     pub(super) fn directory(&self) -> PathBuf {
@@ -451,8 +495,9 @@ impl Access<'_> {
                 .device
                 .scope
                 .permits_frame(self.lease.owner()?, session_id),
-            Frame::ReceiptLookup { session_id, .. } => {
-                self.device.scope == DeviceScope::Owner
+            Frame::ReceiptLookup { id, session_id } | Frame::ReceiptCancel { id, session_id } => {
+                *id != 0
+                    && self.device.scope == DeviceScope::Owner
                     && self
                         .device
                         .scope
@@ -462,6 +507,9 @@ impl Access<'_> {
             // IDs are unique to this socket. Cancellation can only affect an
             // already admitted request from the same share.
             Frame::Cancel { id } => *id != 0,
+            Frame::DeviceRevoke => {
+                self.device.scope == DeviceScope::Owner && self.device.receipts.enabled()
+            }
             Frame::Call {
                 name,
                 session_id,
@@ -512,6 +560,36 @@ async fn share(device: Device, login: Login) -> Result<()> {
             Ok(())
         }
         result = device.run(&login, |token| http::connect(&client, &device, &login, token)) => result,
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestOwner(Device);
+
+#[cfg(test)]
+impl TestOwner {
+    pub(crate) fn new(dir: PathBuf) -> Result<Self> {
+        Ok(Self(Device::scoped(
+            Some("laptop".into()),
+            Some(dir),
+            DeviceScope::Owner,
+        )?))
+    }
+
+    pub(crate) async fn serve(
+        &self,
+        stream: tokio::io::DuplexStream,
+        tenant: &str,
+        socket: uuid::Uuid,
+    ) -> Result<()> {
+        self.0.receipts.connected(
+            socket,
+            DeviceLease::new(SystemTime::now() + Duration::from_secs(120), false),
+            true,
+        );
+        self.0
+            .serve(stream, Wire::Json, Lease::Fixture(tenant))
+            .await
     }
 }
 
