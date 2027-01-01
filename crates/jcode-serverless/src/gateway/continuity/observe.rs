@@ -436,7 +436,9 @@ fn attach_intent(row: &mut HistoryMessage, input: &str) {
             {
                 return None;
             }
-            let search = serde_json::from_str::<SearchInput>(input).ok()?;
+            let Ok(search) = serde_json::from_str::<SearchInput>(input) else {
+                return None;
+            };
             mobile::history::search_subject(&search.query)
         });
     if let Some(intent) = intent {

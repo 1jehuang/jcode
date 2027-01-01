@@ -18,12 +18,19 @@ pub(super) struct Offer {
 impl Offer {
     pub(super) fn parse(value: &str) -> Option<Self> {
         let (len, digest) = value.strip_prefix("v1:")?.split_once(':')?;
+        let Ok(len) = len.parse::<usize>() else {
+            return None;
+        };
         let mut offer = Self {
-            len: len.parse().ok()?,
+            len,
             digest: [0; 32],
         };
-        hex::decode_to_slice(digest, &mut offer.digest).ok()?;
-        ((2048..=512 * 1024).contains(&offer.len) && offer.header() == value).then_some(offer)
+        if !(2048..=512 * 1024).contains(&len)
+            || hex::decode_to_slice(digest, &mut offer.digest).is_err()
+        {
+            return None;
+        }
+        (offer.header() == value).then_some(offer)
     }
 
     pub(super) fn header(&self) -> String {
@@ -68,7 +75,9 @@ pub(super) fn encode(bytes: Vec<u8>, viewer: &Viewer) -> Body {
 fn suffix(body: &[u8], known: &str, base: Offer) -> Option<Vec<u8>> {
     // Only a changed active snapshot contains all these fields. The cursor
     // still decides whether to project history at all, before encoding.
-    let view: Active = serde_json::from_slice(body).ok()?;
+    let Ok(view) = serde_json::from_slice::<Active>(body) else {
+        return None;
+    };
     let history = view.history.get().as_bytes();
     if known == view.cursor || base.len >= history.len() {
         return None;
@@ -77,7 +86,7 @@ fn suffix(body: &[u8], known: &str, base: Offer) -> Option<Vec<u8>> {
     for part in [
         view.tenant_id,
         view.session_id,
-        view.revision.unwrap_or_default(),
+        view.revision.unwrap_or(""),
         view.active_turn_id,
         known,
     ] {
@@ -92,7 +101,11 @@ fn suffix(body: &[u8], known: &str, base: Offer) -> Option<Vec<u8>> {
     // including credentials-free display metadata on either side of the field.
     let start = history.as_ptr() as usize - body.as_ptr() as usize;
     let mut frame = Vec::with_capacity(body.len() - base.len + 2 * jcode_form_wire::HEADER_LEN);
-    append(&mut frame, Tag::Head, &body[..start]).ok()?;
-    append(&mut frame, Tag::Suffix, &body[start + base.len..]).ok()?;
+    // An unencodable delta falls back to the complete authorized body.
+    if append(&mut frame, Tag::Head, &body[..start]).is_err()
+        || append(&mut frame, Tag::Suffix, &body[start + base.len..]).is_err()
+    {
+        return None;
+    }
     (frame.len() + 256 < body.len()).then_some(frame)
 }

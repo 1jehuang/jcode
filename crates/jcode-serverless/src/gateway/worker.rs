@@ -6,6 +6,13 @@ use sha2::{Digest, Sha256};
 
 type Metrics = Arc<StdMutex<GatewayMetrics>>;
 
+/// Nagle affects latency, not whether the stream is usable.
+pub(super) fn low_latency(stream: &TcpStream) {
+    if stream.set_nodelay(true).is_err() {
+        oplog::log("gateway could not enable TCP_NODELAY");
+    }
+}
+
 /// The pin narrows a verified grant. It is never sufficient to authorize a
 /// join. A duplicate or non-canonical extension does not negotiate support.
 pub(super) fn inference_pin(caps: Option<&str>) -> Option<[u8; 16]> {
@@ -244,7 +251,7 @@ async fn serve(
     };
     // Don't hold a tiny call or cancel behind the 101 or a previous RPC.
     if form_v1 {
-        let _ = stream.set_nodelay(true);
+        low_latency(&stream);
     }
     let switch_resp = WorkerCapabilities::upgrade_response(WORKER_UPGRADE_PROTOCOL, form_v1);
     stream.write_all(switch_resp.as_bytes()).await?;

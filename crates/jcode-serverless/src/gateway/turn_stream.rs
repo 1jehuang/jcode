@@ -108,7 +108,10 @@ impl Emitter {
                 _ = sleep_until(heartbeat), if !self.dead => {
                     match self.format {
                         Format::Sse => self.write(stream, b": keepalive\n\n").await,
-                        Format::Form => self.write(stream, &wire::encode_header(Tag::Heartbeat, 0).expect("heartbeat has no payload")).await,
+                        Format::Form => match wire::encode_header(Tag::Heartbeat, 0) {
+                            Ok(header) => self.write(stream, &header).await,
+                            Err(_) => self.fail_delivery(stream).await,
+                        },
                     }
                     heartbeat = Instant::now() + KEEPALIVE;
                 }

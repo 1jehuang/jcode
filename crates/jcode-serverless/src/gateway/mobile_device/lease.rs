@@ -16,7 +16,10 @@ struct Deadline {
 impl Deadline {
     fn new(until: SystemTime) -> Self {
         let wall = until.min(SystemTime::now() + MAX_AGE);
-        let timer = Timer::now() + wall.duration_since(SystemTime::now()).unwrap_or_default();
+        let timer = Timer::now()
+            + wall
+                .duration_since(SystemTime::now())
+                .unwrap_or(Duration::ZERO);
         Self { wall, timer }
     }
 
@@ -24,7 +27,7 @@ impl Deadline {
         self.timer.saturating_duration_since(Timer::now()).min(
             self.wall
                 .duration_since(SystemTime::now())
-                .unwrap_or_default(),
+                .unwrap_or(Duration::ZERO),
         )
     }
 }

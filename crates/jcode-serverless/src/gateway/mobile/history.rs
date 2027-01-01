@@ -39,8 +39,9 @@ pub(in crate::gateway) fn search_subject(query: &str) -> Option<String> {
     if let Ok(mut page) = reqwest::Url::parse(query.trim())
         && matches!(page.scheme(), "http" | "https")
     {
-        page.set_username("").ok()?;
-        page.set_password(None).ok()?;
+        if page.set_username("").is_err() || page.set_password(None).is_err() {
+            return None;
+        }
         page.set_query(None);
         page.set_fragment(None);
         return display_intent(page.as_str());
@@ -410,55 +411,59 @@ pub(in crate::gateway) fn event_with_live(
     }
 }
 
-#[test]
-fn native_web_search_preserves_prose_and_compacted_prompts_without_private_blocks() {
-    use serde_json::json;
-    let stored = json!({"turns":[{"prompt":"Earlier", "response":"Old"},
-    {"prompt":"Look it up", "response":"Checking.\nDone."}],
-    "context":{"history":[
-        {"role":"user","content":[{"type":"open_a_i_compaction","encrypted_content":"private"}]},
-        {"role":"assistant","content":[
-            {"type":"text","text":"Checking."},
-            {"type":"provider_native","provider":"anthropic","item":{"type":"server_tool_use",
-                "id":"srvtoolu_1", "name":"web_search", "input":{"query":"private", "intent":"Read the timetable"}}},
-            {"type":"provider_native","provider":"anthropic","item":{"type":"web_search_tool_result",
-                "tool_use_id":"srvtoolu_1", "content":[{"url":"https://example.org", "encrypted_content":"private"}]}},
-            {"type":"provider_native","provider":"openai","item":{"type":"web_search_call",
-                "id":"ws_a", "status":"failed", "action":{"query":"ferry schedule"}}},
-            {"type":"text","text":"Done."}
-        ]}
-    ]}});
-    let event = event_with_live(
-        "test".into(),
-        serde_json::from_value(stored).unwrap(),
-        20,
-        vec![],
-        true,
-    );
-    let value = serde_json::to_value(event).unwrap();
-    assert!(!value.to_string().contains("private"));
-    let rows = value["messages"].as_array().unwrap();
-    assert_eq!(rows.len(), 7);
-    assert_eq!(rows[2]["content"], "Look it up");
-    assert_eq!(rows[3]["content"], "Checking.");
-    assert_eq!(
-        rows[4]["tool"]["input"],
-        json!({"intent":"Read the timetable"})
-    );
-    assert_eq!(rows[5]["role"], "tool_error");
-    assert_eq!(rows[5]["tool"]["input"], json!({"intent":"ferry schedule"}));
-    assert_eq!(rows[6]["content"], "Done.");
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_web_search_preserves_prose_and_compacted_prompts_without_private_blocks() {
+        use serde_json::json;
+        let stored = json!({"turns":[{"prompt":"Earlier", "response":"Old"},
+        {"prompt":"Look it up", "response":"Checking.\nDone."}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"open_a_i_compaction","encrypted_content":"private"}]},
+            {"role":"assistant","content":[
+                {"type":"text","text":"Checking."},
+                {"type":"provider_native","provider":"anthropic","item":{"type":"server_tool_use",
+                    "id":"srvtoolu_1", "name":"web_search", "input":{"query":"private", "intent":"Read the timetable"}}},
+                {"type":"provider_native","provider":"anthropic","item":{"type":"web_search_tool_result",
+                    "tool_use_id":"srvtoolu_1", "content":[{"url":"https://example.org", "encrypted_content":"private"}]}},
+                {"type":"provider_native","provider":"openai","item":{"type":"web_search_call",
+                    "id":"ws_a", "status":"failed", "action":{"query":"ferry schedule"}}},
+                {"type":"text","text":"Done."}
+            ]}
+        ]}});
+        let event = event_with_live(
+            "test".into(),
+            serde_json::from_value(stored).unwrap(),
+            20,
+            vec![],
+            true,
+        );
+        let value = serde_json::to_value(event).unwrap();
+        assert!(!value.to_string().contains("private"));
+        let rows = value["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[2]["content"], "Look it up");
+        assert_eq!(rows[3]["content"], "Checking.");
+        assert_eq!(
+            rows[4]["tool"]["input"],
+            json!({"intent":"Read the timetable"})
+        );
+        assert_eq!(rows[5]["role"], "tool_error");
+        assert_eq!(rows[5]["tool"]["input"], json!({"intent":"ferry schedule"}));
+        assert_eq!(rows[6]["content"], "Done.");
+    }
 
-#[test]
-fn history_budget_counts_escaped_json_and_keeps_newest_media() {
-    let mut latest = Row::new("user", "tail".into(), None);
-    latest.media.push(("image/png".into(), "AQID".into()));
-    let mut rows = vec![Row::new("assistant", "\0".repeat(128), None), latest];
-    window(&mut rows, 10, 800);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].media.len(), 1);
-    window(&mut rows, 10, 100);
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].media.is_empty());
+    #[test]
+    fn history_budget_counts_escaped_json_and_keeps_newest_media() {
+        let mut latest = Row::new("user", "tail".into(), None);
+        latest.media.push(("image/png".into(), "AQID".into()));
+        let mut rows = vec![Row::new("assistant", "\0".repeat(128), None), latest];
+        window(&mut rows, 10, 800);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].media.len(), 1);
+        window(&mut rows, 10, 100);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].media.is_empty());
+    }
 }

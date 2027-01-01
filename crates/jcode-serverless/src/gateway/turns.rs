@@ -267,7 +267,7 @@ pub(super) async fn handle_live_turn(
         && let Err(warning) = req.guard_chat_keys()
     {
         return respond(
-            stream.context("unsafe queued message")?,
+            stream.context("queued message rejected without a response stream")?,
             "400 Bad Request",
             "text/plain",
             warning.as_bytes(),
@@ -300,10 +300,13 @@ pub(super) async fn handle_live_turn(
                 .plain(stream, "403 Forbidden", "hosted provider required")
                 .await;
         }
-        let verified = (auth.verify)(auth.account.expose().to_owned()).await.ok();
+        let verified = (auth.verify)(auth.account.expose().to_owned()).await;
         if !workspace_access::authenticated(
             ctx.tenant_id().as_key(),
-            verified.as_ref().map(TenantId::as_key),
+            match &verified {
+                Ok(id) => Some(id.as_key()),
+                Err(_) => None,
+            },
         ) {
             return errors
                 .plain(stream, "403 Forbidden", "cloud account mismatch")
@@ -553,7 +556,7 @@ pub(super) async fn handle_live_turn(
             .context("streaming requires a connection")?;
         if format == jcode_form_wire::Format::Form {
             // Small interactive deltas must not wait for the preceding ACK.
-            let _ = stream.set_nodelay(true);
+            worker::low_latency(stream);
         }
         let headers = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nX-Jcode-Turn-Result: v1\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
