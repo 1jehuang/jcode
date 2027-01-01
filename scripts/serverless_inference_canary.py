@@ -40,6 +40,9 @@ class APIs(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         calls.append(json.loads(body))
+        if len(calls) == 1 and apis.cut:
+            # The provider already received the prompt. Finish while offline.
+            apis.cut.interrupt()
         if len(calls) == 1:
             part = {'functionCall': {'name': 'read', 'args': {'file_path': 'proof.txt', 'intent': 'read proof'}}}
         elif len(calls) == 2:
@@ -54,7 +57,9 @@ class APIs(http.server.BaseHTTPRequestHandler):
         self.reply('data: ' + json.dumps(event) + '\n\n', 'text/event-stream')
 
 
-def run(root, binary, expected_revision=None):
+def run(root, binary, expected_revision=None, client_binary=None, disconnect=False):
+    client_binary = client_binary or binary
+    apis.cut = None
     base = f'http://127.0.0.1:{apis.server_port}'
     (root / 'tmp').mkdir(mode=0o700)
 
@@ -92,7 +97,11 @@ def run(root, binary, expected_revision=None):
                 break
         else:
             raise RuntimeError('gateway failed to start')
-        result = subprocess.run([binary, '--serverless', '--serverless-url', url, 'run',
+        if disconnect:
+            from serverless.inference_cut import CutWorker
+            apis.cut = CutWorker(('127.0.0.1', int(match[1].split(':')[1])))
+        client_url = apis.cut.url if apis.cut else url
+        result = subprocess.run([client_binary, '--serverless', '--serverless-url', client_url, 'run',
                                  'Read proof.txt using the read tool and then confirm.'],
                                 env=client, cwd=root / 'client', capture_output=True, text=True, timeout=50)
         request = urllib.request.Request(url + '/v1/admin/status', headers={'X-Jcode-Admin-Token': admin})
@@ -121,10 +130,18 @@ def run(root, binary, expected_revision=None):
         assert status['recent_turns'][0]['ok'] and status['recent_turns'][0]['provider'] == 'worker'
         assert not any(key.encode() in p.read_bytes() for p in (root / 'store').rglob('*') if p.is_file())
         print('PASS: automatic Gemini selection, remote agent, worker file read, scoped history, env status, streamed answer')
+        if apis.cut:
+            assert apis.cut.repairs == 1, 'expected one exact turn repair'
+            ledger, = (root / 'store/tenants/canary/inference').glob('*.json')
+            saved = json.loads(ledger.read_bytes())
+            assert saved['dispatched'] == saved['finished'] == len(calls)
+            assert not saved['pending'] and not saved['interrupted'] and saved['reattachments'] == 1
+            assert not any(s in ledger.read_text() for s in [proof, 'proof.txt', key])
+            print('PASS: interrupted worker, authenticated rejoin, one provider dispatch per round')
         calls.clear()
         router = dict(isolated('router'), JCODE_API_KEY='test-account-token',
                       JCODE_OPENAI_COMPAT_API_BASE=base + '/v1', JCODE_OPENAI_COMPAT_API_KEY_NAME='CANARY_API_KEY', CANARY_API_KEY=key)
-        result = subprocess.run([binary, '--serverless', '--serverless-url', url, 'run',
+        result = subprocess.run([client_binary, '--serverless', '--serverless-url', url, 'run',
                                  '--provider', 'openai-compatible', '--model', 'canary-model', 'Confirm this turn.'],
                                 env=router, cwd=root / 'router', capture_output=True, text=True, timeout=40)
         assert result.returncode == 0 and 'ROUTER_OK' in result.stdout, (result.stdout, result.stderr)
@@ -133,6 +150,8 @@ def run(root, binary, expected_revision=None):
         assert len(status['recent_turns']) == 2 and all(t['ok'] for t in status['recent_turns'])
         print('PASS: explicit OpenAI-compatible model, separate client, second gateway turn')
     finally:
+        if apis.cut:
+            apis.cut.close()
         gateway.terminate()
         gateway.wait(timeout=5)
 
@@ -141,6 +160,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('--expected-revision', help='Exact short Git hash expected in --version')
+    parser.add_argument('--disconnect-worker', action='store_true', help='Cut the worker after the provider accepts the request')
+    parser.add_argument('--client-binary', type=Path, help='Run a different CLI generation against this gateway')
     args = parser.parse_args()
     if not __debug__:
         parser.error('Canary checks require Python assertions. Remove -O or PYTHONOPTIMIZE.')
@@ -150,4 +171,5 @@ if __name__ == '__main__':
     calls = []
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), APIs) as apis, tempfile.TemporaryDirectory() as tmp:
         threading.Thread(target=apis.serve_forever, daemon=True).start()
-        run(Path(tmp), args.binary.resolve(strict=True), args.expected_revision)
+        run(Path(tmp), args.binary.resolve(strict=True), args.expected_revision,
+            args.client_binary.resolve(strict=True) if args.client_binary else None, args.disconnect_worker)

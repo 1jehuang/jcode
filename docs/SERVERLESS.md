@@ -906,7 +906,7 @@ an Anthropic/OpenAI credential, the CLI exchanges an empty grant request and
 uses the same provider factory as local mode. The agent runs on the gateway
 and streams inference through the submitting worker. Agent-native providers
 keep ownership of their own loop. Provider secrets and private endpoint
-configuration stay on that client, which must remain connected. Changing the
+configuration stay on that client, which must keep running. Changing the
 active tool workspace does not move inference to that workspace.
 
 Upgrade the gateway before the client. Old clients cannot delegate inference.
@@ -914,6 +914,35 @@ A Gemini-only upload from a legacy client is rejected at exchange rather than
 issuing an unusable Anthropic grant. Run `python scripts/serverless_inference_canary.py
 target/selfdev/jcode` to exercise the real CLI, gateway and reverse worker with
 fixture account, Gemini and OpenAI-compatible HTTP endpoints.
+
+### Rejoining a running worker inference (`inference.jobs.v1`)
+
+When both sides opt in, the submitting device runs a model request independently
+of its worker socket. On transport loss it retains the job for up to 30 seconds.
+The desktop verifies the original turn is still live and reattaches with its
+current authenticated grant. The gateway requires the pinned tenant, session,
+turn, provider, workspace and device offer. A fresh attachment, even from the
+same device, cannot take over. An older peer keeps the original stream protocol.
+
+The gateway sends the job ID and last contiguous event number, not another
+model request. The worker replays only the missing suffix. If an SDK callback
+was already handled, only its answer can be sent again. The gateway continues
+watching the connection while the tool runs. Stop, an expired job, a changed
+binding, a sequence gap or a full journal cannot start a replacement request.
+One attachment retains at most 16 jobs, 8,192 events and 8 MiB per job, with
+32 MiB total for serialized events.
+
+The tenant's turn checkpoint fences repeat attempts. `inference/<session>.json`
+records the latest negotiated turn, bounded job cursors and counts, without
+prompts, callback data or credentials. Neither file authorizes a fresh provider
+request. A process restart is not a socket repair. If the result is unknown,
+check the original workspace before continuing.
+
+Use `python3 -B scripts/serverless_inference_canary.py /path/to/jcode
+--expected-revision <short-sha> --disconnect-worker` to cut a real loopback
+worker socket after Gemini accepts the first request. The canary verifies the
+provider call count and the durable reattachment. Use `--client-binary <path>`
+without fault injection to exercise an older client or gateway.
 
 ## Mid-turn handoff (`handoff.v1`)
 
