@@ -794,12 +794,24 @@ async fn decision_ack_done_is_swallowed_and_untracked() {
         .expect("the ack must not stall the reader")
         .unwrap();
     assert!(
-        matches!(event, ServerEvent::Done { id: 999 }),
-        "the ack must be swallowed so the next real event is returned, got: {event:?}"
+        matches!(event, ServerEvent::Ack { .. }),
+        "the ack must read as a plain ack, never as a turn end, got: {event:?}"
     );
     assert!(
         session.idle.decision_ack_ids.lock().await.is_empty(),
         "consuming the ack must drop its tracking entry"
+    );
+
+    // One read returns one event: a filtered ack must not send the reader
+    // back for another, or the idle drain would hold the reader and block
+    // the next foreground request.
+    let next = tokio::time::timeout(Duration::from_secs(5), session.read_event())
+        .await
+        .expect("the real turn end must still be readable")
+        .unwrap();
+    assert!(
+        matches!(next, ServerEvent::Done { id: 999 }),
+        "the following real event must reach the reader unchanged, got: {next:?}"
     );
 }
 
