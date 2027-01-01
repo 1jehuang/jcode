@@ -93,7 +93,7 @@ fn pool_path_for_relay(provider: &str, native_protocols: &[&str]) -> Result<Path
     // Previous relays can report an already forwarded interrupt as locally
     // cancelled. Keep existing windows attached, but never trust that verdict
     // when a new client decides whether to send a follow-up automatically.
-    field(b"jcode-interactive-relay-v3");
+    field(b"jcode-interactive-relay-v3-upgrade");
     field(runtime.as_os_str().as_encoded_bytes());
     field(home.as_os_str().as_encoded_bytes());
     field(provider.as_bytes());
@@ -138,6 +138,9 @@ fn pool_path_for_relay(provider: &str, native_protocols: &[&str]) -> Result<Path
     // later launch. Hash explicit overrides only, not rotating gateway grants.
     for key in [
         SERVERLESS_VAULT_KEYS_ENV,
+        "JCODE_NO_AUTO_UPDATE",
+        "JCODE_CLOUD_NO_UPDATE",
+        "JCODE_UPDATE_CHANNEL",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_TOOLS",

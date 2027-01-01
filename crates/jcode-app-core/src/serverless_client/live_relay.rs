@@ -419,6 +419,7 @@ pub(super) enum Progress {
 /// agent loop (text, reasoning, tool calls, tool results) like a local turn.
 #[derive(Default)]
 pub(super) struct LiveRelay {
+    runtime_seq: Option<u64>,
     /// A poll or a recovery snapshot can overtake buffered SSE. The gateway
     /// sends a coherent account/model pair whenever either field changes.
     identity_seq: Option<u64>,
@@ -490,6 +491,13 @@ impl LiveRelay {
             out.extend(identity_events(p.served_account, p.served_model));
         }
         // Missing means unchanged on SSE, whereas an empty map clears it.
+        if let Some(notice) = &p.runtime
+            && self.runtime_seq.is_none_or(|seq| p.seq > seq)
+            && let Some(detail) = super::upgrade::detail(notice)
+        {
+            self.runtime_seq = Some(p.seq);
+            out.push(StreamEvent::StatusDetail { detail });
+        }
         if workers_changed {
             self.worker_live = p.worker_live;
         }

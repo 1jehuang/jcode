@@ -41,6 +41,7 @@ mod routing_capability;
 mod routing_catalog;
 mod routing_consent;
 mod routing_manifest;
+mod upgrade;
 mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
@@ -520,8 +521,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
             let local_session = sid.clone();
+            let official = gateway_url == DEFAULT_SERVERLESS_URL;
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
+                    if official
+                        && let Progress::Delta { frame, .. } = &p
+                        && let Some(notice) = &frame.runtime
+                    {
+                        upgrade::live(notice);
+                    }
                     observation.progress(&p);
                     if matches!(p, Progress::Handoff)
                         && forward_tx.send(RelayItem::Reset).await.is_err()
@@ -1434,6 +1442,7 @@ async fn read_turn_events(
     #[serde(tag = "type", rename_all = "snake_case")]
     enum Event {
         Progress {
+            runtime: Option<serde_json::Value>,
             text: Option<String>,
             served_account: Option<String>,
             served_model: Option<String>,
@@ -1511,6 +1520,7 @@ async fn read_turn_events(
         }
         match pending.take() {
             Some(Event::Progress {
+                runtime,
                 text,
                 served_account,
                 served_model,
@@ -1529,6 +1539,7 @@ async fn read_turn_events(
                 // Keep counters for the work/replay fence, never settlement.
                 // A sparse delta may already describe the next request.
                 let mut frame = jcode_serverless::gateway::LiveTurnProgress {
+                    runtime: runtime.and_then(|r| serde_json::from_value(r).ok()),
                     served_account,
                     served_model,
                     execution_machine,
