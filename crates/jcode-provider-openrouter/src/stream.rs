@@ -53,6 +53,9 @@ pub struct OpenRouterStream {
     /// A JSON object the upstream proxy split across two SSE events, held back
     /// so it can be joined with the next event's payload (#609).
     partial_json: Option<String>,
+    /// Complete JSON payloads recovered from an event that carried several
+    /// objects. They are parsed in order before the next SSE event (#2909).
+    queued_payloads: VecDeque<String>,
     pending: VecDeque<StreamEvent>,
     tool_call_accumulators: std::collections::BTreeMap<u64, ToolCallAccumulator>,
     /// Track if we've emitted the provider info (only emit once)
@@ -89,6 +92,7 @@ impl OpenRouterStream {
             buffer: String::new(),
             utf8: jcode_core::util::Utf8StreamDecoder::new(),
             partial_json: None,
+            queued_payloads: VecDeque::new(),
             pending: VecDeque::new(),
             tool_call_accumulators: std::collections::BTreeMap::new(),
             provider_emitted: false,
@@ -280,80 +284,90 @@ impl OpenRouterStream {
             return Some(event);
         }
 
-        while let Some(event_str) = take_sse_event(&mut self.buffer) {
-            // Collect every `data:` line in the event. Keeping only the last one
-            // silently dropped content whenever multiple events landed in a
-            // single parsed chunk (see #565).
-            let mut data_lines = Vec::new();
-            let mut saw_done = false;
-            for line in event_str.lines() {
-                if let Some(d) = jcode_core::util::sse_data_line(line.trim_end_matches('\r')) {
-                    if d.trim() == "[DONE]" {
-                        saw_done = true;
-                    } else {
-                        data_lines.push(d);
+        loop {
+            let data = match self.queued_payloads.pop_front() {
+                // Payloads recovered from an event that carried several JSON
+                // objects are complete on their own. A cut-off object held back
+                // for the next server event must not be glued onto them (#2909).
+                Some(payload) => payload,
+                None => {
+                    let Some(event_str) = take_sse_event(&mut self.buffer) else {
+                        return None;
+                    };
+                    // Collect every `data:` line in the event. Keeping only the last
+                    // one silently dropped content whenever multiple events landed in a
+                    // single parsed chunk (see #565).
+                    let mut data_lines = Vec::new();
+                    let mut saw_done = false;
+                    for line in event_str.lines() {
+                        if let Some(d) = jcode_core::util::sse_data_line(line.trim_end_matches('\r'))
+                        {
+                            if d.trim() == "[DONE]" {
+                                saw_done = true;
+                            } else {
+                                data_lines.push(d.to_string());
+                            }
+                        }
+                    }
+
+                    if data_lines.is_empty() {
+                        if saw_done {
+                            self.queue_message_end();
+                            return self.pending.pop_front();
+                        }
+                        continue;
+                    }
+
+                    // Each `data:` line is its own JSON payload here. Queue the
+                    // extras as standalone payloads handled in order so none of
+                    // them is dropped, then handle the first one now.
+                    let mut lines = data_lines.into_iter();
+                    let first = lines.next().expect("data lines are non-empty");
+                    for extra in lines {
+                        self.queued_payloads.push_back(extra);
+                    }
+                    if saw_done {
+                        self.queued_payloads.push_back("[DONE]".to_string());
+                    }
+                    // Re-join a JSON object the proxy split across two SSE events.
+                    match self.partial_json.take() {
+                        Some(mut partial) => {
+                            partial.push_str(&first);
+                            partial
+                        }
+                        None => first,
                     }
                 }
-            }
+            };
 
-            if data_lines.is_empty() {
-                if saw_done {
-                    self.queue_message_end();
-                    return self.pending.pop_front();
+            if data.trim() == "[DONE]" {
+                self.queue_message_end();
+                if let Some(event) = self.pending.pop_front() {
+                    return Some(event);
                 }
                 continue;
             }
 
-            // Each `data:` line is its own JSON payload here. Push the extras
-            // back onto the front of the buffer as standalone events so none of
-            // them is dropped, then handle the first one now.
-            let data = data_lines[0].to_string();
-            let mut requeued = String::new();
-            for extra in &data_lines[1..] {
-                requeued.push_str("data: ");
-                requeued.push_str(extra);
-                requeued.push_str("\n\n");
-            }
-            if saw_done {
-                requeued.push_str("data: [DONE]\n\n");
-            }
-            if !requeued.is_empty() {
-                self.buffer.insert_str(0, &requeued);
-            }
-            // Re-join a JSON object the proxy split across two SSE events.
-            let data = match self.partial_json.take() {
-                Some(mut partial) => {
-                    partial.push_str(&data);
-                    partial
-                }
-                None => data,
-            };
-            let data = data.as_str();
-
-            let parsed: Value = match serde_json::from_str(data) {
+            let parsed: Value = match serde_json::from_str(&data) {
                 Ok(v) => v,
                 Err(error) => {
                     // Some proxies drop the `\n\n` event separator or split an
                     // object across two events, so a whole chunk of deltas was
                     // being discarded here (#609). Try to recover the individual
                     // objects before giving up.
-                    if let Some(split) = jcode_core::util::split_concatenated_json(data) {
-                        let mut requeued = String::new();
+                    if let Some(split) = jcode_core::util::split_concatenated_json(&data) {
+                        // Complete objects are handled first, in order. The
+                        // truncated object is held back for the payload that
+                        // follows them, which is the next server event rather
+                        // than one of these objects (#2909).
+                        let recovered_objects = !split.objects.is_empty();
                         for object in &split.objects {
-                            requeued.push_str("data: ");
-                            requeued.push_str(object);
-                            requeued.push_str("\n\n");
+                            self.queued_payloads.push_back(object.clone());
                         }
                         if let Some(partial) = &split.trailing_partial {
-                            // Hold the truncated object back and prepend it to the
-                            // next event's payload rather than dropping it.
                             self.partial_json = Some(partial.clone());
                         }
-                        if !requeued.is_empty() {
-                            self.buffer.insert_str(0, &requeued);
-                            continue;
-                        }
-                        if split.trailing_partial.is_some() {
+                        if recovered_objects || split.trailing_partial.is_some() {
                             continue;
                         }
                     }
@@ -361,7 +375,7 @@ impl OpenRouterStream {
                         "OpenRouter SSE JSON parse failed for model {}: {} payload={} ",
                         self.model,
                         error,
-                        truncated_stream_payload_context(data)
+                        truncated_stream_payload_context(&data)
                     ));
                     continue;
                 }
@@ -570,8 +584,6 @@ impl OpenRouterStream {
                 return Some(event);
             }
         }
-
-        None
     }
 }
 
