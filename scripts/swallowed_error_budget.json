@@ -1,7 +1,7 @@
 {
-  "total": 3717,
+  "total": 3718,
   "totals_by_pattern": {
-    "dot_ok": 1543,
+    "dot_ok": 1544,
     "let_underscore": 1254,
     "unwrap_or_default": 920
   },
@@ -605,6 +605,11 @@
       "dot_ok": 1,
       "let_underscore": 2,
       "unwrap_or_default": 1
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/mobile_device.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/tool/selfdev/build_queue.rs": {
       "dot_ok": 1,
