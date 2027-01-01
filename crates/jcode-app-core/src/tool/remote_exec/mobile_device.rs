@@ -51,6 +51,16 @@ struct Registration<'a> {
     connection: Arc<Connection>,
 }
 
+impl Registration<'_> {
+    fn retire_if_unselected(&self, retire: impl FnOnce() -> bool) -> bool {
+        // visible() pins a candidate under this lock before select() can use it.
+        // If only the pool and this registration own the connection, keep new
+        // pins out until release_if_idle has marked the client offline.
+        let _devices = self.pool.devices.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::strong_count(&self.connection) == 2 && retire()
+    }
+}
+
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let device = &self.connection.device;
@@ -128,7 +138,9 @@ impl Pool {
                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
                             // During a rolling deployment an idle CLI reconnects to
                             // the new generation. Don't sever an attached turn.
-                            if device.draining() && Arc::strong_count(connection) == 2 && client.release_if_idle().is_ok() {
+                            if device.draining()
+                                && registration.retire_if_unselected(|| client.release_if_idle().is_ok())
+                            {
                                 break;
                             }
                         }
@@ -693,6 +705,10 @@ fn with_current<T>(
         Binding::Sandbox(permit.workspace.as_ref()),
     )
 }
+
+#[cfg(test)]
+#[path = "mobile_device_drain_tests.rs"]
+mod drain_tests;
 
 #[cfg(test)]
 mod tests {
