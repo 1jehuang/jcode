@@ -131,6 +131,16 @@ pub async fn bootstrap_serverless_tui_env(
     gateway_url: &str,
     provider_arg: &str,
 ) -> Result<GrantExchange> {
+    bootstrap_serverless_launch(gateway_url, provider_arg, false).await
+}
+
+/// Only a fresh launch without a profile, model or saved turn may opt into
+/// discovering an existing Cloud login. Existing API callers retain their pin.
+pub async fn bootstrap_serverless_launch(
+    gateway_url: &str,
+    provider_arg: &str,
+    unpinned: bool,
+) -> Result<GrantExchange> {
     crate::env::remove_var(mobile_relay::READ_ONLY);
     let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
         anyhow::anyhow!(
@@ -145,6 +155,38 @@ pub async fn bootstrap_serverless_tui_env(
     if provider == "worker" {
         conversation::require_context_support(gateway_url, None, true).await?;
         let ex = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
+        let config = &crate::config::config().provider;
+        if gateway_url == DEFAULT_SERVERLESS_URL
+            && unpinned
+            && creds.is_empty()
+            && matches!(norm.as_str(), "" | "auto")
+            && config.default_provider.is_none()
+            && config.default_model.is_none()
+            && ![
+                "JCODE_PROVIDER_PROFILE_NAME",
+                "JCODE_RUNTIME_PROVIDER",
+                "OPENAI_BASE_URL",
+                "ANTHROPIC_BASE_URL",
+                "JCODE_EXECUTION_ACCOUNT_SHA256",
+            ]
+            .iter()
+            .any(|key| jcode_env::var_os(key).is_some())
+            && let Some(native) = inference::stored_primary(&ex, &config.hidden_providers)
+        {
+            // Reuse the read-only exchange, never relabel a worker grant or
+            // replace a different computer's vault with an empty local snapshot.
+            let mut cloud = mobile_relay::relay_grant(gateway_url, &account_token, native).await?;
+            anyhow::ensure!(
+                cloud.tenant_id == ex.tenant_id,
+                "Cloud account changed during sign-in"
+            );
+            cloud
+                .stored_providers
+                .retain(|key| !provider_hidden(key, &config.hidden_providers));
+            crate::env::set_var(mobile_relay::READ_ONLY, "1");
+            install_grant(gateway_url, &cloud, &[]);
+            return Ok(cloud);
+        }
         install_grant(gateway_url, &ex, &[]);
         return Ok(ex);
     }
@@ -299,7 +341,7 @@ mod preflight;
 mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
-pub(crate) use inference::bound_inference_provider;
+pub(crate) use inference::{bound_inference_provider, inference_lifetime};
 
 /// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
 /// local Jcode TUI can run turns seamlessly over HTTPS using `X-Jcode-Tenant-Grant`.

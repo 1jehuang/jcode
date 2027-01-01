@@ -643,10 +643,13 @@ pub(super) async fn handle(
     }
     // A tenant grant and a workspace entitlement must never be spliced across
     // two accounts, even by the holder of both credentials.
-    let verified = verify(account.expose().to_owned()).await.ok();
+    let verified = verify(account.expose().to_owned()).await;
     if !workspace_access::authenticated(
         ctx.tenant_id().as_key(),
-        verified.as_ref().map(TenantId::as_key),
+        match &verified {
+            Ok(id) => Some(id.as_key()),
+            Err(_) => None,
+        },
     ) {
         return respond(
             stream,

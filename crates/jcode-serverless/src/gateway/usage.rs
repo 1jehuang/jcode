@@ -324,7 +324,9 @@ pub async fn park_for_todo_event<T: Send + 'static>(
     let (done, result) = tokio::sync::oneshot::channel();
     sender
         .send(Box::pin(async move {
-            let _ = done.send(listener.await);
+            if done.send(listener.await).is_err() {
+                oplog::log("gateway todo receiver closed before delivery");
+            }
         }))
         .map_err(|_| anyhow::anyhow!("todo listener lost its turn"))?;
     result.await.context("todo listener was dropped")?

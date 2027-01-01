@@ -248,6 +248,18 @@ async fn browser_callback_consumes_github_issuer_and_never_echoes_a_failed_retur
         assert!(reply.contains("Cache-Control: no-store"));
         assert!(reply.contains("Referrer-Policy: no-referrer"));
         assert!(reply.contains("Connect GitHub"));
+        // Only the stylesheet embedded in the static retry page is permitted.
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let style = reply
+            .split_once("<style>")
+            .unwrap()
+            .1
+            .split_once("</style>")
+            .unwrap()
+            .0;
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(style));
+        assert!(reply.contains(&format!("style-src 'sha256-{digest}';")));
         for private in [
             "Location:",
             "other.invalid",

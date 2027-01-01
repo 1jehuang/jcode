@@ -165,7 +165,7 @@ impl MobileDevice {
             "device registration expired"
         );
         if self.form_v1 {
-            let _ = stream.set_nodelay(true);
+            worker::low_latency(stream);
         }
         let mut headers =
             WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
@@ -233,9 +233,10 @@ impl Headers {
                     return true;
                 }
                 self.previous = val.strip_prefix("v1:").and_then(|s| {
-                    Uuid::parse_str(s)
-                        .ok()
-                        .filter(|id| id.get_version_num() == 4 && id.to_string() == s)
+                    let Ok(id) = Uuid::parse_str(s) else {
+                        return None;
+                    };
+                    (id.get_version_num() == 4 && id.to_string() == s).then_some(id)
                 });
                 self.previous.is_some()
             }
@@ -342,7 +343,10 @@ impl Headers {
             .checked_add(Duration::from_secs(expires))
             .unwrap_or(UNIX_EPOCH);
         let lease = DeviceLease::new(until, self.renewable);
-        let identity = verified.ok().and_then(Result::ok);
+        let identity = match verified {
+            Ok(Ok(tenant)) => Some(tenant),
+            Ok(Err(_)) | Err(_) => None,
+        };
         if !workspace_access::authenticated(
             tenant.as_key(),
             identity.as_ref().map(TenantId::as_key),

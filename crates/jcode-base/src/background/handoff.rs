@@ -169,7 +169,9 @@ impl BackgroundTaskManager {
         };
         let replies = handles.into_iter().map(|(task_id, handle)| async move {
             // A send error means the command finished first.
-            handle.request.send(()).ok()?;
+            if handle.request.send(()).is_err() {
+                return None;
+            }
             match tokio::time::timeout(HANDOFF_TIMEOUT, handle.reply).await {
                 Ok(Ok(command)) => Some((task_id, command)),
                 Ok(Err(_)) => None,
@@ -312,7 +314,11 @@ impl BackgroundTaskManager {
             // Only a real child proves that this file came from our own exec
             // and not from an unrelated process that once had this PID. Never
             // touch the descriptor numbers without that proof.
-            let exit_code = match jcode_sys::waitpid_nohang(saved.pid as i32) {
+            let Ok(pid @ 1..) = i32::try_from(saved.pid) else {
+                crate::logging::warn("Ignoring invalid child PID in reload handoff");
+                continue;
+            };
+            let exit_code = match jcode_sys::waitpid_nohang(pid) {
                 Ok(exit) => exit.map(jcode_sys::ExitKind::shell_code),
                 Err(error) => {
                     crate::logging::warn(&format!(
@@ -368,15 +374,16 @@ impl BackgroundTaskManager {
 
 #[cfg(unix)]
 fn inherit_pipe(saved: SavedPipe) -> Option<PipeHandoff> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    if let Err(error) = jcode_sys::set_cloexec_raw(saved.fd, true) {
-        crate::logging::warn(&format!("Reloaded output pipe is not open: {error}"));
-        return None;
-    }
-    // SAFETY: the previous image of this process released this descriptor for
-    // us to own, the caller proved that lineage, and the handoff file that
-    // names it has been deleted, so nothing else will claim it.
-    let fd = unsafe { OwnedFd::from_raw_fd(saved.fd) };
+    let fd = match jcode_sys::duplicate_inherited_pipe(saved.fd) {
+        Ok(fd) => fd,
+        Err(error) => {
+            crate::logging::warn(&format!("Cannot restore output pipe: {error}"));
+            return None;
+        }
+    };
+    // The previous image released this descriptor, the caller verified our
+    // child and consumed the handoff file, and the new copy is CLOEXEC.
+    jcode_sys::close_raw(saved.fd);
     Some(PipeHandoff {
         fd,
         partial: saved.partial,

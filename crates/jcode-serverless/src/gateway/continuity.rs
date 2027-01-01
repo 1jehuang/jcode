@@ -112,10 +112,7 @@ pub(super) fn record(saved: &mut StoredTranscript, cp: &TurnCheckpoint, mobile: 
 }
 
 fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<TurnCheckpoint>> {
-    ensure!(
-        native_id(id) || super::valid_mobile_id(id),
-        "invalid session"
-    );
+    ensure!(valid_session_id(id), "invalid session");
     let Some(raw) = ctx
         .store()
         .read_optional(format!("sessions/{id}.checkpoint.json"))?
@@ -140,8 +137,10 @@ pub(super) fn prepare_attempt(
     token: &str,
     resume: bool,
 ) -> Result<(Option<TurnCheckpoint>, Vec<String>)> {
-    // Legacy opaque session keys do not participate in chat continuity.
-    if !native_id(id) && !super::valid_mobile_id(id) {
+    // Opaque worker sessions do not gain chat continuity, but a matching
+    // device grant with a turn UUID still needs a durable duplicate fence.
+    let worker = ctx.grant_provider.as_deref() == Some("worker") && uuid(token);
+    if !worker && !native_id(id) && !super::valid_mobile_id(id) {
         return Ok((None, Vec::new()));
     }
     let previous = checkpoint(ctx, id)?;

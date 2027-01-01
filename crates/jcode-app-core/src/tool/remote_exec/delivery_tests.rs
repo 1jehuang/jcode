@@ -5,6 +5,7 @@ use futures::{StreamExt, TryStreamExt};
 use tokio::io::{DuplexStream, duplex, split};
 use tokio::time::{Duration, timeout};
 
+mod inference_repair;
 mod liveness;
 
 type Peer = BufReader<DuplexStream>;
@@ -633,7 +634,13 @@ async fn reverse_usage_round_trip_keeps_transport_layout_but_not_prices_across_r
         let local = provider.complete(&[], &[], "", None).await.unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
         worker_callbacks::ReturnPaths::default()
-            .forward(id, &provider, Some(inference::Mode::default()), local, &tx)
+            .forward(
+                id,
+                &provider,
+                Some(inference::Mode::default()),
+                local,
+                &inference_jobs::Output::Direct(tx.clone()),
+            )
             .await
             .unwrap();
         drop(tx);

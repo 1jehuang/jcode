@@ -11,6 +11,7 @@ pub use background::LiveBashHandoff;
 /// permit across startup and coalesces bursts while either is busy.
 #[derive(Default)]
 pub(super) struct LiveProgress {
+    pub(super) inference: std::sync::OnceLock<InferenceLog>,
     pub(super) started_at_ms: std::sync::OnceLock<u64>,
     pub(super) worker: std::sync::OnceLock<Arc<worker::Binding>>,
     data: StdMutex<LiveTurnProgress>,

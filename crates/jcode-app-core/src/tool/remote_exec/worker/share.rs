@@ -234,7 +234,7 @@ impl Device {
             tokio::select! {
                 biased;
                 result = login.monitor(awake) => result?,
-                _ = self.receipts.expire_idle(), if self.scope == DeviceScope::Owner => unreachable!(),
+                _ = self.receipts.expire_idle(), if self.scope == DeviceScope::Owner => bail!("Device receipt expiry stopped"),
                 result = self.connections(login, awake, &mut connect) => result?,
             }
         }

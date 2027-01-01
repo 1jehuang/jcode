@@ -14,7 +14,9 @@ const PER_TENANT: usize = 64;
 const TOTAL: usize = 4096;
 
 pub(in crate::gateway) fn command_id(raw: &str) -> Option<Uuid> {
-    let id = Uuid::parse_str(raw).ok()?;
+    let Ok(id) = Uuid::parse_str(raw) else {
+        return None;
+    };
     (id.get_version() == Some(uuid::Version::Random)
         && id.get_variant() == uuid::Variant::RFC4122
         && id.hyphenated().to_string() == raw)
@@ -85,7 +87,12 @@ impl Deliveries {
             command,
         };
         let access = Access::attach(workspace, OnceLock::new());
-        self.join(key, Side::Native(Arc::downgrade(&access))).ok()?;
+        if self
+            .join(key, Side::Native(Arc::downgrade(&access)))
+            .is_err()
+        {
+            return None;
+        }
         Some(access)
     }
 

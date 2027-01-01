@@ -391,7 +391,13 @@ impl Drop for Unclaimed<'_> {
                     .and_then(|link| link.client.get())
                     .cloned();
                 if let Some(client) = client {
-                    let _ = client.frames.send(Frame::ReceiptCancel { id, session_id });
+                    if client
+                        .frames
+                        .send(Frame::ReceiptCancel { id, session_id })
+                        .is_err()
+                    {
+                        crate::logging::debug("Owner link closed before receipt cancellation");
+                    }
                     return;
                 }
                 if tokio::time::timeout_at(until, changed).await.is_err() {
@@ -450,7 +456,12 @@ impl ReturnPath {
             {
                 break link;
             }
-            tokio::time::timeout_at(reconnect_by, changed).await.ok()?;
+            if tokio::time::timeout_at(reconnect_by, changed)
+                .await
+                .is_err()
+            {
+                return None;
+            }
         };
         if !next.device.returns_receipts_for(&source.device)
             || next.device.frame_session(&workspace)? != session_id
@@ -460,9 +471,13 @@ impl ReturnPath {
         // RPC IDs are process-wide and never reused on this gateway. A
         // lookup has no command, working directory or execution fallback.
         let mut query = self.while_selected(&workspace, || {
-            next.online(&workspace)?
+            match next
+                .online(&workspace)?
                 .submit(Frame::ReceiptLookup { id, session_id })
-                .ok()
+            {
+                Ok(query) => Some(query),
+                Err(_) => None, // Leave the cancellation guard armed.
+            }
         })?;
         // From this point the query's Drop sends a normal in-order Cancel.
         unclaimed.session = None;
@@ -479,7 +494,7 @@ impl ReturnPath {
         tokio::pin!(receipt);
         let reply = loop {
             tokio::select! {
-                result = &mut receipt => break result.ok()?,
+                result = &mut receipt => match result { Ok(frame) => break frame, Err(_) => return None },
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     // Dropping the lookup sends Cancel, including on loss of
                     // the original turn, revocation or a changed selection.

@@ -822,8 +822,10 @@ impl Submission<'_> {
         let format = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|mime| jcode_form_wire::Format::response(mime, true))
+            .and_then(|value| match value.to_str() {
+                Ok(mime) => jcode_form_wire::Format::response(mime, true),
+                Err(_) => None,
+            })
             .filter(|_| status == StatusCode::OK);
         let (status, body) = if let Some(format) = format {
             // A follow-up can arrive as soon as the final frame is shown.

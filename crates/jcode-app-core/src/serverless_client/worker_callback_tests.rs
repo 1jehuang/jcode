@@ -770,15 +770,29 @@ async fn two_worker_rpcs_settle_once_at_provider_and_mirror_only_final_receipt()
 
 #[tokio::test]
 async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbacks() -> Result<()> {
-    check_callbacks(&[(false, false), (true, false), (false, true)], false).await
+    check_callbacks(
+        &[(false, false), (true, false), (false, true)],
+        false,
+        false,
+    )
+    .await
 }
 
 #[tokio::test]
 async fn tool_scope_applies_to_reverse_worker_callbacks() -> Result<()> {
-    check_callbacks(&[(false, false)], true).await
+    check_callbacks(&[(false, false)], true, false).await
 }
 
-async fn check_callbacks(cases: &[(bool, bool)], write_only: bool) -> Result<()> {
+#[path = "worker_callback_tests/fault.rs"]
+mod fault;
+
+#[tokio::test]
+async fn inference_rejoins_after_callback_receipt_is_lost_without_repeating_sdk_or_write()
+-> Result<()> {
+    check_callbacks(&[(false, false)], false, true).await
+}
+
+async fn check_callbacks(cases: &[(bool, bool)], write_only: bool, disconnect: bool) -> Result<()> {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", sandbox.root());
     let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", sandbox.root().join("callback.sock"));
@@ -815,9 +829,17 @@ async fn check_callbacks(cases: &[(bool, bool)], write_only: bool) -> Result<()>
             duplicate,
             write_only,
         };
+        let cut = if disconnect {
+            Some(fault::Cut::start(gateway.addr()).await?)
+        } else {
+            None
+        };
         let provider = ServerlessGatewayProvider {
             inference: Some(Arc::new(sdk)),
-            gateway_url: format!("http://{}", gateway.addr()),
+            gateway_url: cut
+                .as_ref()
+                .map(|c| c.url.clone())
+                .unwrap_or_else(|| format!("http://{}", gateway.addr())),
             grant: grant.expose().to_owned(),
             grant_lifecycle: None,
             selection: Mutex::new(exact_route::Selection::new("worker".into())),
@@ -911,6 +933,25 @@ async fn check_callbacks(cases: &[(bool, bool)], write_only: bool) -> Result<()>
                 assert_eq!(provider.model(), "sdk-test");
                 assert_eq!(provider.fork().serving_model(), None);
             }
+        }
+        if let Some(cut) = cut {
+            let ledger = std::fs::read(
+                storage
+                    .path()
+                    .join(format!("tenants/callback-test/inference/{session}.json")),
+            )?;
+            let saved: serde_json::Value = serde_json::from_slice(&ledger)?;
+            assert_eq!(saved["dispatched"], 1);
+            assert_eq!(saved["finished"], 1);
+            assert_eq!(saved["reattachments"], 1);
+            assert_eq!(saved["interrupted"], 0);
+            assert_eq!(saved["pending"], serde_json::json!({}));
+            assert!(!String::from_utf8(ledger)?.contains("callback.txt"));
+            assert_eq!(
+                cut.answers.load(Ordering::SeqCst),
+                2,
+                "original and one reattached answer"
+            );
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(

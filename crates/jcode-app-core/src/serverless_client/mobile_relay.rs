@@ -117,7 +117,7 @@ pub(super) fn heartbeat() -> Option<tokio_util::task::AbortOnDropHandle<()>> {
     )))
 }
 
-async fn relay_grant(url: &str, token: &str, requested: &str) -> Result<GrantExchange> {
+pub(super) async fn relay_grant(url: &str, token: &str, requested: &str) -> Result<GrantExchange> {
     let auto = matches!(requested, "" | "auto");
     let mut provider = match requested {
         "" | "auto" | "claude" | "anthropic" | "anthropic-api" => "anthropic",
@@ -265,6 +265,13 @@ mod tests {
         assert!(relay_grant(&url, "account", "auto").await.is_err());
         vault.insert(&tenant, "openai", SecretString::new("fixture"));
         let before = vault.routing_snapshot(tenant.as_key());
+        let discover = exchange_grant(&url, "account", "worker", HashMap::new()).await?;
+        let primary = super::super::inference::stored_primary(&discover, &[]);
+        assert_eq!(primary, Some("openai"));
+        let selected = relay_grant(&url, "account", primary.unwrap()).await?;
+        assert_eq!(selected.tenant_id, discover.tenant_id);
+        assert_ne!(selected.grant, discover.grant);
+        assert_eq!(selected.imported_providers, 0);
         for provider in ["auto", "openai"] {
             let grant = relay_grant(&url, "account", provider).await?;
             assert_eq!(grant.imported_providers, 0);

@@ -39,8 +39,12 @@ impl Broker {
     pub(super) fn from_host() -> Option<Arc<Self>> {
         use std::os::unix::fs::MetadataExt;
         let path = std::path::Path::new("/etc/jcode-mobile-github/oauth.json");
-        let dir = path.parent()?.symlink_metadata().ok()?;
-        let file = path.symlink_metadata().ok()?;
+        let Ok(dir) = path.parent()?.symlink_metadata() else {
+            return None;
+        };
+        let Ok(file) = path.symlink_metadata() else {
+            return None;
+        };
         if !dir.is_dir()
             || dir.uid() != 0
             || dir.mode() & 0o027 != 0
@@ -51,8 +55,10 @@ impl Broker {
         {
             return None;
         }
-        let bytes = Zeroizing::new(std::fs::read(path).ok()?);
-        Self::configured(&bytes).map(Arc::new)
+        let Ok(bytes) = std::fs::read(path) else {
+            return None;
+        };
+        Self::configured(&Zeroizing::new(bytes)).map(Arc::new)
     }
 
     #[cfg(any(not(target_os = "linux"), test))]
@@ -68,7 +74,9 @@ impl Broker {
             client_id: &'a str,
             client_secret: &'a str,
         }
-        let cfg: Credentials = serde_json::from_slice(bytes).ok()?;
+        let Ok(cfg) = serde_json::from_slice::<Credentials>(bytes) else {
+            return None;
+        };
         if !(10..=64).contains(&cfg.client_id.len())
             || !cfg.client_id.bytes().all(|b| b.is_ascii_alphanumeric())
             || !(32..=256).contains(&cfg.client_secret.len())
@@ -76,7 +84,7 @@ impl Broker {
         {
             return None;
         }
-        let http = reqwest::Client::builder()
+        let Ok(http) = reqwest::Client::builder()
             .no_proxy()
             .https_only(!cfg!(test))
             .redirect(reqwest::redirect::Policy::none())
@@ -84,7 +92,10 @@ impl Broker {
             .retry(reqwest::retry::never())
             .timeout(std::time::Duration::from_secs(10))
             .build()
-            .ok()?;
+        else {
+            super::oplog::log("gateway mobile OAuth client unavailable");
+            return None;
+        };
         Some(Self {
             client_id: cfg.client_id.to_owned(),
             secret: SecretString::new(cfg.client_secret),
@@ -184,7 +195,9 @@ enum Request<'a> {
 
 impl<'a> Request<'a> {
     fn parse(body: &'a [u8], expected: &str) -> Option<Self> {
-        let request: Self = serde_json::from_slice(body).ok()?;
+        let Ok(request) = serde_json::from_slice::<Self>(body) else {
+            return None;
+        };
         let valid = match request {
             Self::Authorize {
                 client_id,
@@ -318,7 +331,7 @@ async fn respond(stream: &mut TcpStream, status: &str, reply: Reply<'_>) -> Resu
         Reply::Json(bytes) => ("Content-Type: application/json".into(), bytes),
         Reply::Redirect(location) => (format!("Location: {location}"), b""),
         Reply::Retry => (
-            "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'".into(),
+            "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'sha256-JJxUUqqu9toLzEt4ey/6pkWNxcHvHZaP6dic8bRLf6U='; base-uri 'none'; frame-ancestors 'none'".into(),
             include_bytes!("github_oauth/retry.html"),
         ),
     };

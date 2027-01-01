@@ -106,6 +106,32 @@ theorem ws_claim (admit now : LsState) (o : Nat) (turn original : WsRef)
   ws_across admit now o turn original picked
     (andB oldLive (andB newLive (andB matching (andB unclaimed inTime))))
 
+# Inference: the authenticated turn pins the original registration and job.
+# A resume reads only the suffix of an existing job. No start transition is
+# available to the reader, even if the requested cursor is zero.
+def wsInferJoin (active detached timely : Bit) (source peer job requested : Nat) : Bit :=
+  andB (andB active (andB detached timely)) (andB (beq source peer) (beq job requested))
+
+theorem ws_infer_join (a d t : Bit) (s p j r : Nat) (h : Holds (wsInferJoin a d t s p j r)) :
+    And (And (Holds a) (And (Holds d) (Holds t))) (And (Eq Nat s p) (Eq Nat j r)) :=
+  and_intro (ws_required a d t
+    (ws_first (andB a (andB d t)) (andB (beq s p) (beq j r)) h)
+    (And (Holds a) (And (Holds d) (Holds t)))
+    (fun (x : Holds a) (y : And (Holds d) (Holds t)) => and_intro x y))
+    (and_intro (beq_sound s p (ws_first (beq s p) (beq j r)
+      (ws_second (andB a (andB d t)) (andB (beq s p) (beq j r)) h)))
+      (beq_sound j r (ws_second (beq s p) (beq j r)
+        (ws_second (andB a (andB d t)) (andB (beq s p) (beq j r)) h))))
+
+def wsInferCursor (acked after produced : Nat) : Bit :=
+  andB (leb acked after) (leb after produced)
+theorem ws_infer_cursor (a b c : Nat) : Holds (wsInferCursor a b c) ->
+    And (Holds (leb a b)) (Holds (leb b c)) := and_split (leb a b) (leb b c)
+
+def wsInferNext (through event : Nat) : Bit := beq (succ through) event
+theorem ws_infer_next (a b : Nat) : Holds (wsInferNext a b) -> Eq Nat (succ a) b :=
+  beq_sound (succ a) b
+
 # Git: the trusted proxy observation is independent of the ticket. A single
 # address can identify an account but not a particular session within it.
 def wsPeer (proxy present : Bit) (peer address : Nat) : Bit :=

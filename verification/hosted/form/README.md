@@ -34,7 +34,10 @@ examples in the parent directory. Use `--artifacts NEW_DIRECTORY` to keep logs.
   job claim needs both live grants, the original selection, a timely unclaimed
   job and an exact predecessor, chat and request ID. The proofs take timing
   and consumption as observations, not as guarantees about the timer or lock.
-  The upload
+  The inference gates require a live detached original registration, a matching
+  job and a timely join. A reader can acknowledge only a retained prefix, and
+  consume only its immediate successor. These are decision proofs, not a
+  model of the provider, network, clocks, or disk durability. The upload
   retains the original source but checks liveness again. The proof does not
   revoke work that has already passed its final check.
 - [Access](Access.form) connects both results: any write to the pinned slot

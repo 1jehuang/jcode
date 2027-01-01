@@ -158,7 +158,9 @@ impl Runtime {
             let mut workspace = MobileWorkspace::inbox(
                 &ctx,
                 session,
-                account.as_ref().map(Arc::downgrade).unwrap_or_default(),
+                account
+                    .as_ref()
+                    .map_or_else(std::sync::Weak::new, Arc::downgrade),
                 item.expires,
                 Base::committed(item.parent.clone()),
             );

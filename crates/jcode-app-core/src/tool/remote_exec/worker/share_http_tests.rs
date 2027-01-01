@@ -39,7 +39,10 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         let (grant, expires) =
             checked_grant(response_body(4600).to_string().as_bytes(), "owner-a", 1000).unwrap();
         assert_eq!(expires, UNIX_EPOCH + Duration::from_secs(4600));
-        let request = upgrade(&client, &device, &token, grant).build().unwrap();
+        let request = upgrade(&client, &device, &token, grant)
+            .unwrap()
+            .build()
+            .unwrap();
         assert_eq!(
             request.url().as_str(),
             "https://runtime.jcode.sh/v1/mobile/device"
@@ -161,7 +164,10 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         scope: DeviceScope::AllMobile,
         receipts: Default::default(),
     };
-    let request = upgrade(&client, &device, &token, grant).build().unwrap();
+    let request = upgrade(&client, &device, &token, grant)
+        .unwrap()
+        .build()
+        .unwrap();
     let reply = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\nfirst\n"
     );
@@ -204,6 +210,7 @@ async fn shared_worker_wire_keeps_scope_checks_after_upgrade() -> anyhow::Result
         &SecretString::new("fake"),
         HeaderValue::from_static("fixture"),
     )
+    .unwrap()
     .build()?;
     let mut bytes = Vec::new();
     Wire::FormV1.encode(&Frame::EnvPing { id: 1 }, &mut bytes)?;
@@ -306,6 +313,7 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
             &token,
             HeaderValue::from_static("fixture"),
         )
+        .unwrap()
         .build()
         .unwrap();
         let (response, _) = loopback(request, format!("{reply}\r\n\r\nsecret-canary")).await;
@@ -372,6 +380,7 @@ async fn owner_returns_actual_exit_after_broken_frame_without_reexecuting() -> a
             &SecretString::new("test"),
             HeaderValue::from_static("fake"),
         )
+        .unwrap()
         .build()
         .unwrap();
         let offer = &request.headers()[MobileDevice::RECEIPT_HEADER];

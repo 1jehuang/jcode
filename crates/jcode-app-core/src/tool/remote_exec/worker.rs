@@ -22,6 +22,7 @@ pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
     pub(crate) images: Option<Arc<ReceiptImages>>,
+    pub(crate) jobs: Option<Arc<InferenceJobs>>,
     pub(crate) prepared: Option<WorkerTransport>,
     /// Only a verified replacement targets an active turn. Do not admit RPCs
     /// until the local owner accepts this socket after the upgrade.
@@ -164,9 +165,15 @@ where
             .send(())
             .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
     }
+    let rejoining = lifecycle.recovery.is_some();
     if let Some((_, accepted)) = lifecycle.recovery {
         accepted.await.context("worker recovery cancelled")?;
     }
+    let mut connection = inference_jobs::Connection(
+        lifecycle
+            .jobs
+            .filter(|_| binding.is_some() && device.is_none()),
+    );
     let mut running: HashMap<u64, (tokio::task::AbortHandle, Option<Instant>)> = HashMap::new();
     let mut reader = BufReader::new(reader);
     let mut draining = false;
@@ -207,7 +214,11 @@ where
                     deadline.as_mut().reset(until);
                 }
                 result = &mut write_task => {
-                    result.context("execution worker writer task failed")??;
+                    let result = result.context("execution worker writer task failed")?;
+                    if result.as_ref().is_err_and(transport::link_error) && !draining {
+                        connection.lost();
+                    }
+                    result?;
                     anyhow::bail!("execution worker writer disconnected");
                 }
                 Some(result) = tasks.join_next(), if !tasks.is_empty() => match result {
@@ -220,7 +231,12 @@ where
                     Err(err) if err.is_cancelled() => {}
                     Err(err) => return Err(err).context("execution worker request task failed"),
                 },
-                frame = &mut next => break frame?,
+                frame = &mut next => {
+                    if !draining && (matches!(frame, Ok(None)) || frame.as_ref().is_err_and(transport::link_error)) {
+                        connection.lost();
+                    }
+                    break frame?;
+                },
             }
         };
         let Some(frame) = frame else {
@@ -418,8 +434,21 @@ where
                 system,
                 callback_v1,
             } => {
-                let callbacks = callbacks.clone();
-                let results = results.clone();
+                let jobs = if callback_v1.is_some_and(|mode| mode.job_v1) {
+                    Some(connection.0.as_ref().context("inference job not offered")?)
+                } else {
+                    None
+                };
+                let paths = if jobs.is_some() {
+                    worker_callbacks::ReturnPaths::default()
+                } else {
+                    callbacks.clone()
+                };
+                let callbacks = paths.clone();
+                let output = match jobs {
+                    Some(pool) => inference_jobs::Output::Job(Arc::downgrade(pool), id),
+                    None => inference_jobs::Output::Direct(results.clone()),
+                };
                 // Claim the coordinator generation in frame order, not in task
                 // scheduling order. Even a cancelled, unpolled root starts empty.
                 let bound = match &binding {
@@ -432,7 +461,7 @@ where
                     }
                     _ => Err(anyhow::anyhow!("inference requires a bound reverse worker")),
                 };
-                let task = tasks.spawn(async move {
+                let work = async move {
                     let result: Result<_> = async {
                         let (provider, observer) = bound?;
                         if let Some(mode) = callback_v1 {
@@ -454,12 +483,12 @@ where
                         let observe = observer.observe(provider.as_ref());
                         let stream = Box::pin(futures::StreamExt::inspect(stream, observe));
                         callbacks
-                            .forward(id, provider.as_ref(), callback_v1, stream, &results)
+                            .forward(id, provider.as_ref(), callback_v1, stream, &output)
                             .await?;
                         Ok(observer)
                     }
                     .await;
-                    let send_end = |error| results.send(Frame::InferEnd { id, error }).is_ok();
+                    let send_end = |error| output.send(Frame::InferEnd { id, error }).is_ok();
                     let sent = match result {
                         Ok(observer) => observer.finish(|| send_end(None)),
                         Err(error) => send_end(Some(format!("{error:#}"))),
@@ -468,10 +497,44 @@ where
                         crate::logging::debug("Inference writer closed before completion");
                     }
                     id
-                });
-                running.insert(id, (task, None));
+                };
+                if let Some(pool) = jobs {
+                    let (session, _) = binding.as_ref().context("unbound inference job")?;
+                    let lifetime =
+                        crate::serverless_client::inference_lifetime(&capability, session)
+                            .context("inference binding is no longer live")?;
+                    pool.start(id, &results, paths, lifetime, work)?;
+                } else {
+                    running.insert(id, (tasks.spawn(work), None));
+                }
+            }
+            Frame::InferResume {
+                id,
+                through,
+                answer,
+            } => {
+                anyhow::ensure!(rejoining, "inference join on a fresh connection");
+                connection
+                    .0
+                    .as_ref()
+                    .context("inference join not offered")?
+                    .resume(id, through, answer, &results)?;
+            }
+            Frame::InferAck {
+                id,
+                through,
+                answer,
+            } => {
+                connection
+                    .0
+                    .as_ref()
+                    .context("inference acknowledgement not offered")?
+                    .acknowledge(id, through, answer)?;
             }
             Frame::Cancel { id } => {
+                if let Some(pool) = &connection.0 {
+                    pool.cancel(id);
+                }
                 if let Some(access) = &device {
                     access.cancel(id);
                 }
@@ -500,7 +563,9 @@ where
                 let response = access.lookup(id, session_id);
                 let results = results.clone();
                 let task = tasks.spawn(async move {
-                    let _ = results.send(response.await);
+                    if results.send(response.await).is_err() {
+                        crate::logging::debug("Worker writer closed before owner receipt delivery");
+                    }
                     id
                 });
                 running.insert(id, (task, None));
@@ -520,7 +585,12 @@ where
                 let results = results.clone();
                 let task = tasks.spawn(async move {
                     let resources = resources::snapshot(dir).await;
-                    let _ = results.send(Frame::EnvResourcesInfo { id, resources });
+                    if results
+                        .send(Frame::EnvResourcesInfo { id, resources })
+                        .is_err()
+                    {
+                        crate::logging::debug("Worker writer closed before resource delivery");
+                    }
                     id
                 });
                 running.insert(id, (task, None));
@@ -730,91 +800,9 @@ impl Drop for RequestGroup {
     }
 }
 
-pub(super) async fn execute_worker_hook(
-    command: &str,
-    stdin_json: &str,
-    working_dir: Option<PathBuf>,
-    timeout_ms: u64,
-) -> RemoteHookOutcome {
-    let mut cmd = jcode_env::tokio_command("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(dir) = working_dir {
-        cmd.current_dir(dir);
-    }
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let Ok(child) = cmd.spawn() else {
-        return RemoteHookOutcome {
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!("failed to spawn hook command `{command}`"),
-            timed_out: false,
-        };
-    };
-    #[cfg(unix)]
-    let mut group = RequestGroup(Some(child));
-    #[cfg(not(unix))]
-    let mut child = child;
-    let timeout =
-        std::time::Duration::from_millis(timeout_ms.clamp(100, BACKGROUND_COMMAND_TIMEOUT_MS));
-    let complete = async {
-        use tokio::io::AsyncReadExt;
-        #[cfg(unix)]
-        let child = group.0.as_mut().context("hook child unavailable")?;
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut out = child.stdout.take().context("hook stdout unavailable")?;
-        let mut err = child.stderr.take().context("hook stderr unavailable")?;
-        let stdin = child.stdin.take();
-        let input = async move {
-            if let Some(mut stdin) = stdin {
-                stdin.write_all(stdin_json.as_bytes()).await?;
-                stdin.shutdown().await?;
-            }
-            Ok::<_, std::io::Error>(())
-        };
-        tokio::try_join!(
-            async { input.await.context("failed to write hook input") },
-            async {
-                out.read_to_end(&mut stdout)
-                    .await
-                    .context("read hook stdout")
-            },
-            async {
-                err.read_to_end(&mut stderr)
-                    .await
-                    .context("read hook stderr")
-            },
-        )?;
-        let status = child.wait().await?;
-        Ok::<_, anyhow::Error>(RemoteHookOutcome {
-            exit_code: status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            timed_out: false,
-        })
-    };
-    match tokio::time::timeout(timeout, complete).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(err)) => RemoteHookOutcome {
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!("hook execution failed: {err:#}"),
-            timed_out: false,
-        },
-        Err(_) => RemoteHookOutcome {
-            exit_code: 124,
-            stdout: String::new(),
-            stderr: format!("hook timed out after {}ms", timeout.as_millis()),
-            timed_out: true,
-        },
-    }
-}
+#[path = "worker/hook.rs"]
+mod hook;
+pub(super) use hook::execute_worker_hook;
 
 /// `jcode server exec-worker`: the worker over this process's stdin/stdout.
 /// Connect outbound from a local machine (even behind NAT) to a remote
@@ -998,6 +986,14 @@ where
     } else {
         String::new()
     };
+    let jobs = match &lifecycle.jobs {
+        Some(jobs) => format!(
+            ",{}:{}",
+            jcode_serverless::gateway::CAP_INFERENCE_JOBS_V1,
+            jobs.pin
+        ),
+        None => String::new(),
+    };
     // Only offer group cancellation on platforms where we can enforce it.
     let terminal = if crate::tool::bash::TERMINAL_SUPPORTED {
         format!(",{}", jcode_serverless::gateway::CAP_BASH_TERMINAL_V1)
@@ -1005,7 +1001,7 @@ where
         String::new()
     };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{},{}{idle}{terminal}{jobs}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
@@ -1134,83 +1130,5 @@ mod terminal_tests;
 mod transport_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::AsyncReadExt;
-    use tokio::time::{Duration, timeout};
-
-    enum Close {
-        Rotate,
-        Eof,
-        StalledEof,
-    }
-
-    #[tokio::test]
-    async fn retiring_worker_flushes_a_backpressured_terminal_reply_before_eof() {
-        check_backpressured_reply(Close::Rotate).await;
-    }
-
-    #[tokio::test]
-    async fn input_eof_flushes_a_backpressured_terminal_reply() {
-        check_backpressured_reply(Close::Eof).await;
-    }
-
-    #[tokio::test]
-    async fn stalled_eof_flush_is_bounded_by_one_write_limit() {
-        check_backpressured_reply(Close::StalledEof).await;
-    }
-
-    async fn check_backpressured_reply(close: Close) {
-        let (mut input, reader) = tokio::io::duplex(1024);
-        let (writer, mut output) = tokio::io::duplex(1);
-        let lifecycle = WorkerLifecycle::default();
-        let retire = lifecycle.retire.clone();
-        let mut worker = tokio::spawn(run_worker_bound(reader, writer, false, None, lifecycle));
-        // An unsupported tool gives a deterministic terminal result without
-        // invoking any local tools. Only one byte can reach the peer at a time.
-        let call = serde_json::json!({
-            "type": "call", "id": 7, "name": "unsupported", "input": {},
-            "session_id": "s", "message_id": "m", "tool_call_id": "t"
-        });
-        input
-            .write_all(format!("{call}\n").as_bytes())
-            .await
-            .unwrap();
-        let mut bytes = vec![0];
-        timeout(Duration::from_secs(5), output.read_exact(&mut bytes))
-            .await
-            .unwrap()
-            .unwrap();
-        if matches!(close, Close::Rotate) {
-            retire.cancel();
-        } else {
-            input.shutdown().await.unwrap();
-        }
-        tokio::time::pause();
-        assert!(timeout(Duration::from_secs(1), &mut worker).await.is_err());
-        assert!(retire.is_cancelled(), "cannot reuse a half-closed worker");
-        if matches!(close, Close::StalledEof) {
-            let result = timeout(transport::WRITE_LIMIT, worker)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(result.is_err());
-            return;
-        }
-        tokio::time::resume();
-        timeout(Duration::from_secs(5), output.read_to_end(&mut bytes))
-            .await
-            .unwrap()
-            .unwrap();
-        worker.await.unwrap().unwrap();
-        assert_eq!(bytes.last(), Some(&b'\n'));
-        assert!(matches!(
-            serde_json::from_slice::<Frame>(&bytes).unwrap(),
-            Frame::Result {
-                id: 7,
-                error: Some(_),
-                ..
-            }
-        ));
-    }
-}
+#[path = "worker/drain_tests.rs"]
+mod tests;

@@ -24,10 +24,18 @@ required rule account turn active renew selection device guest git bound source
 at turn_pin target_pin stable across refresh laptop peer_owner upload guard upload_source upload_origin
 change_in_trace dispatch_ok upload_ok no_implicit no_inherit no_reconnect no_owner_git wrong_peer
 upload_cancelled ticket_reused receipt_key claim claim_ok no_second_claim
+infer_join infer_cursor infer_next
 """.split()
 
 # Module, definition (not its proof), single change, required refutation.
 FAULTS = {
+    'foreign-inference': ('Workspace', 'wsInferJoin', '(beq source peer)', 'yes', 'ws_infer_join'),
+    'wrong-inference': ('Workspace', 'wsInferJoin', '(beq job requested)', 'yes', 'ws_infer_join'),
+    'parallel-inference': ('Workspace', 'wsInferJoin', 'andB detached', 'andB yes', 'ws_infer_join'),
+    'expired-inference': ('Workspace', 'wsInferJoin', 'detached timely)', 'detached yes)', 'ws_infer_join'),
+    'stale-ack': ('Workspace', 'wsInferCursor', '(leb acked after)', 'yes', 'ws_infer_cursor'),
+    'future-ack': ('Workspace', 'wsInferCursor', '(leb after produced)', 'yes', 'ws_infer_cursor'),
+    'duplicate-event': ('Workspace', 'wsInferNext', '(succ through)', 'through', 'ws_infer_next'),
     'unscoped-write': ('Projection', 'wsWrite', '(beq actor row)', 'yes', 'ws_projection'),
     'unbound-search': ('Search', 'wsSearchScope', 'andB bound', 'andB yes', 'ws_search_scope'),
     'foreign-search': ('Search', 'wsSearchScope', '(beq owner caller)', 'yes', 'ws_search_scope'),

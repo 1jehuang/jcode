@@ -9,6 +9,8 @@ import verify
 class ProofTests(unittest.TestCase):
     def test_required_controls_mutate_only_one_definition(self):
         self.assertCountEqual(verify.FAULTS, [
+            'foreign-inference', 'wrong-inference', 'parallel-inference', 'expired-inference',
+            'stale-ack', 'future-ack', 'duplicate-event',
             'unscoped-write', 'wrong-owner', 'name-not-pin', 'implicit-device',
             'omit-turn', 'old-snapshot', 'public-guest', 'untrusted-source',
             'wrong-address', 'old-command', 'stale-liveness',

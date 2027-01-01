@@ -31,19 +31,23 @@ pub fn terminal_provider_block(
     Some(format!("{heading}\n{}", block.detail()))
 }
 
-#[test]
-fn plain_provider_blocks_are_terminal_only_and_never_print_raw_details() {
-    let raw = "invalid_request (cyber_policy): private diagnostic";
-    assert_eq!(terminal_provider_block(None, raw, false), None);
-    assert_eq!(
-        terminal_provider_block(None, "connection refused", true),
-        None
-    );
-    assert_eq!(terminal_provider_block(Some("end_turn"), "", true), None);
-    for (reason, body) in [(None, raw), (Some("refusal"), "private diagnostic")] {
-        let text = terminal_provider_block(reason, body, true).unwrap();
-        assert!(text.contains("⊘ Provider content block"));
-        assert!(!text.contains("private"));
-        assert_eq!(text.lines().count(), 2);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plain_provider_blocks_are_terminal_only_and_never_print_raw_details() {
+        let raw = "invalid_request (cyber_policy): private diagnostic";
+        assert_eq!(terminal_provider_block(None, raw, false), None);
+        assert_eq!(
+            terminal_provider_block(None, "connection refused", true),
+            None
+        );
+        assert_eq!(terminal_provider_block(Some("end_turn"), "", true), None);
+        for (reason, body) in [(None, raw), (Some("refusal"), "private diagnostic")] {
+            let text = terminal_provider_block(reason, body, true).unwrap();
+            assert!(text.contains("⊘ Provider content block"));
+            assert!(!text.contains("private"));
+            assert_eq!(text.lines().count(), 2);
+        }
     }
 }

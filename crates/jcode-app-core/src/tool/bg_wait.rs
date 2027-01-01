@@ -14,11 +14,15 @@ fn oldest_running_secs(tasks: &[background::TaskStatusFile]) -> u64 {
     tasks
         .iter()
         .filter(|task| !is_terminal(&task.status))
-        .filter_map(|task| task.started_at.parse::<DateTime<Utc>>().ok())
-        .filter_map(|start| (now - start).to_std().ok())
-        .map(|age| age.as_secs())
+        .filter_map(|task| {
+            let Ok(start) = task.started_at.parse::<DateTime<Utc>>() else {
+                return None;
+            };
+            // A clock adjustment cannot make a task older than it is.
+            Some((now - start).num_seconds().max(0) as u64)
+        })
         .max()
-        .unwrap_or_default()
+        .unwrap_or(0)
 }
 
 /// Match the first two command reviews (5m, 15m), then keep a blocked

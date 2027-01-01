@@ -54,14 +54,21 @@ impl LocalSessionActions for DaemonSessions {
         Box::pin(async move {
             // Probe only this newly published owner, never the source or the
             // whole inventory. The ordinary bounded probe can fail or time out.
-            let owner = self.sessions.try_read().ok()?.get(id)?.clone();
+            let owner = {
+                let Ok(agents) = self.sessions.try_read() else {
+                    return None;
+                };
+                agents.get(id)?.clone()
+            };
             let child = LiveSession {
                 session_id: id.to_owned(),
                 busy: false,
             };
             let context = context::collect(self, &[child], machine).await.remove(id)?;
             run_blocking_io(|| {
-                let agent = owner.try_lock().ok()?;
+                let Ok(agent) = owner.try_lock() else {
+                    return None;
+                };
                 let session = agent.session_for_split();
                 let cwd = agent.working_dir()?;
                 // persist_session_now precedes register_headless_session. Only
@@ -76,18 +83,24 @@ impl LocalSessionActions for DaemonSessions {
                     || session.messages.len() != 1
                     || session.messages[0].display_role != Some(StoredDisplayRole::System)
                     || !session.has_session_context_message()
-                    || !agent.soft_interrupt_queue().try_lock().ok()?.is_empty()
+                    || !agent
+                        .soft_interrupt_queue()
+                        .try_lock()
+                        .is_ok_and(|queue| queue.is_empty())
                     || agent.session_lease_blocked()
                     || session_manager::another_daemon_owns_session(id)
-                    || !crate::session::session_path(id).ok()?.is_file()
+                    || !crate::session::session_path(id).is_ok_and(|path| path.is_file())
                 {
                     return None;
                 }
                 // The registry is a superset of the live report. If it grew
                 // beyond the cap during setup, defer to the next real claim
                 // instead of rescanning every agent and its lease here.
-                let agents = self.sessions.try_read().ok()?;
-                let members = self.swarm.members.try_read().ok()?;
+                let (Ok(agents), Ok(members)) =
+                    (self.sessions.try_read(), self.swarm.members.try_read())
+                else {
+                    return None;
+                };
                 let member = members.get(id)?;
                 if agents.len() > MAX_REPORTED_SESSIONS
                     || !Arc::ptr_eq(agents.get(id)?, &owner)
