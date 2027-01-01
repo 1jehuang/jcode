@@ -369,6 +369,21 @@ pub(super) fn worker_turn_route(
     })
 }
 
+/// No inferred account labels, cross-provider switch or private endpoint.
+/// A ready worker grant is used only for discovery, before any user input.
+pub(super) fn stored_primary(ex: &GrantExchange, hidden: &[String]) -> Option<&'static str> {
+    if ex.provider != "worker"
+        || ex.imported_providers != 0
+        || ex.grant.is_empty()
+        || jcode_serverless::TenantId::remote(&ex.tenant_id).is_err()
+    {
+        return None;
+    }
+    ["anthropic", "openai"]
+        .into_iter()
+        .find(|p| !provider_hidden(p, hidden) && ex.stored_providers.iter().any(|slot| slot == p))
+}
+
 pub(super) fn bootstrap_provider(
     requested: &str,
     credentials: &HashMap<String, String>,
@@ -504,6 +519,32 @@ mod tests {
         relay.set_automatic_model_fallback_for(&route.model, Some(&route.api_method));
         assert!(relay.automatic_model_fallback());
         Ok(())
+    }
+
+    #[test]
+    fn only_visible_native_primaries_can_replace_an_unpinned_worker_grant() {
+        let mut ex = GrantExchange {
+            tenant_id: "alice".into(),
+            provider: "worker".into(),
+            grant: "read-only".into(),
+            expires_in: 3600,
+            imported_providers: 0,
+            stored_providers: vec!["openai#2".into(), "gemini".into()],
+        };
+        assert_eq!(stored_primary(&ex, &[]), None);
+        ex.stored_providers
+            .extend(["openai".into(), "anthropic".into()]);
+        assert_eq!(stored_primary(&ex, &[]), Some("anthropic"));
+        assert_eq!(stored_primary(&ex, &["claude".into()]), Some("openai"));
+        assert_eq!(
+            stored_primary(&ex, &["anthropic".into(), "openai".into()]),
+            None
+        );
+        ex.imported_providers = 1;
+        assert_eq!(stored_primary(&ex, &[]), None);
+        ex.imported_providers = 0;
+        ex.provider = "openai".into();
+        assert_eq!(stored_primary(&ex, &[]), None);
     }
 
     #[test]

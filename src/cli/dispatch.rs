@@ -331,6 +331,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
+            let unpinned = args.resume.is_none()
+                && model.is_none()
+                && provider_profile.is_none()
+                && !args.jarvis
+                && matches!(args.command, None | Some(Command::SelfDev { build: false }));
             let startup = async move {
                 let started = std::time::Instant::now();
                 let attempt = || async {
@@ -340,9 +345,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                             crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
                                 .await
                         } else {
-                            crate::serverless_client::bootstrap_serverless_tui_env(
+                            crate::serverless_client::bootstrap_serverless_launch(
                                 &gateway_url,
                                 provider,
+                                unpinned,
                             )
                             .await
                         }
@@ -414,7 +420,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 ));
                 // Headless turns run through the gateway provider in-process.
                 // Do not boot a daemon unless a tool explicitly needs one.
-                if pool {
+                // A stored-login-only session must not reuse a daemon that
+                // could publish the local credential snapshot on /login.
+                if pool && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() != Some("1")
+                {
                     if pool_selfdev {
                         crate::env::set_var("JCODE_DEBUG_CONTROL", "1");
                     }
