@@ -1350,16 +1350,9 @@ const SERVERLESS_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// Total time to wait out a network outage before falling back locally.
 const SERVERLESS_EXCHANGE_NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Transport-level failure (timeout, DNS, connect, reset), not a gateway answer.
-fn serverless_exchange_network_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause.to_string().starts_with("timed out reaching ")
-            || cause
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(|e| e.status().is_none() && !e.is_builder())
-            || crate::network_retry::classify_network_interruption(cause).is_some()
-    })
-}
+#[path = "serverless_exchange.rs"]
+mod serverless_exchange;
+use serverless_exchange::serverless_exchange_network_error;
 
 fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
@@ -1371,20 +1364,5 @@ fn serverless_default_enabled() -> bool {
             .features
             .serverless
             .unwrap_or(false),
-    }
-}
-
-#[cfg(test)]
-mod serverless_exchange_network_tests {
-    use super::serverless_exchange_network_error;
-
-    #[test]
-    fn timeouts_are_network_errors_but_gateway_answers_are_not() {
-        let timeout = anyhow::anyhow!("timed out reaching https://runtime.jcode.sh")
-            .context("serverless grant exchange failed");
-        assert!(serverless_exchange_network_error(&timeout));
-        let denied = anyhow::anyhow!("401 Unauthorized: invalid token")
-            .context("serverless grant exchange failed");
-        assert!(!serverless_exchange_network_error(&denied));
     }
 }
