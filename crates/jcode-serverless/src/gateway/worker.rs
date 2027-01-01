@@ -15,7 +15,9 @@ pub(super) fn inference_pin(caps: Option<&str>) -> Option<[u8; 16]> {
             .strip_prefix(':')
     });
     let raw = offers.next()?;
-    let id = uuid::Uuid::parse_str(raw).ok()?;
+    let Ok(id) = uuid::Uuid::parse_str(raw) else {
+        return None;
+    };
     (offers.next().is_none() && !id.is_nil() && id.to_string() == raw).then_some(id.into_bytes())
 }
 
