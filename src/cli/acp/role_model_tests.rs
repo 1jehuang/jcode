@@ -43,11 +43,21 @@ fn route(
     api_method: &str,
     detail: &str,
 ) -> crate::provider::ModelRoute {
+    unavailable_route(model, provider, api_method, detail, true)
+}
+
+fn unavailable_route(
+    model: &str,
+    provider: &str,
+    api_method: &str,
+    detail: &str,
+    available: bool,
+) -> crate::provider::ModelRoute {
     crate::provider::ModelRoute {
         model: model.to_string(),
         provider: provider.to_string(),
         api_method: api_method.to_string(),
-        available: true,
+        available,
         detail: detail.to_string(),
         usage: None,
         cheapness: None,
@@ -460,6 +470,122 @@ fn empty_catalog_reply_keeps_previous_model_state() {
     assert_eq!(state.model.as_deref(), Some("copilot:gpt-5.2"));
     assert_eq!(state.available_models, vec!["gpt-5.2".to_string()]);
     assert_eq!(state.available_model_routes.len(), 1);
+}
+
+/// A route the daemon marks unavailable cannot run a worker, and the catalog
+/// uses unavailable entries as placeholders for providers that are not
+/// configured. Offering one would let the host save an override that only fails
+/// once the worker starts.
+#[test]
+fn unavailable_routes_and_placeholders_are_not_offered() {
+    let state = SessionUiState {
+        provider_name: Some("OpenRouter".to_string()),
+        model: Some("openrouter:openai/gpt-5.2".to_string()),
+        available_model_routes: vec![
+            route("openai/gpt-5.2", "OpenAI", "openrouter", ""),
+            unavailable_route(
+                "openrouter models",
+                "—",
+                "openrouter",
+                "OPENROUTER_API_KEY not set",
+                false,
+            ),
+            unavailable_route(
+                "copilot models",
+                "Copilot",
+                "copilot",
+                "not initialized yet",
+                false,
+            ),
+            // An available flag alone is not enough: a placeholder name that was
+            // reported available is still not a model id.
+            route("copilot models", "Copilot", "copilot", ""),
+        ],
+        ..SessionUiState::default()
+    };
+    let values: Vec<String> = role_model_choices(&state)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
+    assert_eq!(values, vec!["openai/gpt-5.2@OpenAI".to_string()]);
+}
+
+/// The names-only path carries the same filter: a bare catalog can hold a
+/// loading placeholder before the real list arrives.
+#[test]
+fn placeholder_catalog_names_are_not_offered() {
+    let state = SessionUiState {
+        provider_name: Some("GitHub Copilot".to_string()),
+        model: Some("copilot:gpt-5.2".to_string()),
+        available_models: vec![
+            "copilot models".to_string(),
+            "gpt-5.2".to_string(),
+            "loading models…".to_string(),
+        ],
+        ..SessionUiState::default()
+    };
+    let values: Vec<String> = role_model_choices(&state)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
+    assert_eq!(values, vec!["copilot:gpt-5.2".to_string()]);
+}
+
+/// A switch from OAuth to the API key changes which account a worker is billed
+/// to, so the event's credential replaces the one `History` reported. An absent
+/// account label clears the old one instead of pinning the account just left.
+#[test]
+fn model_changed_replaces_the_credential_and_clears_a_stale_account() {
+    let mut state = SessionUiState {
+        provider_name: Some("Anthropic".to_string()),
+        model: Some("claude-oauth@work:claude-opus-4-6".to_string()),
+        available_models: vec!["claude-opus-4-6".to_string()],
+        resolved_credential: Some(crate::provider::ResolvedCredential::Oauth),
+        oauth_account_label: Some("work".to_string()),
+        ..SessionUiState::default()
+    };
+    assert_eq!(
+        session_route_prefix(&state).as_deref(),
+        Some("claude-oauth@work")
+    );
+
+    state.apply_model_changed(
+        "claude-api:claude-opus-4-6".to_string(),
+        Some("Anthropic".to_string()),
+        None,
+        Some(crate::provider::ResolvedCredential::ApiKey),
+        None,
+    );
+    assert_eq!(session_route_prefix(&state).as_deref(), Some("claude-api"));
+    let values: Vec<String> = role_model_choices(&state)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
+    assert_eq!(values, vec!["claude-api:claude-opus-4-6".to_string()]);
+}
+
+/// Switching between two accounts of the same provider replaces the label too,
+/// rather than keeping the account the old model used.
+#[test]
+fn model_changed_replaces_the_account_label() {
+    let mut state = SessionUiState {
+        provider_name: Some("Anthropic".to_string()),
+        model: Some("claude-oauth@work:claude-opus-4-6".to_string()),
+        resolved_credential: Some(crate::provider::ResolvedCredential::Oauth),
+        oauth_account_label: Some("work".to_string()),
+        ..SessionUiState::default()
+    };
+    state.apply_model_changed(
+        "claude-oauth@personal:claude-opus-4-6".to_string(),
+        Some("Anthropic".to_string()),
+        None,
+        Some(crate::provider::ResolvedCredential::Oauth),
+        Some("personal".to_string()),
+    );
+    assert_eq!(
+        session_route_prefix(&state).as_deref(),
+        Some("claude-oauth@personal")
+    );
 }
 
 #[test]

@@ -1448,6 +1448,8 @@ impl AcpRuntime {
                     provider_name,
                     error,
                     reasoning_effort,
+                    resolved_credential,
+                    provider_oauth_account_label,
                     ..
                 } => {
                     // Mid-prompt model changes happen on provider failover;
@@ -1455,7 +1457,13 @@ impl AcpRuntime {
                     if error.is_none() {
                         let config_options = {
                             let mut state = session.ui_state.lock().await;
-                            state.apply_model_changed(model, provider_name, reasoning_effort);
+                            state.apply_model_changed(
+                                model,
+                                provider_name,
+                                reasoning_effort,
+                                resolved_credential,
+                                provider_oauth_account_label,
+                            );
                             session_config_options(&state)
                         };
                         if !config_options.is_empty() {
@@ -1808,6 +1816,8 @@ async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Res
                 provider_name,
                 error,
                 reasoning_effort,
+                resolved_credential,
+                provider_oauth_account_label,
                 ..
             } if id == request_id => {
                 if let Some(error) = error {
@@ -1817,6 +1827,8 @@ async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Res
                     model,
                     provider_name,
                     reasoning_effort,
+                    resolved_credential,
+                    provider_oauth_account_label,
                 );
                 return Ok(());
             }

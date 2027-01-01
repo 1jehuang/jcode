@@ -18,6 +18,14 @@ pub(super) fn provider_key_for_spawn_model(
 
     if let Some((prefix, _rest)) = model.split_once(':') {
         let prefix = prefix.trim();
+        // An account-qualified route (`claude-oauth@work:...`) is not a
+        // `provider_from_model_key` value, so it used to fall through to the
+        // global heuristic, where the `@` made `provider_for_model` report
+        // `openrouter`. The prefix is already the canonical session provider
+        // key for that route.
+        if crate::provider::oauth_account_label(prefix).is_some() {
+            return Some(prefix.to_string());
+        }
         if crate::provider::provider_from_model_key(prefix).is_some()
             || crate::provider_catalog::resolve_openai_compatible_profile_selection(prefix)
                 .is_some()
@@ -231,3 +239,7 @@ pub(super) fn resolve_swarm_spawn_selection(
         None => inherit_coordinator_selection(coordinator),
     }
 }
+
+#[cfg(test)]
+#[path = "spawn_route_prefix_tests.rs"]
+mod spawn_route_prefix_tests;

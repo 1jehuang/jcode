@@ -247,6 +247,14 @@ pub(super) fn role_model_choices(state: &SessionUiState) -> Vec<(String, String)
         let mut choices: Vec<(String, String)> =
             Vec::with_capacity(state.available_model_routes.len());
         for route in &state.available_model_routes {
+            // A route the daemon marks unavailable cannot run a worker, and the
+            // catalog uses unavailable entries as placeholders
+            // (`openrouter models`, `copilot models`). Offering one would let
+            // the host store an override that saves fine and then fails when
+            // the worker starts, so match the picker and refuse to list them.
+            if !route.available || !crate::provider::is_listable_model_name(&route.model) {
+                continue;
+            }
             let value =
                 crate::provider::RouteSelection::from_model_route(route).routed_model_spec();
             if choices.iter().any(|(existing, _)| *existing == value) {
@@ -260,6 +268,9 @@ pub(super) fn role_model_choices(state: &SessionUiState) -> Vec<(String, String)
     state
         .available_models
         .iter()
+        // Same filter on the names-only path: a bare catalog can still carry a
+        // loading placeholder.
+        .filter(|name| crate::provider::is_listable_model_name(name))
         .map(|name| {
             // A name that already carries a routing separator is left alone:
             // `:` a provider prefix, `@` an OpenRouter provider pin. Either
@@ -370,17 +381,28 @@ impl SessionUiState {
     /// `reasoning_effort` is authoritative: a switch can clear an effort the
     /// new model does not advertise, and `null` means "no explicit effort", so
     /// the previous model's effort must not linger in `configOptions`.
+    ///
+    /// The credential and OAuth account are authoritative in the same way and
+    /// for a sharper reason: after a switch from `openai-oauth:...` to
+    /// `openai-api:...` the daemon reports `ApiKey` and no account label. A
+    /// stale pair here would qualify every worker-role choice with the account
+    /// the session just left, charging the subscription instead of the API key.
+    /// So an absent value clears, unlike a `History` snapshot field.
     pub(super) fn apply_model_changed(
         &mut self,
         model: String,
         provider_name: Option<String>,
         reasoning_effort: Option<String>,
+        resolved_credential: Option<crate::provider::ResolvedCredential>,
+        oauth_account_label: Option<String>,
     ) {
         self.model = Some(model);
         if provider_name.is_some() {
             self.provider_name = provider_name;
         }
         self.reasoning_effort = reasoning_effort;
+        self.resolved_credential = resolved_credential;
+        self.oauth_account_label = oauth_account_label;
     }
 }
 
