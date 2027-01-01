@@ -1147,7 +1147,12 @@ roll helper **before** the first upgraded gateway. On Linux it rebuilds
 (PID, process start, loopback port, listener descriptor and socket inode).
 Don't copy old pins or configure client addresses. This route requires a
 loopback gateway with recovery off, shared tenant storage and read access
-to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. Unverified peers are omitted.
+to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. For a Mobile front the helper
+requires `mobile.owner.v1` on the candidate, plus every retained capability.
+It must pin the current listener and all live `genroll` predecessors, including
+draining ones, and verify the same set again before switching. If a live
+owner is unverifiable or the set changes, stop and inspect the units. Do not
+restart an owner or discard a pin to force the switch.
 
 Only the exact exclusive session lock holder is eligible. Its identity and
 lock are checked again after connecting and before any grant or input is
@@ -1155,6 +1160,18 @@ sent. This is a single local hop using the existing tenant grant. Old
 owners can finish without upgrades. The front filters their progress
 responses too. A missing pin, lock or executor leaves the draft on the
 phone. This route never attaches a worker or recovers an abandoned turn.
+
+For Direct Cloud (`session_exec-`), the session list, attach and history
+use the unfinished, tenant-scoped checkpoint only while the session lease
+is held. A new front can read live progress and forward a follow-up once to
+the original executor. An unavailable owner is not a missing turn. Do not
+replay a POST after a lost acknowledgment. Completed results still require
+the matching turn ID on the shared transcript. To rehearse with two actual
+Linux binaries and a loopback-only model, run:
+
+```sh
+python3 -B scripts/serverless/mobile_owner_canary.py NEW_BIN NEW_REV --previous OLD_BIN OLD_REV
+```
 
 Failed checks before exposure remove the candidate. After exposure, rollback
 first undrains the old port if necessary, verifies health, disables only the

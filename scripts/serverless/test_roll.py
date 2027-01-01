@@ -19,6 +19,7 @@ class RollTest(unittest.TestCase):
         root = Path(scratch.name)
         r.SYSTEMD = r.LIBEXEC = root
         r.PROC, r.RELEASES = root / 'proc', root / 'releases'
+        self.previous = 'abcdef123'
         self.old = 'jcode-serverless-gen20261212clock'
         self.new = 'jcode-serverless-genroll123456789'
         (root / f'{self.old}.service').write_text(
@@ -33,8 +34,9 @@ class RollTest(unittest.TestCase):
         self.draining = self.allow_anon = False
         self.recovery = b'off'
         self.peers = b''
-        self.pids = {self.old: '31', self.new: '32'}
+        self.pids = {self.old: '31'}
         self.listeners = {}
+        self.on_enable = None
         self.caps = ['exact_route.v1', 'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1']
         self.old_caps = self.caps.copy()
         self.broken = 0
@@ -56,7 +58,7 @@ class RollTest(unittest.TestCase):
         r.trusted = Mock(return_value=True)  # Simulate root ownership of fixture files.
         unit = r.SYSTEMD / f'jcode-serverless-genroll{revision}.service'
         binary = r.RELEASES / f'gen-{revision}' / 'jcode'
-        binary.parent.mkdir(parents=True)
+        binary.parent.mkdir(parents=True, exist_ok=True)
         binary.touch()
         if not unit.exists():
             unit.write_text(f'[Service]\nExecStart={binary} server serverless-gateway '
@@ -71,6 +73,21 @@ class RollTest(unittest.TestCase):
                                 f'users:(("jcode",pid={process},fd=12)) uid:1001 ino:{9000+process} sk:3')
         return unit
 
+    def mobile(self):
+        # Model the first upgrade from a wrapped, cloud-capable pre-owner generation.
+        previous = 'b626a189a'
+        old = f'jcode-serverless-genroll{previous}'
+        for path, body, _ in self.r.templates(self.old, old, 8803, 8803, previous, self.previous,
+                                              '99:77:8801:8:7'):
+            path.write_text(body)
+        (self.r.SYSTEMD / f'{self.old}.service').unlink()
+        del self.pids[self.old]
+        self.old, self.previous = old, previous
+        self.peer(previous, 31, 8803)
+        self.peers = b'31:10031:8803:12:9031'
+        self.old_caps.append('mobile.cloud.v1')
+        self.caps.extend(['mobile.cloud.v1', 'mobile.owner.v1'])
+
     def command(self, exe, *args):
         if exe == 'ss':
             port = int(args[-1].split(':')[-1])
@@ -78,7 +95,8 @@ class RollTest(unittest.TestCase):
                 return ''
             if args[0] == '-Hlnpte':
                 return self.listeners.get(port, '')
-            return f'LISTEN 0 128 127.0.0.1:{port} 0.0.0.0:* pid={31 if port == 8803 else 32},'
+            return self.listeners.get(port,
+                f'LISTEN 0 128 127.0.0.1:{port} 0.0.0.0:* pid={31 if port == 8803 else 32},')
         if exe == 'iptables':
             if '-D' in args:
                 self.assertIn(self.new, args)
@@ -89,8 +107,18 @@ class RollTest(unittest.TestCase):
             return f'-A OUTPUT -p tcp --dport 8788 --comment {tag} -j REDIRECT --to-ports {self.active}'
         self.assertEqual(exe, 'systemctl')
         self.events.append(args)
+        if args[0] == 'list-units':
+            self.assertEqual(args[-1], 'jcode-serverless-genroll*.service')
+            return '\n'.join(f'{unit}.service loaded active running' for unit, pid in self.pids.items()
+                             if unit.startswith('jcode-serverless-genroll') and pid != '0')
         if args[0] == 'show' and args[2] == 'MainPID':
             return self.pids.get(args[-1], '0')
+        if args == ('start', self.new):
+            self.pids[self.new] = '32'
+        if args == ('stop', self.new):
+            self.pids.pop(self.new, None)
+        if args == ('enable', self.new) and self.on_enable:
+            self.on_enable()
         if args == ('enable', '--now', self.new + '-switch'):
             if self.unready:
                 raise self.r.Refused('switch readiness timed out')
@@ -117,7 +145,7 @@ class RollTest(unittest.TestCase):
             return (200 if port == 8804 and self.allow_anon else 401), b''
         self.assertEqual(token, b'private')
         if path == '/v1/admin/status':
-            return 200, json.dumps(dict(ok=True, version='abcdef123' if port == 8803 else '123456789',
+            return 200, json.dumps(dict(ok=True, version=self.previous if port == 8803 else '123456789',
                                         resumed_on_boot=self.resumed, draining=port == 8803 and self.draining))
         self.assertEqual((port, method), (8803, 'POST'))
         self.assertIn(path, ('/v1/admin/drain', '/v1/admin/undrain'))
@@ -128,7 +156,16 @@ class RollTest(unittest.TestCase):
         return 200, json.dumps(dict(draining=self.draining))
 
     def roll(self):
-        self.r.roll('abcdef123', '123456789')
+        self.r.roll(self.previous, '123456789')
+
+    def refused_before_switch(self, reason):
+        with self.assertRaisesRegex(self.r.Refused, reason):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertFalse(self.draining)
+        self.assertNotIn(('enable', '--now', self.new + '-switch'), self.events)
+        self.assertNotIn(('stop', self.old), self.events)
+        self.assertFalse((self.r.SYSTEMD / f'{self.new}.service').exists())
 
     def test_low_memory_blocks_overlap_without_disturbing_current(self):
         for counters in ['MemAvailable: 210000 kB\nSwapFree: 212 kB\n',
@@ -304,9 +341,138 @@ class RollTest(unittest.TestCase):
             return (str(100 if i == 1 else 100 + i), '12', str(9000 if i == 2 else 9000 + i),
                     '7', str(8000 if i == 3 else 8000 + i))
         r.phone_peer = pin
-        peers = r.phone_peers('jcode-serverless-genroll0000045', 8804).split(',')
+        old = 'jcode-serverless-genroll0000045'
+        peers = r.phone_peers(old, 8804).split(',')
         self.assertEqual(len(peers), 64)
         self.assertEqual(peers[:3], ['169:12:9069:7:8069', '100:12:9000:7:8000', '104:12:9004:7:8004'])
+        with self.assertRaisesRegex(r.Refused, 'conflicting'):
+            r.phone_peers(old, 8804, current=('169', 9069))
+        for i in range(1, 4):  # Remove duplicates, leaving 67 distinct owners.
+            (r.SYSTEMD / f'jcode-serverless-genroll{i:07x}.service').unlink()
+        with self.assertRaisesRegex(r.Refused, 'too many'):
+            r.phone_peers(old, 8804, current=('169', 9069))
+        for i in range(4, 7):
+            (r.SYSTEMD / f'jcode-serverless-genroll{i:07x}.service').unlink()
+        self.assertEqual(len(r.phone_peers(old, 8804, current=('169', 9069)).split(',')), 64)
+
+    def test_mobile_first_owner_roll_includes_older_live_but_not_retired(self):
+        self.mobile()
+        older = self.peer('68b504192', 27, 8801)
+        retired = self.peer('aaaaaaa', 28, 8802)
+        self.pids[retired.stem] = '0'
+        del self.listeners[8802]
+        retired.write_text(retired.read_text().replace(':8802', ':8803'))  # Reused private port.
+        self.peers += b',27:10027:8801:12:9027'
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertTrue(self.draining)
+        self.assertNotIn(('stop', self.old), self.events)
+        self.assertNotIn(('stop', older.stem), self.events)
+        service = (self.r.SYSTEMD / f'{self.new}.service').read_text()
+        self.assertIn(f'JCODE_SERVERLESS_PHONE_PEERS={self.peers.decode()} ', service)
+
+    def test_mobile_candidate_requires_owner_and_all_retained_capabilities(self):
+        self.mobile()
+        for missing in ('mobile.owner.v1', 'mobile.cloud.v1', 'exact_route.v1'):
+            with self.subTest(missing=missing):
+                self.caps.remove(missing)
+                self.refused_before_switch('mobile owner routing|capabilities')
+                self.caps.append(missing)
+        self.assertNotIn(('enable', self.new), self.events)
+
+    def test_mobile_first_enable_cannot_skip_unpinnable_legacy_front(self):
+        self.caps.append('mobile.cloud.v1')
+        self.refused_before_switch('mobile owner routing')
+        self.caps.append('mobile.owner.v1')
+        self.peer('68b504192', 27, 8801)
+        self.peers = b'27:10027:8801:12:9027'  # Another valid owner is not enough.
+        self.refused_before_switch('current gateway not pinned')
+
+    def test_mobile_first_enable_from_pinnable_non_mobile_front(self):
+        self.mobile()
+        self.old_caps.remove('mobile.cloud.v1')
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertTrue(self.draining)
+
+    def test_mobile_requires_exact_current_pid_and_port(self):
+        self.mobile()
+        for current in [('32', 8803), ('31', 8802)]:
+            with self.assertRaisesRegex(self.r.Refused, 'current gateway not pinned'):
+                self.r.phone_peers(self.old, 8804, current=current)
+
+    def test_mobile_rejects_missing_candidate_pins(self):
+        self.mobile()
+        self.peer('68b504192', 27, 8801)
+        for incomplete in (b'', self.peers, b'27:10027:8801:12:9027'):
+            with self.subTest(incomplete=incomplete):
+                self.peers = incomplete
+                self.refused_before_switch('incorrect gateway peer settings')
+
+    def test_mobile_cannot_omit_unverified_draining_gateway(self):
+        self.mobile()
+        older = self.peer('68b504192', 27, 8801)
+        listener = self.listeners.pop(8801)
+        self.refused_before_switch('cannot verify live gateway')
+        self.listeners[8801] = listener
+        self.pids[older.stem] = ''  # Unknown, not confirmed inactive.
+        self.refused_before_switch('cannot verify live gateway')
+        self.pids[older.stem] = '27'
+        older.unlink()  # Still loaded, but no longer discoverable by a filesystem glob.
+        self.refused_before_switch('cannot verify live gateway')
+        self.pids['jcode-serverless-genrolllegacy'] = self.pids.pop(older.stem)
+        self.refused_before_switch('unknown live generation')
+        self.assertNotIn(('start', self.new), self.events)
+        self.assertNotIn(('stop', older.stem), self.events)
+
+    def test_mobile_rechecks_restart_of_still_draining_gateway(self):
+        self.mobile()
+        older = self.peer('68b504192', 27, 8801)
+        self.peers += b',27:10027:8801:12:9027'
+        self.on_enable = lambda: self.peer('68b504192', 29, 8801)
+        self.refused_before_switch('pins changed')
+        self.assertNotIn(('stop', older.stem), self.events)
+
+    def test_mobile_rechecks_newly_started_gateway(self):
+        self.mobile()
+        self.on_enable = lambda: self.peer('68b504192', 27, 8801)
+        self.refused_before_switch('pins changed')
+
+    def test_mobile_rechecks_listener_even_when_pid_unchanged(self):
+        self.mobile()
+
+        def rebind():
+            fd = self.r.PROC / '31/fd/12'
+            fd.unlink()
+            fd.symlink_to('socket:[9200]')
+            self.listeners[8803] = self.listeners[8803].replace('ino:9031', 'ino:9200')
+
+        self.on_enable = rebind
+        self.refused_before_switch('pins changed')
+
+    def test_mobile_rechecks_candidate_before_exposure(self):
+        self.mobile()
+        self.on_enable = lambda: self.pids.update({self.new: '33'})
+        self.refused_before_switch('gateway changed')
+        self.on_enable = lambda: self.listeners.update({8804: self.listeners[8803]})
+        self.refused_before_switch('not a private gateway listener')
+
+    def test_mobile_lost_owner_capability_restores_pre_owner_route(self):
+        self.mobile()
+
+        def lose_owner(port, path, *args):
+            if port == 8788 and self.draining and path == '/health':
+                self.caps.remove('mobile.owner.v1')
+            return self.request(port, path, *args)
+
+        self.r.request = lose_owner
+        with self.assertRaisesRegex(self.r.Refused, 'capabilities'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertFalse(self.draining)
+        self.assertIn('/v1/admin/undrain', self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+        self.assertNotIn(('stop', self.old), self.events)
 
     def test_legacy(self):
         self.old_caps = ['exact_route.v1']
