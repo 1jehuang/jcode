@@ -588,14 +588,17 @@ pub fn send_reload_signal(
 /// its original argv, and a desktop launch without a daemon uses its next start.
 pub(crate) fn activate_cloud_client(staged: crate::update::Staged) -> bool {
     let (tx, _) = reload_signal();
-    if !super::reload::hosted_daemon()
+    // Only Unix has the same-PID, non-interrupting exec contract. Other
+    // platforms pick up the verified installation on the next launch.
+    if !cfg!(unix)
+        || !super::reload::hosted_daemon()
         || tx.receiver_count() < 2
         || !crate::config::config().display.auto_server_reload
     {
         return false;
     }
     tx.send(Some(ReloadSignal {
-        request_id: crate::id::new_id("reload"),
+        request_id: crate::id::new_id("cloud_upgrade"),
         hash: staged.version.clone(),
         triggering_session: None,
         prefer_selfdev_binary: false,
