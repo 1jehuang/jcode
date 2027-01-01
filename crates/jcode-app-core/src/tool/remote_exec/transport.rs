@@ -202,11 +202,11 @@ pub(super) struct Request {
 
 impl Client {
     pub(super) fn configure(self: &Arc<Self>, caps: jcode_serverless::gateway::WorkerCapabilities) {
-        if let Some(link) = caps.inference_link.filter(|_| caps.inference_pin.is_some()) {
-            if self.inference_link.get_or_init(|| link) != &link {
-                self.revoke();
-                return;
-            }
+        if let Some(link) = caps.inference_link.filter(|_| caps.inference_pin.is_some())
+            && self.inference_link.get_or_init(|| link) != &link
+        {
+            self.revoke();
+            return;
         }
         if caps.probe {
             self.lock().last_response = Some(tokio::time::Instant::now());
