@@ -24,7 +24,13 @@ impl Staged {
     /// Blocking I/O. Recheck the actual bytes and channel selections after
     /// waiting for the last live relay, before committing to process reload.
     pub fn verified(&self) -> bool {
-        enabled_channel(&self.version).is_some() && Layout::load().is_ok_and(|l| self.matches(&l))
+        enabled_channel(&self.version).is_some()
+            && update_metadata::metadata_path().is_ok_and(|path| regular(&path))
+            && UpdateMetadata::load().is_ok_and(|meta| {
+                meta.installed_version.as_deref() == Some(&self.version)
+                    && meta.installed_from.as_deref() == Some(&official_source(&self.version))
+            })
+            && Layout::load().is_ok_and(|l| self.matches(&l))
     }
     fn matches(&self, layout: &Layout) -> bool {
         self.path == layout.binary(&self.version)
@@ -45,6 +51,7 @@ fn enabled_channel(tag: &str) -> Option<UpdateChannel> {
         || jcode_build_meta::GIT_DIRTY == "1"
         || running_on_termux()
         || build::is_selfdev_test_session()
+        || jcode_selfdev_types::client_selfdev_requested()
         || get_asset_name() == "jcode-unknown"
         || [
             "JCODE_NO_AUTO_UPDATE",
@@ -66,6 +73,28 @@ fn enabled_channel(tag: &str) -> Option<UpdateChannel> {
             .is_none_or(|v| v.to_str().and_then(UpdateChannel::parse) == Some(channel))
     });
     (features.check_updates && consistent && on_channel(tag, channel)).then_some(channel)
+}
+
+fn official_source(tag: &str) -> String {
+    assets::asset_url(tag, &assets::asset_name(tag))
+}
+
+// The installer can advance all channels without rewriting this advisory
+// cache. Accept only an older official release on the same channel, never a
+// divergent selection, unverified source or a newer version left by a pin.
+fn metadata_allows(metadata: &UpdateMetadata, current: &str, channel: UpdateChannel) -> bool {
+    if metadata.rate_limited_backoff_remaining().is_some() {
+        return false;
+    }
+    let Some(tag) = metadata.installed_version.as_deref() else {
+        return metadata.installed_from.is_none();
+    };
+    on_channel(tag, channel)
+        && (tag == current || version_is_newer(current, tag))
+        && metadata
+            .installed_from
+            .as_ref()
+            .is_none_or(|source| *source == official_source(tag))
 }
 
 fn candidate(
@@ -131,9 +160,21 @@ fn exact_files(dir: &Path, files: &Digests) -> bool {
 
 impl Layout {
     fn load() -> Result<Self> {
+        let mut launcher = build::launcher_binary_path()?;
+        // Session launches export the default JCODE_HOME explicitly. The
+        // official Unix installer still publishes the launcher in ~/.local/bin.
+        // Never fall back from a custom directory, pin or sandbox.
+        if cfg!(unix)
+            && missing(&launcher)
+            && jcode_env::var_os("JCODE_INSTALL_DIR").is_none()
+            && let Some(home) = jcode_env::home_dir()
+            && jcode_env::var_os("JCODE_HOME").is_some_and(|h| Path::new(&h) == home.join(".jcode"))
+        {
+            launcher = home.join(".local/bin").join(build::binary_name());
+        }
         Ok(Self {
-            builds: build::builds_dir()?,
-            launcher: build::launcher_binary_path()?,
+            builds: jcode_build_support::builds_dir_path()?,
+            launcher,
         })
     }
     fn binary(&self, tag: &str) -> PathBuf {
@@ -145,6 +186,16 @@ impl Layout {
     /// Unmanaged, modified or pinned layouts return None. Some(shared) says
     /// whether an existing managed shared-server should advance as well.
     fn tracks(&self, tag: &str, files: Option<&Digests>, running: Option<&Path>) -> Option<bool> {
+        self.tracks_layout(tag, files, running, cfg!(windows))
+    }
+
+    fn tracks_layout(
+        &self,
+        tag: &str,
+        files: Option<&Digests>,
+        running: Option<&Path>,
+        copies: bool,
+    ) -> Option<bool> {
         let version = tag.strip_prefix('v')?;
         let binary = self.binary(tag);
         let dir = binary.parent()?;
@@ -182,7 +233,7 @@ impl Layout {
             {
                 return None;
             }
-            if cfg!(windows) {
+            if copies {
                 if !copy_matches(&path) {
                     return None;
                 }
@@ -191,7 +242,7 @@ impl Layout {
                 return None;
             }
         }
-        if cfg!(windows) {
+        if copies {
             if !copy_matches(&self.launcher) {
                 return None;
             }
@@ -255,19 +306,12 @@ fn stage(minimum: u16) -> Result<Option<Staged>> {
     let Some(shared) = layout.tracks(&current, None, Some(&running)) else {
         return Ok(None);
     };
-    let _lock = install_lock(&layout.builds)?;
     let meta = update_metadata::metadata_path()?;
     if !missing(&meta) && !regular(&meta) {
         return Ok(None);
     }
     let mut metadata = UpdateMetadata::load()?;
-    if metadata.rate_limited_backoff_remaining().is_some()
-        || metadata.installed_from.as_deref() == Some("source")
-        || metadata
-            .installed_version
-            .as_ref()
-            .is_some_and(|v| v != &current)
-    {
+    if !metadata_allows(&metadata, &current, channel) {
         return Ok(None);
     }
     let client = assets::client()?;
@@ -284,6 +328,10 @@ fn stage(minimum: u16) -> Result<Option<Staged>> {
     if !unchanged() {
         return Ok(None);
     }
+    let _lock = install_lock(&layout.builds)?;
+    if !missing(dest) || layout.tracks(&current, None, Some(&running)) != Some(shared) {
+        return Ok(None);
+    }
     let temp = tempfile::tempdir_in(layout.builds.join("versions"))?;
     let files = assets::official_files(&client, &version, Some(temp.path()))?;
     ensure!(
@@ -293,12 +341,13 @@ fn stage(minimum: u16) -> Result<Option<Staged>> {
     let protocol = probe(&temp.path().join(build::binary_name()))?;
     // Slow downloads can outlive a user update, channel change or local edit.
     if protocol < minimum
+        || !crate::serverless_client::protocol_still_required(&client, minimum)?
         || !unchanged()
         || enabled_channel(&current) != Some(channel)
         || layout != Layout::load()?
         || !missing(dest)
-        || meta.is_symlink()
-        || UpdateMetadata::load()?.installed_version != metadata.installed_version
+        || (!missing(&meta) && !regular(&meta))
+        || UpdateMetadata::load()? != metadata
         || !exact_files(temp.path(), &files)
         || layout.tracks(&current, None, Some(&running)) != Some(shared)
     {
@@ -315,7 +364,7 @@ fn stage(minimum: u16) -> Result<Option<Staged>> {
         build::update_launcher_symlink_to_current()?;
     }
     metadata.installed_version = Some(version.clone());
-    metadata.installed_from = Some(assets::asset_url(&version, &assets::asset_name(&version)));
+    metadata.installed_from = Some(official_source(&version));
     metadata.last_check = SystemTime::now();
     metadata.save()?;
     Ok(Some(Staged {

@@ -50,6 +50,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     // A pooled relay outlives its launcher. Carry the caller's policy into
     // the child and the pool key, not just the startup update check.
     if args.no_update
+        || !args.auto_update
         || selfdev::client_selfdev_requested()
         || matches!(args.command, Some(Command::SelfDev { .. }))
     {
@@ -201,15 +202,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
 
     // Serverless is opt-in until its onboarding flow is ready for everyone.
     // Opt in with --serverless or JCODE_SERVERLESS=1.
-    if should_default_to_serverless(
-        args.serverless,
-        args.no_serverless,
-        args.command.is_some(),
-        args.socket.is_some(),
-        serverless_default_enabled,
-    ) {
-        args.serverless = true;
-    }
+    args.serverless = hosted_launch(&args);
     // Opting out has to clear inherited serverless state, not just skip the
     // opt-in above. `JCODE_SERVERLESS_*` is process-global and inherited, so a
     // client launched from a serverless session (or by the companion) still
@@ -1460,6 +1453,17 @@ mod dispatch_tests;
 /// (`features.serverless` or `JCODE_SERVERLESS`) is on. An explicit
 /// `--no-serverless` always wins over the default.
 pub(crate) use crate::session_policy::should_default_to_serverless;
+
+pub(super) fn hosted_launch(args: &Args) -> bool {
+    args.serverless
+        || should_default_to_serverless(
+            args.serverless,
+            args.no_serverless,
+            args.command.is_some(),
+            args.socket.is_some(),
+            serverless_default_enabled,
+        )
+}
 
 /// How long an interactive launch waits on the gateway before falling back to
 /// a local runtime. Kept well under the overall startup timeout.
