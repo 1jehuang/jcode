@@ -137,13 +137,13 @@ fn checked_grant(
     Ok((grant, until))
 }
 
-fn upgrade(
+pub(super) fn upgrade(
     client: &Client,
     device: &Device,
     token: &SecretString,
     grant: HeaderValue,
 ) -> Result<RequestBuilder, Failure> {
-    let request = client
+    let mut request = client
         .post(format!("{DEFAULT_SERVERLESS_URL}{MOBILE_DEVICE_PATH}"))
         .version(Version::HTTP_11)
         .bearer_auth(token.expose())
@@ -166,12 +166,15 @@ fn upgrade(
         None => HeaderValue::from_static("v1"),
     };
     offer.set_sensitive(true);
+    if device.slot.is_some() {
+        request = request.header(MobileDevice::DRAIN_HEADER, "v1");
+    }
     Ok(request
         .header(MobileDevice::RECEIPT_HEADER, offer)
         .header(MobileDevice::JOB_HEADER, "v1"))
 }
 
-async fn upgraded(
+pub(super) async fn upgraded(
     response: Response,
     device: &Device,
     expires: SystemTime,
@@ -225,8 +228,27 @@ async fn upgraded(
         Some(value) if value == "v1" && socket.is_some() && jobs.next().is_none() => true,
         _ => return Err(BAD_UPGRADE),
     };
+    let mut drain = response
+        .headers()
+        .get_all(MobileDevice::DRAIN_HEADER)
+        .iter();
+    let negotiated = match drain.next() {
+        None => false,
+        Some(value)
+            if value == "v1"
+                && socket.is_some()
+                && device.slot.is_some()
+                && drain.next().is_none() =>
+        {
+            true
+        }
+        _ => return Err(BAD_UPGRADE),
+    };
     // Hyper preserves any frame bytes that followed the headers in one read.
     let stream = response.upgrade().await?;
+    if let Some(slot) = &device.slot {
+        slot.accepted(negotiated);
+    }
     match socket {
         Some(id) => device.receipts.connected(id, lease.clone(), running),
         None => device.receipts.clear(), // Legacy peer or downgraded connection.

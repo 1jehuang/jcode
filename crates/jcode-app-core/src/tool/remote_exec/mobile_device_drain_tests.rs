@@ -9,6 +9,20 @@ use jcode_serverless::{
 };
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 
+#[cfg(target_os = "linux")]
+impl Pool {
+    // Test-only selection pin for the two-way, real gateway upgrade exercise.
+    pub(in crate::tool::remote_exec) fn test_pin(
+        &self,
+        owner: &TenantId,
+    ) -> Option<(Arc<Client>, impl Sized + use<>)> {
+        let devices = self.devices.lock().unwrap();
+        let entry = devices.get(owner)?.values().next()?;
+        let client = entry.client.get()?.clone();
+        client.online().then(|| (client, entry.clone()))
+    }
+}
+
 #[tokio::test]
 async fn idle_drain_excludes_new_pins_until_the_client_is_offline() -> Result<()> {
     // Only the authenticated gateway can construct a MobileDevice. Take over
