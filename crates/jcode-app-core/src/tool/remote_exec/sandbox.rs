@@ -278,14 +278,22 @@ pub(super) fn not_run(session: &str, entry: Option<&SessionEnvs>) -> anyhow::Err
     anyhow::anyhow!("{reason} The tool was not run. {hint}")
 }
 
-/// The portable guest serves exactly ROUTED. Keep only tenant-scoped or
-/// immutable runtime tools alongside them. A newly installed host tool must
-/// not become callable via aliases or a nested batch.
+/// The guest serves exactly ROUTED. Web tools stay in the runtime with
+/// Cloud's public-only HTTP policy. Never admit arbitrary host tools, even
+/// through aliases or a nested batch.
 pub(crate) fn allowed(name: &str) -> bool {
     ROUTED.contains(&name)
         || matches!(
             name,
-            "env" | "todo" | "bg" | "swarm" | "batch" | "clock" | "jcode_docs"
+            "env"
+                | "todo"
+                | "bg"
+                | "swarm"
+                | "batch"
+                | "clock"
+                | "jcode_docs"
+                | "websearch"
+                | "webfetch"
         )
 }
 

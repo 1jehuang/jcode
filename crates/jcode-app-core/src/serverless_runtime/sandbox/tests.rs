@@ -136,10 +136,20 @@ impl Provider for Fixture {
                     == json!(["list", "status", "switch", "wait", "sandbox"])),
             "missing mobile env tool"
         );
+        ensure!(!tools.iter().any(|t| matches!(
+            t.name.as_str(),
+            "selfdev" | "browser" | "memory" | "load_tools"
+        )));
         ensure!(
-            !tools
+            tools.iter().any(|t| !t.defer_loading
+                && jcode_message_types::provider_native::is_builtin_local_websearch(t)),
+            "Cloud must offer the canonical search tool for provider-native replacement"
+        );
+        ensure!(
+            tools
                 .iter()
-                .any(|t| matches!(t.name.as_str(), "selfdev" | "browser" | "memory"))
+                .any(|t| t.name == "webfetch" && !t.defer_loading),
+            "Cloud cannot defer webfetch behind an unavailable loader"
         );
         let action = match step {
             0 => None,
@@ -148,7 +158,9 @@ impl Provider for Fixture {
                 "batch",
                 json!({"tool_calls":[
                     {"tool":"functions.bash","intent":"check background","command":"echo must-not-run","run_in_background":true},
-                    {"tool":"read","intent":"check file","file_path":"no-file"}
+                    {"tool":"read","intent":"check file","file_path":"no-file"},
+                    {"tool":"webfetch","intent":"check URL validation","url":"http://127.0.0.1/"},
+                    {"tool":"websearch","intent":"check query validation","query":" "}
                 ]}),
             )),
             3 => Some(("env", json!({"action":"list"}))),
@@ -191,6 +203,9 @@ impl Provider for Fixture {
     }
     fn name(&self) -> &str {
         "mock-cloud"
+    }
+    fn supports_deferred_tools(&self) -> bool {
+        true
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self::default())
@@ -319,6 +334,10 @@ async fn exercise(docker: bool) -> Result<()> {
         seen[3]
     );
     assert!(!seen[3].contains("started in background"));
+    // Both nested calls reached their own input validation before any workspace
+    // was selected. Neither the web nor a real sandbox is needed by this test.
+    assert!(seen[3].contains("public HTTP"), "{}", seen[3]);
+    assert!(seen[3].contains("empty search query"), "{}", seen[3]);
     assert!(seen[4].contains("No execution environment"));
     assert!(seen[5].contains("Sandbox online"));
     assert!(seen[7].contains("10001:/home/jcode"), "{}", seen[7]);
@@ -357,6 +376,39 @@ async fn exercise(docker: bool) -> Result<()> {
 #[tokio::test]
 async fn cold_chat_blocked_nested_tools_explicit_sandbox_reuse_and_cleanup() -> Result<()> {
     exercise(false).await
+}
+
+#[tokio::test]
+async fn cloud_web_tools_respect_turn_scope_even_in_batch() -> Result<()> {
+    let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let id = "web-scope::mobile::session_restricted";
+    let _turn = worker::enter(id, false, true, false);
+    let provider: Arc<dyn Provider> = Arc::new(Fixture::default());
+    let request: TurnRequest = serde_json::from_value(json!({
+        "prompt":"test", "context":{"tool_scope":{"only":["batch"]}}
+    }))?;
+    let registry = tool_scope::for_turn(provider.clone(), &request).await?;
+    let mut session = Session::create_with_id(id.into(), None, None);
+    session.use_external_store();
+    let agent = Agent::new_with_session(provider, registry, session, None);
+    assert_eq!(agent.tool_names().await, ["batch"]);
+    for name in ["websearch", "webfetch"] {
+        assert!(!remote_exec::routes(name, id));
+        let denied = format!("'{name}' is not allowed for this turn");
+        let direct = agent.execute_tool(name, json!({})).await.unwrap_err();
+        assert!(direct.to_string().contains(&denied), "{direct:#}");
+        let nested = agent
+            .execute_tool(
+                "batch",
+                json!({
+                    "tool_calls":[{"tool":name, "intent":"check scope"}]
+                }),
+            )
+            .await?;
+        assert!(nested.output.contains(&denied), "{}", nested.output);
+    }
+    assert!(remote_exec::list_envs(id).is_empty());
+    Ok(())
 }
 
 #[tokio::test]

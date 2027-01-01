@@ -10,6 +10,7 @@ mod bg;
 pub(crate) mod bridge_reload;
 mod browser;
 mod calendar;
+mod cloud_web;
 mod codemode;
 mod communicate;
 pub(crate) use communicate::CommunicateTool;
@@ -688,6 +689,10 @@ impl Registry {
     pub async fn tool_names(&self) -> Vec<String> {
         let tools = self.tools.read().await;
         tools.keys().cloned().collect()
+    }
+
+    pub(crate) async fn is_registered(&self, name: &str) -> bool {
+        self.tools.read().await.contains_key(name)
     }
 
     /// Tool definitions a session may call, honoring its registered allow and
