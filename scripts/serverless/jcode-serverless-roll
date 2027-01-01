@@ -20,6 +20,9 @@ PENDING = Path('/etc/jcode-serverless/roll-next')
 HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
 GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1'}
+MOBILE_CLOUD = 'mobile.cloud.v1'
+MOBILE_OWNER = 'mobile.owner.v1'
+MAX_PHONE_PEERS = 64
 
 
 class Refused(Exception):
@@ -39,8 +42,10 @@ def ctl(*args):
     return run('systemctl', *args)
 
 
-def pid(unit):
+def pid(unit, *, allow_inactive=False):
     value = ctl('show', '-p', 'MainPID', '--value', unit)
+    if allow_inactive and value == '0':
+        return None
     require(value.isdigit() and int(value) > 1, 'gateway is not running')
     return value
 
@@ -109,8 +114,11 @@ def phone_peer(path, revision):
                 'invalid gateway identity')
         return value
 
+    process = pid(path.stem, allow_inactive=True)
+    if process is None:
+        return None
     require(trusted(path) and path.is_file(), 'unsafe generation unit')
-    process = decimal(pid(path.stem), 31)
+    process = decimal(process, 31)
     check_overrides(path.stem)
     proc = PROC / process
     binary = release_binary(revision)
@@ -145,24 +153,49 @@ def phone_peer(path, revision):
     return process, started, port, fd, inode
 
 
-def phone_peers(old, target):
+def phone_peers(old, target, *, current=None, candidate=None):
     # Re-enroll live owners, including draining generations, not the previous unit's hints.
+    strict = current is not None
     peers = []
-    units = SYSTEMD.glob('jcode-serverless-genroll*.service')
+    pinned = None
+    pattern = 'jcode-serverless-genroll*.service'
+    units = set(SYSTEMD.glob(pattern))
+    if strict:
+        # A loaded generation can outlive its unit file. Do not silently omit it.
+        rows = ctl('list-units', '--all', '--plain', '--full', '--no-legend', '--no-pager', pattern)
+        for row in rows.splitlines():
+            name = row.split()[0]
+            require(re.fullmatch(r'jcode-serverless-genroll[^/]*\.service', name),
+                    'unexpected generation listing')
+            units.add(SYSTEMD / name)
     for path in sorted(units, key=lambda p: (p.stem != old, p.name)):
+        if path.stem == candidate or path.stem.endswith('-switch'):
+            continue
         match = re.fullmatch('jcode-serverless-genroll([0-9a-f]{7,40})', path.stem)
         if not match:
+            if strict:
+                require(pid(path.stem, allow_inactive=True) is None, 'unknown live generation')
             continue
         try:
             peer = phone_peer(path, match[1])
         except (Refused, OSError, subprocess.SubprocessError, ValueError, IndexError):
-            continue  # Optional: exited, unsupported or unverifiable owners are never routed to.
+            require(not strict, f'cannot verify live gateway {path.stem}')
+            continue
+        if peer is None:
+            continue
         if int(peer[2]) == target or any(p[0] == peer[0] or p[2] == peer[2] or p[4] == peer[4]
                                          for p in peers):
+            require(not strict, 'conflicting live gateway pins')
             continue
+        if path.stem == old:
+            pinned = (peer[0], int(peer[2]))
+        require(len(peers) < MAX_PHONE_PEERS, 'too many live gateways for mobile ownership')
         peers.append(peer)
-        if len(peers) == 64:
+        if not strict and len(peers) == MAX_PHONE_PEERS:
             break
+    if strict:
+        require(pinned == current, 'current gateway not pinned for mobile ownership, '
+                'migrate unpinnable legacy units during maintenance')
     return ','.join(':'.join(peer) for peer in peers)
 
 
@@ -226,6 +259,8 @@ def generation(port):
     for path in SYSTEMD.glob('jcode-serverless-gen*.service'):
         if re.search(rf'--bind 127\.0\.0\.1:{port}\b', path.read_text()):
             matches.append(path.stem)
+    if len(matches) > 1:  # A retired unit's private port may have been reused.
+        matches = [unit for unit in matches if pid(unit, allow_inactive=True)]
     require(len(matches) == 1, 'expected one current generation unit')
     return matches[0]
 
@@ -348,7 +383,8 @@ def roll(previous, revision):
         raise Refused('no free candidate port')
     new = f'jcode-serverless-genroll{revision}'
     switch = new + '-switch'
-    peers = phone_peers(old, target)
+    current = (before, port)
+    peers = phone_peers(old, target, current=current if MOBILE_CLOUD in retained else None)
     created = stage(templates(old, new, port, target, revision, previous, peers), new)
     exposed = draining = False
     try:
@@ -365,10 +401,20 @@ def roll(previous, revision):
         require(env.get(b'JCODE_SERVERLESS_RECOVER_INFLIGHT') == b'off', 'recovery not off')
         require(env.get(b'JCODE_SERVERLESS_PHONE_PEERS', b'') == peers.encode(),
                 'incorrect gateway peer settings')
-        probe(target, token, revision, required)
-        require(route()[1] == original and pid(old) == before, 'current generation changed')
+        candidate = probe(target, token, revision, required)
+        if MOBILE_CLOUD in candidate:
+            # Pre-owner predecessors can still serve the authenticated mobile endpoints.
+            require(MOBILE_OWNER in candidate, 'candidate lacks mobile owner routing')
+            required.update((MOBILE_CLOUD, MOBILE_OWNER))
         require_headroom()
         ctl('enable', new)
+        if MOBILE_CLOUD in candidate:
+            # Include any owner that started during staging, excluding only this private candidate.
+            require(phone_peers(old, target, current=current, candidate=new) == peers,
+                    'live gateway pins changed before switch')
+            listener(target, after)
+        require(route()[1] == original and pid(old) == before and pid(new) == after,
+                'gateway changed before switch')
         exposed = True  # The switch can partially succeed even if systemctl returns an error.
         ctl('enable', '--now', switch)
         active, rule = route()
