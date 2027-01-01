@@ -125,6 +125,9 @@ check only, or `--bundle DIR` to exercise a pinned Worker candidate. Omit
 uses synthetic accounts and inference, a local Worker/D1 and AuthProxy, a
 real gateway and agent, and a host-key-pinned guest on an internal network.
 It disconnects the original stream and worker between calls, verifies explicit
-sandbox recovery and phone continuation under the same ID, reopens twice,
-checks stale submission rejection and removes a dispatched write's receipt.
-The last case must stop without a replay. This is not a physical phone test.
+sandbox recovery and continues the original chat with the mobile client. The
+harness then submits 45 more identical phone prompts, each against the previous
+committed revision. It verifies the legacy 32-pair view and checks that two
+desktop opens restore all 46 phone replies exactly once, by ID. It also checks
+stale submission rejection and removes a dispatched write's receipt. The last
+case must stop without a replay. This is not a physical phone test.
