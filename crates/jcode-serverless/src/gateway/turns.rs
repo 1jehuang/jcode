@@ -1041,6 +1041,11 @@ pub(super) async fn handle_live_turn(
                 if checkpoint.pending_dispatch.is_some() {
                     seal_dispatch(ctx, &checkpoint, Outcome::Executing)?;
                 }
+                // Close the record writer before releasing this exact turn lease,
+                // even if Stop or usage expiry drops the executor and its forks.
+                let _inference = if req.provider == "worker" {
+                    super::inference_log::attach(ctx, session_id, token, &active.progress)
+                } else { None };
                 super::usage::meter(ctx, super::cancellation::with_live_progress(
                     Arc::clone(&active.progress),
                     boundary.run(execute_turn(ctx, session_id, &req, executor)),

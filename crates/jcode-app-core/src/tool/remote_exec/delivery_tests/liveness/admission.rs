@@ -25,7 +25,7 @@ async fn replaced_submitter_cannot_receive_prepared_context_or_replay_an_accepte
     // Inference must not add a probe round trip, even on an idle capable device.
     let (_, mut accepted) = open(session, &mut original, &Callbacks::default()).await;
     let mut replacement = None;
-    let result = inference::submit(session, "submitter", || {
+    let result = inference::submit(session, "submitter", &Default::default(), || {
         // The native attach is synchronous. Replace the slot between lookup
         // and enqueue, exactly where the real context is being cloned.
         replacement = Some(attach(session).now_or_never().unwrap());

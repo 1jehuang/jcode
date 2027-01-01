@@ -19,6 +19,7 @@ pub(super) struct WorkerRoute {
 }
 
 struct ActiveBinding {
+    lifetime: tokio_util::sync::CancellationToken,
     session: String,
     // complete() returns an owned stream. Its submission can outlive the
     // wrapper that selected the provider, even before the first reverse RPC.
@@ -52,6 +53,7 @@ impl Binding {
     ) -> Self {
         let key = uuid::Uuid::new_v4().to_string();
         let binding = ActiveBinding {
+            lifetime: Default::default(),
             session: session.into(),
             provider: Arc::clone(provider),
             route,
@@ -68,10 +70,12 @@ impl Binding {
     /// Revoke atomically with final RPC settlement, but release the provider
     /// outside the registry lock. The turn guard owns the only registration.
     fn retire(&self) -> Option<ActiveBinding> {
-        ACTIVE
+        let active = ACTIVE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0)
+            .remove(&self.0)?;
+        active.lifetime.cancel();
+        Some(active)
     }
 
     pub(super) fn take_response(self) -> Option<LocalResponse> {
@@ -150,6 +154,19 @@ impl Measurement {
             receipts: std::mem::take(&mut self.receipts),
         })
     }
+}
+
+/// Cancellation of the owning desktop turn is independent of the link.
+pub(crate) fn inference_lifetime(
+    binding: &str,
+    session: &str,
+) -> Option<tokio_util::sync::CancellationToken> {
+    ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(binding)
+        .filter(|b| b.session == session)
+        .map(|b| b.lifetime.clone())
 }
 
 pub(crate) fn bound_inference_provider(

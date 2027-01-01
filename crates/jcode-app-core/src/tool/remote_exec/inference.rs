@@ -2,6 +2,7 @@
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
+use jcode_serverless::gateway::{InferenceCursor, InferenceLog};
 
 use crate::provider::{NativeToolResult, NativeToolResultSender};
 use std::time::Duration;
@@ -16,12 +17,16 @@ pub(super) struct Mode {
     /// Display scope only. Forks share the binding, not the coordinator's UI.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) coordinator: bool,
+    // The gateway opts in only on the exact worker that offered the job pin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) job_v1: bool,
 }
 
 /// One provider instance exposes at most one active result channel. Each fork
 /// has its own slot. Only the stream awaiting that exact receipt holds a sender.
 #[derive(Clone, Default)]
 pub(crate) struct Callbacks {
+    log: InferenceLog,
     mode: Mode,
     slot: Arc<StdMutex<Option<mpsc::WeakSender<NativeToolResult>>>>,
 }
@@ -33,6 +38,7 @@ impl Callbacks {
                 owns_loop,
                 handles_tools,
                 coordinator: false,
+                job_v1: false,
             },
             ..Default::default()
         }
@@ -40,7 +46,14 @@ impl Callbacks {
     pub(crate) fn for_coordinator(owns_loop: bool, handles_tools: bool) -> Self {
         let mut callbacks = Self::new(owns_loop, handles_tools);
         callbacks.mode.coordinator = true;
+        callbacks.log = InferenceLog::capture();
         callbacks
+    }
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            log: self.log.clone(),
+            ..Self::new(self.mode.owns_loop, self.mode.handles_tools)
+        }
     }
     pub(crate) fn sender(&self) -> Option<NativeToolResultSender> {
         self.slot
@@ -59,7 +72,8 @@ impl Callbacks {
     )> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         anyhow::ensure!(
-            !request.closed.is_cancelled() && !self.mode.owns_loop,
+            (request.client.inference_link.get().is_some() || !request.closed.is_cancelled())
+                && !self.mode.owns_loop,
             "unexpected native callback"
         );
         anyhow::ensure!(
@@ -70,7 +84,12 @@ impl Callbacks {
         );
         let (tx, mut rx) = mpsc::channel(1);
         *slot = Some(tx.downgrade());
-        let closed = request.closed.clone();
+        let closed = if request.client.inference_link.get().is_some() {
+            // The job reader, not an individual socket, owns this waiter.
+            tokio_util::sync::CancellationToken::new()
+        } else {
+            request.closed.clone()
+        };
         // While the agent executes a tool it is not polling this stream. Drop
         // the receiver independently so sender.closed() stops foreground work.
         let waiter = AbortOnDropHandle::new(tokio::spawn(async move {
@@ -88,8 +107,9 @@ impl Callbacks {
 pub(super) fn submit(
     session_id: &str,
     client_env: &str,
+    log: &InferenceLog,
     prepare: impl FnOnce() -> Frame,
-) -> Result<transport::Request> {
+) -> Result<(transport::Request, InferenceCursor)> {
     const MISSING: &str = "no attached inference worker for session";
     let (name, client) = {
         let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
@@ -98,13 +118,24 @@ pub(super) fn submit(
     };
     // Clone large model contexts outside the registry lock. An old socket can
     // stay online to drain prior requests, but must not accept a new Infer.
-    let frame = prepare();
+    let mut frame = prepare();
+    let Frame::Infer {
+        id, callback_v1, ..
+    } = &mut frame
+    else {
+        anyhow::bail!("not an inference")
+    };
+    let link = client.inference_link.get().copied();
+    if let Some(mode) = callback_v1 {
+        mode.job_v1 = link.is_some();
+    }
+    let cursor = log.start(*id, link)?;
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let (slot, current) = submitting_slot(envs.get(session_id), client_env)?.context(MISSING)?;
     anyhow::ensure!(name == slot && Arc::ptr_eq(&client, current), MISSING);
     match client.submit(frame) {
         Err(_) if !client.online() => anyhow::bail!(MISSING),
-        result => result,
+        result => result.map(|request| (request, cursor)),
     }
 }
 
@@ -121,7 +152,7 @@ pub(crate) async fn infer(
     let callbacks = callbacks.clone();
     // Capture the request before the first poll. Dropping an unused stream
     // cancels its exact RPC as well.
-    let mut request = submit(session_id, client_env, || Frame::Infer {
+    let (request, cursor) = submit(session_id, client_env, &callbacks.log, || Frame::Infer {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         binding: binding.to_owned(),
         messages: messages.to_vec(),
@@ -129,11 +160,11 @@ pub(crate) async fn infer(
         system: system.to_owned(),
         callback_v1: Some(callbacks.mode),
     })?;
+    let mut request = inference_reader::Reader::new(request, session_id, client_env, cursor);
     Ok(Box::pin(async_stream::try_stream! {
         let mut seen = std::collections::HashSet::new();
         loop {
-            let frame = request.recv(CALLBACK_LIMIT).await
-                .context("hosted turn outcome unknown: inference worker disconnected or silent")?;
+            let frame = request.recv(CALLBACK_LIMIT).await?;
             match frame {
                 Frame::InferEvent { event, input_includes_cache, .. } => {
                     if matches!(*event, StreamEvent::NativeToolCall { .. }) {
@@ -148,11 +179,11 @@ pub(crate) async fn infer(
                     if request_id.trim().is_empty() || !seen.insert(request_id.clone()) {
                         Err(anyhow::anyhow!("hosted turn outcome unknown: invalid or duplicate worker callback"))?;
                     }
-                    let (sender, waiter) = callbacks.begin(&request)
+                    let (sender, waiter) = callbacks.begin(&request.request)
                         .context("hosted turn outcome unknown: worker callback unavailable")?;
                     yield StreamEvent::NativeToolCall { request_id: request_id.clone(), tool_name, input };
                     drop(sender);
-                    let receipt = waiter.await
+                    let receipt = request.callback(waiter).await
                         .context("hosted turn outcome unknown: native callback waiter failed")?
                         .filter(|receipt| receipt.request_id == request_id)
                         .context("hosted turn outcome unknown: missing or mismatched native tool receipt")?;

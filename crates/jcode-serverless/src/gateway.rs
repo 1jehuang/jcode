@@ -19,6 +19,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 mod admin_session;
 mod cancellation;
+mod inference_log;
+pub use inference_log::{InferenceCursor, InferenceLog, InferenceStep};
 mod client_identity;
 pub mod client_view;
 mod continuity;
@@ -248,13 +250,14 @@ pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 mod capabilities;
 pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_ENV_STATUS_V1,
-    CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
-    CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
-    CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1,
-    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
-    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_INFERENCE_JOBS_V1,
+    CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1,
+    CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1, CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1,
+    CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1,
+    CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
+    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
+    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -285,6 +288,13 @@ pub type TurnExecutor = Arc<
 /// a version number or a previous binding is not sufficient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct WorkerCapabilities {
+    /// The device's per-attachment nonce participates in the recovery fingerprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference_pin: Option<[u8; 16]>,
+    /// Only the original authenticated Binding owns this generation. A new
+    /// ordinary attach, even with an identical offer, gets a different link.
+    #[serde(skip)]
+    pub inference_link: Option<uuid::Uuid>,
     pub probe: bool,
     // Preserve the recovery fingerprint for older workers across a roll.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1774,6 +1784,9 @@ async fn handle_request(
                 )
                 .await;
             }
+            let inference_pin = (grant_provider == "worker" && client_env_header.is_some())
+                .then(|| worker::inference_pin(capabilities_header.as_deref()))
+                .flatten();
             let binding = worker::Binding {
                 ctx,
                 session: session_id.to_owned(),
@@ -1784,6 +1797,8 @@ async fn handle_request(
                     client: client_env_header,
                     idle_close: offers(CAP_IDLE_CLOSE_V1),
                     capabilities: WorkerCapabilities {
+                        inference_pin,
+                        inference_link: inference_pin.map(|_| uuid::Uuid::new_v4()),
                         probe: offers(CAP_PROBE_ENV_V1),
                         bash_terminal: offers(CAP_BASH_TERMINAL_V1),
                         status: offers(CAP_ENV_STATUS_V1),

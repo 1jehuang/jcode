@@ -16,6 +16,7 @@ pub const CAP_ENV_SANDBOX_V1: &str = "env.sandbox.v1";
 pub const CAP_ENV_STATUS_V1: &str = "env.status.v1";
 /// Separate, transient GitHub authorization for phone-submitted sandbox work.
 pub const CAP_SANDBOX_GITHUB_V1: &str = "sandbox.github.v1";
+pub const CAP_INFERENCE_JOBS_V1: &str = "inference.jobs.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
 pub const CAP_WORKER_CALLBACKS_V1: &str = "worker_callbacks.v1";
 /// Credential-bearing sign-ins preserve identities backing active native turns.
@@ -72,6 +73,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_LIVE_VAULT_ROUTES_V1,
     CAP_LIVE_OAUTH_V1,
     CAP_WORKER_INFERENCE_V1,
+    CAP_INFERENCE_JOBS_V1,
     CAP_WORKER_CALLBACKS_V1,
     CAP_EXACT_ROUTE_V1,
     CAP_TURN_CANCEL_V1,

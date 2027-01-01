@@ -145,6 +145,26 @@ enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         callback_v1: Option<inference::Mode>,
     },
+    // A resume has no model input. An answer is only a previously observed
+    // callback result, never an instruction to start work.
+    InferResume {
+        id: u64,
+        through: u64,
+        answer: Option<inference_jobs::Answer>,
+    },
+    InferAck {
+        id: u64,
+        through: u64,
+        answer: Option<inference_jobs::Answer>,
+    },
+    InferPart {
+        id: u64,
+        seq: u64,
+        part: inference_jobs::Part,
+    },
+    InferGone {
+        id: u64,
+    },
     InferCallback {
         id: u64,
         request_id: String,
@@ -719,7 +739,10 @@ pub fn has_remote_worker(session_id: &str) -> bool {
 mod transport;
 use transport::{Client, spawn_client_io};
 mod inference;
+mod inference_jobs;
+mod inference_reader;
 pub(crate) use inference::{Callbacks, infer};
+pub(crate) use inference_jobs::InferenceJobs;
 mod video;
 pub(crate) use video::RemoteVideoReader;
 mod speech;

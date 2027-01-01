@@ -83,6 +83,7 @@ enum Kind {
     Resources,
     Hook,
     Inference,
+    InferenceJob,
 }
 
 impl Kind {
@@ -100,6 +101,12 @@ impl Frame {
             Self::EnvPing { id } => Some((id, Kind::Ping)),
             Self::EnvResources { id, .. } => Some((id, Kind::Resources)),
             Self::RunHook { id, .. } => Some((id, Kind::Hook)),
+            Self::Infer {
+                id,
+                callback_v1: Some(mode),
+                ..
+            } if mode.job_v1 => Some((id, Kind::InferenceJob)),
+            Self::InferResume { id, .. } => Some((id, Kind::InferenceJob)),
             Self::Infer { id, .. } => Some((id, Kind::Inference)),
             _ => None,
         }
@@ -121,6 +128,12 @@ impl Frame {
                 (id, Kind::Inference, false)
             }
             Self::InferEnd { id, .. } => (id, Kind::Inference, true),
+            Self::InferPart { id, ref part, .. } => (
+                id,
+                Kind::InferenceJob,
+                matches!(part, inference_jobs::Part::End { .. }),
+            ),
+            Self::InferGone { id } => (id, Kind::InferenceJob, true),
             _ => anyhow::bail!("unexpected worker request on response channel"),
         })
     }
@@ -171,7 +184,8 @@ pub(super) struct Client {
     pending: StdMutex<Pending>,
     released: CancellationToken,
     device_revoke: Arc<AtomicBool>,
-    link_lost: AtomicBool,
+    pub(super) inference_link: std::sync::OnceLock<uuid::Uuid>,
+    pub(super) link_lost: AtomicBool,
 }
 
 pub(super) struct Request {
@@ -190,6 +204,9 @@ pub(super) struct Request {
 
 impl Client {
     pub(super) fn configure(self: &Arc<Self>, caps: jcode_serverless::gateway::WorkerCapabilities) {
+        if let Some(link) = caps.inference_link.filter(|_| caps.inference_pin.is_some()) {
+            let _ = self.inference_link.set(link);
+        }
         if caps.probe {
             self.lock().last_response = Some(tokio::time::Instant::now());
             self.probe_gate.get_or_init(Default::default);
@@ -590,6 +607,7 @@ where
         pending: StdMutex::default(),
         released: CancellationToken::new(),
         device_revoke: Arc::default(),
+        inference_link: Default::default(),
         link_lost: AtomicBool::new(false),
     });
     let weak = Arc::downgrade(&client);
