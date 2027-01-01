@@ -68,8 +68,6 @@ impl Tool for WebFetchTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        let client =
-            super::session_http::client(&ctx.session_id, super::session_http::Profile::Shared)?;
         let params: WebFetchInput = serde_json::from_value(input)?;
 
         // Validate URL
@@ -80,8 +78,13 @@ impl Tool for WebFetchTool {
         let timeout = params.timeout.unwrap_or(DEFAULT_TIMEOUT).min(MAX_TIMEOUT);
         let format = params.format.as_deref().unwrap_or("markdown");
 
-        let response = client
-            .get(&params.url)
+        let request = if super::remote_exec::sandbox::managed(&ctx.session_id) {
+            super::cloud_web::get(&params.url)?
+        } else {
+            super::session_http::client(&ctx.session_id, super::session_http::Profile::Shared)?
+                .get(&params.url)
+        };
+        let response = request
             .header(
                 reqwest::header::USER_AGENT,
                 "Mozilla/5.0 (compatible; JCode/1.0)",

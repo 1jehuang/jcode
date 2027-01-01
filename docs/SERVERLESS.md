@@ -348,6 +348,14 @@ resubmitting anything. A missing reply does not mean the operation failed.
 
 ### Direct mobile Cloud chats
 
+Use `websearch` and `webfetch` directly for public web research. Neither tool
+requires an `env` call, uses a connected computer, or starts a sandbox, even
+inside `batch`. Supported providers can replace `websearch` with native search.
+Otherwise Cloud uses keyless public search, not the gateway's configured search
+accounts or private endpoints. Cloud fetch accepts public HTTP and HTTPS URLs
+on their standard ports without embedded credentials. Redirects and DNS results
+are checked too. Turn restrictions still apply.
+
 For enrolled accounts, a gateway advertising `mobile.cloud.v1` serves the
 phone directly. `POST /v1/mobile/cloud` handles session operations under a
 tenant grant. `POST /v1/mobile/turn` also requires a matching account bearer

@@ -80,6 +80,27 @@ impl Tool for WebSearchTool {
         let params: WebSearchInput = serde_json::from_value(input)?;
         let num_results = params.num_results.unwrap_or(8).min(20);
 
+        // Native search replaces this tool at the provider boundary. When it
+        // doesn't, Cloud may use only fixed, keyless public search endpoints,
+        // never the gateway's configured API keys, custom endpoints or proxies.
+        if super::remote_exec::sandbox::managed(&ctx.session_id) {
+            anyhow::ensure!(
+                !params.query.trim().is_empty(),
+                "Cannot run an empty search query"
+            );
+            let tool = Self {
+                client: super::cloud_web::client()?,
+            };
+            let results = match tool.search_duckduckgo(&params.query, num_results).await {
+                Ok(results) if !results.is_empty() => results,
+                _ => {
+                    tool.search_bing_html(&params.query, num_results, "en-US")
+                        .await?
+                }
+            };
+            return Ok(search_output(&params.query, results));
+        }
+
         let config = crate::config::config();
         let engines =
             local_engine_order(config.websearch.engine, &config.websearch.fallback_engines);
@@ -142,27 +163,25 @@ impl Tool for WebSearchTool {
             return Err(err);
         }
 
-        if results.is_empty() {
-            return Ok(ToolOutput::new(format!(
-                "No results found for: {}",
-                params.query
-            )));
-        }
-
-        let mut output = format!("Search results for: {}\n\n", params.query);
-
-        for (i, result) in results.iter().enumerate() {
-            output.push_str(&format!(
-                "{}. **{}**\n   {}\n   {}\n\n",
-                i + 1,
-                result.title,
-                result.url,
-                result.snippet
-            ));
-        }
-
-        Ok(ToolOutput::new(output))
+        Ok(search_output(&params.query, results))
     }
+}
+
+fn search_output(query: &str, results: Vec<SearchResult>) -> ToolOutput {
+    if results.is_empty() {
+        return ToolOutput::new(format!("No results found for: {query}"));
+    }
+    let mut output = format!("Search results for: {query}\n\n");
+    for (i, result) in results.iter().enumerate() {
+        output.push_str(&format!(
+            "{}. **{}**\n   {}\n   {}\n\n",
+            i + 1,
+            result.title,
+            result.url,
+            result.snippet
+        ));
+    }
+    ToolOutput::new(output)
 }
 
 impl WebSearchTool {

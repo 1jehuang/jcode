@@ -842,13 +842,18 @@ impl Agent {
             .iter()
             .flat_map(|config| config.disabled.iter().cloned())
             .collect();
-        let loader_allowed = self.registry.turn_allows(loader)
+        // A filtered registry (notably Cloud) may have removed the loader.
+        // Never synthesize it and hide tools behind an uncallable definition.
+        let native_deferred = self.native_deferred_mcp();
+        let loader_allowed = native_deferred
+            && self.registry.turn_allows(loader)
             && allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
             && !self.registry.tool_is_disabled(&self.disabled_tools, loader)
-            && !self.registry.tool_is_disabled(&sdk_disabled, loader);
+            && !self.registry.tool_is_disabled(&sdk_disabled, loader)
+            && self.registry.is_registered(loader).await;
         crate::tool::load_tools::apply_deferral(
             &mut tools,
-            self.native_deferred_mcp(),
+            native_deferred,
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
