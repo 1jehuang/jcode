@@ -63,7 +63,7 @@ pub fn enabled() -> bool {
 /// Session identity for ledger ownership. Folds made before an Agent exists
 /// (startup prewarms, tool probes) fall back to the process identity.
 pub fn default_session_id() -> String {
-    std::env::var("JCODE_SESSION_ID")
+    jcode_env::var("JCODE_SESSION_ID")
         .ok()
         .unwrap_or_else(|| format!("process:{}", std::process::id()))
 }
@@ -507,10 +507,10 @@ fn prune_ledger_with_budget(
         }
         if std::fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(len);
-            if let Some(name) = path.file_name() {
-                if let Some(name) = name.to_str() {
-                    pruned.push(name.to_string());
-                }
+            if let Some(name) = path.file_name()
+                && let Some(name) = name.to_str()
+            {
+                pruned.push(name.to_string());
             }
         }
     }
