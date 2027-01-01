@@ -332,11 +332,11 @@ impl Boundary {
         }
         let p = self.progress.snapshot();
         !p.delivery_lost
-            && (!self.mobile
+            && (!(self.mobile || self.workspace)
                 || p.runtime
                     .as_ref()
                     .and_then(|n| n.target.as_ref())
-                    .is_some_and(|t| t.protocol >= 2))
+                    .is_some_and(|t| t.can_resume(self.mobile)))
             && p.runtime
                 .as_ref()
                 .is_none_or(|notice| notice.stage.can_retry())
@@ -405,7 +405,7 @@ pub fn can_reverify_workspace() -> bool {
                     .runtime
                     .as_ref()
                     .and_then(|n| n.target.as_ref())
-                    .is_some_and(|next| next.protocol >= 2)
+                    .is_some_and(|next| next.can_resume(b.mobile))
         })
         .unwrap_or(false)
 }
@@ -442,12 +442,18 @@ pub fn yield_with_claims(state: Value, claimed: &HashSet<String>) -> bool {
                 {
                     return false;
                 }
+                if (b.mobile || b.workspace)
+                    && (workspace_until.is_none()
+                        || !p
+                            .runtime
+                            .as_ref()
+                            .and_then(|n| n.target.as_ref())
+                            .is_some_and(|t| t.can_resume(b.mobile)))
+                {
+                    return false;
+                }
                 if let Some(n) = p.runtime.as_mut() {
-                    if !n.stage.can_retry()
-                        || (b.mobile
-                            && (workspace_until.is_none()
-                                || !n.target.as_ref().is_some_and(|t| t.protocol >= 2)))
-                    {
+                    if !n.stage.can_retry() {
                         return false;
                     }
                     n.stage = upgrade::Stage::Moving;
