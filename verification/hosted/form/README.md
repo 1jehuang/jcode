@@ -30,7 +30,11 @@ examples in the parent directory. Use `--artifacts NEW_DIRECTORY` to keep logs.
   behavior, timing, or a proof that the Rust reader implements that projection.
 - [Workspace](Workspace.form) checks a laptop's explicit selection, renewal and dispatch,
   including continued use of the same turn and link across a fresh account check,
-  and a private Git command's issuance, admission and forwarding. The upload
+  and a private Git command's issuance, admission and forwarding. An owner
+  job claim needs both live grants, the original selection, a timely unclaimed
+  job and an exact predecessor, chat and request ID. The proofs take timing
+  and consumption as observations, not as guarantees about the timer or lock.
+  The upload
   retains the original source but checks liveness again. The proof does not
   revoke work that has already passed its final check.
 - [Access](Access.form) connects both results: any write to the pinned slot
