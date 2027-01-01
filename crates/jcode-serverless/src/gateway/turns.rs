@@ -789,6 +789,10 @@ pub(super) async fn handle_live_turn(
     let native_phone = ctx
         .mobile_workspace(session_id)
         .is_some_and(|w| w.continuation_revision().is_some());
+    let direct = ctx
+        .mobile_workspace(session_id)
+        .and_then(MobileWorkspace::handoff)
+        .is_some();
     // Read and compare under the existing cross-generation lease *before*
     // SSE acceptance, accounting, or replacing the last durable checkpoint.
     let (prepared, submitted) = if resumed.is_none()
@@ -871,6 +875,7 @@ pub(super) async fn handle_live_turn(
         (metrics.draining.clone(), expires)
     };
     let boundary = handoff::Boundary {
+        mobile: direct,
         drain,
         progress: Arc::clone(&active.progress),
         grant_expires,
@@ -905,7 +910,7 @@ pub(super) async fn handle_live_turn(
         // exclusive lease is held. It can never boot-dispatch: the original
         // prompt gets neither a queue identity nor a grant on a resume.
         in_flight: migration.resume.is_none()
-            || (continuity::native_id(session_id) && continuity::uuid(token)),
+            || ((direct || continuity::native_id(session_id)) && continuity::uuid(token)),
         turn_clock: started_at_ms.map(|ms| (token.to_owned(), ms)),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
@@ -1019,7 +1024,8 @@ pub(super) async fn handle_live_turn(
         // A phone never sends prior messages or a system prompt. Read the latest
         // committed history *under the turn lease* rather than at attach time.
         // Never inherit an older relay's worker binding, route or system policy.
-        if !native_phone && ctx.mobile_workspace(session_id).is_some() {
+        if !native_phone && migration.resume.is_none() && ctx.mobile_workspace(session_id).is_some()
+        {
             let context = req
                 .context
                 .as_mut()
@@ -1084,8 +1090,12 @@ pub(super) async fn handle_live_turn(
         handoff::merge_usage(prior_usage, &mut result);
         let outgoing_state = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(state) = outgoing_state {
-            seal_dispatch(ctx, &checkpoint, Outcome::Failed)
-                .map_err(|e| ("500 Internal Server Error", e))?;
+            // Direct messages never have a boot dispatch. Keep the original
+            // active clock through handoff, not a synthetic failure receipt.
+            if !direct {
+                seal_dispatch(ctx, &checkpoint, Outcome::Failed)
+                    .map_err(|e| ("500 Internal Server Error", e))?;
+            }
             let reverify = state.workspace_until.is_some();
             receipt = Some((
                 reverify,
@@ -1166,7 +1176,9 @@ pub(super) async fn handle_live_turn(
         }
         drop(active);
         drop(lease);
-        let body = if reverify {
+        let body = if direct {
+            serde_json::json!({"mobile_handoff":token})
+        } else if reverify {
             serde_json::json!({"handoff":token,"reverify_workspace":true})
         } else {
             serde_json::json!({"handoff":token})

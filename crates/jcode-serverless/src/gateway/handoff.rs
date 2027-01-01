@@ -1,7 +1,7 @@
 //! Cooperative rolling upgrade. Never accept a continuation supplied by a client.
 //! The client only carries a one-use receipt for state stored by the old executor.
 use super::*;
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,8 @@ pub(super) struct Resume<'a> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pending {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mobile: Option<Mobile>,
     #[serde(default = "legacy_format")]
     checkpoint: u16,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
@@ -69,6 +71,60 @@ pub(super) struct Pending {
     pub usage: Option<TurnUsage>,
 }
 
+/// Direct phone messages are not native TurnRequest bytes. Their first
+/// preparation stamps the user message and resolves mutable session settings.
+/// Neither step may be repeated on the successor. No HTTP authority is saved.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Mobile {
+    pub digest: [u8; 32],
+    pub directory: Option<String>,
+}
+
+impl Mobile {
+    pub fn digest(body: &[u8], inline: bool) -> [u8; 32] {
+        // A native receiver that predates this marker cannot interpret the
+        // digest as that of a valid JSON TurnRequest, even on rollback.
+        Sha256::new()
+            .chain_update(b"jcode.mobile.v1\0")
+            .chain_update([u8::from(inline)])
+            .chain_update(body)
+            .finalize()
+            .into()
+    }
+
+    /// Authenticated read only. This does not claim a turn. Lease::admit
+    /// reloads and checks the record under lock, then executes only that copy.
+    pub fn prepare(
+        ctx: &TenantContext,
+        session: &str,
+        turn: &str,
+        receipt: &str,
+        expires: u64,
+        digest: [u8; 32],
+    ) -> Result<(TurnRequest, Option<String>)> {
+        ensure!(valid_mobile_id(session), "not a mobile session");
+        let raw = ctx
+            .store()
+            .read_scoped(format!("handoffs/{session}.json"))?;
+        let saved: Pending = serde_json::from_slice(&raw)?;
+        let mobile = saved.mobile.context("not a mobile checkpoint")?;
+        ensure!(
+            saved.tenant == ctx.tenant_id().as_key()
+                && saved.session == session
+                && saved.turn == turn
+                && saved.expires >= now_unix_s()
+                && saved.checkpoint == upgrade::CHECKPOINT
+                && mobile.digest == digest
+                && saved.workspace_until == Some(expires)
+                && saved.grant_provider.as_deref() == Some(saved.request.provider.as_str())
+                && saved.grant_provider == ctx.grant_provider
+                && ct_eq(saved.token.as_bytes(), receipt.as_bytes()),
+            "invalid mobile checkpoint"
+        );
+        Ok((saved.request, mobile.directory))
+    }
+}
+
 impl Pending {
     fn matches_request(&self, body: &[u8]) -> Result<bool> {
         if let Some(expected) = self.request_sha256 {
@@ -92,6 +148,7 @@ impl Pending {
 /// Different generations share the tenant volume but not their cancellation maps.
 pub(super) struct Lease {
     lock: std::fs::File,
+    mobile: Option<Mobile>,
     verified_until: Option<u64>,
     store: crate::TenantStore,
     routes: LiveVaultRoutes,
@@ -121,6 +178,9 @@ impl Lease {
         }
         Ok(Some(Self {
             lock,
+            mobile: ctx
+                .mobile_workspace(session)
+                .and_then(MobileWorkspace::handoff),
             verified_until: ctx
                 .sandbox_workspace(session)
                 .map(|w| w.git_authority().expires),
@@ -149,11 +209,19 @@ impl Lease {
                 // A byte digest alone doesn't prove the draining executor
                 // understood and persisted the restriction in those bytes.
                 pending.checkpoint == upgrade::CHECKPOINT
+                    && pending.mobile == self.mobile
                     && pending.workspace_until == self.verified_until
                     && (pending.grant_provider.is_none()
                         || pending.grant_provider.as_deref() == r.grant_provider)
                     && pending.request.tool_scope() == r.scope
-                    && pending.matches_request(r.body)?
+                    && match &self.mobile {
+                        Some(m) => {
+                            pending.request_sha256 == Some(m.digest)
+                                && pending.grant_provider.is_some()
+                                && self.verified_until.is_some()
+                        }
+                        None => pending.matches_request(r.body)?,
+                    }
             }
             _ => false,
         };
@@ -193,6 +261,7 @@ impl Lease {
             workspace_until,
         } = output.into();
         let pending = Pending {
+            mobile: self.mobile.clone(),
             claimed,
             workspace_until,
             checkpoint: upgrade::CHECKPOINT,
@@ -202,7 +271,11 @@ impl Lease {
             token: token.clone(),
             expires,
             reserved_routes: self.routes.bridge(&token, expires).await?,
-            request_sha256: Some(Sha256::digest(body).into()),
+            request_sha256: Some(
+                self.mobile
+                    .as_ref()
+                    .map_or_else(|| Sha256::digest(body).into(), |m| m.digest),
+            ),
             grant_provider: grant_provider.map(str::to_owned),
             request: request.clone(),
             state,
@@ -233,6 +306,7 @@ impl From<Value> for Output {
 
 tokio::task_local! {static CURRENT: Boundary;}
 pub(super) struct Boundary {
+    pub mobile: bool,
     pub drain: Arc<AtomicBool>,
     pub progress: Arc<super::cancellation::LiveProgress>,
     pub grant_expires: Option<u64>,
@@ -258,6 +332,11 @@ impl Boundary {
         }
         let p = self.progress.snapshot();
         !p.delivery_lost
+            && (!self.mobile
+                || p.runtime
+                    .as_ref()
+                    .and_then(|n| n.target.as_ref())
+                    .is_some_and(|t| t.protocol >= 2))
             && p.runtime
                 .as_ref()
                 .is_none_or(|notice| notice.stage.can_retry())
@@ -310,6 +389,11 @@ pub fn take_resume() -> Option<Value> {
     // Ordinary turns run without a handoff task-local scope.
     CURRENT.try_with(|b| b.resumed.take()).unwrap_or(None)
 }
+
+/// Set only by the verified direct mobile route, never by a missing native worker.
+pub fn direct_mobile() -> bool {
+    CURRENT.try_with(|b| b.mobile).unwrap_or(false)
+}
 /// Only a fresh, explicit account recheck on a compatible successor can
 /// restore the option to choose an owner device. Never move its selection.
 pub fn can_reverify_workspace() -> bool {
@@ -359,7 +443,11 @@ pub fn yield_with_claims(state: Value, claimed: &HashSet<String>) -> bool {
                     return false;
                 }
                 if let Some(n) = p.runtime.as_mut() {
-                    if !n.stage.can_retry() {
+                    if !n.stage.can_retry()
+                        || (b.mobile
+                            && (workspace_until.is_none()
+                                || !n.target.as_ref().is_some_and(|t| t.protocol >= 2)))
+                    {
                         return false;
                     }
                     n.stage = upgrade::Stage::Moving;

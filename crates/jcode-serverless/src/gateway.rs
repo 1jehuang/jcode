@@ -674,6 +674,7 @@ async fn handle_request(
     let mut stream_turn = false;
     let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
+    let mut saw_handoff = false;
     let mut viewer = continuity::Viewer::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -724,7 +725,10 @@ async fn handle_request(
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
                         || path == github_oauth::TOKEN
-                        || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
+                        || matches!(
+                            path,
+                            "/v1/mobile/turn" | "/v1/mobile/resume" | "/v1/mobile/native-turn"
+                        )
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn")
                                 || path.ends_with("/scoped-turn")
@@ -830,9 +834,26 @@ async fn handle_request(
                 };
                 migration.protocol = Some(protocol);
             } else if key == "x-jcode-handoff" {
+                if std::mem::replace(&mut saw_handoff, true) {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"ambiguous handoff",
+                    )
+                    .await;
+                }
                 migration.enabled = val == "v1";
             } else if key == "x-jcode-resume" {
-                migration.resume = Some(val.to_owned());
+                if migration.resume.replace(val.to_owned()).is_some() {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"ambiguous handoff",
+                    )
+                    .await;
+                }
             } else if key == TURN_ID_HEADER {
                 if turn_id_header.is_some() {
                     return respond(
@@ -1566,13 +1587,63 @@ async fn handle_request(
     };
     ctx.grant_provider = Some(grant_provider.clone());
 
+    // Health can race cutover. Only gate new execution requests, never Stop,
+    // receipt lookup, interleave or other controls for an existing owner.
+    if method == "POST"
+        && (turn_route.is_some()
+            || matches!(
+                path,
+                "/v1/mobile/turn" | "/v1/mobile/resume" | "/v1/mobile/native-turn"
+            ))
+    {
+        let offered = migration.protocol.unwrap_or(1);
+        let runtime = upgrade::Runtime::current();
+        if !runtime.accepts(offered) {
+            let error = serde_json::json!({"error":"client_upgrade_required", "message":runtime.instruction(offered),"runtime":runtime});
+            return respond(
+                &mut stream,
+                "426 Upgrade Required",
+                "application/json",
+                error.to_string().as_bytes(),
+            )
+            .await;
+        }
+    }
+
     if method == "POST"
         && matches!(
             path,
-            "/v1/mobile/cloud" | "/v1/mobile/turn" | "/v1/mobile/native-turn"
+            "/v1/mobile/cloud" | "/v1/mobile/turn" | "/v1/mobile/resume" | "/v1/mobile/native-turn"
         )
     {
         let native = path == "/v1/mobile/native-turn";
+        let direct = matches!(path, "/v1/mobile/turn" | "/v1/mobile/resume");
+        if (path == "/v1/mobile/resume") != migration.resume.is_some()
+            || (direct
+                && saw_handoff
+                && !(migration.enabled
+                    && stream_turn
+                    && migration.protocol.is_some_and(|v| v >= 2)
+                    && viewer.revision.is_none()
+                    && supersede_stale_turn.is_none()
+                    && capabilities_header.as_deref().is_some_and(|raw| {
+                        let offers = |name| raw.split(',').any(|cap| cap.trim() == name);
+                        offers(upgrade::MOBILE)
+                            && !offers(CAP_SANDBOX_GITHUB_V1)
+                            && !offers("mobile.voice.v1")
+                    })))
+            || (migration.resume.is_some() && !migration.enabled)
+        {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid mobile handoff",
+            )
+            .await;
+        }
+        migration.grant_expires = grant_expires;
+        migration.workspace = direct && migration.enabled;
         if native
             && (stream_turn
                 || migration.enabled
@@ -1600,6 +1671,7 @@ async fn handle_request(
             handlers,
             metrics,
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
+                migration,
                 native,
                 grant_expires,
                 account: turn_account,
@@ -1845,20 +1917,7 @@ async fn handle_request(
             return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
         if let Some((session_id, action)) = turn_route {
-            // The deployed generation can change between /health and this POST.
-            // Never gate Stop, progress, lookup or other recovery paths.
             let offered = migration.protocol.unwrap_or(1);
-            let runtime = upgrade::Runtime::current();
-            if !runtime.accepts(offered) {
-                let error = serde_json::json!({"error":"client_upgrade_required", "message":runtime.instruction(offered),"runtime":runtime});
-                return respond(
-                    &mut stream,
-                    "426 Upgrade Required",
-                    "application/json",
-                    error.to_string().as_bytes(),
-                )
-                .await;
-            }
             migration.requires_tool_scope = action.starts_with("scoped-");
             let workspace_resume = matches!(action, "workspace-resume" | "scoped-workspace-resume");
             migration.workspace = offered >= 2

@@ -1024,17 +1024,20 @@ async fn start_gateway_with(
                 Some(format!("serverless:{session_id}")),
             );
             if let Some(state) = jcode_serverless::gateway::handoff::take_resume() {
-                anyhow::ensure!(
-                    remote_exec::selected_worker_usage(
-                        &scoped,
-                        req.context
-                            .as_ref()
-                            .and_then(|c| c.submitting_client_env.as_deref())
-                    )
-                    .await
-                    .1 == Some(true),
-                    "handoff requires original execution environment"
-                );
+                let origin = req
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.submitting_client_env.as_deref());
+                let ready = if jcode_serverless::gateway::handoff::direct_mobile() {
+                    mobile.is_some()
+                        && origin.is_none()
+                        && remote_exec::sandbox::mobile_checkpoint_ready(&scoped)
+                } else {
+                    mobile.is_none()
+                        && origin.is_some()
+                        && remote_exec::selected_worker_usage(&scoped, origin).await.1 == Some(true)
+                };
+                anyhow::ensure!(ready, "handoff requires original execution environment");
                 session = serde_json::from_str(
                     state
                         .as_str()

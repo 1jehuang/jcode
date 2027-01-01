@@ -2,6 +2,7 @@
 //! explicit sandbox use during a live turn contacts the sandbox broker.
 use super::*;
 use crate::CredentialTransport;
+use anyhow::Context;
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
 use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,6 +33,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 }
 
 pub(super) struct Submission {
+    pub(super) migration: handoff::Headers,
     pub(super) native: bool,
     pub(super) grant_expires: u64,
     pub(super) inline_html: bool,
@@ -63,10 +65,15 @@ pub struct MobileWorkspace {
 #[derive(Debug, Clone)]
 enum WorkspaceOrigin {
     Native,
-    Mobile { directory: Option<String> },
+    Mobile {
+        digest: Option<[u8; 32]>,
+        directory: Option<String>,
+    },
     // Retain the native conversation identity, never the native device slot
     // or any direct Cloud computer share (including --all-chats).
-    Continuation { revision: String },
+    Continuation {
+        revision: String,
+    },
 }
 
 impl MobileWorkspace {
@@ -161,10 +168,25 @@ impl MobileWorkspace {
         matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
+    pub(super) fn handoff(&self) -> Option<handoff::Mobile> {
+        match &self.origin {
+            WorkspaceOrigin::Mobile {
+                digest: Some(digest),
+                directory,
+            } if self.is_live() && self.github.strong_count() == 0 => Some(handoff::Mobile {
+                digest: *digest,
+                directory: directory.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     pub fn directory(&self) -> &str {
         match &self.origin {
             WorkspaceOrigin::Native | WorkspaceOrigin::Continuation { .. } => "/home/jcode",
-            WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
+            WorkspaceOrigin::Mobile { directory, .. } => {
+                directory.as_deref().unwrap_or("/home/jcode")
+            }
         }
     }
 
@@ -372,6 +394,7 @@ pub(super) async fn handle(
         .await;
     }
     let Some(Submission {
+        migration,
         native,
         grant_expires,
         inline_html,
@@ -548,11 +571,41 @@ pub(super) async fn handle(
         };
         let prepare_ctx = ctx.clone();
         let provider = provider.to_owned();
-        tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
-            .await?
-            .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { directory }))
+        let digest = migration
+            .enabled
+            .then(|| handoff::Mobile::digest(body, inline_html));
+        let receipt = migration.resume.clone();
+        let attempt = turn_id.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(receipt) = receipt {
+                let ApiRequest::SendMessage { session_id, .. } = input else {
+                    anyhow::bail!("missing original message");
+                };
+                let (req, directory) = handoff::Mobile::prepare(
+                    &prepare_ctx,
+                    &session_id,
+                    &attempt,
+                    &receipt,
+                    grant_expires,
+                    digest.context("missing mobile digest")?,
+                )?;
+                return Ok((session_id, req, directory));
+            }
+            mobile::prepare_turn(&prepare_ctx, &provider, input)
+        })
+        .await?
+        .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { digest, directory }))
     };
     let Ok((id, mut request, origin)) = prepared else {
+        if migration.resume.is_some() {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"invalid or unavailable handoff",
+            )
+            .await;
+        }
         return respond(
             stream,
             "400 Bad Request",
@@ -594,7 +647,7 @@ pub(super) async fn handle(
         stream_events,
         true,
         false,
-        handoff::Headers::default(),
+        migration,
         None,
         metrics,
     )
