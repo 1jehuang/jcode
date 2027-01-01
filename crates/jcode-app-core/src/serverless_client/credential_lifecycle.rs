@@ -245,7 +245,9 @@ impl GrantLifecycle {
         let state = self.current(provider);
         let mut current = state.lock().await;
         let now = now_unix_s();
-        if current.expires_at > now.saturating_add(60) {
+        // A draining gateway needs a full two-minute receipt window. Renew
+        // before submission, never replace credentials in a pending POST.
+        if current.expires_at > now.saturating_add(180) {
             return Ok(current.token.clone());
         }
         if current.retry_after > now {

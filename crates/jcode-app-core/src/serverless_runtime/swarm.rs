@@ -40,6 +40,7 @@ struct WorkerActivity {
 
 #[derive(Default)]
 struct State {
+    moving: bool,
     saved: Snapshot,
     active: HashMap<String, CancellationToken>,
     // Room-scoped display data, independent of the coordinator's connection.
@@ -88,6 +89,48 @@ impl Hub {
         };
         let state = room.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active.is_empty() && state.saved.waits.is_empty()
+    }
+
+    /// A worker could become dispatchable during an async workspace check.
+    /// Serialize the commitment with dispatch, worker completion, and input.
+    /// The old scheduler must never assign a lane after a successful yield.
+    pub(super) fn at_checkpoint(
+        &self,
+        scoped: &str,
+        queue: &SoftInterruptQueue,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        use jcode_serverless::gateway::{handoff::deferred, upgrade::Stage};
+        let room = self
+            .rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(scoped)
+            .and_then(Weak::upgrade);
+        let Some(room) = room else {
+            return deferred(Stage::WaitingForTasks);
+        };
+        let Ok(_spawn) = room.spawn_lock.try_lock() else {
+            return deferred(Stage::WaitingForTasks);
+        };
+        let Ok(mut state) = room.state.lock() else {
+            return false;
+        };
+        if state.moving
+            || !state.attached(scoped, queue)
+            || !state.active.is_empty()
+            || !state.saved.waits.is_empty()
+        {
+            return deferred(Stage::WaitingForTasks);
+        }
+        let Ok(pending) = queue.try_lock() else {
+            return deferred(Stage::WaitingForInput);
+        };
+        if !pending.is_empty() {
+            return deferred(Stage::WaitingForInput);
+        }
+        state.moving = commit();
+        state.moving
     }
 
     fn room(&self, ctx: &TenantContext, session: &str) -> Result<Arc<Room>> {
@@ -269,6 +312,7 @@ impl Room {
                 }
                 self.detach(&mut state, &previous)?;
             }
+            state.moving = false;
             for notice in &state.saved.notices {
                 deliver(&queue, notice.clone())
             }
@@ -550,9 +594,11 @@ impl Endpoint {
     }
 
     fn current_coordinator(&self, state: &State) -> bool {
-        self.launch
-            .as_ref()
-            .is_some_and(|coordinator| state.attached(&self.room.root, &coordinator.queue))
+        !state.moving
+            && self
+                .launch
+                .as_ref()
+                .is_some_and(|coordinator| state.attached(&self.room.root, &coordinator.queue))
     }
 
     pub(super) fn active_workers_for_root(&self) -> Option<usize> {

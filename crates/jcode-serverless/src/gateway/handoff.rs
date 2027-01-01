@@ -23,6 +23,8 @@ fn legacy_format() -> u16 {
 #[derive(Default)]
 pub(super) struct Headers {
     pub protocol: Option<u16>,
+    /// Fresh account verification on a dedicated resume route. Never a bearer.
+    pub workspace: bool,
     pub enabled: bool,
     pub resume: Option<String>,
     /// A scoped route must never be treated as an unrestricted submission.
@@ -44,6 +46,10 @@ pub(super) struct Resume<'a> {
 pub(super) struct Pending {
     #[serde(default = "legacy_format")]
     checkpoint: u16,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub claimed: HashSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_until: Option<u64>,
     tenant: String,
     session: String,
     turn: String,
@@ -86,6 +92,7 @@ impl Pending {
 /// Different generations share the tenant volume but not their cancellation maps.
 pub(super) struct Lease {
     lock: std::fs::File,
+    verified_until: Option<u64>,
     store: crate::TenantStore,
     routes: LiveVaultRoutes,
     session: String,
@@ -114,6 +121,9 @@ impl Lease {
         }
         Ok(Some(Self {
             lock,
+            verified_until: ctx
+                .sandbox_workspace(session)
+                .map(|w| w.git_authority().expires),
             store: ctx.store().clone(),
             routes: ctx.vault_routes().clone(),
             session: session.to_owned(),
@@ -139,6 +149,7 @@ impl Lease {
                 // A byte digest alone doesn't prove the draining executor
                 // understood and persisted the restriction in those bytes.
                 pending.checkpoint == upgrade::CHECKPOINT
+                    && pending.workspace_until == self.verified_until
                     && (pending.grant_provider.is_none()
                         || pending.grant_provider.as_deref() == r.grant_provider)
                     && pending.request.tool_scope() == r.scope
@@ -171,12 +182,19 @@ impl Lease {
         request: &TurnRequest,
         body: &[u8],
         grant_provider: Option<&str>,
-        state: Value,
+        output: impl Into<Output>,
         usage: Option<TurnUsage>,
     ) -> Result<String> {
         let token = uuid::Uuid::new_v4().to_string();
         let expires = now_unix_s() + RECEIPT_TTL_SECS;
+        let Output {
+            state,
+            claimed,
+            workspace_until,
+        } = output.into();
         let pending = Pending {
+            claimed,
+            workspace_until,
             checkpoint: upgrade::CHECKPOINT,
             tenant: self.store.tenant_id().as_key().into(),
             session: self.session.clone(),
@@ -196,13 +214,32 @@ impl Lease {
     }
 }
 
+pub(super) struct Output {
+    state: Value,
+    claimed: HashSet<String>,
+    pub workspace_until: Option<u64>,
+}
+
+#[cfg(test)]
+impl From<Value> for Output {
+    fn from(state: Value) -> Self {
+        Self {
+            state,
+            claimed: HashSet::new(),
+            workspace_until: None,
+        }
+    }
+}
+
 tokio::task_local! {static CURRENT: Boundary;}
 pub(super) struct Boundary {
     pub drain: Arc<AtomicBool>,
     pub progress: Arc<super::cancellation::LiveProgress>,
     pub grant_expires: Option<u64>,
     pub resumed: std::cell::RefCell<Option<Value>>,
-    pub outgoing: Arc<StdMutex<Option<Value>>>,
+    pub claimed: std::cell::RefCell<HashSet<String>>,
+    pub workspace: bool,
+    pub outgoing: Arc<StdMutex<Option<Output>>>,
 }
 impl Boundary {
     fn can_yield(&self) -> bool {
@@ -273,14 +310,71 @@ pub fn take_resume() -> Option<Value> {
     // Ordinary turns run without a handoff task-local scope.
     CURRENT.try_with(|b| b.resumed.take()).unwrap_or(None)
 }
+/// Only a fresh, explicit account recheck on a compatible successor can
+/// restore the option to choose an owner device. Never move its selection.
+pub fn can_reverify_workspace() -> bool {
+    CURRENT
+        .try_with(|b| {
+            b.workspace
+                && b.progress
+                    .snapshot()
+                    .runtime
+                    .as_ref()
+                    .and_then(|n| n.target.as_ref())
+                    .is_some_and(|next| next.protocol >= 2)
+        })
+        .unwrap_or(false)
+}
+
+/// Includes tool callbacks that need not appear in the transcript and IDs
+/// that compaction already removed. Consumed only by this turn's coordinator.
+pub fn take_claims() -> HashSet<String> {
+    CURRENT.try_with(|b| b.claimed.take()).unwrap_or_default()
+}
+
+#[cfg(test)]
 pub fn yield_state(state: Value) -> bool {
+    yield_with_claims(state, &HashSet::new())
+}
+
+pub fn yield_with_claims(state: Value, claimed: &HashSet<String>) -> bool {
     CURRENT
         .try_with(|b| {
             if !b.can_yield() {
                 return false;
             }
-            b.stage(upgrade::Stage::Moving);
-            *b.outgoing.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+            let workspace_until = if can_reverify_workspace() {
+                b.grant_expires
+            } else {
+                None
+            };
+            // Serialize the final check and the transition with route changes.
+            let accepted = b.progress.update(|p| {
+                if !b.drain.load(Ordering::Acquire)
+                    || p.delivery_lost
+                    || !p.inbox.is_empty()
+                    || b.progress.forwarding.load(Ordering::Acquire)
+                    || b.progress.lost_receipt.get().is_some()
+                {
+                    return false;
+                }
+                if let Some(n) = p.runtime.as_mut() {
+                    if !n.stage.can_retry() {
+                        return false;
+                    }
+                    n.stage = upgrade::Stage::Moving;
+                    p.seq += 1;
+                }
+                b.progress.leaving.set(()).is_ok()
+            });
+            if !accepted {
+                return false;
+            }
+            *b.outgoing.lock().unwrap_or_else(|e| e.into_inner()) = Some(Output {
+                state,
+                claimed: claimed.clone(),
+                workspace_until,
+            });
             true
         })
         .unwrap_or(false)

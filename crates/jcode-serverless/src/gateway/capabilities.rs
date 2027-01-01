@@ -59,6 +59,7 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     super::upgrade::CAPABILITY,
+    super::upgrade::WORKSPACE,
     CAP_TURNS_V1,
     CAP_MOBILE_CLOUD_V1,
     CAP_MOBILE_OWNER_V1,
@@ -112,7 +113,7 @@ pub(super) fn advertised(handlers: &super::GatewayHandlers) -> Vec<&'static str>
     SERVER_SUPPORTED_CAPABILITIES
         .iter()
         .filter(|&&cap| match cap {
-            CAP_ENV_SANDBOX_V1 => sandbox,
+            CAP_ENV_SANDBOX_V1 | super::upgrade::WORKSPACE => sandbox,
             CAP_MOBILE_OWNER_V1 => cfg!(target_os = "linux") && mobile,
             CAP_SANDBOX_GITHUB_RELAY_V1 => mobile,
             CAP_TURN_BACKGROUND_V1 | CAP_ENV_STATUS_V1 => handlers.turn_executor.is_some(),

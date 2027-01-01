@@ -438,7 +438,9 @@ pub(super) async fn execute(
         let session_id = agent.session_id().to_owned();
         pumps.spawn(async move {
             loop {
-                enqueue_interleaves(&session_id, &queue, inbox.recv().await);
+                inbox
+                    .deliver(|batch| enqueue_interleaves(&session_id, &queue, batch))
+                    .await;
             }
         });
     }
