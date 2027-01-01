@@ -857,20 +857,22 @@ pub(super) async fn handle_live_turn(
     if resumed.is_some() {
         active.progress.snapshot().committed = true;
     }
-    let drain = metrics
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .draining
-        .clone();
     // Only migrate work that predates cutover. A fresh turn or resume that
     // reached an already draining fallback could otherwise migrate to itself
     // after every tool round, with no healthy successor to take over.
-    let can_migrate =
-        migration.enabled && !token.is_empty() && !drain.load(std::sync::atomic::Ordering::Acquire);
+    let (drain, grant_expires) = {
+        let metrics = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let can_migrate = migration.enabled
+            && !token.is_empty()
+            && !metrics.draining.load(std::sync::atomic::Ordering::Acquire);
+        let expires = can_migrate.then_some(migration.grant_expires);
+        metrics.track_runtime(&active.progress, migration.protocol, expires);
+        (metrics.draining.clone(), expires)
+    };
     let boundary = handoff::Boundary {
         drain,
         progress: Arc::clone(&active.progress),
-        grant_expires: can_migrate.then_some(migration.grant_expires),
+        grant_expires,
         resumed: resumed.into(),
         outgoing: outgoing.clone(),
     };

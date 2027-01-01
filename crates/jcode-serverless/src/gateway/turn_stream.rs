@@ -26,6 +26,7 @@ const WRITE_LIMIT: Duration = Duration::from_secs(5);
 pub(super) struct Emitter {
     progress: Arc<LiveProgress>,
     seq: u64,
+    runtime: Option<Box<super::upgrade::Notice>>,
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
@@ -46,6 +47,7 @@ impl Emitter {
         Self {
             progress,
             seq: 0,
+            runtime: None,
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
@@ -130,6 +132,7 @@ impl Emitter {
             committed,
             preview,
             mut identities,
+            runtime_changed,
             machine_changed,
             environments_changed,
         ) = {
@@ -138,6 +141,10 @@ impl Emitter {
                 return false;
             }
             self.seq = p.seq;
+            let runtime_changed = p.runtime != self.runtime;
+            if runtime_changed {
+                self.runtime.clone_from(&p.runtime);
+            }
             let delta = p.text.get(self.sent_text..).unwrap_or_default().to_string();
             self.sent_text = p.text.len().max(self.sent_text);
             let events = p
@@ -170,6 +177,7 @@ impl Emitter {
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
                 identities,
+                runtime_changed,
                 machine_changed,
                 environments_changed,
             )
@@ -186,6 +194,7 @@ impl Emitter {
             && !committed
             && !preview
             && identities.is_empty()
+            && !runtime_changed
             && !machine_changed
             && !environments_changed
         {
@@ -215,6 +224,10 @@ impl Emitter {
         }
         if environments_changed {
             event["execution_environments"] = serde_json::json!(&self.environments);
+            event["seq"] = self.seq.into();
+        }
+        if runtime_changed {
+            event["runtime"] = serde_json::json!(&self.runtime);
             event["seq"] = self.seq.into();
         }
         if machine_changed {

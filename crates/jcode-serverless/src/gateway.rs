@@ -32,6 +32,7 @@ mod github_oauth;
 pub use github::GitHubCommand;
 pub mod handoff;
 mod hardware;
+pub mod upgrade;
 pub use hardware::TenantHardwareSnapshot;
 mod idle;
 mod inventory;
@@ -810,6 +811,21 @@ async fn handle_request(
                     };
                     saw_client_version = true;
                 }
+            } else if key == upgrade::HEADER {
+                let Some(protocol) = upgrade::offer(val).filter(|_| migration.protocol.is_none())
+                else {
+                    if github_auth {
+                        return github_oauth::bad_request(&mut stream).await;
+                    }
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"invalid connection protocol",
+                    )
+                    .await;
+                };
+                migration.protocol = Some(protocol);
             } else if key == "x-jcode-handoff" {
                 migration.enabled = val == "v1";
             } else if key == "x-jcode-resume" {
@@ -928,6 +944,7 @@ async fn handle_request(
     if method == "GET" && path == "/health" {
         let body = serde_json::json!({
             "ok": true,
+            "runtime": upgrade::Runtime::current(),
             "capabilities": capabilities::advertised(&handlers),
         })
         .to_string();
@@ -1176,12 +1193,24 @@ async fn handle_request(
             return session_usage::resolutions::serve(&mut stream, storage_root, &body).await;
         }
         let draining = path == "/v1/admin/drain";
+        let Ok(target) = upgrade::drain_target(draining, &body) else {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid upgrade target",
+            )
+            .await;
+        };
         metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .draining
-            .store(draining, std::sync::atomic::Ordering::Release);
-        let body = serde_json::json!({"draining":draining}).to_string();
+            .change_route(draining, target.clone());
+        let mut state = serde_json::json!({"draining":draining});
+        if let Some(target) = target {
+            state["target"] = serde_json::to_value(target)?;
+        }
+        let body = state.to_string();
         return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
     }
     if method == "POST" && path == "/v1/admin/reload" {
@@ -1805,6 +1834,20 @@ async fn handle_request(
             return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
         if let Some((session_id, action)) = turn_route {
+            // The deployed generation can change between /health and this POST.
+            // Never gate Stop, progress, lookup or other recovery paths.
+            let offered = migration.protocol.unwrap_or(1);
+            let runtime = upgrade::Runtime::current();
+            if !runtime.accepts(offered) {
+                let error = serde_json::json!({"error":"client_upgrade_required", "message":runtime.instruction(offered),"runtime":runtime});
+                return respond(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    error.to_string().as_bytes(),
+                )
+                .await;
+            }
             migration.requires_tool_scope = action.starts_with("scoped-");
             if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
                 || (migration.resume.is_some()
