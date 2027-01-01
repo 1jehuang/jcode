@@ -29,6 +29,35 @@
 (defvar-local jcode-emacs-info--session nil
   "Session struct associated with the current info buffer.")
 
+(defvar jcode-emacs-use-posframe nil
+  "When non-nil, show info windows in a posframe child frame.
+Effective only when the posframe package is installed and Emacs runs
+in graphical mode; otherwise info windows fall back to normal
+`display-buffer' behavior.  The variable is `defcustom'-ed in
+`jcode-emacs.el'.")
+
+(defvar jcode-emacs-info--posframe-buffer nil
+  "Buffer currently shown in the jcode info posframe, or nil.
+Only one info posframe exists at a time; showing another kind hides
+the previous one.")
+
+(declare-function posframe-show "posframe")
+(declare-function posframe-hide "posframe")
+(declare-function posframe-poshandler-frame-corner "posframe")
+
+(defun jcode-emacs-info--posframe-available-p ()
+  "Return non-nil when posframe can be used to show info windows."
+  (and jcode-emacs-use-posframe
+       (fboundp 'posframe-show)
+       (display-graphic-p)))
+
+(defun jcode-emacs-info--posframe-hide ()
+  "Hide the jcode info posframe if one is showing."
+  (when (and (fboundp 'posframe-hide)
+             (buffer-live-p jcode-emacs-info--posframe-buffer))
+    (ignore-errors (posframe-hide jcode-emacs-info--posframe-buffer)))
+  (setq jcode-emacs-info--posframe-buffer nil))
+
 (defvar jcode-emacs-auto-info-windows '(overview)
   "Info windows to open automatically on session open/switch.
 This variable is `defcustom'-ed in `jcode-emacs.el'.")
@@ -179,22 +208,62 @@ display the window without moving focus.  Display failures degrade to a
 message instead of signaling."
   (unless noninteractive
     (let ((existing (get-buffer-window buf)))
-      (if existing
-          (unless no-select
-            (select-window existing))
-        (if no-select
-            (jcode-emacs-info--pop-up-without-replacing buf)
-          (let ((win (condition-case err
-                         (display-buffer
-                          buf '((display-buffer-reuse-window
-                                  display-buffer-pop-up-window)
-                                (inhibit-same-window . t)))
-                       (error
-                        (message "jcode-emacs: cannot display info window: %s"
-                                 (error-message-string err))
-                        nil))))
-            (when (window-live-p win)
-              (select-window win)))))))
+      (cond
+       ((jcode-emacs-info--posframe-available-p)
+        (jcode-emacs-info--posframe-display buf))
+       (existing
+        (unless no-select
+          (select-window existing)))
+       (no-select
+        (jcode-emacs-info--pop-up-without-replacing buf))
+       (t
+        (let ((win (condition-case err
+                       (display-buffer
+                        buf '((display-buffer-reuse-window
+                                display-buffer-pop-up-window)
+                              (inhibit-same-window . t)))
+                     (error
+                      (message "jcode-emacs: cannot display info window: %s"
+                               (error-message-string err))
+                      nil))))
+          (when (window-live-p win)
+            (select-window win)))))))
+  buf)
+
+(defun jcode-emacs-info--posframe-display (buf)
+  "Show BUF in a posframe child frame anchored near the frame's top-right.
+Only one info posframe is visible at a time; a posframe showing another
+info buffer is hidden first.  On posframe errors degrade to a normal
+window split so the content remains visible.  Returns BUF."
+  (unless (eq jcode-emacs-info--posframe-buffer buf)
+    (jcode-emacs-info--posframe-hide))
+  (let* ((text (with-current-buffer buf (buffer-string)))
+         (lines (split-string text "\n" t))
+         (width (max 40 (min 100
+                             (apply #'max 40
+                                    (mapcar (lambda (line)
+                                              (+ (string-width line) 2))
+                                            lines)))))
+         (height (min 30 (max 6 (length lines)))))
+    (condition-case err
+        (progn
+          (posframe-show
+           buf
+           :position '(0.97 0.05)
+           :poshandler #'posframe-poshandler-frame-corner
+           :min-width width
+           :min-height height
+           :max-width 100
+           :max-height 30
+           :border-width 1
+           :border-color "gray40"
+           :internal-border-width 1
+           :accept-focus nil)
+          (setq jcode-emacs-info--posframe-buffer buf))
+      (error
+       (message "jcode-emacs: posframe display failed: %s"
+                (error-message-string err))
+       (jcode-emacs-info--pop-up-without-replacing buf))))
   buf)
 
 (defun jcode-emacs-info--display-result (buf display)

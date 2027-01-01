@@ -75,6 +75,16 @@ take focus away from the session input buffer."
   :type '(repeat (choice (const overview) (const memory) (const commits)))
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-use-posframe nil
+  "When non-nil, show info windows in a posframe child frame.
+Requires the posframe package and a graphical frame; info windows
+gracefully fall back to normal `display-buffer' behavior otherwise.
+Set to `auto' to prefer posframe whenever it is available."
+  :type '(choice (const :tag "Never" nil)
+                 (const :tag "When available" auto)
+                 (const :tag "Always (error if unavailable)" t))
+  :group 'jcode-emacs)
+
 (defcustom jcode-emacs-follow-output t
   "When non-nil, keep transcript windows that are at the bottom following output.
 Windows scrolled into history are left alone until

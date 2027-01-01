@@ -99,6 +99,11 @@ bundled `lisp/` directory automatically.
    Interactive session open/switch automatically pops up the windows
    listed in `jcode-emacs-auto-info-windows` (default `'(overview)`),
    without taking focus from the input buffer.
+   Info windows can also render as posframe child frames (true floating
+   windows that never reflow your window layout): install the posframe
+   package and set `jcode-emacs-use-posframe` to `t` (or `auto` to use
+   it whenever available). Without posframe, or in terminal Emacs, info
+   windows fall back to the normal split-window behavior.
 
 In non-interactive/batch use, `(jcode-emacs)` only connects and performs
 the handshake; it does not create or display session buffers.
@@ -278,6 +283,7 @@ local session is closed per ADR-0008).
 | `jcode-emacs-tool-output-limit` | `8192` | Oversized tool-output tail threshold (the whole output still folds by default) |
 | `jcode-emacs-tool-preview-lines` | `12` | Max changed lines shown in an edit tool's inline diff preview (TUI parity; longer diffs show first/last halves) |
 | `jcode-emacs-fold-hint` | `t` | Show the `（TAB 展开）` suffix on folded tool-card headers |
+| `jcode-emacs-use-posframe` | `nil` | Show info windows in a posframe child frame (`auto` uses it when available; falls back without posframe or in terminal Emacs) |
 | `jcode-emacs-auto-info-windows` | `'(overview)` | Info windows to pop up on session open/switch (`overview`, `memory`, `commits`; nil disables) |
 | `jcode-emacs-follow-output` | `t` | Auto-follow new output in transcript windows that are at the bottom |
 | `jcode-emacs-working-directory` | `nil` | Working directory for new sessions (nil = invocation buffer's `default-directory`) |

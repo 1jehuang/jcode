@@ -333,6 +333,58 @@
   (should (eq (lookup-key jcode-emacs-info-mode-map (kbd "q"))
               'quit-window)))
 
+(ert-deftest jcode-emacs-test-info-posframe-unavailable-by-default ()
+  "Posframe is unavailable without the variable and falls back normally."
+  (let ((jcode-emacs-use-posframe nil))
+    (should-not (jcode-emacs-info--posframe-available-p)))
+  ;; Even when enabled, a text terminal or missing package degrades.
+  (let ((jcode-emacs-use-posframe t))
+    (should-not (jcode-emacs-info--posframe-available-p))))
+
+(ert-deftest jcode-emacs-test-info-posframe-fake-package-displays ()
+  "With a stubbed posframe, `jcode-emacs-overview' records the posframe buffer."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-info-posframe"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (shown nil))
+    (unwind-protect
+        (cl-letf* (((symbol-function 'posframe-show)
+                    (lambda (buf &rest _)
+                      (push buf shown)))
+                   ((symbol-function 'posframe-hide)
+                    (lambda (&rest _) t))
+                   ((symbol-function 'posframe-poshandler-frame-corner)
+                    (lambda (&rest _) nil))
+                   ((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                   (jcode-emacs-use-posframe t))
+          (setf (jcode-emacs--session-working-dir session) "/workspace/demo")
+          (let ((buf (jcode-emacs-info--render-overview session)))
+            (let ((noninteractive nil))
+              (jcode-emacs-info--posframe-display buf))
+            (should (eq (car shown) buf))
+            (should (eq jcode-emacs-info--posframe-buffer buf))))
+      (jcode-emacs-test-info--cleanup-buffers)
+      (jcode-emacs-test--cleanup ctx))))
+
+(ert-deftest jcode-emacs-test-info-posframe-error-degrades-to-window ()
+  "A posframe failure falls back to a normal window display."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-info-posframe-err"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (fallback nil))
+    (unwind-protect
+        (cl-letf* (((symbol-function 'posframe-show)
+                    (lambda (&rest _) (error "boom")))
+                   ((symbol-function 'jcode-emacs-info--pop-up-without-replacing)
+                    (lambda (buf) (setq fallback buf) buf))
+                   ((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                   (jcode-emacs-use-posframe t))
+          (setf (jcode-emacs--session-working-dir session) "/workspace/demo")
+          (let ((buf (jcode-emacs-info--render-overview session)))
+            (let ((noninteractive nil))
+              (jcode-emacs-info--display buf 'no-select))
+            (should (eq fallback buf))))
+      (jcode-emacs-test-info--cleanup-buffers)
+      (jcode-emacs-test--cleanup ctx))))
+
 (provide 'jcode-emacs-test-info)
 
 ;;; jcode-emacs-test-info.el ends here
