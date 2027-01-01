@@ -33,8 +33,8 @@ impl IdleCheckpoint {
         // exec preserves its PID and writes Starting before replacing itself.
         if state.pid != std::process::id()
             || state.phase != super::ReloadPhase::Starting
-            || state.hash != "packaged"
-            || !state.request_id.starts_with("packaged_upgrade_")
+            || !((state.hash == "packaged" && state.request_id.starts_with("packaged_upgrade_"))
+                || (state.hash == "cloud" && state.request_id.starts_with("cloud_upgrade_")))
         {
             return None;
         }
@@ -349,7 +349,7 @@ pub(super) async fn handle(
         let request_id = crate::id::new_id("packaged_upgrade");
         super::write_reload_state(&request_id, "packaged", super::ReloadPhase::Starting, None);
         let mut command = jcode_env::command(&prepared.path);
-        command.arg("--no-update");
+        // `serve` already skips startup updates. Do not synthesize a user pin.
         super::lifecycle::append_reexec_serve_args(&mut command, &super::socket_path());
         remove_runtime_identity(&mut command);
         command
@@ -393,6 +393,64 @@ pub(super) async fn handle(
             ),
         )
         .await
+    }
+}
+
+/// The verified installer, never a socket request, selects this artifact.
+/// Ok means temporarily busy. The owned reservation is released on every
+/// return. Successful exec does not return. Never unlink the serving socket
+/// or manufacture an interrupted-turn recovery intent on this path.
+#[cfg(unix)]
+pub(super) async fn activate_cloud(
+    staged: &crate::update::Staged,
+    request_id: &str,
+    idle: OwnedRwLockWriteGuard<()>,
+    sessions: &super::SessionAgents,
+    members: &Arc<tokio::sync::RwLock<std::collections::HashMap<String, super::SwarmMember>>>,
+) -> Result<()> {
+    if crate::background::global().has_live_tasks().await
+        || !crate::turn_cancel_registry::active_session_ids().is_empty()
+    {
+        return Ok(());
+    }
+    let Some(delivery) = crate::bus::Bus::global().runtime_delivery_checkpoint() else {
+        return Ok(());
+    };
+    let Ok((_index, _agents)) = checkpoint_sessions(sessions) else {
+        return Ok(());
+    };
+    let staged = staged.clone();
+    let (_install_lock, prepared) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (path, lock) = super::util::verified_cloud_target(&staged)?;
+        let metadata = identity(&path)?;
+        Ok((
+            lock,
+            PreparedUpgrade {
+                path,
+                identity: metadata,
+                _idle: idle,
+            },
+        ))
+    })
+    .await??;
+    let mut command = jcode_env::command(&prepared.path);
+    remove_runtime_identity(&mut command);
+    super::lifecycle::append_reexec_serve_args(&mut command, &super::socket_path());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    super::write_reload_state(request_id, "cloud", super::ReloadPhase::Starting, None);
+    let _ = tokio::time::timeout(
+        Duration::from_millis(500),
+        super::client_session::notify_reloading(members),
+    )
+    .await;
+    let result = replace_after_delivery_checkpoint(&mut command, delivery, &prepared);
+    super::write_reload_state(request_id, "cloud", super::ReloadPhase::Failed, None);
+    match result {
+        Ok(error) => Err(error.into()),
+        Err(_) => Ok(()), // late completion or changed file: start again from idle and reverify
     }
 }
 

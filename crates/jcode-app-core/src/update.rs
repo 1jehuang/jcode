@@ -365,7 +365,7 @@ fn synthetic_main_release(latest_sha: &str) -> GitHubRelease {
 
 // Serialize channel publication across processes and update entry points.
 // The advisory lock is released by the OS even on interrupted downloads.
-fn install_lock(builds: &Path) -> Result<fs::File> {
+pub(crate) fn install_lock(builds: &Path) -> Result<fs::File> {
     let lock = fs::File::options()
         .create(true)
         .write(true)

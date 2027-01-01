@@ -183,38 +183,38 @@ pub(super) async fn await_reload_signal(
                 "prefer_selfdev_binary": signal.prefer_selfdev_binary,
             }),
         );
-        let hosted_idle = if hosted_daemon() {
-            loop {
+        if let Some(staged) = signal.staged.as_ref() {
+            // An automatic upgrade must never fall through to the general
+            // reload path: it can pick another flavor or interrupt a command.
+            #[cfg(unix)]
+            while hosted_daemon() {
                 let idle = wait_for_hosted_idle(crate::runtime_activity::global()).await;
-                if signal.staged.is_none()
-                    || (!crate::background::global().has_live_tasks().await
-                        && crate::turn_cancel_registry::active_session_ids().is_empty())
+                match super::runtime_upgrade::activate_cloud(
+                    staged,
+                    &signal.request_id,
+                    idle,
+                    &sessions,
+                    &swarm_members,
+                )
+                .await
                 {
-                    break Some(idle);
+                    Ok(()) => {
+                        // The reservation was released. Leave nested tool calls,
+                        // Stop and completion delivery free to make progress.
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    Err(error) => {
+                        crate::logging::warn(&format!("Cloud upgrade deferred: {error}"));
+                        break;
+                    }
                 }
-                // Do not hold the exclusive gate while background work may
-                // still need the relay, including Stop and receipt delivery.
-                drop(idle);
-                tokio::time::sleep(Duration::from_secs(1)).await;
             }
-        } else {
-            None
-        };
-        let verified_target = if let Some(staged) = signal.staged.clone() {
-            if hosted_idle.is_none()
-                || !tokio::task::spawn_blocking(move || staged.verified())
-                    .await
-                    .unwrap_or(false)
-            {
-                crate::logging::warn(
-                    "Cloud upgrade deferred: the verified installation or channel changed",
-                );
-                continue;
-            }
-            signal
-                .staged
-                .as_ref()
-                .map(|s| (s.path.clone(), "verified-cloud-client"))
+            #[cfg(not(unix))]
+            let _ = staged;
+            continue;
+        }
+        let hosted_idle = if hosted_daemon() {
+            Some(wait_for_hosted_idle(crate::runtime_activity::global()).await)
         } else {
             None
         };
@@ -290,13 +290,9 @@ pub(super) async fn await_reload_signal(
         // Running until the next process's orphan sweep. Aborting here kills
         // the children and persists a deterministic Failed(interrupted by
         // reload) status the agent sees immediately after reload.
-        let aborted = if verified_target.is_some() {
-            0
-        } else {
-            crate::background::global()
-                .abort_live_tasks_for_reload()
-                .await
-        };
+        let aborted = crate::background::global()
+            .abort_live_tasks_for_reload()
+            .await;
         if aborted > 0 {
             crate::logging::info(&format!(
                 "Server: finalized {} in-process background task(s) before reload exec",
@@ -311,10 +307,7 @@ pub(super) async fn await_reload_signal(
 
         let prefers_selfdev = signal.prefer_selfdev_binary;
 
-        // A verified protocol upgrade never scans self-dev/other channels.
-        if let Some((binary, label)) =
-            verified_target.or_else(|| super::reload_exec_target(prefers_selfdev))
-        {
+        if let Some((binary, label)) = super::reload_exec_target(prefers_selfdev) {
             if binary.exists() {
                 let socket = super::socket_path();
                 crate::logging::info(&format!(
