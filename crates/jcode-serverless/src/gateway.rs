@@ -763,6 +763,7 @@ async fn handle_request(
                 || matches!(
                     key.as_str(),
                     "x-jcode-phone-local"
+                        | "x-jcode-desktop-anchor"
                         | "x-jcode-phone-tool-intents"
                         | "x-jcode-phone-tool-metrics"
                 )
@@ -884,6 +885,20 @@ async fn handle_request(
                 content_length = val.parse().unwrap_or(0);
             }
         }
+    }
+    if viewer.desktop_anchor.is_some()
+        && (viewer.mobile
+            || method != "GET"
+            || !path.starts_with("/v1/sessions/")
+            || !path.ends_with("/continuity"))
+    {
+        return respond(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid desktop history request",
+        )
+        .await;
     }
     if (viewer.tool_intents || viewer.tool_metrics)
         && !(viewer.mobile

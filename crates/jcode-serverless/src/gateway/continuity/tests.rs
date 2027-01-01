@@ -13,6 +13,8 @@ const SECOND: &str = "a57c7591-f4e0-45ab-bc30-1c5af41f2092";
 const THIRD: &str = "0d360dbe-10c3-4cdd-9904-38a3852a935c";
 const POST: &str = "/v1/mobile/native-turn";
 
+mod long_gap;
+
 #[cfg(target_os = "linux")]
 mod phone_owner;
 
