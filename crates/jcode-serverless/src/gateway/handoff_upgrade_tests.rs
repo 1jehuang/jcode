@@ -173,3 +173,94 @@ async fn malformed_drain_and_rollback_cannot_strand_a_turn() {
     f.finish_round.notify_one();
     assert_eq!(terminal_body(stream).await["response"], "finished here");
 }
+
+#[tokio::test]
+async fn workspace_handoff_requires_independent_proof_and_preserves_claims() -> Result<()> {
+    let old = Fixture::new(600).await;
+    let new = Fixture::on_volume(600, old.root.clone()).await;
+    let turn = uuid::Uuid::new_v4().to_string();
+    let mut request = native_request();
+    request["prompt"] = json!("guarded workspace");
+    let caps = format!("turns.v1,env.sandbox.v1,{}", upgrade::WORKSPACE);
+    let stream = old
+        .post_turn(&turn, None, &request)
+        .header(HEADER, "2")
+        .header(STREAM_TURN_HEADER, "1")
+        .header(CAPABILITIES_HEADER, &caps)
+        .bearer_auth("test-account-only")
+        .send()
+        .await?
+        .error_for_status()?;
+    old.route(Some(&target())).await;
+    old.finish_round.notify_one();
+    let receipt = terminal_body(stream).await;
+    assert_eq!(receipt["reverify_workspace"], true);
+    let token = receipt["handoff"].as_str().unwrap();
+    let saved = old.store.read_optional(SNAPSHOT)?.unwrap();
+    assert!(!String::from_utf8_lossy(&saved).contains("test-account-only"));
+    let resume = || {
+        new.client
+            .post(format!(
+                "http://{}/v1/sessions/session/workspace-resume",
+                new.gateway.addr()
+            ))
+            .header(HEADER, "2")
+            .header(CAPABILITIES_HEADER, &caps)
+            .header(TURN_ID_HEADER, &turn)
+            .header("x-jcode-handoff", "v1")
+            .header("x-jcode-resume", token)
+            .header(GRANT_HEADER, old.grant.expose())
+            .json(&request)
+    };
+    assert_eq!(
+        new.post_turn(&turn, Some(token), &request)
+            .send()
+            .await?
+            .status(),
+        409
+    );
+    assert_eq!(resume().send().await?.status(), 400);
+    assert_eq!(
+        resume()
+            .bearer_auth("different-account")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(old.store.read_optional(SNAPSHOT)?.unwrap(), saved);
+    assert!(new.issued.lock().unwrap().is_empty());
+    assert_eq!(
+        response_json(resume().bearer_auth("test-account-only")).await["response"],
+        "resumed:true:true"
+    );
+    assert_eq!(
+        resume()
+            .bearer_auth("test-account-only")
+            .send()
+            .await?
+            .status(),
+        409
+    );
+    assert_eq!(new.issued.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn uncertain_tool_outcome_is_never_a_migration_boundary() {
+    let f = Fixture::new(600).await;
+    let mut request = native_request();
+    request["prompt"] = json!("uncertain");
+    let stream = f
+        .post(None, &request)
+        .header(HEADER, "2")
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await
+        .unwrap();
+    f.route(Some(&target())).await;
+    f.finish_round.notify_one();
+    let wire = stream.text().await.unwrap();
+    assert!(wire.contains("unknown_outcome") && wire.contains("finished here"));
+    assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
+}

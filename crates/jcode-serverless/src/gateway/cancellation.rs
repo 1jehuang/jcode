@@ -24,6 +24,8 @@ pub(super) struct LiveProgress {
     bash_handoffs: StdMutex<HashMap<String, Option<background::Request>>>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     pub(super) lost_receipt: std::sync::OnceLock<()>,
+    pub(super) leaving: std::sync::OnceLock<()>,
+    pub(super) forwarding: std::sync::atomic::AtomicBool,
     pub(super) changed: Notify,
     inbox_ready: Notify,
     // Keep IDs until the executor exits, including the gap between inbox
@@ -592,11 +594,23 @@ pub struct LiveInterleaves(Arc<LiveProgress>);
 
 impl LiveInterleaves {
     pub async fn recv(&mut self) -> Vec<InterleaveRequest> {
+        self.deliver(|batch| batch).await
+    }
+
+    /// Keep the migration gate closed while the pump moves accepted input
+    /// from the HTTP inbox into the coordinator's interrupt queue.
+    pub async fn deliver<T>(&mut self, send: impl FnOnce(Vec<InterleaveRequest>) -> T) -> T {
+        use std::sync::atomic::Ordering;
         loop {
             self.0.inbox_ready.notified().await;
-            let batch = std::mem::take(&mut self.0.snapshot().inbox);
-            if !batch.is_empty() {
-                return batch;
+            let mut p = self.0.snapshot();
+            if !p.inbox.is_empty() {
+                self.0.forwarding.store(true, Ordering::Release);
+                let batch = std::mem::take(&mut p.inbox);
+                drop(p);
+                let result = send(batch);
+                self.0.forwarding.store(false, Ordering::Release);
+                return result;
             }
         }
     }
@@ -641,7 +655,7 @@ impl TurnCancellations {
             return false;
         };
         let mut p = progress.snapshot();
-        if p.inbox.len() >= MAX_PENDING_INTERLEAVES {
+        if progress.leaving.get().is_some() || p.inbox.len() >= MAX_PENDING_INTERLEAVES {
             return false;
         }
         if let Some(checked) = checked {

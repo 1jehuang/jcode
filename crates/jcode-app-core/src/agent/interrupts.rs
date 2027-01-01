@@ -291,7 +291,7 @@ impl Agent {
         self.graceful_shutdown.fire();
     }
 
-    pub(super) fn is_graceful_shutdown(&self) -> bool {
+    pub(crate) fn is_graceful_shutdown(&self) -> bool {
         self.graceful_shutdown.is_set()
     }
 

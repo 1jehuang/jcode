@@ -726,7 +726,10 @@ async fn handle_request(
                         || path == github_oauth::TOKEN
                         || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
                         || (path.starts_with("/v1/sessions/")
-                            && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
+                            && (path.ends_with("/turn")
+                                || path.ends_with("/scoped-turn")
+                                || path.ends_with("/workspace-resume")
+                                || path.ends_with("/scoped-workspace-resume"))))
                 {
                     return respond(
                         &mut stream,
@@ -898,7 +901,15 @@ async fn handle_request(
         .strip_prefix("/v1/sessions/")
         .and_then(|rest| rest.rsplit_once('/'))
         .filter(|(_, action)| {
-            matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
+            matches!(
+                *action,
+                "turn"
+                    | "resume"
+                    | "scoped-turn"
+                    | "scoped-resume"
+                    | "workspace-resume"
+                    | "scoped-workspace-resume"
+            )
         });
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
@@ -1849,7 +1860,17 @@ async fn handle_request(
                 .await;
             }
             migration.requires_tool_scope = action.starts_with("scoped-");
-            if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
+            let workspace_resume = matches!(action, "workspace-resume" | "scoped-workspace-resume");
+            migration.workspace = offered >= 2
+                && migration.enabled
+                && turn_account.is_some()
+                && capabilities_header.as_deref().is_some_and(|caps| {
+                    check_capabilities(Some(caps), &[CAP_ENV_SANDBOX_V1, upgrade::WORKSPACE])
+                        .is_ok()
+                });
+            if (workspace_resume && !migration.workspace)
+                || (workspace_resume || matches!(action, "resume" | "scoped-resume"))
+                    != migration.resume.is_some()
                 || (migration.resume.is_some()
                     && (!migration.enabled
                         || turn_id_header.is_none()
@@ -1918,8 +1939,9 @@ async fn handle_request(
                     .await;
             }
             // Unlike check_capabilities, a missing header never opts a legacy
-            // client in. Handoff resumes cannot acquire new workspace authority.
-            let sandbox_requested = migration.resume.is_none()
+            // client in. Only a dedicated resume with an independently verified
+            // account matching the original lease can re-establish its scope.
+            let sandbox_requested = (migration.resume.is_none() || workspace_resume)
                 && capabilities_header.as_deref().is_some_and(|caps| {
                     caps.split(',').any(|cap| cap.trim() == CAP_ENV_SANDBOX_V1)
                 });

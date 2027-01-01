@@ -766,7 +766,7 @@ pub(super) async fn handle_live_turn(
     } else {
         ctx
     };
-    let (mut req, resumed, prior_usage, original_history) = match resumed {
+    let (mut req, resumed, prior_usage, original_history, claimed) = match resumed {
         // admit verified the resume body against the original submission,
         // even if the draining executor expanded its private conversation.
         Some(saved) => (
@@ -774,8 +774,9 @@ pub(super) async fn handle_live_turn(
             Some(saved.state),
             saved.usage,
             req.context.map(|c| c.history),
+            saved.claimed,
         ),
-        None => (req, None, None, None),
+        None => (req, None, None, None, HashSet::new()),
     };
     let started_at_ms = if resumed.is_some() {
         previous.as_ref().and_then(|cp| cp.started_at_ms(token))
@@ -874,6 +875,8 @@ pub(super) async fn handle_live_turn(
         progress: Arc::clone(&active.progress),
         grant_expires,
         resumed: resumed.into(),
+        claimed: claimed.into(),
+        workspace: migration.workspace && ctx.sandbox_workspace(session_id).is_some(),
         outgoing: outgoing.clone(),
     };
     let mut receipt = None;
@@ -1083,7 +1086,9 @@ pub(super) async fn handle_live_turn(
         if let Some(state) = outgoing_state {
             seal_dispatch(ctx, &checkpoint, Outcome::Failed)
                 .map_err(|e| ("500 Internal Server Error", e))?;
-            receipt = Some(
+            let reverify = state.workspace_until.is_some();
+            receipt = Some((
+                reverify,
                 lease
                     .publish(
                         token,
@@ -1095,7 +1100,7 @@ pub(super) async fn handle_live_turn(
                     )
                     .await
                     .map_err(|e| ("500 Internal Server Error", e))?,
-            );
+            ));
             return Ok((String::new(), 0, None, None, None));
         }
         // A worker fork may have used a different account after the last
@@ -1153,7 +1158,7 @@ pub(super) async fn handle_live_turn(
         outcome.is_ok() && receipt.is_none(),
         receipt.is_some(),
     );
-    if let Some(token) = receipt {
+    if let Some((reverify, token)) = receipt {
         {
             let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
             m.active_turns = m.active_turns.saturating_sub(1);
@@ -1161,7 +1166,12 @@ pub(super) async fn handle_live_turn(
         }
         drop(active);
         drop(lease);
-        let body = serde_json::json!({"handoff":token}).to_string();
+        let body = if reverify {
+            serde_json::json!({"handoff":token,"reverify_workspace":true})
+        } else {
+            serde_json::json!({"handoff":token})
+        }
+        .to_string();
         if let Some(emitter) = events.as_mut() {
             return emitter.finish(stream, "200 OK", &body).await;
         }
