@@ -440,8 +440,23 @@ def roll(previous, revision):
             probe(port, token, previous)
             restore(switch, target, original)
             ctl('disable', new)
-            probe(FRONT, token, previous)
+            restored = probe(FRONT, token, previous)
             print('Previous route restored. Both gateways retained.', file=sys.stderr)
+            # The candidate may have accepted renewable laptop sockets before rollback.
+            # Cooperative drain releases idle devices, not selected devices or busy tools.
+            # Never yield its turns to a front that cannot receive guarded handoffs.
+            if GUARDED_HANDOFF.issubset(restored):
+                try:
+                    listener(target, after)
+                    require(pid(old) == before and pid(new) == after and route()[1] == original,
+                            'generation changed after rollback')
+                    require(drain(target, token, True), 'candidate refused drain')
+                except Exception:
+                    # An ambiguous POST must not be retried or mask the rollout failure.
+                    print('Candidate drain unconfirmed. Inspect both gateways.', file=sys.stderr)
+            else:
+                print('Restored gateway lacks guarded handoff. Candidate will drain naturally.',
+                      file=sys.stderr)
         else:
             unstage(created, new)
         raise
