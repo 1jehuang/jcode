@@ -1172,3 +1172,28 @@ mod api_socket_tests;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_cloud_lifecycle_commands_parse_their_contracts;
+
+#[test]
+fn replay_speed_rejects_non_positive_and_non_finite_values() {
+    on_cli_parser_stack(check_replay_speed_rejects_non_positive_and_non_finite_values);
+}
+
+fn check_replay_speed_rejects_non_positive_and_non_finite_values() {
+    for speed in ["0", "-1", "NaN", "inf", "-inf", "abc"] {
+        assert!(
+            Args::try_parse_from(["jcode", "replay", "sess_1", "--speed", speed]).is_err(),
+            "--speed {speed} must be rejected"
+        );
+    }
+    for speed in ["0.5", "1.0", "2", "1000000"] {
+        assert!(
+            Args::try_parse_from(["jcode", "replay", "sess_1", "--speed", speed]).is_ok(),
+            "--speed {speed} must parse"
+        );
+    }
+    let defaults = Args::try_parse_from(["jcode", "replay", "sess_1"]).expect("default speed");
+    assert!(
+        matches!(defaults.command, Some(Command::Replay { speed, .. }) if speed == 1.0),
+        "default replay speed must stay 1.0"
+    );
+}
