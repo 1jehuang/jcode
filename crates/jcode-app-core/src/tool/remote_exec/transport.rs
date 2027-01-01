@@ -528,13 +528,11 @@ impl Request {
         if result.is_err()
             && self.client.link_lost.load(Ordering::Acquire)
             && let Some(path) = self.return_path.take()
+            && deadline > tokio::time::Instant::now()
+            && let Ok(Some(frame)) =
+                tokio::time::timeout_at(deadline, Box::pin(path.lookup(self.id))).await
         {
-            if deadline > tokio::time::Instant::now()
-                && let Ok(Some(frame)) =
-                    tokio::time::timeout_at(deadline, Box::pin(path.lookup(self.id))).await
-            {
-                return Ok(frame);
-            }
+            return Ok(frame);
         }
         result
     }
