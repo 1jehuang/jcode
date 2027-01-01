@@ -162,17 +162,6 @@ impl AcpRuntime {
         }
     }
 
-    /// Take the request ids a cancel already retired before their spawned
-    /// task opened its elicitation: those tasks must refuse to open a stale
-    /// form and answer the daemon dismissed instead.
-    pub(super) fn take_cancelled_decisions(&self, session_id: &str) -> Vec<String> {
-        self.cancelled_decisions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(session_id)
-            .unwrap_or_default()
-    }
-
     /// Clear one cancelled decision id once its task has answered dismissed.
     fn clear_cancelled_decision(&self, session_id: &str, request_id: &str) {
         let mut cancelled = self
