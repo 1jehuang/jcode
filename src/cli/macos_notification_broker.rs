@@ -288,7 +288,9 @@ mod platform {
         // retags the dictionary this function just built with NSString keys and
         // values, and setUserInfo retains it. NSString is a property-list type
         // accepted by UserNotifications.
-        unsafe { content.setUserInfo(metadata.cast_unchecked()) };
+        unsafe {
+            content.setUserInfo(metadata.cast_unchecked())
+        };
         if let Some(sound) = envelope.sound.as_deref() {
             let sound = UNNotificationSound::soundNamed(&NSString::from_str(sound));
             content.setSound(Some(&sound));
