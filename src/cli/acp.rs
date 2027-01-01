@@ -134,6 +134,19 @@ struct SessionUiState {
     provider_name: Option<String>,
     model: Option<String>,
     available_models: Vec<String>,
+    /// Route metadata for `available_models`, mirroring the daemon's model
+    /// catalog. Worker-role selectors derive their values from these routes so a
+    /// chosen model stays pinned to its provider and OAuth account instead of
+    /// degrading into a bare name the daemon would re-resolve with the global
+    /// provider heuristic.
+    available_model_routes: Vec<crate::provider::ModelRoute>,
+    /// Credential the daemon will bill for this session (OAuth subscription vs
+    /// API key). Qualifies worker-role model specs for dual-auth providers,
+    /// where the same model on a different route is a different account.
+    resolved_credential: Option<crate::provider::ResolvedCredential>,
+    /// Live OAuth account label the session bills against, when the daemon
+    /// reports one. The `@label` half of a routed model spec.
+    oauth_account_label: Option<String>,
     reasoning_effort: Option<String>,
     /// Session-scoped worker-role model overrides mirrored from the daemon's
     /// `agent_models_changed` events, keyed by role (swarm, review, judge,
@@ -233,22 +246,6 @@ fn prompt_response(stop_reason: &str, usage: &TurnUsage) -> Value {
 }
 
 impl SessionUiState {
-    fn from_history_fields(
-        provider_name: Option<String>,
-        provider_model: Option<String>,
-        available_models: Vec<String>,
-        reasoning_effort: Option<String>,
-        agent_model_overrides: std::collections::BTreeMap<String, String>,
-    ) -> Self {
-        Self {
-            provider_name,
-            model: provider_model,
-            available_models,
-            reasoning_effort,
-            agent_model_overrides,
-        }
-    }
-
     fn context_limit(&self) -> u64 {
         self.model
             .as_deref()
@@ -1086,18 +1083,24 @@ impl AcpRuntime {
                 provider_name,
                 provider_model,
                 available_models,
+                available_model_routes,
+                resolved_credential,
+                provider_oauth_account_label,
                 reasoning_effort,
                 agent_model_overrides,
                 ..
             } => (
                 session_id,
-                SessionUiState::from_history_fields(
+                SessionUiState {
                     provider_name,
-                    provider_model,
+                    model: provider_model,
                     available_models,
+                    available_model_routes,
+                    resolved_credential,
+                    oauth_account_label: provider_oauth_account_label,
                     reasoning_effort,
                     agent_model_overrides,
-                ),
+                },
             ),
             other => anyhow::bail!("expected history after session creation, got {other:?}"),
         };
@@ -1158,18 +1161,24 @@ impl AcpRuntime {
                     provider_name,
                     provider_model,
                     available_models,
+                    available_model_routes,
+                    resolved_credential,
+                    provider_oauth_account_label,
                     reasoning_effort,
                     agent_model_overrides,
                     ..
                 } => {
                     attached_id = session_id.clone();
-                    ui_state = SessionUiState::from_history_fields(
+                    ui_state = SessionUiState {
                         provider_name,
-                        provider_model,
+                        model: provider_model,
                         available_models,
+                        available_model_routes,
+                        resolved_credential,
+                        oauth_account_label: provider_oauth_account_label,
                         reasoning_effort,
                         agent_model_overrides,
-                    );
+                    };
                     if replay_history {
                         self.replay_history(&session_id, messages).await?;
                     }
@@ -1511,6 +1520,9 @@ impl AcpRuntime {
                     provider_name,
                     provider_model,
                     available_models,
+                    available_model_routes,
+                    resolved_credential,
+                    provider_oauth_account_label,
                     ..
                 } = event
                 else {
@@ -1518,13 +1530,18 @@ impl AcpRuntime {
                 };
                 let (current, models) = {
                     let mut state = session.ui_state.lock().await;
-                    if provider_name.is_some() {
-                        state.provider_name = provider_name;
+                    state.apply_model_catalog(
+                        provider_name,
+                        provider_model,
+                        available_models,
+                        available_model_routes,
+                    );
+                    if resolved_credential.is_some() {
+                        state.resolved_credential = resolved_credential;
                     }
-                    if provider_model.is_some() {
-                        state.model = provider_model;
+                    if provider_oauth_account_label.is_some() {
+                        state.oauth_account_label = provider_oauth_account_label;
                     }
-                    state.available_models = available_models;
                     (state.model.clone(), state.available_models.clone())
                 };
                 self.write_config_option_update(session).await?;

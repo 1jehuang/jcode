@@ -32,6 +32,25 @@ fn role_state(overrides: &[(&str, &str)]) -> SessionUiState {
             .iter()
             .map(|(role, model)| (role.to_string(), model.to_string()))
             .collect(),
+        ..SessionUiState::default()
+    }
+}
+
+/// A route the daemon reports for one catalog entry.
+fn route(
+    model: &str,
+    provider: &str,
+    api_method: &str,
+    detail: &str,
+) -> crate::provider::ModelRoute {
+    crate::provider::ModelRoute {
+        model: model.to_string(),
+        provider: provider.to_string(),
+        api_method: api_method.to_string(),
+        available: true,
+        detail: detail.to_string(),
+        usage: None,
+        cheapness: None,
     }
 }
 
@@ -129,11 +148,318 @@ fn role_model_options_need_a_model_catalog() {
         agent_model_overrides: [("swarm".to_string(), "gpt-5.2-codex".to_string())]
             .into_iter()
             .collect(),
+        ..SessionUiState::default()
     };
     assert!(
         role_model_options(&state).is_empty(),
         "without a catalog there is nothing to choose from"
     );
+}
+
+/// A Copilot session choosing another `gpt-*` model for a worker must send the
+/// provider-qualified spec, never the bare name: the daemon resolves a bare
+/// name with its global provider heuristic and would spawn the worker on native
+/// OpenAI instead of the session's Copilot account.
+#[test]
+fn role_choices_are_provider_qualified_from_the_session_identity() {
+    let state = SessionUiState {
+        provider_name: Some("Copilot".to_string()),
+        model: Some("copilot:gpt-5.2".to_string()),
+        available_models: vec!["gpt-5.2".to_string(), "gpt-5.2-codex".to_string()],
+        ..SessionUiState::default()
+    };
+    let swarm = role_option(&state, "swarm_model");
+    let values: Vec<&str> = swarm["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            ROLE_MODEL_DEFAULT_VALUE,
+            "copilot:gpt-5.2",
+            "copilot:gpt-5.2-codex"
+        ],
+        "a role value must pin the provider, exactly like the TUI picker's saved spec"
+    );
+}
+
+/// A dual-auth session needs the credential mode in the spec too: `claude` and
+/// `claude-api` bill different accounts.
+#[test]
+fn dual_auth_session_spec_carries_the_credential_mode() {
+    let base = SessionUiState {
+        provider_name: Some("Anthropic".to_string()),
+        model: Some("claude-opus-4-6".to_string()),
+        available_models: vec!["claude-opus-4-6".to_string()],
+        ..SessionUiState::default()
+    };
+    // Without a reported credential mode the spec must stay bare rather than
+    // guess an account the daemon never confirmed.
+    assert_eq!(session_route_prefix(&base), None);
+
+    let oauth = SessionUiState {
+        resolved_credential: Some(crate::provider::ResolvedCredential::Oauth),
+        ..base.clone()
+    };
+    assert_eq!(
+        session_route_prefix(&oauth).as_deref(),
+        Some("claude-oauth")
+    );
+
+    let api_key = SessionUiState {
+        resolved_credential: Some(crate::provider::ResolvedCredential::ApiKey),
+        ..base
+    };
+    assert_eq!(
+        session_route_prefix(&api_key).as_deref(),
+        Some("claude-api")
+    );
+}
+
+/// The OAuth account the daemon reports is part of the spec: two accounts for
+/// one model bill different subscriptions.
+#[test]
+fn session_spec_carries_the_reported_oauth_account() {
+    let state = SessionUiState {
+        provider_name: Some("Anthropic".to_string()),
+        model: Some("claude-opus-4-6".to_string()),
+        available_models: vec!["claude-opus-4-6".to_string()],
+        resolved_credential: Some(crate::provider::ResolvedCredential::Oauth),
+        oauth_account_label: Some("work".to_string()),
+        ..SessionUiState::default()
+    };
+    assert_eq!(
+        session_route_prefix(&state).as_deref(),
+        Some("claude-oauth@work")
+    );
+    let values: Vec<String> = role_model_choices(&state)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
+    assert_eq!(
+        values,
+        vec!["claude-oauth@work:claude-opus-4-6".to_string()]
+    );
+}
+
+/// An account label the router would reject must not leak into a spec the
+/// daemon cannot route.
+#[test]
+fn unroutable_account_label_falls_back_to_the_plain_prefix() {
+    let state = SessionUiState {
+        provider_name: Some("Anthropic".to_string()),
+        model: Some("claude-opus-4-6".to_string()),
+        resolved_credential: Some(crate::provider::ResolvedCredential::Oauth),
+        oauth_account_label: Some("bad:label".to_string()),
+        ..SessionUiState::default()
+    };
+    assert_eq!(
+        session_route_prefix(&state).as_deref(),
+        Some("claude-oauth")
+    );
+}
+
+/// `History` reports provider *display labels*, not machine keys. A Copilot
+/// session therefore arrives as `GitHub Copilot`, and the qualification must
+/// still happen: this is the shape the reported spawn bug was hit through.
+#[test]
+fn display_label_provider_names_are_still_qualified() {
+    for (label, expected) in [
+        ("GitHub Copilot", "copilot:gpt-5.2"),
+        ("Copilot", "copilot:gpt-5.2"),
+        ("Cursor", "cursor:gpt-5.2"),
+        ("Antigravity", "antigravity:gpt-5.2"),
+        ("Gemini", "gemini:gpt-5.2"),
+        ("Bedrock", "bedrock:gpt-5.2"),
+    ] {
+        let state = SessionUiState {
+            provider_name: Some(label.to_string()),
+            model: Some("gpt-5.2".to_string()),
+            available_models: vec!["gpt-5.2".to_string()],
+            ..SessionUiState::default()
+        };
+        let values: Vec<String> = role_model_choices(&state)
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect();
+        assert_eq!(values, vec![expected.to_string()], "provider label {label}");
+    }
+}
+
+/// An unrecognized provider has nothing truthful to qualify with, so the bare
+/// name stands instead of an invented prefix.
+#[test]
+fn unknown_provider_leaves_role_values_bare() {
+    let state = SessionUiState {
+        provider_name: Some("mystery".to_string()),
+        model: Some("mystery-model".to_string()),
+        available_models: vec!["mystery-model".to_string()],
+        ..SessionUiState::default()
+    };
+    assert_eq!(session_route_prefix(&state), None);
+    let values: Vec<String> = role_model_choices(&state)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
+    assert_eq!(values, vec!["mystery-model".to_string()]);
+}
+
+/// Route metadata wins when the daemon reported it: it is the exact route per
+/// model, including accounts and per-model auth methods the session identity
+/// cannot express.
+#[test]
+fn route_metadata_supplies_the_qualified_choices() {
+    let state = SessionUiState {
+        provider_name: Some("Copilot".to_string()),
+        model: Some("copilot:gpt-5.2".to_string()),
+        available_models: vec!["gpt-5.2".to_string(), "gpt-5.2-codex".to_string()],
+        available_model_routes: vec![
+            route("gpt-5.2", "Copilot", "copilot", ""),
+            route("gpt-5.2-codex", "Copilot", "copilot", ""),
+        ],
+        ..SessionUiState::default()
+    };
+    let swarm = role_option(&state, "swarm_model");
+    let values: Vec<&str> = swarm["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            ROLE_MODEL_DEFAULT_VALUE,
+            "copilot:gpt-5.2",
+            "copilot:gpt-5.2-codex"
+        ]
+    );
+}
+
+/// The stored override the daemon echoes back is qualified, so it must be
+/// reported as the current value and appear in the choices only once.
+#[test]
+fn qualified_role_override_is_current_and_listed_once() {
+    let state = SessionUiState {
+        provider_name: Some("Copilot".to_string()),
+        model: Some("copilot:gpt-5.2".to_string()),
+        available_models: vec!["gpt-5.2".to_string(), "gpt-5.2-codex".to_string()],
+        available_model_routes: vec![
+            route("gpt-5.2", "Copilot", "copilot", ""),
+            route("gpt-5.2-codex", "Copilot", "copilot", ""),
+        ],
+        agent_model_overrides: [("swarm".to_string(), "copilot:gpt-5.2-codex".to_string())]
+            .into_iter()
+            .collect(),
+        ..SessionUiState::default()
+    };
+    let swarm = role_option(&state, "swarm_model");
+    assert_eq!(swarm["currentValue"], "copilot:gpt-5.2-codex");
+    let values: Vec<&str> = swarm["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            ROLE_MODEL_DEFAULT_VALUE,
+            "copilot:gpt-5.2",
+            "copilot:gpt-5.2-codex"
+        ],
+        "a qualified override is a catalog choice, not an extra stale entry"
+    );
+}
+
+/// Two routes for one model (two OAuth accounts, or OAuth and API key) are two
+/// distinct worker choices: they bill different accounts.
+#[test]
+fn routes_that_differ_only_by_account_stay_distinct_choices() {
+    let state = SessionUiState {
+        provider_name: Some("Anthropic".to_string()),
+        model: Some("claude-oauth@work:claude-opus-4-6".to_string()),
+        available_models: vec!["claude-opus-4-6".to_string()],
+        available_model_routes: vec![
+            route("claude-opus-4-6", "Anthropic", "claude-oauth@work", ""),
+            route("claude-opus-4-6", "Anthropic", "claude-oauth@personal", ""),
+            route("claude-opus-4-6", "Anthropic", "claude-api", ""),
+        ],
+        ..SessionUiState::default()
+    };
+    let values: Vec<String> = role_model_choices(&state)
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            "claude-oauth@work:claude-opus-4-6".to_string(),
+            "claude-oauth@personal:claude-opus-4-6".to_string(),
+            "claude-api:claude-opus-4-6".to_string(),
+        ]
+    );
+}
+
+/// A catalog name that already carries a routing separator is left as reported:
+/// re-prefixing it would change the route it was resolved from.
+#[test]
+fn already_qualified_catalog_names_are_not_re_prefixed() {
+    for name in ["copilot:gpt-5.2-codex", "openai/gpt-5.2@OpenAI"] {
+        let state = SessionUiState {
+            provider_name: Some("GitHub Copilot".to_string()),
+            model: Some("copilot:gpt-5.2".to_string()),
+            available_models: vec![name.to_string()],
+            ..SessionUiState::default()
+        };
+        let values: Vec<String> = role_model_choices(&state)
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect();
+        assert_eq!(values, vec![name.to_string()]);
+    }
+}
+
+/// Route metadata alone is enough to build the selectors: the daemon's catalog
+/// reply can carry routes while `History` carried the names, and vice versa.
+#[test]
+fn role_options_need_only_one_catalog_source() {
+    let state = SessionUiState {
+        provider_name: Some("Copilot".to_string()),
+        model: Some("copilot:gpt-5.2".to_string()),
+        available_models: Vec::new(),
+        available_model_routes: vec![route("gpt-5.2", "Copilot", "copilot", "")],
+        ..SessionUiState::default()
+    };
+    let swarm = role_option(&state, "swarm_model");
+    let values: Vec<&str> = swarm["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, vec![ROLE_MODEL_DEFAULT_VALUE, "copilot:gpt-5.2"]);
+}
+
+/// A catalog reply that reports nothing must not erase the model state the
+/// earlier `History` supplied.
+#[test]
+fn empty_catalog_reply_keeps_previous_model_state() {
+    let mut state = SessionUiState {
+        provider_name: Some("Copilot".to_string()),
+        model: Some("copilot:gpt-5.2".to_string()),
+        available_models: vec!["gpt-5.2".to_string()],
+        available_model_routes: vec![route("gpt-5.2", "Copilot", "copilot", "")],
+        ..SessionUiState::default()
+    };
+    state.apply_model_catalog(None, None, Vec::new(), Vec::new());
+    assert_eq!(state.provider_name.as_deref(), Some("Copilot"));
+    assert_eq!(state.model.as_deref(), Some("copilot:gpt-5.2"));
+    assert_eq!(state.available_models, vec!["gpt-5.2".to_string()]);
+    assert_eq!(state.available_model_routes.len(), 1);
 }
 
 #[test]
@@ -242,6 +568,7 @@ async fn role_option_change_sends_set_agent_model_and_adopts_the_reply() {
         available_models: vec!["gpt-5.2".to_string(), "gpt-5.2-codex".to_string()],
         reasoning_effort: None,
         agent_model_overrides: std::collections::BTreeMap::new(),
+        ..SessionUiState::default()
     };
     let (server_reader, mut server_writer) = server.into_split();
     let mut server_reader = BufReader::new(server_reader);
@@ -294,6 +621,7 @@ async fn default_entry_clears_the_role_override_on_the_wire() {
         agent_model_overrides: [("swarm".to_string(), "gpt-5.2-codex".to_string())]
             .into_iter()
             .collect(),
+        ..SessionUiState::default()
     };
     let (server_reader, mut server_writer) = server.into_split();
     let mut server_reader = BufReader::new(server_reader);
