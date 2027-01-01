@@ -31,7 +31,7 @@ class RollTest(unittest.TestCase):
         (root / f'{self.old}-switch').write_text('# mock --to-ports 8803\n')
         self.events = []
         self.active = 8803
-        self.draining = self.allow_anon = False
+        self.draining = self.candidate_draining = self.allow_anon = False
         self.recovery = b'off'
         self.peers = b''
         self.pids = {self.old: '31'}
@@ -132,7 +132,8 @@ class RollTest(unittest.TestCase):
         return ''
 
     def request(self, port, path, token=None, method='GET'):
-        if port == 8788:
+        front = port == 8788
+        if front:
             port = self.active
             if path == '/health' and port == 8804:
                 self.broken -= 1
@@ -145,8 +146,18 @@ class RollTest(unittest.TestCase):
             return (200 if port == 8804 and self.allow_anon else 401), b''
         self.assertEqual(token, b'private')
         if path == '/v1/admin/status':
+            if front and port == 8803:
+                self.events.append('restored status')
             return 200, json.dumps(dict(ok=True, version=self.previous if port == 8803 else '123456789',
-                                        resumed_on_boot=self.resumed, draining=port == 8803 and self.draining))
+                                        resumed_on_boot=self.resumed,
+                                        draining=self.draining if port == 8803 else self.candidate_draining))
+        if port == 8804:
+            self.events.append(('candidate', path))
+            self.assertEqual((method, path), ('POST', '/v1/admin/drain'))
+            self.assertEqual(self.active, 8803)
+            self.assertFalse(self.draining)
+            self.candidate_draining = True
+            return 200, json.dumps(dict(draining=True))
         self.assertEqual((port, method), (8803, 'POST'))
         self.assertIn(path, ('/v1/admin/drain', '/v1/admin/undrain'))
         self.events.append(path)
@@ -470,6 +481,7 @@ class RollTest(unittest.TestCase):
             self.roll()
         self.assertEqual(self.active, 8803)
         self.assertFalse(self.draining)
+        self.assertTrue(self.candidate_draining)
         self.assertIn('/v1/admin/undrain', self.events)
         self.assertNotIn(('stop', self.new), self.events)
         self.assertNotIn(('stop', self.old), self.events)
@@ -532,6 +544,7 @@ class RollTest(unittest.TestCase):
             self.roll()
         self.assertEqual(self.active, 8803)
         self.assertNotIn('/v1/admin/drain', self.events)
+        self.assertTrue(self.candidate_draining)
         self.assertNotIn(('stop', self.new), self.events)
 
     def test_failed_start_with_live_redirect(self):
@@ -564,6 +577,82 @@ class RollTest(unittest.TestCase):
             self.roll()
         self.assertEqual(self.active, 8803)
         self.assertIn('/v1/admin/undrain', self.events)
+        self.assertTrue(self.candidate_draining)
+        self.assertLess(self.events.index('restored status'),
+                        self.events.index(('candidate', '/v1/admin/drain')))
+        self.assertNotIn(('stop', self.old), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_rollback_never_drains_candidate_before_front_verification(self):
+        self.broken = 2
+
+        def failed_front(port, path, token=None, method='GET'):
+            if port == 8788 and self.active == 8803 and path == '/v1/admin/status' and token:
+                return 503, b''
+            return self.request(port, path, token, method)
+
+        self.r.request = failed_front
+        with self.assertRaisesRegex(self.r.Refused, 'admin authentication failed'):
+            self.roll()
+        self.assertNotIn(('candidate', '/v1/admin/drain'), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_rollback_never_drains_a_replacement_candidate(self):
+        self.broken = 1
+
+        def restart(port, path, *args):
+            result = self.request(port, path, *args)
+            if 'restored status' in self.events:
+                self.pids[self.new] = '33'
+            return result
+
+        self.r.request = restart
+        with self.assertRaisesRegex(self.r.Refused, 'health check failed'):
+            self.roll()
+        self.assertIn('restored status', self.events)
+        self.assertNotIn(('candidate', '/v1/admin/drain'), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_rollback_never_hands_work_to_legacy_front(self):
+        self.old_caps = ['exact_route.v1']
+        self.broken = 1
+        with self.assertRaisesRegex(self.r.Refused, 'health check failed'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn(('candidate', '/v1/admin/drain'), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_rollback_never_drains_candidate_if_route_changes_after_status(self):
+        self.broken = 1
+
+        def reroute(port, path, *args):
+            result = self.request(port, path, *args)
+            if 'restored status' in self.events:
+                self.active = 8804
+            return result
+
+        self.r.request = reroute
+        with self.assertRaisesRegex(self.r.Refused, 'health check failed'):
+            self.roll()
+        self.assertIn('restored status', self.events)
+        self.assertNotIn(('candidate', '/v1/admin/drain'), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_rollback_lost_candidate_drain_ack_does_not_retry_or_hide_failure(self):
+        self.broken = 2
+
+        def lost_ack(port, path, *args):
+            result = self.request(port, path, *args)
+            if port == 8804 and path == '/v1/admin/drain':
+                raise TimeoutError
+            return result
+
+        self.r.request = lost_ack
+        with self.assertRaisesRegex(self.r.Refused, 'health check failed'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertFalse(self.draining)
+        self.assertEqual(self.events.count(('candidate', '/v1/admin/drain')), 1)
         self.assertNotIn(('stop', self.new), self.events)
 
 
