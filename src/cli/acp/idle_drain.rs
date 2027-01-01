@@ -106,12 +106,16 @@ impl AcpRuntime {
 
     async fn run_idle_drain(&self, session: Weak<DaemonSession>) {
         let mut mapper = None;
+        let mut eof_retired = false;
         loop {
             let Some(session) = session.upgrade() else {
                 return;
             };
             let drain = &session.idle;
             if drain.is_closed() {
+                // The session is gone: its forwarded questions can never be
+                // answered, so retire their waiters before leaving.
+                self.cancel_pending_requests(&session.session_id).await;
                 return;
             }
             if drain.foreground_active() {
@@ -137,6 +141,7 @@ impl AcpRuntime {
                 match session.read_event().await {
                     Ok(event) => {
                         let mapper = mapper.get_or_insert_with(|| self.event_mapper(&session));
+                        eof_retired = false;
                         if let Err(err) = self.write_idle_event(&session, mapper, event).await {
                             crate::logging::warn(&format!(
                                 "ACP: stopping idle drain for {}: {err:#}",
@@ -153,7 +158,13 @@ impl AcpRuntime {
                 continue;
             }
             // The socket is closed. A later request reconnects or reports the
-            // failure, so wait for it instead of spinning on EOF.
+            // failure, so wait for it instead of spinning on EOF. A question
+            // forwarded while the socket was alive can never be answered now,
+            // so retire it once instead of leaving its waiter behind.
+            if !eof_retired {
+                eof_retired = true;
+                self.cancel_pending_requests(&session.session_id).await;
+            }
             tokio::select! {
                 _ = drain.foreground_released.notified() => {}
                 _ = drain.foreground_wanted.notified() => {}
@@ -170,6 +181,20 @@ impl AcpRuntime {
         if self.profile.is_extended() {
             self.write_jcode_extension_event(&session.session_id, &event)
                 .await?;
+        }
+        // Idle-forwarded elicitations would outlive their tool or turn: the
+        // prompt loop retires them on the same events, and a client that never
+        // answers would otherwise keep the spawned waiter and its pending entry
+        // alive for the rest of the session.
+        match &event {
+            ServerEvent::ToolDone { id, .. } => {
+                self.cancel_pending_requests_for_tool(&session.session_id, id)
+                    .await;
+            }
+            ServerEvent::Done { .. } => {
+                self.cancel_pending_requests(&session.session_id).await;
+            }
+            _ => {}
         }
         // A background task can wake an attached session between prompts, when
         // this drain owns the reader. `EventMapper` has no decision form to
