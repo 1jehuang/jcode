@@ -219,6 +219,9 @@ def load_samples(paths: Iterable[Path]) -> list[Sample]:
                 raw = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(raw, dict):
+                # A non-object JSON line is not a memory sample (#2895).
+                continue
             trigger = raw.get("trigger") or {}
             source = str(raw.get("source") or "")
             kind = infer_kind(raw, source)
