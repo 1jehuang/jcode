@@ -162,6 +162,35 @@ pub fn dup_cloexec_at_least(fd: impl AsFd, min: RawFd) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(new) })
 }
 
+/// Duplicate a pipe read end inherited across exec. An inherited number is
+/// not a Rust ownership token: only the fresh, close-on-exec copy is owned.
+/// The caller remains responsible for releasing the original descriptor.
+pub fn duplicate_inherited_pipe(fd: RawFd) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::unix::fs::FileTypeExt;
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected inherited output pipe",
+        )
+    };
+    // SAFETY: F_GETFD only queries the flags of the supplied descriptor number.
+    if fd <= libc::STDERR_FILENO
+        || check(unsafe { libc::fcntl(fd, libc::F_GETFD) })? & libc::FD_CLOEXEC != 0
+    {
+        return Err(invalid());
+    }
+    // SAFETY: F_DUPFD_CLOEXEC takes an integer minimum descriptor number.
+    let copy = check(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) })?;
+    // SAFETY: the kernel allocated this new descriptor exclusively to us.
+    let file = unsafe { File::from_raw_fd(copy) };
+    // SAFETY: F_GETFL queries a live descriptor and takes no pointer arguments.
+    let flags = check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) })?;
+    if flags & libc::O_ACCMODE != libc::O_RDONLY || !file.metadata()?.file_type().is_fifo() {
+        return Err(invalid());
+    }
+    Ok(file.into())
+}
+
 /// Duplicate `fd` (`dup(2)`), returning an owned file.
 pub fn dup(fd: impl AsFd) -> io::Result<File> {
     // SAFETY: integer argument only.
@@ -250,6 +279,24 @@ mod tests {
         assert!(statvfs_available_bytes(&path).unwrap() > 0);
         let (available, total) = statvfs_space(&path).unwrap();
         assert!(available > 0 && available <= total);
+    }
+
+    #[test]
+    fn only_inheritable_pipe_readers_are_duplicated() {
+        let (reader, writer) = crate::pipe().unwrap();
+        let copy = duplicate_inherited_pipe(reader.as_raw_fd()).unwrap();
+        assert_ne!(copy.as_raw_fd(), reader.as_raw_fd());
+        assert!(duplicate_inherited_pipe(copy.as_raw_fd()).is_err());
+        assert!(duplicate_inherited_pipe(writer.as_raw_fd()).is_err());
+        assert!(duplicate_inherited_pipe(libc::STDIN_FILENO).is_err());
+        let regular = File::open("/dev/null").unwrap();
+        set_cloexec(&regular, false).unwrap();
+        assert!(duplicate_inherited_pipe(regular.as_raw_fd()).is_err());
+        drop(reader);
+        File::from(writer).write_all(b"ok").unwrap();
+        let mut buf = [0; 2];
+        File::from(copy).read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ok");
     }
 
     #[test]
