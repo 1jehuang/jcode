@@ -13,10 +13,11 @@ pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
     else {
         return false;
     };
-    if remote_exec::selected_worker_usage(&session.id, Some(&origin))
-        .await
-        .1
-        != Some(true)
+    if remote_exec::mobile_device::defer_owner_handoff(&session.id)
+        || remote_exec::selected_worker_usage(&session.id, Some(&origin))
+            .await
+            .1
+            != Some(true)
         || crate::background::global()
             .has_live_session_tasks(&session.id)
             .await
