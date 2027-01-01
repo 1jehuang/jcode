@@ -163,13 +163,29 @@ impl AcpRuntime {
 
     async fn write_idle_event(
         &self,
-        session: &DaemonSession,
+        session: &Arc<DaemonSession>,
         mapper: &mut EventMapper,
         event: ServerEvent,
     ) -> Result<()> {
         if self.profile.is_extended() {
             self.write_jcode_extension_event(&session.session_id, &event)
                 .await?;
+        }
+        // A background task can wake an attached session between prompts, when
+        // this drain owns the reader. `EventMapper` has no decision form to
+        // send, so the event would be dropped and `ask_user` would wait out its
+        // timeout. Forward it the same way the prompt loop does.
+        if let ServerEvent::DecisionRequest {
+            request_id,
+            question,
+            tool_call_id,
+            options,
+        } = event
+        {
+            self.clone()
+                .spawn_decision_request(session, request_id, question, tool_call_id, options)
+                .await;
+            return Ok(());
         }
         let updates = mapper.map_event_routed(event);
         self.write_routed_updates(&session.session_id, updates)

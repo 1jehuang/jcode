@@ -159,6 +159,41 @@ impl AcpRuntime {
         self.elicitation_form.load(Ordering::SeqCst)
     }
 
+    /// Forward a `DecisionRequest` out-of-band. Both event readers use this:
+    /// the prompt loop in `run_prompt` and the idle drain between prompts, so a
+    /// background task that wakes an attached session still reaches the client
+    /// instead of leaving `ask_user` waiting for its timeout.
+    ///
+    /// Awaiting the form reply inline would stall the calling reader loop. The
+    /// epoch read before the spawn lets `cancel_pending_requests` also retire a
+    /// spawned waiter that has not registered yet.
+    pub(super) async fn spawn_decision_request(
+        self,
+        session: &Arc<DaemonSession>,
+        request_id: String,
+        question: String,
+        tool_call_id: String,
+        options: Vec<crate::protocol::DecisionOption>,
+    ) {
+        let epoch = self.session_cancel_epoch(&session.session_id).await;
+        let decision_session = Arc::clone(session);
+        tokio::spawn(async move {
+            if let Err(err) = self
+                .handle_decision_request(
+                    &decision_session,
+                    request_id,
+                    question,
+                    tool_call_id,
+                    options,
+                    epoch,
+                )
+                .await
+            {
+                crate::logging::warn(&format!("Decision forwarding failed: {err:#}"));
+            }
+        });
+    }
+
     /// Forward an `ask_user` decision as an ACP `elicitation/create` form
     /// request and relay the client's answer back to the daemon. Without the
     /// form capability the decision is answered declined right away so the

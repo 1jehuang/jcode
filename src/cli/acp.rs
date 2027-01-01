@@ -1408,28 +1408,15 @@ impl AcpRuntime {
                     tool_call_id,
                     options,
                 } => {
-                    // Forward out-of-band: awaiting the form reply inline would
-                    // stall this loop. The epoch read before the spawn lets
-                    // cancel_pending_requests also retire a spawned waiter that
-                    // has not registered yet.
-                    let epoch = self.session_cancel_epoch(&session.session_id).await;
-                    let runtime = self.clone();
-                    let decision_session = Arc::clone(&session);
-                    tokio::spawn(async move {
-                        if let Err(err) = runtime
-                            .handle_decision_request(
-                                &decision_session,
-                                request_id,
-                                question,
-                                tool_call_id,
-                                options,
-                                epoch,
-                            )
-                            .await
-                        {
-                            crate::logging::warn(&format!("Decision forwarding failed: {err:#}"));
-                        }
-                    });
+                    self.clone()
+                        .spawn_decision_request(
+                            &session,
+                            request_id,
+                            question,
+                            tool_call_id,
+                            options,
+                        )
+                        .await;
                 }
                 ServerEvent::ToolDone { ref id, .. } => {
                     // A decision timeout can answer the daemon while the
