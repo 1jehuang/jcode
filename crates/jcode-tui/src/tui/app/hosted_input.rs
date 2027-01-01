@@ -220,6 +220,18 @@ impl App {
         }
     }
 
+    /// Drop a held record once a fallback resend has actually sent it. The
+    /// auto-retry-disabled path holds the failed prompt, and the error handler
+    /// stages the same prompt for fallback; without this, Ctrl+S can restore a
+    /// request that was already resent. Matches the whole record so a newer
+    /// draft that happens to share text stays available.
+    pub(super) fn release_held_input(&mut self, text: &str, images: &[(String, String)]) {
+        let session = self.input_session().to_owned();
+        self.hosted_drafts.retain(|draft| {
+            !(draft.session == session && draft.text == text && draft.images == images)
+        });
+    }
+
     fn hosted_draft_index(&self) -> Option<usize> {
         if self.hosted_drafts.is_empty()
             || self.is_replay

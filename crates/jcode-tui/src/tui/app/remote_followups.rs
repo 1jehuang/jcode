@@ -159,6 +159,11 @@ pub(in super::super) async fn process_remote_followups(
             // would empty the draft's attachment too (greptile
             // PRRT_kwDOQz8JRs7J84jt). (4837685623, 4840445117)
             app.clear_consumed_failover_slots(&payload.images);
+            // The same prompt may still sit in `hosted_drafts` from the
+            // auto-retry-disabled hold, which would let Ctrl+S restore a
+            // request this resend already sent (greptile PRRT 3229). Release
+            // it now that the payload actually went out.
+            app.release_held_input(&recovery_payload.content, &recovery_payload.images);
             // No draft markers reference the cleared slots, so drop the
             // emptied vector: composer emptiness checks (cloud/local
             // handoff, startup submit) must not count consumed slots as

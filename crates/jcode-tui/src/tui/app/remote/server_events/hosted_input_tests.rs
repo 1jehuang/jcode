@@ -1106,3 +1106,25 @@ fn failed_prompt_with_images_is_held_whole_when_a_draft_owns_the_composer() {
         assert_eq!(app.pending_images, image("earlier"));
     });
 }
+
+#[test]
+fn releasing_a_resent_prompt_drops_only_its_held_record() {
+    isolated(async {
+        let mut app = fixture();
+        app.input = "newer draft".into();
+        app.pending_images = image("newer");
+        app.rate_limit_pending_message = Some(pending(false, false));
+        assert!(crate::tui::app::auto_retry_config::drop_pending_remote_retry(&mut app));
+        assert!(app.has_hosted_draft());
+
+        // A different payload must not touch the held record.
+        app.release_held_input("another prompt", &image("other"));
+        assert!(app.has_hosted_draft());
+
+        app.release_held_input("earlier [image 1]", &image("earlier"));
+        assert!(!app.has_hosted_draft());
+        // The newer draft the composer already owned stays untouched.
+        assert_eq!(app.input, "newer draft");
+        assert_eq!(app.pending_images, image("newer"));
+    });
+}
