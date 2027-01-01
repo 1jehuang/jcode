@@ -92,6 +92,96 @@ pub fn expand_ref(ref_id: &str) -> Option<String> {
     expand_ref_for_session(&default_session_id(), ref_id)
 }
 
+/// Grant `child_session` the expansions its source sessions already own. A
+/// fork or split copies the parent's history, including folded tool results
+/// that still cite their ref ids, so without the grant the child reads a
+/// citation it cannot resolve while the original sits in the ledger. Only
+/// refs a source owns are copied: unrelated sessions stay blocked.
+pub fn inherit_ref_grants(child_session: &str, source_session: &str, cited: &[String]) {
+    let Some(base) = ledger_dir() else {
+        return;
+    };
+    inherit_ref_grants_in(&base, child_session, source_session, cited);
+}
+
+/// `inherit_ref_grants` against an explicit ledger dir, so tests need no env.
+fn inherit_ref_grants_in(base: &Path, child_session: &str, source_session: &str, cited: &[String]) {
+    if child_session.is_empty() || cited.is_empty() {
+        return;
+    }
+    let _in_process = owners_write_mutex()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(_file_lock) = lock_owners_file(base) else {
+        return;
+    };
+    let mut owners = load_owners(base);
+    let mut changed = false;
+    for ref_id in cited {
+        let Some(grants) = owners.get_mut(ref_id) else {
+            continue;
+        };
+        // Only a citation the source itself may expand is inherited: a stray
+        // pointer to another tenant's ref grants nothing.
+        if !grants.contains(source_session) {
+            continue;
+        }
+        if grants.insert(child_session.to_string()) {
+            changed = true;
+        }
+    }
+    if changed && save_owners(base, &owners, &unique_tmp_suffix()).is_err() {
+        crate::logging::warn("failed to persist inherited folding grants");
+    }
+}
+
+/// Ref ids a session's stored history cites, so a fork or split can be
+/// granted the originals behind the folds it inherited.
+pub fn refs_cited_in_messages(messages: &[crate::session::StoredMessage]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for message in messages {
+        for block in message.content.iter() {
+            let text = match block {
+                crate::message::ContentBlock::Text { text, .. } => text,
+                crate::message::ContentBlock::ToolResult { content, .. } => content,
+                _ => continue,
+            };
+            for ref_id in cited_ref_ids(text) {
+                if seen.insert(ref_id.clone()) {
+                    found.push(ref_id);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Grant a child the expansions its parent's inherited history cites.
+pub fn inherit_ref_grants_for_history(
+    child_session: &str,
+    source_session: &str,
+    messages: &[crate::session::StoredMessage],
+) {
+    let cited = refs_cited_in_messages(messages);
+    inherit_ref_grants(child_session, source_session, &cited);
+}
+
+/// Every well-formed ref id in a folded-output citation.
+fn cited_ref_ids(text: &str) -> Vec<String> {
+    const MARKER: &str = "[folded ";
+    let mut refs = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(MARKER) {
+        rest = &rest[start + MARKER.len()..];
+        let candidate = rest.split_whitespace().next().unwrap_or("");
+        if valid_ref_id(candidate) {
+            refs.push(candidate.to_string());
+        }
+    }
+    refs
+}
+
 /// Recover the original behind a ref id on behalf of `session`. Only a
 /// session recorded in the ownership index may expand: the ledger is shared
 /// per runtime data dir, so any weaker check would let one tenant read

@@ -469,6 +469,13 @@ impl AmbientRunnerHandle {
         };
         child.status = crate::session::SessionStatus::Closed;
         child.save()?;
+        // The child inherited the parent transcript, folded tool results
+        // included, so it needs the same expansion grants.
+        crate::folding::inherit_ref_grants_for_history(
+            &child.id,
+            parent_session_id,
+            &child.messages,
+        );
 
         let child_session_id = child.id.clone();
         let child_is_canary = child.is_canary;

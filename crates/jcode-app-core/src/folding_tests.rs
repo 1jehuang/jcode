@@ -776,3 +776,68 @@ fn top_level_entry_points_use_jcode_home_ledger() {
     let again = fold_tool_output("bash", &text, false);
     assert_eq!(again.ref_id.as_deref(), Some(ref_id.as_str()));
 }
+
+#[test]
+fn fork_inherits_expansion_grants_only_for_its_parent_citations() {
+    let dir = tmp_ledger("fork-grants");
+    let text = rep_line(120);
+    let ref_id = store_original(&dir, &text).unwrap();
+    assert!(record_owner(&dir, &ref_id, "parent-session"));
+    assert!(record_owner(&dir, &ref_id, "other-session"));
+
+    let cited = cited_ref_ids(&format!(
+        "some output\n[folded {ref_id} (original 10 bytes). Use the fold_expand tool \
+         with ref {ref_id} to recover the full output.]"
+    ));
+    assert_eq!(cited, vec![ref_id.clone()]);
+
+    // A fork of parent-session gets the grant.
+    inherit_ref_grants_in(&dir, "fork-session", "parent-session", &cited);
+    assert!(owned_by(&dir, &ref_id, "fork-session"));
+    assert!(owned_by(&dir, &ref_id, "parent-session"));
+
+    // A session that never owned the ref cannot pass the grant on, and a
+    // never-seen ref grants nothing.
+    inherit_ref_grants_in(&dir, "stranger", "unrelated-session", &cited);
+    assert!(!owned_by(&dir, &ref_id, "stranger"));
+    let unknown = vec!["0123456789abcdef-7.txt".to_string()];
+    inherit_ref_grants_in(&dir, "stranger", "parent-session", &unknown);
+    assert!(!owned_by(&dir, "0123456789abcdef-7.txt", "stranger"));
+}
+
+#[test]
+fn history_citations_are_collected_from_text_and_tool_results() {
+    let ref_a = "aaaaaaaaaaaaaaaa-100.txt".to_string();
+    let ref_b = "bbbbbbbbbbbbbbbb-200.txt".to_string();
+    let messages = vec![
+        crate::session::StoredMessage {
+            id: "msg-1".to_string(),
+            role: crate::message::Role::Assistant,
+            content: vec![crate::message::ContentBlock::Text {
+                text: format!("[folded {ref_a} (original 100 bytes). Use …"),
+                cache_control: None,
+            }]
+            .into(),
+            display_role: None,
+            timestamp: None,
+            tool_duration_ms: None,
+            token_usage: None,
+        },
+        crate::session::StoredMessage {
+            id: "msg-2".to_string(),
+            role: crate::message::Role::User,
+            content: vec![crate::message::ContentBlock::ToolResult {
+                tool_use_id: "t".into(),
+                content: format!("[folded {ref_b} (original 200 bytes). Use …"),
+                is_error: Some(false),
+            }]
+            .into(),
+            display_role: None,
+            timestamp: None,
+            tool_duration_ms: None,
+            token_usage: None,
+        },
+    ];
+    let cited = refs_cited_in_messages(&messages);
+    assert_eq!(cited, vec![ref_a, ref_b]);
+}
