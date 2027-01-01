@@ -11,6 +11,7 @@ fn attach_fixture(execution: &ExecutionWorker) {
         retire: CancellationToken::new(),
         exited: CancellationToken::new(),
         images: Default::default(),
+        jobs: Default::default(),
         machine: None,
     });
 }

@@ -27,6 +27,13 @@ pub type TurnExecutor = Arc<
 /// a version number or a previous binding is not sufficient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct WorkerCapabilities {
+    /// The device's per-attachment nonce participates in the recovery fingerprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inference_pin: Option<[u8; 16]>,
+    /// Only the original authenticated Binding owns this generation. A new
+    /// ordinary attach, even with an identical offer, gets a different link.
+    #[serde(skip)]
+    pub inference_link: Option<uuid::Uuid>,
     pub probe: bool,
     // Preserve the recovery fingerprint for older workers across a roll.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

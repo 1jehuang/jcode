@@ -341,7 +341,7 @@ mod preflight;
 mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
-pub(crate) use inference::bound_inference_provider;
+pub(crate) use inference::{bound_inference_provider, inference_lifetime};
 
 /// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
 /// local Jcode TUI can run turns seamlessly over HTTPS using `X-Jcode-Tenant-Grant`.

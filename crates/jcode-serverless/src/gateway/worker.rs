@@ -6,6 +6,19 @@ use sha2::{Digest, Sha256};
 
 type Metrics = Arc<StdMutex<GatewayMetrics>>;
 
+/// The pin narrows a verified grant. It is never sufficient to authorize a
+/// join. A duplicate or non-canonical extension does not negotiate support.
+pub(super) fn inference_pin(caps: Option<&str>) -> Option<[u8; 16]> {
+    let mut offers = caps?.split(',').filter_map(|s| {
+        s.trim()
+            .strip_prefix(CAP_INFERENCE_JOBS_V1)?
+            .strip_prefix(':')
+    });
+    let raw = offers.next()?;
+    let id = uuid::Uuid::parse_str(raw).ok()?;
+    (offers.next().is_none() && !id.is_nil() && id.to_string() == raw).then_some(id.into_bytes())
+}
+
 pub(super) fn routable(ctx: &TenantContext, session: &str, turn: &str) -> bool {
     continuity::uuid(turn) && ctx.mobile_workspace(session).is_none()
 }

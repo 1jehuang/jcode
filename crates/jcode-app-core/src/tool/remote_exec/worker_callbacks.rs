@@ -89,7 +89,7 @@ impl ReturnPaths {
         provider: &dyn Provider,
         mode: Option<inference::Mode>,
         mut stream: crate::provider::EventStream,
-        results: &mpsc::UnboundedSender<Frame>,
+        results: &inference_jobs::Output,
     ) -> Result<()> {
         let mut requests = NativeToolRequests::default();
         let mut ended = false;

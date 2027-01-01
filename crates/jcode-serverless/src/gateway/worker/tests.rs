@@ -49,6 +49,24 @@ async fn attach(
 }
 
 #[test]
+fn inference_recovery_pins_the_device_but_uses_the_original_gateway_registration() {
+    let id = uuid::Uuid::new_v4();
+    let cap = format!("{CAP_INFERENCE_JOBS_V1}:{id}");
+    assert_eq!(inference_pin(Some(&cap)), Some(id.into_bytes()));
+    assert_eq!(inference_pin(Some(&format!("{cap},{cap}"))), None);
+    assert_eq!(inference_pin(Some(CAP_INFERENCE_JOBS_V1)), None);
+    let mut caps = WorkerCapabilities::default();
+    let legacy = serde_json::to_vec(&caps).unwrap();
+    caps.inference_pin = Some(id.into_bytes());
+    let pinned = serde_json::to_vec(&caps).unwrap();
+    assert_ne!(legacy, pinned);
+    caps.inference_link = Some(uuid::Uuid::new_v4());
+    assert_eq!(pinned, serde_json::to_vec(&caps).unwrap());
+    caps.inference_pin = Some(uuid::Uuid::new_v4().into_bytes());
+    assert_ne!(pinned, serde_json::to_vec(&caps).unwrap());
+}
+
+#[test]
 fn legacy_binding_stays_recoverable_but_cannot_add_terminal_support() {
     let mut offer = Offer {
         provider: "worker".into(),

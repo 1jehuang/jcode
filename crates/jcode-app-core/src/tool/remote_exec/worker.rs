@@ -22,6 +22,7 @@ pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
     pub(crate) images: Option<Arc<ReceiptImages>>,
+    pub(crate) jobs: Option<Arc<InferenceJobs>>,
     pub(crate) prepared: Option<WorkerTransport>,
     /// Only a verified replacement targets an active turn. Do not admit RPCs
     /// until the local owner accepts this socket after the upgrade.
@@ -164,9 +165,15 @@ where
             .send(())
             .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
     }
+    let rejoining = lifecycle.recovery.is_some();
     if let Some((_, accepted)) = lifecycle.recovery {
         accepted.await.context("worker recovery cancelled")?;
     }
+    let mut connection = inference_jobs::Connection(
+        lifecycle
+            .jobs
+            .filter(|_| binding.is_some() && device.is_none()),
+    );
     let mut running: HashMap<u64, (tokio::task::AbortHandle, Option<Instant>)> = HashMap::new();
     let mut reader = BufReader::new(reader);
     let mut draining = false;
@@ -207,7 +214,11 @@ where
                     deadline.as_mut().reset(until);
                 }
                 result = &mut write_task => {
-                    result.context("execution worker writer task failed")??;
+                    let result = result.context("execution worker writer task failed")?;
+                    if result.as_ref().is_err_and(transport::link_error) && !draining {
+                        connection.lost();
+                    }
+                    result?;
                     anyhow::bail!("execution worker writer disconnected");
                 }
                 Some(result) = tasks.join_next(), if !tasks.is_empty() => match result {
@@ -220,7 +231,12 @@ where
                     Err(err) if err.is_cancelled() => {}
                     Err(err) => return Err(err).context("execution worker request task failed"),
                 },
-                frame = &mut next => break frame?,
+                frame = &mut next => {
+                    if !draining && (matches!(frame, Ok(None)) || frame.as_ref().is_err_and(transport::link_error)) {
+                        connection.lost();
+                    }
+                    break frame?;
+                },
             }
         };
         let Some(frame) = frame else {
@@ -418,8 +434,21 @@ where
                 system,
                 callback_v1,
             } => {
-                let callbacks = callbacks.clone();
-                let results = results.clone();
+                let jobs = if callback_v1.is_some_and(|mode| mode.job_v1) {
+                    Some(connection.0.as_ref().context("inference job not offered")?)
+                } else {
+                    None
+                };
+                let paths = if jobs.is_some() {
+                    worker_callbacks::ReturnPaths::default()
+                } else {
+                    callbacks.clone()
+                };
+                let callbacks = paths.clone();
+                let output = match jobs {
+                    Some(pool) => inference_jobs::Output::Job(Arc::downgrade(pool), id),
+                    None => inference_jobs::Output::Direct(results.clone()),
+                };
                 // Claim the coordinator generation in frame order, not in task
                 // scheduling order. Even a cancelled, unpolled root starts empty.
                 let bound = match &binding {
@@ -432,7 +461,7 @@ where
                     }
                     _ => Err(anyhow::anyhow!("inference requires a bound reverse worker")),
                 };
-                let task = tasks.spawn(async move {
+                let work = async move {
                     let result: Result<_> = async {
                         let (provider, observer) = bound?;
                         if let Some(mode) = callback_v1 {
@@ -454,12 +483,12 @@ where
                         let observe = observer.observe(provider.as_ref());
                         let stream = Box::pin(futures::StreamExt::inspect(stream, observe));
                         callbacks
-                            .forward(id, provider.as_ref(), callback_v1, stream, &results)
+                            .forward(id, provider.as_ref(), callback_v1, stream, &output)
                             .await?;
                         Ok(observer)
                     }
                     .await;
-                    let send_end = |error| results.send(Frame::InferEnd { id, error }).is_ok();
+                    let send_end = |error| output.send(Frame::InferEnd { id, error }).is_ok();
                     let sent = match result {
                         Ok(observer) => observer.finish(|| send_end(None)),
                         Err(error) => send_end(Some(format!("{error:#}"))),
@@ -468,10 +497,50 @@ where
                         crate::logging::debug("Inference writer closed before completion");
                     }
                     id
-                });
-                running.insert(id, (task, None));
+                };
+                if let Some(pool) = jobs {
+                    let (session, _) = binding.as_ref().context("unbound inference job")?;
+                    let lifetime =
+                        crate::serverless_client::inference_lifetime(&capability, session)
+                            .context("inference binding is no longer live")?;
+                    pool.start(id, &results, paths, async move {
+                        tokio::select! {
+                            biased;
+                            _ = lifetime.cancelled() => id,
+                            result = work => result,
+                        }
+                    })?;
+                } else {
+                    running.insert(id, (tasks.spawn(work), None));
+                }
+            }
+            Frame::InferResume {
+                id,
+                through,
+                answer,
+            } => {
+                anyhow::ensure!(rejoining, "inference join on a fresh connection");
+                connection
+                    .0
+                    .as_ref()
+                    .context("inference join not offered")?
+                    .resume(id, through, answer, &results)?;
+            }
+            Frame::InferAck {
+                id,
+                through,
+                answer,
+            } => {
+                connection
+                    .0
+                    .as_ref()
+                    .context("inference acknowledgement not offered")?
+                    .acknowledge(id, through, answer)?;
             }
             Frame::Cancel { id } => {
+                if let Some(pool) = &connection.0 {
+                    pool.cancel(id);
+                }
                 if let Some(access) = &device {
                     access.cancel(id);
                 }
@@ -998,6 +1067,17 @@ where
     } else {
         String::new()
     };
+    let jobs = lifecycle
+        .jobs
+        .as_ref()
+        .map(|jobs| {
+            format!(
+                ",{}:{}",
+                jcode_serverless::gateway::CAP_INFERENCE_JOBS_V1,
+                jobs.pin
+            )
+        })
+        .unwrap_or_default();
     // Only offer group cancellation on platforms where we can enforce it.
     let terminal = if crate::tool::bash::TERMINAL_SUPPORTED {
         format!(",{}", jcode_serverless::gateway::CAP_BASH_TERMINAL_V1)
@@ -1005,7 +1085,7 @@ where
         String::new()
     };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{},{}{idle}{terminal}{jobs}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,

@@ -737,6 +737,11 @@ pub(super) async fn handle_live_turn(
                 if checkpoint.pending_dispatch.is_some() {
                     seal_dispatch(ctx, &checkpoint, Outcome::Executing)?;
                 }
+                // Close the record writer before releasing this exact turn lease,
+                // even if Stop or usage expiry drops the executor and its forks.
+                let _inference = if req.provider == "worker" {
+                    super::inference_log::attach(ctx, session_id, token, &active.progress)
+                } else { None };
                 let verify = ctx.sandbox_workspace(session_id).and_then(|_| {
                     metrics.lock().unwrap_or_else(|e| e.into_inner()).device_verifier.clone()
                 });
