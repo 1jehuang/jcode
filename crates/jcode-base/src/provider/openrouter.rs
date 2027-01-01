@@ -14,9 +14,8 @@
 //!   `jcode-provider-openrouter`.
 
 use crate::provider_catalog::{
-    OPENAI_COMPAT_PROFILE, is_safe_env_file_name, is_safe_env_key_name,
-    load_api_key_from_env_or_config, normalize_api_base, openai_compatible_profiles,
-    resolve_openai_compatible_profile,
+    OPENAI_COMPAT_PROFILE, auto_detectable_profiles, is_safe_env_file_name, is_safe_env_key_name,
+    load_api_key_from_env_or_config, normalize_api_base, resolve_openai_compatible_profile,
 };
 pub use jcode_provider_openrouter::{
     EndpointInfo, ModelInfo, ModelPricing, ModelTimestampIndex, ProviderRouting,
@@ -120,8 +119,7 @@ fn autodetected_openai_compatible_profile()
     // reads each profile's cached catalog from disk) the profiles that match.
     // Resolving every profile up front was wasted work on every provider
     // construction.
-    let mut matches = openai_compatible_profiles()
-        .iter()
+    let mut matches = auto_detectable_profiles()
         .filter(|profile| profile.id != OPENAI_COMPAT_PROFILE.id)
         .filter(|profile| {
             crate::provider_catalog::openai_compatible_profile_is_configured(**profile)

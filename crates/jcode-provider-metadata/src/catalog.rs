@@ -471,10 +471,21 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
     requires_api_key: true,
 };
 
+pub const XINDU_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
+    id: "xindu",
+    display_name: "Xindu",
+    api_base: "https://xindu.xyz/v1",
+    api_key_env: "XINDU_API_KEY",
+    env_file: "xindu.env",
+    setup_url: "https://xindu.xyz",
+    default_model: Some("gpt-6.3-astra"),
+    requires_api_key: true,
+};
+
 // Give the two borrowed catalogs a single address. As const arrays they
 // were materialized by multiple codegen units, so loading the executable
 // dirtied a separate set of relocated pointers for every copy, per process.
-pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
+pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 46] = [
     OPENCODE_PROFILE,
     OPENCODE_GO_PROFILE,
     ZAI_PROFILE,
@@ -520,6 +531,7 @@ pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
     LMSTUDIO_PROFILE,
     OLLAMA_PROFILE,
     OPENAI_COMPAT_PROFILE,
+    XINDU_PROFILE,
 ];
 
 pub const CLAUDE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
@@ -1258,7 +1270,20 @@ pub const GOOGLE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     order: LoginProviderSurfaceOrder::new(Some(13), None, None, None, None),
 };
 
-pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
+pub const XINDU_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
+    id: XINDU_PROFILE.id,
+    display_name: XINDU_PROFILE.display_name,
+    auth_kind: LoginProviderAuthKind::ApiKey,
+    auth_state_key: LoginProviderAuthStateKey::OpenRouterLike,
+    auth_status_method: "API key",
+    aliases: &[],
+    menu_detail: "API key",
+    recommended: false,
+    target: LoginProviderTarget::OpenAiCompatible(XINDU_PROFILE),
+    order: LoginProviderSurfaceOrder::new(Some(42), Some(42), Some(42), Some(42), Some(42)),
+};
+
+pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 58] = [
     AUTO_IMPORT_LOGIN_PROVIDER,
     CLAUDE_LOGIN_PROVIDER,
     ANTHROPIC_API_LOGIN_PROVIDER,
@@ -1316,4 +1341,5 @@ pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
     GEMINI_API_LOGIN_PROVIDER,
     ANTIGRAVITY_LOGIN_PROVIDER,
     GOOGLE_LOGIN_PROVIDER,
+    XINDU_LOGIN_PROVIDER,
 ];

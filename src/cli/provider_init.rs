@@ -87,6 +87,7 @@ pub enum ProviderChoice {
     Fireworks,
     #[value(alias = "novita-ai", alias = "novita.ai")]
     Novita,
+    Xindu,
     #[value(alias = "minimax-ai", alias = "minimaxi")]
     Minimax,
     #[value(alias = "x.ai", alias = "x-ai", alias = "grok")]
@@ -204,6 +205,7 @@ impl ProviderChoice {
             Self::Deepinfra => "deepinfra",
             Self::Fireworks => "fireworks",
             Self::Novita => "novita",
+            Self::Xindu => "xindu",
             Self::Minimax => "minimax",
             Self::Xai => "xai",
             Self::GrokBuild => "grok-build",
@@ -362,6 +364,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::Novita,
         crate::provider_catalog::NOVITA_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::Xindu,
+        crate::provider_catalog::XINDU_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::Minimax,
@@ -586,8 +592,7 @@ fn maybe_enable_compat_provider_for_auto() -> Result<bool> {
     // No usable [provider] default: enable the first configured OpenAI-compatible
     // profile (deepseek, xiaomi-mimo, ...) so `--provider auto` notices direct
     // compat credentials instead of booting an empty deferred-auth MultiProvider.
-    if let Some(profile) = crate::provider_catalog::openai_compatible_profiles()
-        .iter()
+    if let Some(profile) = crate::provider_catalog::auto_detectable_profiles()
         .copied()
         .find(|profile| crate::provider_catalog::openai_compatible_profile_is_configured(*profile))
     {
@@ -1608,6 +1613,7 @@ async fn init_provider_with_model_policy(
         | ProviderChoice::Deepinfra
         | ProviderChoice::Fireworks
         | ProviderChoice::Novita
+        | ProviderChoice::Xindu
         | ProviderChoice::Minimax
         | ProviderChoice::Xai
         | ProviderChoice::NvidiaNim

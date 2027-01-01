@@ -30,6 +30,11 @@ pub(crate) fn model_uses_responses_api(
     profile_id: Option<&str>,
     model: &str,
 ) -> bool {
+    if profile_id == Some("xindu") {
+        return api_base.trim_end_matches('/')
+            == jcode_base::provider_catalog::XINDU_PROFILE.api_base
+            && model.trim() == "gpt-6.3-astra";
+    }
     // Native Muse uses the same Responses wire as the official host. This is
     // separate from the OpenCode Go allowlist and never switches other Meta
     // profiles away from their configured Chat Completions transport.
@@ -593,6 +598,25 @@ mod tests {
             "https://opencode.ai/zen/v1",
             Some("opencode"),
             "gpt-5.6-luna"
+        ));
+    }
+
+    #[test]
+    fn xindu_responses_are_scoped_to_astra_and_the_builtin_endpoint() {
+        let base = jcode_base::provider_catalog::XINDU_PROFILE.api_base;
+        assert!(model_uses_responses_api(
+            base,
+            Some("xindu"),
+            "gpt-6.3-astra"
+        ));
+        for id in ["claude-opus-5-6", "gemini-4-argon"] {
+            assert!(!model_uses_responses_api(base, Some("xindu"), id));
+        }
+        assert!(!model_uses_responses_api(base, None, "gpt-6.3-astra"));
+        assert!(!model_uses_responses_api(
+            "https://example.test/v1",
+            Some("xindu"),
+            "gpt-6.3-astra",
         ));
     }
 

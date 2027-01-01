@@ -23,12 +23,11 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
 use jcode_base::provider_catalog::{
-    OPENAI_COMPAT_PROFILE, is_safe_env_file_name, is_safe_env_key_name,
+    OPENAI_COMPAT_PROFILE, auto_detectable_profiles, is_safe_env_file_name, is_safe_env_key_name,
     load_api_key_from_env_or_config, load_env_value_from_env_or_config,
     load_openai_compatible_profile_api_key, normalize_api_base, openai_compatible_profile_by_id,
     openai_compatible_profile_id_for_api_base, openai_compatible_profile_static_context_limits,
-    openai_compatible_profile_static_models, openai_compatible_profiles,
-    resolve_openai_compatible_profile,
+    openai_compatible_profile_static_models, resolve_openai_compatible_profile,
 };
 use jcode_message_types::{CacheControl, ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use jcode_provider_core::{CatalogDefault, EventStream, Provider};
@@ -130,8 +129,7 @@ fn autodetected_openai_compatible_profile()
     // reads each profile's cached catalog from disk) the profiles that match.
     // Resolving every profile up front was wasted work on every provider
     // construction, which the shared server pays on every new client session.
-    let mut matches = openai_compatible_profiles()
-        .iter()
+    let mut matches = auto_detectable_profiles()
         .filter(|profile| profile.id != OPENAI_COMPAT_PROFILE.id)
         .filter(|profile| {
             jcode_base::provider_catalog::openai_compatible_profile_is_configured(**profile)

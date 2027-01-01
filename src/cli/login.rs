@@ -583,6 +583,11 @@ fn maybe_persist_default_provider_after_login(
     provider: LoginProviderDescriptor,
     options: &LoginOptions,
 ) {
+    if let LoginProviderTarget::OpenAiCompatible(profile) = provider.target
+        && !profile.permits_auto_selection()
+    {
+        return;
+    }
     let cfg = crate::config::Config::load();
     if cfg.provider.default_provider.is_some() {
         return;
