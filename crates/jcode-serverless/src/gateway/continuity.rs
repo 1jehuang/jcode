@@ -9,13 +9,14 @@ use serde::{Deserialize, Serialize};
 pub(super) mod inbox;
 mod observe;
 pub(super) mod phone;
+pub(super) mod receipts;
 mod submit;
 pub(super) use submit::{Base, admit, message};
 #[cfg(test)]
 mod tests;
 pub(super) use observe::{Viewer, lease_held, observe};
 
-const MAX_COMMITS: usize = 32;
+const LEGACY_WINDOW: usize = 32;
 // Independent of the visible commit tail. Even failed turns and turns that
 // never returned a receipt can have side effects. Keep the last 64 UUIDs.
 const MAX_ATTEMPTS: usize = 64;
@@ -91,20 +92,24 @@ pub(super) fn record(saved: &mut StoredTranscript, cp: &TurnCheckpoint, mobile: 
     };
     let commits = &mut saved.native_commits;
     if commits.len() > saved.turns.len()
-        || commits.len() > MAX_COMMITS
         || commits
             .last()
             .is_some_and(|c| Some(&c.turn_id) != saved.last_turn_id.as_ref())
     {
         commits.clear();
     }
-    if commits.len() == MAX_COMMITS {
-        commits.remove(0);
-    }
     commits.push(Commit {
         turn_id: seal.turn_id,
         mobile,
     });
+    // Never evict the desktop boundary (or an already synced phone turn)
+    // while more phone replies are arriving. Once a desktop commits, older
+    // anchors can no longer advance across it. Keep the legacy tail as well.
+    if commits.len() > LEGACY_WINDOW
+        && let Some(desktop) = commits.iter().rposition(|c| !c.mobile)
+    {
+        commits.drain(..desktop.min(commits.len() - LEGACY_WINDOW));
+    }
 }
 
 fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<TurnCheckpoint>> {
@@ -202,12 +207,13 @@ fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
     };
     let mut unique = std::collections::HashSet::new();
     ensure!(
-        commits.len() <= MAX_COMMITS
-            && commits.len() <= saved.turns.len()
+        commits.len() <= saved.turns.len()
+            && (commits.len() <= LEGACY_WINDOW || commits[1..].iter().all(|c| c.mobile))
             && saved.last_turn_id.as_ref() == Some(&last.turn_id)
-            && commits
-                .iter()
-                .all(|c| uuid(&c.turn_id) && unique.insert(&c.turn_id)),
+            && commits.iter().all(|c| {
+                c.turn_id.len() == 36
+                    && uuid::Uuid::parse_str(&c.turn_id).is_ok_and(|id| unique.insert(id))
+            }),
         "invalid receipt chain"
     );
     Ok(Some(&last.turn_id))
