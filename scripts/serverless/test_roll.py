@@ -4,9 +4,29 @@ from importlib.util import module_from_spec, spec_from_loader
 import json
 from pathlib import Path
 import shlex
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+
+
+SWITCH = '''#!/bin/sh
+set -eu
+rule() {
+ /usr/sbin/iptables -w 10 -t nat "$1" OUTPUT -p tcp --dport 8788 -m comment --comment jcode-gen-GEN -j REDIRECT --to-ports PORT
+}
+case "${1:-}" in
+ start)
+  test ! -f unready
+  if ! rule -C 2>/dev/null; then
+   /usr/sbin/iptables -w 10 -t nat -I OUTPUT 1 -p tcp --dport 8788 -m comment --comment jcode-gen-GEN -j REDIRECT --to-ports PORT
+  fi
+  ;;
+ stop) if rule -C 2>/dev/null; then rule -D; fi ;;
+ *) exit 2 ;;
+esac
+'''
 
 
 class RollTest(unittest.TestCase):
@@ -30,7 +50,8 @@ class RollTest(unittest.TestCase):
         (root / f'{self.old}-switch.service').write_text(
             f'[Unit]\nRequires={self.old}.service\nAfter={self.old}.service\n'
             f'[Service]\nExecStart={root}/{self.old}-switch\n')
-        (root / f'{self.old}-switch').write_text('# mock --to-ports 8803\n')
+        (root / f'{self.old}-switch').write_text(
+            SWITCH.replace('GEN', '20261212clock').replace('PORT', '8803'))
         self.events = []
         self.active = 8803
         self.draining = self.candidate_draining = self.allow_anon = False
@@ -355,6 +376,76 @@ class RollTest(unittest.TestCase):
                     '--max-time', '3', '--output', '/dev/null', f'http://127.0.0.1:{port}/health'])
                 self.assertEqual(checks[1], 'ExecStartPre=/usr/bin/true')
                 self.assertLess(lines.index(checks[1]), lines.index(f'ExecStart={root}/{unit}-switch'))
+
+    def test_restarted_switch_only_rejoins_its_fallback_slot(self):
+        root = self.r.SYSTEMD
+        # Exercise the actual generated shell, flock and ranking code. Never call
+        # system iptables. The mock uses the real -S, -C, -D and -I conventions.
+        (root / 'iptables').write_text(f'#!{sys.executable}\n' + r'''
+from pathlib import Path
+import sys
+path = Path('rules')
+rules = path.read_text().splitlines()
+op, chain, *args = sys.argv[5:]
+assert chain == 'OUTPUT'
+if op == '-S':
+    if Path('read-error').exists(): sys.exit(2)
+    print('-P OUTPUT ACCEPT', *rules, sep='\n')
+    sys.exit(0)
+if op == '-I': index = int(args.pop(0)) - 1
+rule = '-A OUTPUT ' + ' '.join(args)
+if op == '-C': sys.exit(0 if rule in rules else 1)
+if op == '-D': rules.remove(rule)
+elif op == '-I':
+    assert 0 <= index <= len(rules)
+    rules.insert(index, rule)
+else: sys.exit(3)
+path.write_text('\n'.join(rules) + '\n')
+''')
+        (root / 'iptables').chmod(0o755)
+        rules = root / 'rules'
+        unrelated = '-A OUTPUT -p tcp --dport 80 -j ACCEPT\n'
+        rules.write_text(unrelated)
+
+        def run(port, action='start'):
+            script = SWITCH.replace('GEN', f'roll{port}').replace('PORT', str(port))
+            body = self.r.ordered_switch(script, port)
+            self.assertEqual(body, self.r.ordered_switch(body, port))
+            body = body.replace('/usr/sbin/iptables', './iptables').replace(
+                '/run/jcode-serverless-switch.lock', 'switch.lock')
+            return subprocess.Popen(['/bin/sh', '-c', body, 'switch', action], cwd=root)
+
+        def ports():
+            text = rules.read_text()
+            self.assertEqual(text.count(unrelated), 1)
+            return [int(row.split()[-1]) for row in text.splitlines() if '--dport 8788 ' in row]
+
+        boot = [run(p) for p in (8908, 8902, 8903, 8907, 8903)]
+        self.assertEqual([p.wait(timeout=15) for p in boot], [0] * len(boot))
+        self.assertEqual(ports(), [8908, 8907, 8903, 8902])
+        self.assertEqual(run(8903, 'stop').wait(), 0)
+        rules.write_text(rules.read_text().replace(unrelated, '').replace('\n', '\n' + unrelated, 1))
+        self.assertEqual(run(8903).wait(), 0)
+        self.assertEqual(ports(), [8908, 8907, 8903, 8902])
+        for port in (8908, 8907):
+            self.assertEqual(run(port, 'stop').wait(), 0)
+        self.assertEqual(ports(), [8903, 8902])
+        for failure in ('unready', 'read-error'):
+            (root / failure).touch()
+            self.assertNotEqual(run(8909).wait(), 0)
+            (root / failure).unlink()
+            self.assertEqual(ports(), [8903, 8902])
+        for bad in ('-A OUTPUT -p tcp --dport 8788 -j DROP\n',
+                    rules.read_text().splitlines()[-1] + '\n'):
+            previous = rules.read_text()
+            rules.write_text(previous + bad)
+            self.assertNotEqual(run(8909).wait(), 0)
+            self.assertEqual(rules.read_text(), previous + bad)
+            rules.write_text(previous)
+
+    def test_switch_does_not_guess_unfamiliar_insertion_policy(self):
+        with self.assertRaisesRegex(self.r.Refused, 'insertion policy'):
+            self.r.ordered_switch(SWITCH.replace('OUTPUT 1 ', 'OUTPUT 2 '), 8804)
 
     def test_live_wrapped_service(self):
         path = self.r.SYSTEMD / f'{self.old}.service'

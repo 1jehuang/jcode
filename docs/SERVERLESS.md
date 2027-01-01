@@ -1348,6 +1348,19 @@ On automatic restarts, systemd can start the switch before the gateway binds.
 The switch waits for its own private health endpoint with bounded retries,
 then runs the original generation checks before changing the route.
 
+`After=` only orders units started together. A previously drained gateway can
+restart by itself. Its switch must rejoin **below** newer redirects, never
+prepend itself. Rolls allocate increasing private ports. `ordered_switch` in
+the roller preserves this descending fallback order under a separate switch
+lock shared by start and stop. It refuses unfamiliar or unordered redirects.
+When upgrading a host, apply `ordered_switch(script, port)` to **each** reviewed
+retained switch under the roll lock, not just the newest template. Validate
+with `sh -n` and atomically replace only the scripts, preserving root ownership
+and mode. No gateway restart is needed. If the wrong generation already leads,
+verify the last approved revision and its health first, then remove only the
+misplaced switch and start it again with the ordered script. Check the first
+8788 redirect, both original PIDs and public revision before and after rejoin.
+
 Install once as root on the gateway, from the repository root. Replace
 `GATEWAY_GROUP` with a dedicated group of the gateway service. The gateway
 needs write access to the request file only, including under systemd sandboxing.

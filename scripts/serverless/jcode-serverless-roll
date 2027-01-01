@@ -317,6 +317,43 @@ def generation(port):
     return matches[0]
 
 
+def ordered_switch(script, port):
+    """Upgrade the host's switch in place without replacing its health or scope checks."""
+    # A switch can start independently of a roll (e.g. Restart=always after OOM).
+    # Ports strictly increase with each cutover. Keep the entire fallback stack
+    # ordered, even if systemd starts the switches out of order. Do not take the
+    # roll lock here: the roller holds it while waiting for systemctl to return.
+    require(type(port) is int and FRONT < port <= 65535, 'invalid switch port')
+    lock = 'lock_routes() {\n exec 9>>/run/jcode-serverless-switch.lock\n /usr/bin/flock -w 30 9\n}\n'
+    rank = r'''   rules=$(/usr/sbin/iptables -w 10 -t nat -S OUTPUT)
+   position=$(printf '%s\n' "$rules" | awk -v target=PORT '
+    BEGIN { pos = 1; previous = 65536 }
+    /^-A OUTPUT / { row++ }
+    / --dport 8788( |$)/ {
+      if ($0 !~ /^-A OUTPUT .* --comment jcode-gen-[a-z0-9]+ -j REDIRECT --to-ports [1-9][0-9]*$/ ||
+          $NF >= previous || $NF == target) exit 1
+      previous = $NF + 0
+      if (previous > target) pos = row + 1
+    }
+    END { print pos }')
+'''.replace('target=PORT', f'target={port}')
+    case = 'case "${1:-}" in\n'
+    start = '  if ! rule -C 2>/dev/null; then\n'
+    stop = ' stop) if rule -C '
+    insert = '   /usr/sbin/iptables -w 10 -t nat -I OUTPUT '
+    ranked = insert + '"$position" '
+    if lock in script:
+        require(script.count(lock) == 1 and '  lock_routes\n' + start in script and
+                ' stop) lock_routes; if rule -C ' in script and rank + ranked in script and
+                script.count(insert) == 1, 'inconsistent ordered switch')
+        return script
+    require(all(script.count(s) == 1 for s in (case, start, stop, insert)) and
+            start + insert + '1 ' in script, 'unknown switch insertion policy')
+    return (script.replace(case, lock + case).replace(start, '  lock_routes\n' + start)
+            .replace(stop, ' stop) lock_routes; if rule -C ')
+            .replace(insert + '1 ', rank + ranked))
+
+
 def templates(old, new, port, target, revision, previous, peers=''):
     # Retain host-specific isolation, credentials, proxy and switch rule scope.
     def clone(path):
@@ -339,7 +376,7 @@ def templates(old, new, port, target, revision, previous, peers=''):
                              wrap, service, flags=re.M)
     require(count == 1 and f'--bind 127.0.0.1:{target}' in service, 'unknown gateway template')
     switch = clone(SYSTEMD / f'{old}-switch.service').replace(previous, revision)
-    script = clone(LIBEXEC / f'{old}-switch').replace(previous, revision)
+    script = ordered_switch(clone(LIBEXEC / f'{old}-switch').replace(previous, revision), target)
     require(f'ExecStart={LIBEXEC}/{new}-switch' in switch and f'--to-ports {target}' in script,
             'unknown switch template')
     require('[Unit]' in switch, 'switch missing unit dependencies')
