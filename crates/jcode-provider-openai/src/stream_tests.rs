@@ -560,3 +560,107 @@ fn plain_text_fallback_notice_is_still_dropped() {
 
     assert!(event.is_none());
 }
+
+fn collect_events_from_chunks(chunks: &[&str]) -> Vec<StreamEvent> {
+    use futures::StreamExt;
+    let input = futures::stream::iter(
+        chunks
+            .iter()
+            .map(|chunk| Ok::<Bytes, reqwest::Error>(Bytes::from(chunk.to_string())))
+            .collect::<Vec<_>>(),
+    );
+    futures::executor::block_on(OpenAIResponsesStream::new(input).collect::<Vec<_>>())
+        .into_iter()
+        .map(|event| event.expect("stream event"))
+        .collect()
+}
+
+#[test]
+fn crlf_event_delimiters_deliver_text_and_completion() {
+    let text = "hi";
+    let delta = serde_json::json!({
+        "type": "response.output_text.delta",
+        "delta": text,
+    });
+    let completed = serde_json::json!({
+        "type": "response.completed",
+        "response": {"status": "completed"},
+    });
+    let body = format!("data: {delta}\r\n\r\ndata: {completed}\r\n\r\n");
+
+    let events = collect_events_from_chunks(&[body.as_str()]);
+
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::TextDelta(value) if value == text)),
+        "expected the text delta from CRLF events, got {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::MessageEnd { .. })),
+        "expected the completion marker from CRLF events, got {events:?}"
+    );
+}
+
+#[test]
+fn crlf_event_delimiters_survive_chunk_boundaries() {
+    let delta = serde_json::json!({"type": "response.output_text.delta", "delta": "hi"});
+    let completed =
+        serde_json::json!({"type": "response.completed", "response": {"status": "completed"}});
+    let body = format!("data: {delta}\r\n\r\ndata: {completed}\r\n\r\n");
+    // Split inside the CRLF pair that separates the events.
+    let split = body.find("\r\n\r\n").expect("CRLF delimiter") + 3;
+    let (head, tail) = body.split_at(split);
+
+    let events = collect_events_from_chunks(&[head, tail]);
+
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::TextDelta(value) if value == "hi")),
+        "got {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::MessageEnd { .. })),
+        "got {events:?}"
+    );
+}
+
+#[test]
+fn stream_end_flushes_a_trailing_event_without_a_blank_line() {
+    let completed =
+        serde_json::json!({"type": "response.completed", "response": {"status": "completed"}});
+    for body in [
+        format!("data: {completed}"),
+        format!("data: {completed}\r\n"),
+        format!("data: {completed}\n"),
+        // The trailing event may follow ordinary delimited events.
+        format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}}\n\ndata: {completed}"),
+        "data: [DONE]".to_string(),
+    ] {
+        let events = collect_events_from_chunks(&[body.as_str()]);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::MessageEnd { .. })),
+            "expected the trailing event to be delivered for {body:?}, got {events:?}"
+        );
+    }
+}
+
+#[test]
+fn stream_end_does_not_complete_a_truncated_trailing_event() {
+    let truncated =
+        r#"data: {"type":"response.completed","response":{"status":"compl"#.to_string();
+    let events = collect_events_from_chunks(&[truncated.as_str()]);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::MessageEnd { .. })),
+        "a cut-off JSON object must not produce a completion marker: {events:?}"
+    );
+}
