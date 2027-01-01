@@ -2,23 +2,6 @@
 
 use super::*;
 
-/// Keep the publication lock until exec. This path deliberately ignores all
-/// mtime-based discovery, self-dev channels and managed service launchers.
-#[cfg(unix)]
-pub(in crate::server) fn verified_cloud_target(
-    staged: &crate::update::Staged,
-) -> anyhow::Result<(PathBuf, std::fs::File)> {
-    let lock = crate::update::install_lock(&build::builds_dir()?)?;
-    anyhow::ensure!(
-        crate::config::Config::load_strict()?
-            .display
-            .auto_server_reload
-            && staged.verified(),
-        "verified client files, channel or reload preferences changed"
-    );
-    Ok((staged.path.clone(), lock))
-}
-
 pub(crate) fn server_update_candidate(is_selfdev_session: bool) -> Option<(PathBuf, &'static str)> {
     build::shared_server_update_candidate(is_selfdev_session)
 }

@@ -13,14 +13,12 @@ fn incompatible(health: &Value) -> Result<Option<Runtime>> {
     if !advertised {
         return Ok(None); // legacy gateway
     }
-    let runtime: Runtime = serde_json::from_value(health["runtime"].clone())
-        .ok()
-        .filter(Runtime::valid)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Cannot verify the Cloud runtime protocol. No inference request was sent."
-            )
-        })?;
+    let invalid = || {
+        anyhow::anyhow!("Cannot verify the Cloud runtime protocol. No inference request was sent.")
+    };
+    let runtime: Runtime =
+        serde_json::from_value(health["runtime"].clone()).map_err(|_| invalid())?;
+    ensure!(runtime.valid(), invalid());
     Ok((!runtime.accepts(PROTOCOL)).then_some(runtime))
 }
 
@@ -46,7 +44,9 @@ pub(super) fn refusal(body: &str) -> Option<Runtime> {
         error: String,
         runtime: Runtime,
     }
-    let reply: Refusal = serde_json::from_str(body).ok()?;
+    let Ok(reply) = serde_json::from_str::<Refusal>(body) else {
+        return None;
+    };
     (reply.error == "client_upgrade_required"
         && reply.runtime.valid()
         && !reply.runtime.accepts(PROTOCOL))
@@ -110,7 +110,7 @@ fn still_front(health: &Value, target: &Runtime) -> bool {
     let mut expected = target.clone();
     let routes = std::mem::take(&mut expected.handoffs);
     health["ok"] == true
-        && incompatible(health).ok().flatten().as_ref() == Some(&expected)
+        && matches!(incompatible(health), Ok(Some(front)) if front == expected)
         && health["capabilities"]
             .as_array()
             .is_some_and(|caps| routes.iter().all(|route| caps.iter().any(|c| c == route)))

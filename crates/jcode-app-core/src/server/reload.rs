@@ -210,7 +210,10 @@ pub(super) async fn await_reload_signal(
                 }
             }
             #[cfg(not(unix))]
-            let _ = staged;
+            crate::logging::info(&format!(
+                "Verified {} will be used on next start",
+                staged.version
+            ));
             continue;
         }
         let hosted_idle = if hosted_daemon() {

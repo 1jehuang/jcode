@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[path = "update_cloud.rs"]
 mod update_cloud;
 pub use jcode_serverless::gateway::upgrade::PROTOCOL as CONNECTION_PROTOCOL;
+pub(crate) use update_cloud::install_lock;
 pub use update_cloud::{Staged, stage_cloud_protocol_update};
 #[path = "update_dev_guard.rs"]
 mod update_dev_guard;
@@ -154,19 +155,9 @@ pub fn run_git_pull_ff_only(repo_dir: &Path, quiet: bool) -> Result<()> {
 }
 
 fn is_inside_git_repo(path: &std::path::Path) -> bool {
-    let mut dir = if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-    };
-
-    while let Some(d) = dir {
-        if d.join(".git").exists() {
-            return true;
-        }
-        dir = d.parent();
-    }
-    false
+    path.ancestors()
+        .skip(usize::from(!path.is_dir()))
+        .any(|dir| dir.join(".git").exists())
 }
 
 fn auto_update_git_repo_skip_reason(path: &std::path::Path) -> Option<&'static str> {
@@ -361,18 +352,6 @@ fn synthetic_main_release(latest_sha: &str) -> GitHubRelease {
         assets: vec![],
         _target_commitish: latest_sha.to_string(),
     }
-}
-
-// Serialize channel publication across processes and update entry points.
-// The advisory lock is released by the OS even on interrupted downloads.
-pub(crate) fn install_lock(builds: &Path) -> Result<fs::File> {
-    let lock = fs::File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(builds.join(".install.lock"))?;
-    lock.try_lock().context("Another update is in progress")?;
-    Ok(lock)
 }
 
 fn install_main_source_update_blocking(latest_sha: &str) -> Result<PathBuf> {

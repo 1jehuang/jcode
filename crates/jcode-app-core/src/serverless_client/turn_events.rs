@@ -191,7 +191,13 @@ pub(super) async fn read_turn_events(
                 // A sparse delta may already describe the next request.
                 let mut frame = jcode_serverless::gateway::LiveTurnProgress {
                     // A newer display schema must not lose work in this frame.
-                    runtime: runtime.and_then(|r| serde_json::from_value(r).ok()),
+                    runtime: runtime.and_then(|r| match serde_json::from_value(r) {
+                        Ok(notice) => Some(notice),
+                        Err(_) => {
+                            crate::logging::warn("Ignoring an unreadable Cloud runtime notice");
+                            None
+                        }
+                    }),
                     served_account,
                     served_model,
                     execution_machine,

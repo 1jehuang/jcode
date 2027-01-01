@@ -374,15 +374,22 @@ pub fn requested() -> bool {
 /// A temporary blocker is checked again at each complete boundary. Do not
 /// publish a receipt, release the worker, or interrupt the running model.
 pub fn deferred(stage: upgrade::Stage) -> bool {
-    let _ = CURRENT.try_with(|b| b.stage(stage));
-    false
+    CURRENT
+        .try_with(|b| {
+            b.stage(stage);
+            false
+        })
+        .unwrap_or(false)
 }
 
 /// A lost receipt pins the rest of this turn, including later tool rounds.
 pub fn uncertain() {
-    let _ = CURRENT.try_with(|b| {
-        b.progress.lost_receipt.get_or_init(|| ());
-    });
+    // Outside a hosted turn there is no handoff to fence.
+    CURRENT
+        .try_with(|b| {
+            b.progress.lost_receipt.get_or_init(|| ());
+        })
+        .unwrap_or(())
 }
 
 pub fn take_resume() -> Option<Value> {
@@ -413,7 +420,10 @@ pub fn can_reverify_workspace() -> bool {
 /// Includes tool callbacks that need not appear in the transcript and IDs
 /// that compaction already removed. Consumed only by this turn's coordinator.
 pub fn take_claims() -> HashSet<String> {
-    CURRENT.try_with(|b| b.claimed.take()).unwrap_or_default()
+    match CURRENT.try_with(|b| b.claimed.take()) {
+        Ok(claims) => claims,
+        Err(_) => HashSet::new(), // local turn, no receipt to inherit
+    }
 }
 
 #[cfg(test)]

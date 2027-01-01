@@ -396,6 +396,23 @@ pub(super) async fn handle(
     }
 }
 
+/// Keep the publication lock until exec. This path deliberately ignores all
+/// mtime-based discovery, self-dev channels and managed service launchers.
+#[cfg(unix)]
+fn verified_cloud_target(
+    staged: &crate::update::Staged,
+) -> anyhow::Result<(PathBuf, std::fs::File)> {
+    let lock = crate::update::install_lock(&jcode_build_support::builds_dir_path()?)?;
+    anyhow::ensure!(
+        crate::config::Config::load_strict()?
+            .display
+            .auto_server_reload
+            && staged.verified(),
+        "verified client files, channel or reload preferences changed"
+    );
+    Ok((staged.path.clone(), lock))
+}
+
 /// The verified installer, never a socket request, selects this artifact.
 /// Ok means temporarily busy. The owned reservation is released on every
 /// return. Successful exec does not return. Never unlink the serving socket
@@ -421,7 +438,7 @@ pub(super) async fn activate_cloud(
     };
     let staged = staged.clone();
     let (_install_lock, prepared) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let (path, lock) = super::util::verified_cloud_target(&staged)?;
+        let (path, lock) = verified_cloud_target(&staged)?;
         let metadata = identity(&path)?;
         Ok((
             lock,
@@ -441,11 +458,16 @@ pub(super) async fn activate_cloud(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     super::write_reload_state(request_id, "cloud", super::ReloadPhase::Starting, None);
-    let _ = tokio::time::timeout(
+    if tokio::time::timeout(
         Duration::from_millis(500),
         super::client_session::notify_reloading(members),
     )
-    .await;
+    .await
+    .is_err()
+    {
+        super::write_reload_state(request_id, "cloud", super::ReloadPhase::Failed, None);
+        bail!("client reload notification timed out");
+    }
     let result = replace_after_delivery_checkpoint(&mut command, delivery, &prepared);
     super::write_reload_state(request_id, "cloud", super::ReloadPhase::Failed, None);
     match result {

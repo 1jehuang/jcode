@@ -69,8 +69,6 @@ pub(crate) async fn get_shared_mcp_pool(
 
 #[path = "reload_exec_target.rs"]
 mod reload_exec_target;
-#[cfg(unix)]
-pub(super) use reload_exec_target::verified_cloud_target;
 pub(crate) use reload_exec_target::{reload_exec_target, server_update_candidate};
 
 /// Capability marker. `jcode cloud runtime reload` greps the running daemon's
