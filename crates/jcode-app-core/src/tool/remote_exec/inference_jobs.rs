@@ -127,7 +127,11 @@ impl Job {
         if let Some(writer) = self.writer.as_ref().and_then(|w| w.upgrade()) {
             // A failed send is not a failed inference. The item stays in the
             // journal until the original reader acknowledges its sequence.
-            let _ = writer.send(frame);
+            if writer.send(frame).is_err() {
+                crate::logging::debug(
+                    "Inference writer closed; retaining the unacknowledged suffix",
+                );
+            }
         }
     }
 
@@ -180,6 +184,15 @@ impl Default for InferenceJobs {
             state: StdMutex::default(),
         }
     }
+}
+
+// A closed transport cannot deliver this notice, but must not revoke
+// unrelated jobs which are about to detach on the same I/O failure.
+fn unavailable(writer: &Writer, id: u64) -> Result<()> {
+    if writer.send(Frame::InferGone { id }).is_err() {
+        crate::logging::debug("Inference writer closed before unavailable notice");
+    }
+    Ok(())
 }
 
 impl InferenceJobs {
@@ -238,8 +251,7 @@ impl InferenceJobs {
             "repeated inference start"
         );
         if state.jobs.len() >= MAX_JOBS {
-            let _ = writer.send(Frame::InferGone { id });
-            return Ok(());
+            return unavailable(writer, id);
         }
         // Publication and registration share this lock, even for a provider
         // that immediately returns an error or a cached response.
@@ -314,8 +326,7 @@ impl InferenceJobs {
     ) -> Result<()> {
         let mut state = self.lock();
         let Some(job) = state.jobs.get_mut(&id) else {
-            let _ = writer.send(Frame::InferGone { id });
-            return Ok(());
+            return unavailable(writer, id);
         };
         anyhow::ensure!(job.writer.is_none(), "inference is already attached");
         if job.lifetime.is_cancelled()
@@ -324,8 +335,7 @@ impl InferenceJobs {
                 .is_some_and(|deadline| Instant::now() < deadline)
         {
             state.jobs.remove(&id);
-            let _ = writer.send(Frame::InferGone { id });
-            return Ok(());
+            return unavailable(writer, id);
         }
         job.acknowledge(id, through, answer)?;
         anyhow::ensure!(

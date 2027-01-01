@@ -102,10 +102,14 @@ pub(super) fn attach(
             ..Default::default()
         }),
     });
-    progress
+    if progress
         .inference
         .set(InferenceLog(Some(state.clone())))
-        .ok()?;
+        .is_err()
+    {
+        super::oplog::log("gateway inference scope already registered");
+        return None;
+    }
     Some(Scope(state))
 }
 
@@ -119,7 +123,7 @@ impl InferenceLog {
     pub fn capture() -> Self {
         cancellation::current_progress()
             .and_then(|p| p.inference.get().cloned())
-            .unwrap_or_default()
+            .unwrap_or(Self(None))
     }
 
     /// Persist before enqueue. A storage error is not permission to fall back
@@ -196,7 +200,12 @@ impl InferenceCursor {
 impl Drop for InferenceCursor {
     fn drop(&mut self) {
         // The prior durable pending record is itself a fence if storage fails.
-        let _ = self.record(self.through, InferenceStep::Interrupted);
+        if self
+            .record(self.through, InferenceStep::Interrupted)
+            .is_err()
+        {
+            super::oplog::log("gateway retained a pending inference fence after interruption");
+        }
     }
 }
 

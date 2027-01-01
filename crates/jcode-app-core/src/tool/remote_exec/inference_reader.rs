@@ -40,11 +40,19 @@ impl Reader {
     }
 
     fn ack(&self) {
-        let _ = self.request.client.frames.send(Frame::InferAck {
-            id: self.request.id,
-            through: self.through,
-            answer: self.answer.clone(),
-        });
+        if self
+            .request
+            .client
+            .frames
+            .send(Frame::InferAck {
+                id: self.request.id,
+                through: self.through,
+                answer: self.answer.clone(),
+            })
+            .is_err()
+        {
+            crate::logging::debug("Inference ACK deferred to the next authenticated join");
+        }
     }
 
     async fn rejoin(&mut self, limit: Instant) -> Result<()> {

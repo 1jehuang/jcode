@@ -1061,17 +1061,14 @@ where
     } else {
         String::new()
     };
-    let jobs = lifecycle
-        .jobs
-        .as_ref()
-        .map(|jobs| {
-            format!(
-                ",{}:{}",
-                jcode_serverless::gateway::CAP_INFERENCE_JOBS_V1,
-                jobs.pin
-            )
-        })
-        .unwrap_or_default();
+    let jobs = match &lifecycle.jobs {
+        Some(jobs) => format!(
+            ",{}:{}",
+            jcode_serverless::gateway::CAP_INFERENCE_JOBS_V1,
+            jobs.pin
+        ),
+        None => String::new(),
+    };
     // Only offer group cancellation on platforms where we can enforce it.
     let terminal = if crate::tool::bash::TERMINAL_SUPPORTED {
         format!(",{}", jcode_serverless::gateway::CAP_BASH_TERMINAL_V1)
