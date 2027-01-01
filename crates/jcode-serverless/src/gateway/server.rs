@@ -179,6 +179,9 @@ impl ServerlessGateway {
         if !cfg!(test) {
             initial_metrics.session_usage.start_release_refresh();
         }
+        if handlers.mobile_device.is_some() && handlers.turn_executor.is_some() {
+            initial_metrics.device_verifier = handlers.account_verifier.clone();
+        }
         handlers.turn_executor = handlers.turn_executor.take().map(|executor| {
             TenantContext::with_turn_grants(initial_metrics.hardware.wrap(executor), signer.clone())
         });

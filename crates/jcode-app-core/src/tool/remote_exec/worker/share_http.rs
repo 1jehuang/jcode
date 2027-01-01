@@ -4,9 +4,9 @@ use super::{DEFAULT_SERVERLESS_URL, Device, Login, SIGN_IN_CHANGED, SecretString
 use crate::serverless_client::GrantExchange;
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use jcode_serverless::gateway::{
-    CAP_ENV_STATUS_V1, CAP_WORKER_WIRE_V1, CAPABILITIES_HEADER, DeviceScope, ENV_NAME_HEADER,
-    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice, WORKDIR_HEADER,
-    WorkerCapabilities,
+    CAP_ENV_STATUS_V1, CAP_WORKER_WIRE_V1, CAPABILITIES_HEADER, DeviceCheck, DeviceLease,
+    DeviceScope, ENV_NAME_HEADER, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER,
+    MobileDevice, WORKDIR_HEADER, WorkerCapabilities,
 };
 use reqwest::header::{CONNECTION, HeaderValue, UPGRADE};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Upgraded, Version};
@@ -148,6 +148,7 @@ fn upgrade(
         .version(Version::HTTP_11)
         .bearer_auth(token.expose())
         .header(GRANT_HEADER, grant)
+        .header(DeviceLease::HEADER, DeviceLease::VERSION)
         .header(UPGRADE, MOBILE_DEVICE_PROTOCOL)
         .header(CONNECTION, "Upgrade")
         .header(
@@ -165,14 +166,16 @@ fn upgrade(
         None => HeaderValue::from_static("v1"),
     };
     offer.set_sensitive(true);
-    request.header(MobileDevice::RECEIPT_HEADER, offer)
+    request
+        .header(MobileDevice::RECEIPT_HEADER, offer)
+        .header(MobileDevice::JOB_HEADER, "v1")
 }
 
 async fn upgraded(
     response: Response,
     device: &Device,
     expires: SystemTime,
-) -> Result<(Upgraded, Wire), Failure> {
+) -> Result<(Upgraded, Wire, DeviceLease), Failure> {
     expect(&response, StatusCode::SWITCHING_PROTOCOLS)?;
     let mut protocol = response.headers().get_all(UPGRADE).iter();
     let mut connection = response.headers().get_all(CONNECTION).iter();
@@ -186,6 +189,13 @@ async fn upgraded(
         return Err(BAD_UPGRADE);
     }
     let mut wire = Wire::Json;
+    let mut renewal = response.headers().get_all(DeviceLease::HEADER).iter();
+    let renewable = match renewal.next() {
+        None => false,
+        Some(value) if value == DeviceLease::VERSION && renewal.next().is_none() => true,
+        _ => return Err(BAD_UPGRADE),
+    };
+    let lease = DeviceLease::new(expires, renewable);
     for value in response.headers().get_all(WorkerCapabilities::WIRE_HEADER) {
         wire.acknowledge(value.as_bytes())
             .map_err(|_| BAD_UPGRADE)?;
@@ -209,13 +219,19 @@ async fn upgraded(
     } else {
         None
     };
+    let mut jobs = response.headers().get_all(MobileDevice::JOB_HEADER).iter();
+    let running = match jobs.next() {
+        None => false,
+        Some(value) if value == "v1" && socket.is_some() && jobs.next().is_none() => true,
+        _ => return Err(BAD_UPGRADE),
+    };
     // Hyper preserves any frame bytes that followed the headers in one read.
     let stream = response.upgrade().await?;
     match socket {
-        Some(id) => device.receipts.connected(id, expires),
+        Some(id) => device.receipts.connected(id, lease.clone(), running),
         None => device.receipts.clear(), // Legacy peer or downgraded connection.
     }
-    Ok((stream, wire))
+    Ok((stream, wire, lease))
 }
 
 pub(super) async fn connect(
@@ -223,15 +239,38 @@ pub(super) async fn connect(
     device: &Device,
     login: &Login,
     token: SecretString,
-) -> Result<(Upgraded, Wire, SystemTime), Failure> {
+) -> Result<(Upgraded, Wire, DeviceLease), Failure> {
     let response = exchange(client, &token).send().await?;
     let (grant, expires) = grant(response, &login.tenant).await?;
     login
         .refresh()
         .map_err(|_| Failure::Stop(SIGN_IN_CHANGED))?;
     let response = upgrade(client, device, &token, grant).send().await?;
-    let (stream, wire) = upgraded(response, device, expires).await?;
-    Ok((stream, wire, expires))
+    upgraded(response, device, expires).await
+}
+
+/// Recheck only the original login. No new device upgrade, vault import,
+/// transport messages or command dispatch. Never log the exchange response.
+pub(super) async fn renew(login: &Login, awake: super::Awake) -> DeviceCheck {
+    let Ok(token) = login.refresh() else {
+        return DeviceCheck::Denied;
+    };
+    let Ok(client) = client() else {
+        return DeviceCheck::Unavailable;
+    };
+    let checked = async {
+        let response = exchange(&client, &token).send().await?;
+        grant(response, &login.tenant).await
+    }
+    .await;
+    if awake.resumed() || login.refresh().is_err() {
+        return DeviceCheck::Denied;
+    }
+    match checked {
+        Ok((_, expires)) => DeviceCheck::Confirmed(expires),
+        Err(Failure::Retry) => DeviceCheck::Unavailable,
+        Err(_) => DeviceCheck::Denied,
+    }
 }
 
 #[cfg(test)]

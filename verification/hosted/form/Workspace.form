@@ -49,6 +49,21 @@ theorem ws_across (s t : LsState) (o : Nat) (turn target : WsRef) (first last : 
     (ws_at s o turn target first (ws_first (wsAt s o turn target first) (wsAt t o turn target last) h))
     (ws_at t o turn target last (ws_second (wsAt s o turn target first) (wsAt t o turn target last) h))
 
+# A renewal does not count as a selection. Even a successful refresh cannot
+# transfer the selected socket or the turn to a replacement registration.
+def wsRefresh (before after : LsState) (o : Nat) (turn link : WsRef)
+    (picked live remote inTime present sameOwner extends : Bit) : Bit :=
+  wsAcross before after o turn link picked
+    (wsRenew (wsActive live remote inTime) (wsAccount present remote sameOwner) extends)
+
+theorem ws_refresh (before after : LsState) (o : Nat) (turn link : WsRef)
+    (picked live remote inTime present sameOwner extends : Bit) :
+    Holds (wsRefresh before after o turn link picked live remote inTime present sameOwner extends) ->
+    WsAcross before after o turn link picked
+      (wsRenew (wsActive live remote inTime) (wsAccount present remote sameOwner) extends) :=
+  ws_across before after o turn link picked
+    (wsRenew (wsActive live remote inTime) (wsAccount present remote sameOwner) extends)
+
 # Laptop: an actual selection (not enumeration) precedes dispatch. The
 # request/env permit is checked at selection, device authority at dispatch.
 def wsLaptop (picked now : LsState) (o : Nat) (turn link : WsRef)
@@ -63,6 +78,33 @@ theorem ws_laptop (picked now : LsState) (o : Nat) (turn link : WsRef)
       (andB explicit (wsSelection active env current)) (wsDevice live scope online) :=
   ws_across picked now o turn link
     (andB explicit (wsSelection active env current)) (wsDevice live scope online)
+
+# The selected registration stays pinned. The return socket can claim only
+# the exact preceding job. No new selection or execution is implied.
+def wsReceiptKey (origin previous chat requested job query : Nat) : Bit :=
+  andB (beq origin previous) (andB (beq chat requested) (beq job query))
+
+theorem ws_receipt_key (origin previous chat requested job query : Nat)
+    (h : Holds (wsReceiptKey origin previous chat requested job query)) :
+    And (Eq Nat origin previous) (And (Eq Nat chat requested) (Eq Nat job query)) :=
+  ws_required (beq origin previous) (beq chat requested) (beq job query) h
+    (And (Eq Nat origin previous) (And (Eq Nat chat requested) (Eq Nat job query)))
+    (fun (a : Holds (beq origin previous)) (b : And (Holds (beq chat requested)) (Holds (beq job query))) =>
+      and_intro (beq_sound origin previous a)
+        (and_intro (beq_sound chat requested (and_left b)) (beq_sound job query (and_right b))))
+
+def wsClaim (admit now : LsState) (o : Nat) (turn original : WsRef)
+    (picked oldLive newLive matching unclaimed inTime : Bit) : Bit :=
+  wsAcross admit now o turn original picked
+    (andB oldLive (andB newLive (andB matching (andB unclaimed inTime))))
+
+theorem ws_claim (admit now : LsState) (o : Nat) (turn original : WsRef)
+    (picked oldLive newLive matching unclaimed inTime : Bit) :
+    Holds (wsClaim admit now o turn original picked oldLive newLive matching unclaimed inTime) ->
+    WsAcross admit now o turn original picked
+      (andB oldLive (andB newLive (andB matching (andB unclaimed inTime)))) :=
+  ws_across admit now o turn original picked
+    (andB oldLive (andB newLive (andB matching (andB unclaimed inTime))))
 
 # Git: the trusted proxy observation is independent of the ticket. A single
 # address can identify an account but not a particular session within it.

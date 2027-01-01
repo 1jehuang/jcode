@@ -398,7 +398,13 @@ worker does **not** give Cloud access to the computer. On a gateway with
 
 The foreground client connects outbound over HTTPS. The dedicated
 `POST /v1/mobile/device` upgrade requires a signed worker grant and a matching
-account bearer. Each connection expires with the grant (at most one hour).
+account bearer. A grant lasts at most one hour, not the lifetime of the socket.
+When both sides acknowledge `x-jcode-device-lease: v1`, they independently
+reverify the original login two minutes before expiry. A successful check
+extends the live permission, not the connection or any command's timeout.
+It does not require another enrollment or switch. Temporary verification
+failures retry only inside the existing permission. A denial or actual expiry
+ends access. If either side lacks this feature the old fixed expiry applies.
 The client obtains a fresh grant when reconnecting and stops if the saved
 login is removed or changes. Device names are unique per account (up to
 8 simultaneous shares). A replacement connection needs a new explicit switch.
@@ -452,16 +458,43 @@ chat ID, old receipt or matching directory cannot authorize a call.
 
 The gateway checks the independently verified account against the signed
 grant on both connections. Only the current authorized workspace can select
-or use its account's device. The laptop checks the pinned account, login,
+or use its account's device. During an admitted turn with `env` access,
+the gateway rechecks the original account 45 seconds before the turn's
+computer permission expires, or immediately if a cached grant is already
+in that window. A matching response **before** expiry renews that permission
+for one hour from confirmation without a phone prompt. Timeouts and transient
+failures retry with bounded backoff inside the old lease. A denial or changed
+identity closes access. The check starts only after the first usage reservation.
+It continues during a passive todo wait without polling the executor or
+waiving the next reservation. There is no grace period, replay or renewal after
+the executor stops, and no credentials are saved for restart. This does not
+renew GitHub, handoff, inference or the laptop connection. If the laptop
+reconnects on the same gateway, the agent can list, wait and explicitly
+switch again in the same turn. A connection on a different gateway is not
+automatically visible to the old turn.
+
+The laptop checks the pinned account, login,
 local enrollment, grant lifetime, private worker namespace and directory on
 every call. Neither the service file nor the enrollment stores a bearer token.
 See `verification/hosted/README.md` for the exact bounded policy checks.
 
-If Wi-Fi drops after Bash has exited, an upgraded owner laptop can return
-the completed result to the original turn. Both peers must support this.
-The gateway waits up to 10 seconds within the original deadline. It asks
-only for the original request ID in the original chat. It never sends the
-command again or selects the reconnected laptop for subsequent work.
+If Wi-Fi drops, an upgraded owner laptop can return a completed Bash result
+to the original turn. When both upgrades also negotiate `x-jcode-owner-jobs: v1`,
+the enrollment can keep up to 16 **running** commands per connection. An I/O
+loss gives the same gateway up to 10 seconds to reconnect and claim the job,
+not 10 seconds to finish it. A claim waits for the original process within
+its original deadline and the issuing grant. It asks only for the original
+request ID in the original chat. It never sends the command again or selects
+the reconnected laptop for later work.
+
+Stop cancels the job, including a resumed wait. While offline no control can
+be delivered. A cancelled waiter can send a cancellation to the verified
+successor, and the worker independently stops unclaimed jobs at the earlier
+of the reconnect cutoff and grant expiry. A second link loss ends a resumed
+wait. Logout, suspension, a changed enrollment, malformed requests and
+revocation clear retained work. Ordinary shares, older clients, other tools
+and excess calls retain socket-scoped cancellation. This is not a durable
+queue and does not survive a worker restart.
 
 The device keeps up to 16 small Bash replies per connection in memory
 (64 KiB each, available for 60 seconds). Only the immediately preceding

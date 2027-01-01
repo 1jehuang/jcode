@@ -8,7 +8,7 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[2]  # verification/
-RUST = ('Account', 'Turn', 'Active', 'Selection', 'Device', 'Guest', 'Source', 'Git')
+RUST = ('Account', 'Turn', 'Active', 'Renew', 'Selection', 'Device', 'Guest', 'Source', 'Git')
 MODELS = ('Bound', 'Git')
 
 

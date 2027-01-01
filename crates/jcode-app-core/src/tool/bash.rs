@@ -991,9 +991,10 @@ impl BashTool {
         };
 
         if shared {
-            // No detached JoinHandle or local background promotion. Cancel,
-            // disconnect and timeout all drop this work. Drain before wait so
-            // the group leader's PID cannot be recycled while the guard is live.
+            // No detached JoinHandle or local background promotion. The
+            // share supervisor owns cancellation, including any negotiated
+            // owner reconnect window. A timeout still drops this work. Drain
+            // before wait to prevent PID reuse while the group guard is live.
             drop(stdin_handle);
             let work = async {
                 #[cfg(unix)]

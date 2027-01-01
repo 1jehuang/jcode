@@ -5,6 +5,7 @@ use super::super::{
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
 use jcode_env::EnvVarGuard as Env;
+use jcode_serverless::gateway::{DeviceCheck, DeviceLease};
 use serde_json::json;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::time::{Duration, SystemTime};
@@ -169,7 +170,7 @@ async fn owner_and_key_persist_across_restart_and_are_rechecked_before_each_call
             device: &device,
             lease: Lease::SignedIn {
                 login: &login,
-                expires,
+                permission: DeviceLease::new(expires, true),
                 awake,
             },
         }
@@ -280,14 +281,14 @@ async fn owner_recovers_after_network_loss_and_drops_idle_worker_on_revocation()
             3 => Ok((
                 streams.next().unwrap(),
                 Wire::FormV1,
-                SystemTime::now() + Duration::from_secs(5),
+                DeviceLease::new(SystemTime::now() + Duration::from_secs(5), false),
             )),
             4 => {
                 signal.take().unwrap().send(()).unwrap();
                 Ok((
                     streams.next().unwrap(),
                     Wire::Json,
-                    SystemTime::now() + Duration::from_secs(60),
+                    DeviceLease::new(SystemTime::now() + Duration::from_secs(60), false),
                 ))
             }
             _ => panic!("retried after revocation"),
@@ -307,6 +308,75 @@ async fn owner_recovers_after_network_loss_and_drops_idle_worker_on_revocation()
     for mut peer in [first, second] {
         assert_eq!(timeout(LOGIN_INTERVAL, peer.read(&mut [0u8])).await??, 0);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn renewal_preserves_the_running_shell_its_receipt_and_the_next_rpc() -> Result<()> {
+    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::sync::Notify;
+    let f = Fixture::new()?;
+    fs::write(&f.account, LOGIN)?;
+    f.enable()?;
+    let (device, login) = f.install.authorize()?;
+    let (peer, worker) = tokio::io::duplex(8192);
+    let mut peer = BufReader::new(peer);
+    let wire = Wire::FormV1;
+    let session = "owner-a::owner::turn";
+    let lease = DeviceLease::new(SystemTime::now() + Duration::from_secs(10), true);
+    let epoch = uuid::Uuid::new_v4();
+    device.receipts.connected(epoch, lease.clone(), true);
+    let confirm = Notify::new();
+    let serving =
+        device.serve_authorized(worker, wire, &login, Awake::default(), &lease, || async {
+            confirm.notified().await;
+            DeviceCheck::Confirmed(SystemTime::now() + Duration::from_secs(3600))
+        });
+    let exercise = async {
+        let mut bytes = Vec::new();
+        let call: Frame = serde_json::from_value(json!({
+            "type":"call", "name":"bash", "id":12, "message_id":"m", "tool_call_id":"once",
+            "session_id":session, "working_dir":device.workdir,
+            "input":{"command":"printf x >> started; while [ ! -e finish ]; do sleep 0.02; done; printf confirmed; exit 7"}
+        }))?;
+        wire.encode(&call, &mut bytes)?;
+        peer.write_all(&bytes).await?;
+        while !f.install.home.join("started").is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Control I/O must not block ordinary traffic on the active socket.
+        wire.encode(&Frame::EnvPing { id: 13 }, &mut bytes)?;
+        peer.write_all(&bytes).await?;
+        assert!(matches!(
+            wire.read(&mut peer).await?,
+            Some(Frame::EnvPong { id: 13 })
+        ));
+        confirm.notify_one();
+        while lease.remaining() < Duration::from_secs(600) {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+        assert_eq!(device.receipts.origin(), Some(epoch));
+        fs::write(f.install.home.join("finish"), b"")?;
+        assert!(
+            matches!(wire.read(&mut peer).await?, Some(Frame::Result { id:12, output, metadata: Some(m), .. }) if output.contains("confirmed") && m["exit_code"] == 7)
+        );
+        wire.encode(&Frame::EnvPing { id: 14 }, &mut bytes)?;
+        peer.write_all(&bytes).await?;
+        assert!(matches!(
+            wire.read(&mut peer).await?,
+            Some(Frame::EnvPong { id: 14 })
+        ));
+        assert_eq!(fs::read(f.install.home.join("started"))?, b"x");
+        peer.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(30), async {
+        tokio::try_join!(serving, exercise)
+    })
+    .await??;
     Ok(())
 }
 

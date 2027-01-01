@@ -3,7 +3,9 @@
 //! may publish a device. No worker-supplied string ever selects a tenant.
 use super::*;
 
+mod lease;
 mod scope;
+pub use lease::{DeviceCheck, DeviceLease};
 pub use scope::DeviceScope;
 
 #[cfg(test)]
@@ -29,12 +31,13 @@ pub type MobileDeviceHandler = Arc<
         + Sync,
 >;
 
-// An owner may carry a completed Bash receipt through one reconnect. The
+// An owner may carry a Bash receipt through one reconnect. The
 // gateway chooses a fresh, opaque socket identity after authentication. This
 // is neither a worker registration credential nor authority to route calls.
 struct ReceiptLink {
     socket: Uuid,
     previous: Option<Uuid>,
+    jobs: bool,
 }
 
 /// Issued only after a matching account bearer and signed worker grant.
@@ -47,15 +50,22 @@ pub struct MobileDevice {
     status: bool,
     form_v1: bool,
     receipts: Option<ReceiptLink>,
-    expires: Instant,
+    lease: DeviceLease,
     draining: Arc<AtomicBool>,
 }
 
 impl MobileDevice {
     pub const RECEIPT_HEADER: &'static str = "x-jcode-owner-receipts";
+    pub const JOB_HEADER: &'static str = "x-jcode-owner-jobs";
+    pub const RECONNECT: Duration = Duration::from_secs(10);
 
     pub fn supports_receipts(&self) -> bool {
         self.is_owner_device() && self.receipts.is_some()
+    }
+
+    /// Both the issuing and retrieving connections must offer this behavior.
+    pub fn supports_running_receipts(&self) -> bool {
+        self.is_owner_device() && self.receipts.as_ref().is_some_and(|link| link.jobs)
     }
 
     /// The caller also checks the original turn and both live grants. Never
@@ -89,7 +99,7 @@ impl MobileDevice {
         self.form_v1
     }
     pub fn remaining(&self) -> Duration {
-        self.expires.saturating_duration_since(Instant::now())
+        self.lease.remaining()
     }
     pub fn draining(&self) -> bool {
         self.draining.load(Ordering::Acquire)
@@ -109,7 +119,7 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        workspace.authority().permits_device(
+        workspace.device_authority().permits_device(
             self.scope.permits_turn(
                 self.owner.as_key(),
                 workspace.tenant().as_key(),
@@ -159,11 +169,20 @@ impl MobileDevice {
         }
         let mut headers =
             WorkerCapabilities::upgrade_response(MOBILE_DEVICE_PROTOCOL, self.form_v1);
+        if self.lease.renewable() {
+            headers.insert_str(
+                headers.len() - 2,
+                &format!("{}: {}\r\n", DeviceLease::HEADER, DeviceLease::VERSION),
+            );
+        }
         if let Some(link) = &self.receipts {
             headers.insert_str(
                 headers.len() - 2,
                 &format!("{}: {}\r\n", Self::RECEIPT_HEADER, link.socket),
             );
+            if link.jobs {
+                headers.insert_str(headers.len() - 2, &format!("{}: v1\r\n", Self::JOB_HEADER));
+            }
         }
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
@@ -191,6 +210,8 @@ pub(super) struct Headers {
     status: Option<bool>,
     form_v1: bool,
     receipts: bool,
+    jobs: bool,
+    renewable: bool,
     previous: Option<Uuid>,
 }
 
@@ -200,6 +221,10 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            DeviceLease::HEADER => {
+                val == DeviceLease::VERSION && !std::mem::replace(&mut self.renewable, true)
+            }
+            MobileDevice::JOB_HEADER => val == "v1" && !std::mem::replace(&mut self.jobs, true),
             MobileDevice::RECEIPT_HEADER => {
                 if std::mem::replace(&mut self.receipts, true) {
                     return false;
@@ -279,7 +304,7 @@ impl Headers {
             )
             .await;
         };
-        if self.receipts && scope != DeviceScope::Owner {
+        if (self.receipts && scope != DeviceScope::Owner) || (self.jobs && !self.receipts) {
             return respond(
                 &mut stream,
                 "400 Bad Request",
@@ -313,11 +338,15 @@ impl Headers {
         }
         let verified =
             tokio::time::timeout(REQUEST_READ_TIMEOUT, verify(account.expose().to_owned())).await;
-        drop(account);
-        let remaining = expires.saturating_sub(now_unix_s()).min(3600);
-        let account = verified.ok().and_then(Result::ok);
-        if !workspace_access::authenticated(tenant.as_key(), account.as_ref().map(TenantId::as_key))
-            || remaining == 0
+        let until = UNIX_EPOCH
+            .checked_add(Duration::from_secs(expires))
+            .unwrap_or(UNIX_EPOCH);
+        let lease = DeviceLease::new(until, self.renewable);
+        let identity = verified.ok().and_then(Result::ok);
+        if !workspace_access::authenticated(
+            tenant.as_key(),
+            identity.as_ref().map(TenantId::as_key),
+        ) || lease.remaining().is_zero()
         {
             return respond(
                 &mut stream,
@@ -328,7 +357,7 @@ impl Headers {
             .await;
         }
         let device = MobileDevice {
-            owner: tenant,
+            owner: tenant.clone(),
             scope,
             name,
             directory,
@@ -337,10 +366,31 @@ impl Headers {
             receipts: self.receipts.then(|| ReceiptLink {
                 socket: Uuid::new_v4(),
                 previous: self.previous,
+                jobs: self.jobs,
             }),
             draining,
-            expires: Instant::now() + Duration::from_secs(remaining),
+            lease: lease.clone(),
         };
-        attach(device, stream).await
+        // No bearer in MobileDevice, the RPC dispatcher, or any detached task.
+        // The original authenticated request alone owns both futures. This
+        // also works while a gateway drains and new HTTP traffic goes elsewhere.
+        let credential = self.renewable.then_some(account);
+        let maintain = lease.maintain(|| async {
+            let Some(token) = &credential else {
+                return DeviceCheck::Denied;
+            };
+            match verify(token.expose().to_owned()).await {
+                Ok(checked) if checked == tenant => DeviceCheck::Confirmed(
+                    SystemTime::now() + Duration::from_secs(workspace_access::GRANT_TTL_SECS),
+                ),
+                Err(e) if e.is::<AccountCheckUnavailable>() => DeviceCheck::Unavailable,
+                _ => DeviceCheck::Denied,
+            }
+        });
+        tokio::select! {
+            biased;
+            _ = maintain => Ok(()),
+            result = attach(device, stream) => result,
+        }
     }
 }

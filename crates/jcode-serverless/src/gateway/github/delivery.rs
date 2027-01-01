@@ -76,7 +76,7 @@ impl Deliveries {
         workspace: &mut MobileWorkspace,
         command: Uuid,
     ) -> Option<Arc<Access>> {
-        if workspace.is_mobile() || !workspace.device_authorized() {
+        if workspace.is_mobile() || !workspace.git_authority().active(now_unix_s()) {
             return None;
         }
         let key = Key {
@@ -107,7 +107,7 @@ impl Deliveries {
             };
             let turn = turn
                 .upgrade()
-                .filter(|turn| turn.owner.device_authorized())
+                .filter(|turn| turn.owner.git_authority().active(now_unix_s()))
                 .ok_or(CONFLICT)?;
             return turn.credentials.set(Some(login)).map_err(|_| CONFLICT);
         }
