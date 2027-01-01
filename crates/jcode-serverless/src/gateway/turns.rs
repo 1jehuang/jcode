@@ -865,13 +865,19 @@ pub(super) async fn handle_live_turn(
     // Only migrate work that predates cutover. A fresh turn or resume that
     // reached an already draining fallback could otherwise migrate to itself
     // after every tool round, with no healthy successor to take over.
+    let workspace = migration.workspace && ctx.sandbox_workspace(session_id).is_some();
     let (drain, grant_expires) = {
         let metrics = metrics.lock().unwrap_or_else(|e| e.into_inner());
         let can_migrate = migration.enabled
             && !token.is_empty()
             && !metrics.draining.load(std::sync::atomic::Ordering::Acquire);
         let expires = can_migrate.then_some(migration.grant_expires);
-        metrics.track_runtime(&active.progress, migration.protocol, expires);
+        metrics.track_runtime(
+            &active.progress,
+            migration.protocol,
+            expires,
+            workspace.then_some(direct),
+        );
         (metrics.draining.clone(), expires)
     };
     let boundary = handoff::Boundary {
@@ -881,7 +887,7 @@ pub(super) async fn handle_live_turn(
         grant_expires,
         resumed: resumed.into(),
         claimed: claimed.into(),
-        workspace: migration.workspace && ctx.sandbox_workspace(session_id).is_some(),
+        workspace,
         outgoing: outgoing.clone(),
     };
     let mut receipt = None;

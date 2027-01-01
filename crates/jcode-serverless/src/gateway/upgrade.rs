@@ -23,6 +23,10 @@ pub struct Runtime {
     pub protocol: u16,
     pub min_protocol: u16,
     pub checkpoint: u16,
+    /// Set only on a drain target, from the controller's verified capability
+    /// intersection. A protocol number alone does not install a resume route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<String>,
 }
 
 fn revision(value: &str) -> bool {
@@ -46,6 +50,7 @@ impl Runtime {
             protocol: PROTOCOL,
             min_protocol: MIN_PROTOCOL,
             checkpoint: CHECKPOINT,
+            handoffs: Vec::new(),
         }
     }
 
@@ -59,6 +64,17 @@ impl Runtime {
             && self.min_protocol > 0
             && self.min_protocol <= self.protocol
             && self.checkpoint > 0
+            && self.handoffs.len() <= 2
+            && self
+                .handoffs
+                .iter()
+                .all(|name| matches!(name.as_str(), WORKSPACE | MOBILE))
+            && self.handoffs.windows(2).all(|pair| pair[0] < pair[1])
+    }
+
+    pub(super) fn can_resume(&self, mobile: bool) -> bool {
+        let capability = if mobile { MOBILE } else { WORKSPACE };
+        self.protocol >= 2 && self.handoffs.iter().any(|c| c == capability)
     }
 
     pub fn accepts(&self, offered: u16) -> bool {
@@ -124,6 +140,7 @@ impl Stage {
 pub(super) struct Client {
     offered: Option<u16>,
     expires: Option<u64>,
+    workspace: Option<bool>,
 }
 
 impl Client {
@@ -138,6 +155,11 @@ impl Client {
             if next.checkpoint != CHECKPOINT {
                 return Stage::CheckpointMismatch;
             }
+        }
+        if let Some(mobile) = self.workspace
+            && !target.is_some_and(|t| t.can_resume(mobile))
+        {
+            return Stage::ConnectionBound;
         }
         match self.expires {
             None => Stage::ConnectionBound,
@@ -179,8 +201,13 @@ impl GatewayMetrics {
         progress: &LiveProgress,
         offered: Option<u16>,
         expires: Option<u64>,
+        workspace: Option<bool>,
     ) {
-        progress.upgrade.get_or_init(|| Client { offered, expires });
+        progress.upgrade.get_or_init(|| Client {
+            offered,
+            expires,
+            workspace,
+        });
         progress.announce(
             self.draining.load(Ordering::Acquire),
             self.successor.as_ref(),

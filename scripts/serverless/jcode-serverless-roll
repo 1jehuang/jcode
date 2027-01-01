@@ -21,6 +21,7 @@ HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
 GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1'}
 RUNTIME_UPGRADE = 'runtime.upgrade.v1'
+RESUME_ROUTES = {'handoff.mobile.v1', 'handoff.workspace.v1'}
 MOBILE_CLOUD = 'mobile.cloud.v1'
 MOBILE_OWNER = 'mobile.owner.v1'
 NATIVE_INBOX = 'native.inbox.v1'
@@ -229,6 +230,13 @@ def request(port, path, token=None, method='GET', body=None):
         conn.close()
 
 
+def drain_target(runtime, caps):
+    # Keep health identity immutable. Only the controller may add the routes
+    # it actually verified, including on a reverse drain after rollback.
+    routes = sorted(RESUME_ROUTES & caps)
+    return dict(runtime, handoffs=routes) if routes else runtime
+
+
 def valid_runtime(runtime):
     numbers = ('protocol', 'min_protocol', 'checkpoint')
     return (isinstance(runtime, dict) and runtime.keys() == {'revision', 'semver', *numbers}
@@ -269,6 +277,7 @@ def probe(port, token, revision, required=()):
         runtime = health.get('runtime')
         require(valid_runtime(runtime) and runtime['revision'] == revision
                 and runtime['semver'] == status.get('runtime_semver'), 'invalid gateway runtime')
+        runtime = drain_target(runtime, caps)
     if required:
         require(type(status.get('resumed_on_boot')) is int and status['resumed_on_boot'] == 0,
                 'candidate recovered live turns')
@@ -292,7 +301,7 @@ def drain(port, token, desired, target=None):
     require(isinstance(result, dict) and result.get('draining') is desired, action + ' refused')
     if target is not None:
         # Python equality alone would accept true or 1.0 in place of the integer 1.
-        require(valid_runtime(result.get('target')) and result['target'] == target,
+        require(result.get('target') == target and valid_runtime({k: v for k, v in result['target'].items() if k != 'handoffs'}),
                 'drain target mismatch')
     return desired
 

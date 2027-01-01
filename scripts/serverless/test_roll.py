@@ -609,6 +609,31 @@ class RollTest(unittest.TestCase):
         self.assertNotIn(('stop', self.new), self.events)
         self.assertNotIn(('stop', self.old), self.events)
 
+    def test_rollback_only_allows_resume_routes_verified_on_restored_front(self):
+        self.upgrade()
+        self.old_caps.append('handoff.workspace.v1')
+        self.caps.extend(['handoff.workspace.v1', 'handoff.mobile.v1'])
+        self.broken = 2
+        with self.assertRaisesRegex(self.r.Refused, 'health check failed'):
+            self.roll()
+        self.assertEqual(self.posts, [
+            (8803, '/v1/admin/drain', dict(self.runtimes[8804], handoffs=sorted(self.r.RESUME_ROUTES))),
+            (8803, '/v1/admin/undrain', None),
+            (8804, '/v1/admin/drain', dict(self.runtimes[8803], handoffs=['handoff.workspace.v1']))])
+
+    def test_resume_routes_are_not_taken_from_runtime_fields(self):
+        self.upgrade()
+        self.runtimes[8804]['handoffs'] = ['handoff.mobile.v1']
+        self.refused_before_switch('invalid gateway runtime', retained=True)
+
+    def test_changed_candidate_resume_route_prevents_both_handoffs(self):
+        self.upgrade()
+        self.caps.append('handoff.mobile.v1')
+        self.on_enable = lambda: self.caps.remove('handoff.mobile.v1')
+        with self.assertRaisesRegex(self.r.Refused, 'runtime changed'):
+            self.roll()
+        self.assertEqual(self.posts, [])
+
     def test_runtime_drain_targets_verified_front_at_protocol_boundary(self):
         self.upgrade()
         self.runtimes[8804].update(min_protocol=2, protocol=3)

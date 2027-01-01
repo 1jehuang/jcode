@@ -5,6 +5,7 @@ fn target() -> Runtime {
     Runtime {
         revision: "0123456789".into(),
         semver: "2.3.4".into(),
+        handoffs: vec![upgrade::MOBILE.into(), upgrade::WORKSPACE.into()],
         ..Runtime::current()
     }
 }
@@ -268,6 +269,15 @@ async fn uncertain_tool_outcome_is_never_a_migration_boundary() {
 #[tokio::test]
 async fn phone_resume_uses_immutable_message_and_original_identity_across_two_rolls() -> Result<()>
 {
+    phone_roll(true).await
+}
+
+#[tokio::test]
+async fn rollback_to_v2_without_phone_route_finishes_on_current_owner() -> Result<()> {
+    phone_roll(false).await
+}
+
+async fn phone_roll(supports_mobile: bool) -> Result<()> {
     let first = Fixture::new(600).await;
     let next = Fixture::on_volume(600, first.root.clone()).await;
     let last = Fixture::on_volume(600, first.root.clone()).await;
@@ -305,6 +315,24 @@ async fn phone_resume_uses_immutable_message_and_original_identity_across_two_ro
     let pending = || read(format!("handoffs/{id}.json"));
     let stream = initial().send().await?.error_for_status()?;
     first.route(Some(&target())).await;
+    if !supports_mobile {
+        first.route(None).await;
+        let restored = Runtime {
+            handoffs: vec![upgrade::WORKSPACE.into()],
+            ..target()
+        };
+        first.route(Some(&restored)).await;
+        first.finish_round.notify_one();
+        assert_eq!(terminal_body(stream).await["response"], "finished here");
+        assert!(
+            first
+                .store
+                .read_optional(format!("handoffs/{id}.json"))?
+                .is_none()
+        );
+        assert_eq!(first.issued.lock().unwrap().len(), 1);
+        return Ok(());
+    }
     first.finish_round.notify_one();
     let receipt = terminal_body(stream).await;
     let token = receipt["mobile_handoff"].as_str().unwrap();

@@ -192,6 +192,7 @@ mod tests {
             protocol: PROTOCOL + 1,
             min_protocol: minimum,
             checkpoint: 1,
+            handoffs: Vec::new(),
         }
     }
     #[tokio::test]
