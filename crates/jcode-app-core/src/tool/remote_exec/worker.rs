@@ -503,13 +503,7 @@ where
                     let lifetime =
                         crate::serverless_client::inference_lifetime(&capability, session)
                             .context("inference binding is no longer live")?;
-                    pool.start(id, &results, paths, async move {
-                        tokio::select! {
-                            biased;
-                            _ = lifetime.cancelled() => id,
-                            result = work => result,
-                        }
-                    })?;
+                    pool.start(id, &results, paths, lifetime, work)?;
                 } else {
                     running.insert(id, (tasks.spawn(work), None));
                 }
