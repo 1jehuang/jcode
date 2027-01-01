@@ -56,17 +56,16 @@ pub(super) async fn send_final_usage(
     tx: &mpsc::Sender<Result<StreamEvent>>,
     state: &SseStreamState,
 ) {
-    if let Some(speed) = &state.speed {
-        if tx
+    if let Some(speed) = &state.speed
+        && tx
             .send(Ok(StreamEvent::ServiceTier {
                 tier: speed.clone(),
                 requested: None,
             }))
             .await
             .is_err()
-        {
-            return;
-        }
+    {
+        return;
     }
     if [
         state.input_tokens,
