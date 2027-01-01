@@ -4,12 +4,16 @@ import select
 import socket
 import socketserver
 import threading
+import time
 
 
 class CutWorker(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
-    def __init__(self, address):
+    def __init__(self, address, outage=0):
+        self.outage = outage
+        self.reopen_at = None
+        self.rejected = 0
         self.gateway = address
         self.worker = None
         self.repairs = 0
@@ -21,6 +25,7 @@ class CutWorker(socketserver.ThreadingTCPServer):
     def interrupt(self):
         with self.lock:
             assert self.worker is not None, 'no upgraded worker'
+            self.reopen_at = time.monotonic() + self.outage
             for peer in self.worker:
                 with contextlib.suppress(OSError):
                     peer.shutdown(socket.SHUT_RDWR)
@@ -44,8 +49,14 @@ class Relay(socketserver.BaseRequestHandler):
             head = headers.split(b'\r\n\r\n', 1)[0].lower()
             if head.split(b'\r\n', 1)[0].endswith(b'/worker http/1.1'):
                 with self.server.lock:
+                    if self.server.reopen_at is not None:
+                        assert b'\r\nx-jcode-turn-id:' in head, 'ordinary replacement after disconnect'
+                        if time.monotonic() < self.server.reopen_at:
+                            self.server.rejected += 1
+                            client.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                            return
+                        self.server.repairs += 1
                     self.server.worker = client, host
-                    self.server.repairs += int(b'\r\nx-jcode-turn-id:' in head)
             host.sendall(headers)
             while True:
                 ready, _, _ = select.select([client, host], [], [], 60)

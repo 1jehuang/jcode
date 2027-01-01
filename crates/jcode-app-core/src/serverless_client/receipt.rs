@@ -24,7 +24,11 @@ const POLL_DELAY: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESULT_TRANSFER_LIMIT: Duration = Duration::from_secs(120);
 const OFFLINE_RECHECK: Duration = Duration::from_secs(20);
-const MAX_WORKER_ATTEMPTS: u32 = 7;
+// Both schedules end after 31.75s of sleeps. Worker inference cannot
+// afford the native schedule's gap from 15.75s to 31.75s: its job expires
+// after 30s. Keep a finite turn-wide budget even on a flapping connection.
+const MAX_NATIVE_ATTEMPTS: u32 = 7;
+const MAX_WORKER_ATTEMPTS: u32 = 18;
 
 // This endpoint has no continuation variant. In particular a handoff field
 // must not be accepted, even alongside an otherwise valid final response.
@@ -63,8 +67,13 @@ pub(super) struct WorkerRepair<'a> {
 }
 
 impl WorkerRepair<'_> {
-    fn backoff(attempts: u32) -> Option<Duration> {
-        (attempts < MAX_WORKER_ATTEMPTS).then(|| Duration::from_millis(250 << attempts))
+    fn backoff(provider: &str, attempts: u32) -> Option<Duration> {
+        let (limit, shift) = if provider == "worker" {
+            (MAX_WORKER_ATTEMPTS, attempts.min(3))
+        } else {
+            (MAX_NATIVE_ATTEMPTS, attempts)
+        };
+        (attempts < limit).then(|| Duration::from_millis(250 << shift))
     }
 
     async fn reconnect(&mut self, grant: &str) {
@@ -84,7 +93,7 @@ impl WorkerRepair<'_> {
         client: &reqwest::Client,
         live_grant: Option<String>,
     ) {
-        let Some(delay) = Self::backoff(self.attempts) else {
+        let Some(delay) = Self::backoff(&turn.request.provider, self.attempts) else {
             return;
         };
         if tokio::time::Instant::now() < self.retry_at || !self.worker.disconnected() {
@@ -110,7 +119,7 @@ impl WorkerRepair<'_> {
         // Bound every /progress probe, but only actual upgrades spend the
         // shared budget. A later /result 202 may be the first sign of recovery.
         let mut probes = 0;
-        while let Some(delay) = Self::backoff(self.attempts.max(probes)) {
+        while let Some(delay) = Self::backoff(&turn.request.provider, self.attempts.max(probes)) {
             if !self.worker.wait_for_exit().await {
                 return;
             }
@@ -586,6 +595,35 @@ impl Submission<'_> {
             }
             tokio::time::sleep(POLL_DELAY).await;
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn worker_repair_probes_cover_the_inference_grace_without_unbounded_retries() {
+    let schedule = |provider: &str| {
+        (0..=MAX_WORKER_ATTEMPTS)
+            .map_while(|attempt| WorkerRepair::backoff(provider, attempt))
+            .map(|delay| delay.as_millis())
+            .collect::<Vec<_>>()
+    };
+    let native = schedule("anthropic");
+    assert_eq!(native, [250, 500, 1000, 2000, 4000, 8000, 16000]);
+    let worker = schedule("worker");
+    let mut elapsed = 0;
+    let mut last_live_probe = 0;
+    for gap in worker {
+        assert!((250..=2000).contains(&gap));
+        elapsed += gap;
+        if elapsed < 30_000 {
+            last_live_probe = elapsed;
+        }
+    }
+    assert!(last_live_probe >= 29_000);
+    assert_eq!(elapsed, native.iter().sum::<u128>());
+    // A refused upgrade exhausts the shared watch and lookup budget.
+    for provider in ["worker", "openai"] {
+        assert!(WorkerRepair::backoff(provider, MAX_WORKER_ATTEMPTS).is_none());
     }
 }
 

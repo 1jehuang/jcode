@@ -1138,7 +1138,10 @@ check the original workspace before continuing.
 Use `python3 -B scripts/serverless_inference_canary.py /path/to/jcode
 --expected-revision <short-sha> --disconnect-worker` to cut a real loopback
 worker socket after Gemini accepts the first request. The canary verifies the
-provider call count and the durable reattachment. Use `--client-binary <path>`
+provider call count and the durable reattachment. Add `--worker-outage-seconds 18`
+to keep rejecting worker upgrades after the cut. The submitting client keeps
+checking while the original turn is live, with retry sleeps capped at two
+seconds for worker inference. Use `--client-binary <path>`
 without fault injection to exercise an older client or gateway.
 
 ## Mid-turn handoff (`handoff.v1`)

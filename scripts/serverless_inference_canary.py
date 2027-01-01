@@ -82,7 +82,7 @@ class APIs(http.server.BaseHTTPRequestHandler):
         self.reply('data: ' + json.dumps(event) + '\n\n', 'text/event-stream')
 
 
-def run(root, binary, expected_revision=None, client_binary=None, disconnect=False):
+def run(root, binary, expected_revision=None, client_binary=None, disconnect=False, outage=0):
     client_binary = client_binary or binary
     apis.cut = None
     base = f'http://127.0.0.1:{apis.server_port}'
@@ -125,7 +125,7 @@ def run(root, binary, expected_revision=None, client_binary=None, disconnect=Fal
             raise RuntimeError('gateway failed to start')
         if disconnect:
             from serverless.inference_cut import CutWorker
-            apis.cut = CutWorker(('127.0.0.1', int(match[1].split(':')[1])))
+            apis.cut = CutWorker(('127.0.0.1', int(match[1].split(':')[1])), outage)
         client_url = apis.cut.url if apis.cut else url
         result = subprocess.run([client_binary, '--serverless', '--serverless-url', client_url, 'run',
                                  'Read proof.txt using the read tool and then confirm.'],
@@ -166,6 +166,9 @@ def run(root, binary, expected_revision=None, client_binary=None, disconnect=Fal
               'env status, tenant session search, streamed answer')
         if apis.cut:
             assert apis.cut.repairs == 1, 'expected one exact turn repair'
+            if outage:
+                assert apis.cut.rejected > 0, 'outage did not exercise transient worker rejection'
+                print('Worker outage (s)', outage, 'transient upgrade rejections', apis.cut.rejected)
             ledger, = (root / 'store/tenants/canary/inference').glob('*.json')
             saved = json.loads(ledger.read_bytes())
             assert saved['dispatched'] == saved['finished'] == len(calls)
@@ -195,8 +198,12 @@ if __name__ == '__main__':
     parser.add_argument('binary', type=Path)
     parser.add_argument('--expected-revision', help='Exact short Git hash expected in --version')
     parser.add_argument('--disconnect-worker', action='store_true', help='Cut the worker after the provider accepts the request')
+    parser.add_argument('--worker-outage-seconds', type=int, default=0, metavar='N',
+                        help='With --disconnect-worker, refuse worker upgrades for N seconds (1-28)')
     parser.add_argument('--client-binary', type=Path, help='Run a different CLI generation against this gateway')
     args = parser.parse_args()
+    if not 0 <= args.worker_outage_seconds <= 28 or (args.worker_outage_seconds and not args.disconnect_worker):
+        parser.error('Use --disconnect-worker with a worker outage of up to 28 seconds')
     if not __debug__:
         parser.error('Canary checks require Python assertions. Remove -O or PYTHONOPTIMIZE.')
     if args.expected_revision is not None and not re.fullmatch('[0-9a-f]{7,40}', args.expected_revision):
@@ -206,4 +213,5 @@ if __name__ == '__main__':
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), APIs) as apis, tempfile.TemporaryDirectory() as tmp:
         threading.Thread(target=apis.serve_forever, daemon=True).start()
         run(Path(tmp), args.binary.resolve(strict=True), args.expected_revision,
-            args.client_binary.resolve(strict=True) if args.client_binary else None, args.disconnect_worker)
+            args.client_binary.resolve(strict=True) if args.client_binary else None,
+            args.disconnect_worker, args.worker_outage_seconds)
