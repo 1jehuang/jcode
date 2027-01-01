@@ -681,8 +681,9 @@ before creating a todo lane. Todo lanes use the normal worker link and mirror.
 
 If `Promise.all` rejects in `codemode`, already dispatched calls can still
 finish. The sandbox waits for their receipts within the original script
-deadline. Check their effects before retrying a failed group. A genuinely
-missing receipt still stops the turn rather than replaying the work.
+deadline. A missing result ends the group, not the hosted turn. The agent
+receives the uncertainty and any available partial results. Check the original
+effects before retrying anything. Do not repeat the whole group.
 
 While a coordinator turn is attached, the gateway checks `owner: "worker"`
 lanes on attachment, todo updates (including `codemode` and worker mirrors)

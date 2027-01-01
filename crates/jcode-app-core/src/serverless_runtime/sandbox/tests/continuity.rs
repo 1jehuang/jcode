@@ -234,7 +234,7 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
     driver.steps.lock().unwrap().extend([
         ("env", json!({"action":"switch","name":"laptop"})),
         ("write", json!({"file_path":"marker","content":"once"})),
-        ("env", json!({"action":"sandbox"})),
+        ("env", json!({"action":"list"})),
     ]);
     let lost = uuid::Uuid::new_v4().to_string();
     let response = turn(&lost, "Write on the original device", Value::Null)
@@ -245,12 +245,14 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
         .error_for_status()?
         .text()
         .await?;
-    use jcode_provider_core::recovery::{TurnStop, turn_stop};
-    assert_eq!(turn_stop(&response), Some(TurnStop::Unknown), "{response}");
-    let blocked = read("/continuity").await?;
-    assert_eq!(blocked["state"], "blocked");
-    assert_eq!(blocked["failed_turn_id"], lost);
-    assert_eq!(blocked["reason"], "unknown_outcome");
+    assert!(response.contains("200 OK"), "{response}");
+    let ready = read("/continuity").await?;
+    assert_eq!(ready["state"], "ready");
+    assert_eq!(ready["revision"], lost);
+    let saved = read("").await?;
+    let history = &saved["context"]["history"];
+    assert!(native::receipt(history, "route_10").contains("outcome unknown"));
+    assert!(native::receipt(history, "route_11").contains("offline"));
     let refused = client
         .post(format!("http://{addr}/v1/mobile/native-turn"))
         .header(GRANT_HEADER, grant.expose())
@@ -262,7 +264,7 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
         .await?;
     assert_eq!(refused.status(), 409);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(driver.serial.load(Ordering::SeqCst), 11);
+    assert_eq!(driver.serial.load(Ordering::SeqCst), 12);
     assert_eq!(connector.opens.load(Ordering::SeqCst), 2);
     println!(
         "Verified stale desktop rejection, full history recovery and lost write receipt with no replay"
