@@ -1469,6 +1469,16 @@ Linux binaries and a loopback-only model, run:
 python3 -B scripts/serverless/mobile_owner_canary.py NEW_BIN NEW_REV --previous OLD_BIN OLD_REV
 ```
 
+The default simulates a lost phone stream. The original owner finishes the
+turn while the new front forwards a follow-up. A targetless drain uses an
+empty POST body, not `{}`. When both binaries advertise `handoff.mobile.v1`
+and compatible checkpoints, also run the same command with `--round-trip`.
+It holds each model call until the phone observes the runtime notices, moves
+the turn to the candidate and back, and checks that altered requests and stale
+receipts cannot replay work. It verifies the original turn clock, model history
+and final transcript. Both modes use disposable local stores and never change
+production routing.
+
 Before exposure the private service has a temporary restart guard. Disabling
 checkpoint recovery does not disable the native inbox scan. A failed start
 or probe can leave work running even if no turns were resumed at boot.

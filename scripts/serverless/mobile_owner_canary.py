@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Linux Direct Cloud roll rehearsal with real gateways and an isolated, held model.
 
-    python3 mobile_owner_canary.py NEW NEW_REV --previous OLD OLD_REV
+    python3 mobile_owner_canary.py NEW NEW_REV --previous OLD OLD_REV [--round-trip]
 
 Supply trusted binaries and their clean short Git revisions. Requires OpenSSL 3+
 for a throwaway test certificate. No system trust changes, DNS setup, provider
@@ -95,15 +95,15 @@ class Fixture(APIs):
             messages = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['messages']
             test.calls.append(messages)
             index = len(test.calls) - 1
-            assert index < 2, 'duplicate model dispatch'
-            # The second inference must continue the first, not replay its prompt.
-            expected = [PROMPT] if index == 0 else [PROMPT, FIRST, FOLLOW]
-            assert [m['role'] for m in messages] == ['user', 'assistant', 'user'][:len(expected)]
-            assert all(json.dumps(m['content']).count(text) == 1 for m, text in zip(messages, expected))
+            assert index < len(test.started), 'duplicate model dispatch'
+            # Each inference must continue the previous one, not replay its prompt.
+            expected = test.transcript[:2 * index + 1]
+            assert [m['role'] for m in messages] == [m['role'] for m in expected]
+            assert all(json.dumps(m['content']).count(e['content']) == 1 for m, e in zip(messages, expected))
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
-            delta = dict(index=0, delta=dict(type='text_delta', text=(FIRST, FINAL)[index]))
+            delta = dict(index=0, delta=dict(type='text_delta', text=test.transcript[len(expected)]['content']))
             self.wfile.write(f'event: content_block_delta\ndata: {json.dumps(delta)}\n\n'.encode())
             self.wfile.flush()
             test.started[index].set()
@@ -125,11 +125,17 @@ def stop(process):
 
 
 class Canary:
-    def __init__(self, stack, root):
+    def __init__(self, stack, root, round_trip=False):
         self.stack, self.root, self.store = stack, root, root / 'store'
         self.admin, self.signer, self.key, self.account = (secrets.token_hex(32) for _ in range(4))
-        self.started = [threading.Event(), threading.Event()]
-        self.release = [threading.Event(), threading.Event()]
+        self.transcript = [dict(role='user', content=PROMPT), dict(role='assistant', content=FIRST),
+                           dict(role='user', content=FOLLOW)]
+        if round_trip:
+            self.transcript.extend([dict(role='assistant', content='CANARY_SECOND_REPLY'),
+                                    dict(role='user', content='CANARY_LAST_REQUEST')])
+        self.transcript.append(dict(role='assistant', content=FINAL))
+        self.started = [threading.Event() for _ in self.transcript[::2]]
+        self.release = [threading.Event() for _ in self.started]
         self.verifications, self.calls, self.errors = 0, [], []
         server = stack.enter_context(http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fixture))
         server.test = self
@@ -189,7 +195,7 @@ class Canary:
             headers.update({'Authorization': 'Bearer ' + self.account, 'X-Jcode-Turn-Id': self.turn,
                             'X-Jcode-Stream-Turn': '1'})
         with closing(http.client.HTTPConnection(addr, timeout=10)) as conn:
-            payload = json.dumps(body) if body is not None else None
+            payload = body if body is None or isinstance(body, bytes) else json.dumps(body)
             conn.request('POST' if body is not None else 'GET', path, payload, headers)
             with conn.getresponse() as response:
                 assert response.status in expected, (path, response.status, expected)
@@ -229,23 +235,37 @@ class Canary:
         expected = (total, active, 0, 0, draining)
         assert observed == expected, (addr, 'unexpected turn counts or drain state', observed, expected)
 
+    def completed(self, addr):
+        saved = self.cloud(addr, 'get_history')
+        assert 'active_turn_id' not in saved and 'active_turn_started_at_ms' not in saved
+        assert saved['event']['messages'] == self.transcript
+        assert len(self.calls) == len(self.started) and not self.errors, self.errors
+
     def run(self, args):
         owner, pid = self.gateway('owner', *args.previous)
         pin = listener_pin(pid, owner)
         _, auth = self.request(owner, '/v1/auth/exchange', dict(account_token=self.account, provider='anthropic'))
         assert auth['tenant_id'] == 'canary' and auth['provider'] == 'anthropic'
         self.grant = auth['grant']
-        _, created = self.request(owner, CLOUD, dict(req='create_session'))
+        create = dict(req='create_session')
+        if args.round_trip:
+            create['working_dir'] = '/home/jcode/project'
+        _, created = self.request(owner, CLOUD, create)
         self.session = created['event']['session']['session_id']
         assert self.session.startswith('session_exec-') and created['provider'] == 'anthropic'
         self.turn = str(uuid.uuid4())
         self.path = f'/v1/sessions/{self.session}/turns/{self.turn}'
+        if args.round_trip:
+            front, _ = self.gateway('candidate', args.binary, args.revision, pin)
+            return self.round_trip(owner, front, args)
         self.request(owner, '/v1/mobile/turn', dict(req='send_message', session_id=self.session, content=PROMPT))
         self.start_ms = self.cloud(owner, 'attach_session')['active_turn_started_at_ms']
         assert self.start_ms > 1_000_000_000_000 and self.verifications == 2
         self.running(owner)
         before = self.result(owner)
-        self.request(owner, '/v1/admin/drain', {})
+        # A nonempty body is a target on versioned gateways. Even {} is invalid.
+        _, ack = self.request(owner, '/v1/admin/drain', b'')
+        assert ack == {'draining': True}
         self.status(owner, total=1, active=1, draining=True)
         print(f'PASS: draining owner is streaming turn {self.turn} since {self.start_ms}', flush=True)
 
@@ -269,14 +289,96 @@ class Canary:
         self.release[1].set()
         done = self.result(front, terminal=True)
         assert (done['session_id'], done['turn_id'], done['response']) == (self.session, self.turn, FINAL)
-        saved = self.cloud(front, 'get_history')
-        assert 'active_turn_id' not in saved and 'active_turn_started_at_ms' not in saved
-        assert saved['event']['messages'] == [dict(role='user', content=PROMPT), dict(role='assistant', content=FIRST),
-                                              dict(role='user', content=FOLLOW), dict(role='assistant', content=FINAL)]
+        self.completed(front)
         self.status(owner, total=1, active=0, draining=True)
         self.status(front, total=0, active=0, draining=False)
-        assert len(self.calls) == self.verifications == 2 and not self.errors, self.errors
+        assert self.verifications == 2
         print('PASS: ios-9 injected once, terminal result and history agree, one owner turn and no replay')
+
+    def runtime(self, addr, revision):
+        _, health = self.request(addr, '/health')
+        required = {'runtime.upgrade.v1', 'handoff.mobile.v1'}
+        assert health['ok'] and required <= set(health['capabilities']), f'{revision} lacks phone handoff support'
+        runtime = health['runtime']
+        assert runtime['revision'] == revision and runtime['min_protocol'] <= 2 <= runtime['protocol']
+        assert 'handoffs' not in runtime
+        return runtime
+
+    def phone(self, addr, body, receipt=None):
+        headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.account,
+                   'X-Jcode-Tenant-Grant': self.grant, 'X-Jcode-Turn-Id': self.turn, 'X-Jcode-Stream-Turn': '1',
+                   'X-Jcode-Connection-Protocol': '2', 'X-Jcode-Handoff': 'v1',
+                   'X-Jcode-Capabilities': 'turns.v1,turns.recovery.v1,handoff.mobile.v1'}
+        route = '/v1/mobile/turn'
+        if receipt is not None:
+            route = '/v1/mobile/resume'
+            headers['X-Jcode-Resume'] = receipt
+        conn = self.stack.enter_context(closing(http.client.HTTPConnection(addr, timeout=12)))
+        conn.request('POST', route, body, headers)
+        return self.stack.enter_context(conn.getresponse())
+
+    @staticmethod
+    def frames(stream):
+        assert stream.status == 200 and stream.getheader('Content-Type').startswith('text/event-stream')
+        for line in stream:
+            if line.startswith(b'data:'):
+                frame = json.loads(line[5:])
+                assert stream.readline() in (b'\r\n', b'\n'), 'truncated event'
+                yield frame
+                if frame['type'] == 'end':
+                    return
+        raise AssertionError('no terminal event')
+
+    def round_trip(self, owner, front, args):
+        runtimes = {owner: self.runtime(owner, args.previous[1]), front: self.runtime(front, args.revision)}
+        assert runtimes[owner]['checkpoint'] == runtimes[front]['checkpoint']
+        body = json.dumps(dict(req='send_message', session_id=self.session, content=PROMPT)).encode()
+        receipts = []
+        for index, addr in enumerate((owner, front, owner)):
+            if receipts:
+                # Rejected probes must neither start work nor consume the current receipt.
+                assert 400 <= self.phone(addr, body + b' ', receipts[-1]).status < 500
+                if index == 2:
+                    assert self.phone(addr, body, receipts[0]).status == 409
+            frames = self.frames(self.phone(addr, body, receipts[-1] if receipts else None))
+            assert self.started[index].wait(10), ('missing inference', index, self.errors)
+            if index == 0:
+                self.start_ms = self.cloud(addr, 'attach_session')['active_turn_started_at_ms']
+                assert self.start_ms > 1_000_000_000_000
+            self.running(addr)
+            current = runtimes[addr]
+            assert next(f['runtime'] for f in frames if f.get('runtime')) == dict(current=current, stage='running')
+            if index < 2:
+                dest = front if index == 0 else owner
+                if dest == owner:
+                    _, ack = self.request(owner, '/v1/admin/undrain', b'')
+                    assert ack == {'draining': False}
+                target = dict(runtimes[dest], handoffs=['handoff.mobile.v1'])
+                _, ack = self.request(addr, '/v1/admin/drain', target)
+                assert ack == dict(draining=True, target=target)
+                # Read the actual intermediate notice instead of racing the frame throttle.
+                waiting = dict(current=current, target=target, stage='waiting')
+                assert any(f.get('runtime') == waiting for f in frames)
+                message = dict(content=self.transcript[2 * index + 2]['content'], display_role='user',
+                               client_id=f'ios-{index}')
+                _, queued = self.request(addr, self.path + '/interleave', message, expected=(202,))
+                assert queued == {'queued': True}
+            self.release[index].set()
+            if index < 2:
+                assert any(f.get('runtime') == dict(waiting, stage='moving') for f in frames)
+            end = next(f for f in frames if f['type'] == 'end')
+            assert end['status'] == '200 OK' and len(self.calls) == index + 1
+            result = json.loads(end['body'])
+            if index < 2:
+                assert set(result) == {'mobile_handoff'}
+                receipt = result['mobile_handoff']
+                assert receipt not in receipts and str(uuid.UUID(receipt)) == receipt
+                receipts.append(receipt)
+            else:
+                assert result['response'] == FINAL and result['session_id'] == self.session
+        assert self.phone(owner, body, receipts[-1]).status == 409
+        self.completed(owner)
+        print('PASS: two fresh handoffs, original clock, stale and altered resumes rejected, one transcript')
 
 
 if __name__ == '__main__':
@@ -284,13 +386,16 @@ if __name__ == '__main__':
     parser.add_argument('binary', help='candidate gateway')
     parser.add_argument('revision', help='clean short Git hash of the candidate')
     parser.add_argument('--previous', nargs=2, required=True, metavar=('OLDER_GATEWAY', 'REVISION'))
+    parser.add_argument('--round-trip', action='store_true', help='migrate and roll back a live negotiated phone turn')
     options = parser.parse_args()
     if not __debug__ or not all(re.fullmatch('[0-9a-f]{7,40}', rev) for rev in [options.revision, options.previous[1]]):
         parser.error('requires assertions enabled and two lowercase Git hashes')
+    if options.round_trip and options.revision == options.previous[1]:
+        parser.error('--round-trip requires two distinct runtime revisions')
     os.umask(0o077)
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=os.getenv('JCODE_SCRATCH_DIR'), prefix='mo-')))
-        test = Canary(stack, root.resolve())
+        test = Canary(stack, root.resolve(), options.round_trip)
         try:
             test.run(options)
         finally:
