@@ -223,13 +223,17 @@ impl App {
     /// Drop a held record once a fallback resend has actually sent it. The
     /// auto-retry-disabled path holds the failed prompt, and the error handler
     /// stages the same prompt for fallback; without this, Ctrl+S can restore a
-    /// request that was already resent. Matches the whole record so a newer
-    /// draft that happens to share text stays available.
+    /// request that was already resent. Removes only the newest matching
+    /// record: separate inputs can have identical contents because each hold
+    /// appends a new record, and only one of them was resent.
     pub(super) fn release_held_input(&mut self, text: &str, images: &[(String, String)]) {
         let session = self.input_session().to_owned();
-        self.hosted_drafts.retain(|draft| {
-            !(draft.session == session && draft.text == text && draft.images == images)
+        let newest = self.hosted_drafts.iter().rposition(|draft| {
+            draft.session == session && draft.text == text && draft.images == images
         });
+        if let Some(index) = newest {
+            self.hosted_drafts.remove(index);
+        }
     }
 
     fn hosted_draft_index(&self) -> Option<usize> {

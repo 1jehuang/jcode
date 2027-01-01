@@ -1128,3 +1128,22 @@ fn releasing_a_resent_prompt_drops_only_its_held_record() {
         assert_eq!(app.pending_images, image("newer"));
     });
 }
+
+#[test]
+fn releasing_one_resent_prompt_keeps_an_identical_earlier_hold() {
+    isolated(async {
+        let mut app = fixture();
+        // Two separate holds with identical contents: only the newest one is
+        // the prompt the fallback resent, the earlier one is still recoverable.
+        app.hold_hosted_input("earlier [image 1]".into(), image("earlier"));
+        app.hold_hosted_input("earlier [image 1]".into(), image("earlier"));
+        assert_eq!(app.held_draft_texts_and_images().len(), 2);
+
+        app.release_held_input("earlier [image 1]", &image("earlier"));
+        assert_eq!(app.held_draft_texts_and_images().len(), 1);
+        assert!(app.has_hosted_draft());
+
+        app.release_held_input("earlier [image 1]", &image("earlier"));
+        assert!(!app.has_hosted_draft());
+    });
+}
