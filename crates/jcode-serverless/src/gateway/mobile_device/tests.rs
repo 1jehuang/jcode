@@ -128,6 +128,12 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         format!("{enrolled}\r\nx-jcode-device-lease: v1\r\nx-jcode-device-lease: v1"),
         format!("{enrolled}\r\nx-jcode-device-lease: v2"),
         format!("{enrolled}\r\nx-jcode-owner-jobs: v1"),
+        format!("{good}\r\nx-jcode-owner-drain: v1"),
+        format!("{enrolled}\r\nx-jcode-owner-drain: v1"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-drain: v2"),
+        format!(
+            "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-drain: v1\r\nx-jcode-owner-drain: v1"
+        ),
         format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v2"),
         format!(
             "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v1\r\nx-jcode-owner-jobs: v1"
@@ -159,6 +165,13 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
     .await?;
     assert!(jobs.contains("\r\nx-jcode-owner-jobs: v1\r\n"));
     assert!(!jobs.contains(DeviceLease::HEADER));
+    assert!(!jobs.contains(MobileDevice::DRAIN_HEADER));
+    let roll = request(format!(
+        "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-drain: v1"
+    ))
+    .await?;
+    assert!(roll.starts_with("HTTP/1.1 101"));
+    assert_eq!(roll.matches("\r\nx-jcode-owner-drain: v1\r\n").count(), 1);
     let mut offer = "v1".to_owned();
     for _ in 0..2 {
         let response = request(format!("{enrolled}\r\nx-jcode-owner-receipts: {offer}")).await?;
