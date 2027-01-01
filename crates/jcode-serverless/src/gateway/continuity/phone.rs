@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 mod peer;
 #[cfg(target_os = "linux")]
-pub(in crate::gateway) use peer::Peers;
+pub(in crate::gateway) use peer::{Peers, direct::Direct};
 
 pub(in crate::gateway) struct Request<'a> {
     session: &'a str,

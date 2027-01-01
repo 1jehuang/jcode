@@ -926,24 +926,9 @@ async fn handle_request(
     }
 
     if method == "GET" && path == "/health" {
-        let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
-        let capabilities = SERVER_SUPPORTED_CAPABILITIES
-            .iter()
-            .filter(|&&cap| match cap {
-                CAP_ENV_SANDBOX_V1 => sandbox,
-                CAP_TURN_BACKGROUND_V1 | CAP_ENV_STATUS_V1 => handlers.turn_executor.is_some(),
-                CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
-                    sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
-                }
-                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 | CAP_SANDBOX_GITHUB_V1 => {
-                    sandbox && handlers.mobile_models.is_some()
-                }
-                _ => true,
-            })
-            .collect::<Vec<_>>();
         let body = serde_json::json!({
             "ok": true,
-            "capabilities": capabilities,
+            "capabilities": capabilities::advertised(&handlers),
         })
         .to_string();
         return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
@@ -1634,6 +1619,17 @@ async fn handle_request(
             return request
                 .handle(&mut stream, &ctx, &grant_provider, &token, &metrics)
                 .await;
+        }
+        // Direct Cloud doesn't attach a native worker. Its live result and
+        // inbox belong to the lease holder even if it runs an older binary.
+        #[cfg(target_os = "linux")]
+        if !viewer.local_only
+            && !viewer.mobile
+            && turn_id_header.is_none()
+            && let Some(request) = continuity::phone::Direct::parse(rest, method, &body, &receipts)
+            && request.relay(&mut stream, &ctx, &token, &metrics).await?
+        {
+            return Ok(());
         }
         #[cfg(target_os = "linux")]
         if method == "GET"

@@ -92,18 +92,69 @@ struct Checkpoint {
     provider: String,
     #[serde(alias = "in_flight")]
     unfinished: bool,
+    pending_turn_id: Option<String>,
+    pending_dispatch: Option<serde::de::IgnoredAny>,
+    turn_clock: Option<(String, u64)>,
 }
 
-fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<Checkpoint>> {
-    let Some(file) = open(ctx.store(), &format!("sessions/{id}.checkpoint.json"))? else {
+fn checkpoint(store: &TenantStore, id: &str) -> Result<Option<Checkpoint>> {
+    let Some(file) = open(store, &format!("sessions/{id}.checkpoint.json"))? else {
         return Ok(None);
     };
     let cp: Checkpoint = decode(file, MAX_TRANSCRIPT)?;
     ensure!(
-        cp.tenant_id == ctx.tenant_id().as_key() && cp.session_id == id,
+        cp.tenant_id == store.tenant_id().as_key() && cp.session_id == id,
         INVALID
     );
     Ok(Some(cp))
+}
+
+/// The registry is process local. During a roll a different process can still
+/// own the turn. A checkpoint on its own may be abandoned, and a lock alone
+/// could be a metadata write. Only use their intersection for display. The
+/// owner must independently validate the exact live turn for every operation.
+pub(super) fn active_clock(
+    store: &TenantStore,
+    active: &TurnCancellations,
+    id: &str,
+) -> Result<Option<(String, Option<u64>)>> {
+    if let Some(clock) = active.active_turn_clock(store.tenant_id().as_key(), id) {
+        return Ok(Some(clock));
+    }
+    remote_clock(store, id)
+}
+
+pub(in crate::gateway) fn remote_clock(
+    store: &TenantStore,
+    id: &str,
+) -> Result<Option<(String, Option<u64>)>> {
+    use crate::gateway::continuity::{lease_held, uuid};
+    ensure!(valid(id), INVALID);
+    let Some(lock) = open(store, &format!("handoffs/{id}.lock"))? else {
+        return Ok(None);
+    };
+    // Do not load a (potentially large) checkpoint for every idle chat.
+    if !lease_held(&lock)? {
+        return Ok(None);
+    }
+    let Some(cp) = checkpoint(store, id)? else {
+        return Ok(None);
+    };
+    let Some(turn) = cp.pending_turn_id.filter(|turn| uuid(turn)) else {
+        return Ok(None);
+    };
+    if !cp.unfinished
+        || cp.pending_dispatch.is_some()
+        || check_provider(&cp.provider).is_err()
+        || open(store, &format!("handoffs/{id}.json"))?.is_some()
+        || !lease_held(&lock)?
+    {
+        return Ok(None);
+    }
+    let start = cp
+        .turn_clock
+        .and_then(|(token, ms)| (token == turn && ms > 0).then_some(ms));
+    Ok(Some((turn, start)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,7 +209,7 @@ impl Settings {
             summary(ctx.store(), id, MAX_TRANSCRIPT)?.bytes != 0,
             super::UnknownSession
         );
-        let previous = checkpoint(ctx, id)?.map(|cp| cp.provider);
+        let previous = checkpoint(ctx.store(), id)?.map(|cp| cp.provider);
         let provider = previous
             .as_deref()
             .filter(|p| check_provider(p).is_ok())
@@ -241,7 +292,7 @@ impl Settings {
         );
         let store = ctx.store();
         ensure!(open(store, &format!("handoffs/{id}.json"))?.is_none(), BUSY);
-        let cp = checkpoint(ctx, id)?;
+        let cp = checkpoint(store, id)?;
         ensure!(!cp.as_ref().is_some_and(|cp| cp.unfinished), BUSY);
         let saved = transcript_file(store, id)?.is_some();
         super::super::environments::clear_mobile(ctx, id).map_err(|_| anyhow!(UNAVAILABLE))?;
@@ -374,11 +425,7 @@ fn candidates(store: &TenantStore, active: &TurnCancellations) -> Result<Vec<(i6
             }
             // First-turn sessions have no transcript until completion. The
             // checkpoint name alone never makes an abandoned attempt visible.
-            Ok(None)
-                if active
-                    .active_turn_id(store.tenant_id().as_key(), id)
-                    .is_some() =>
-            {
+            Ok(None) if matches!(active_clock(store, active, id), Ok(Some(_))) => {
                 entries.push((milliseconds(SystemTime::now()), id.to_owned(), 0));
             }
             _ => {}
@@ -419,9 +466,10 @@ pub(super) fn list(
         let Ok(settings) = Settings::saved(store, &id) else {
             continue;
         };
-        let running = active
-            .active_turn_id(ctx.tenant_id().as_key(), &id)
-            .is_some();
+        let Ok(clock) = active_clock(store, active, &id) else {
+            continue;
+        };
+        let running = clock.is_some();
         if summary.bytes != 0 || (running && settings.is_some()) {
             rows.push(summary.info(&id, settings.as_ref(), running));
         }

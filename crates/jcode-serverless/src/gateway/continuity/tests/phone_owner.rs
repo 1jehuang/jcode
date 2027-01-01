@@ -3,6 +3,8 @@
 use super::*;
 use std::fs;
 
+mod direct;
+
 const ROOT: &str = "JCODE_TEST_PHONE_OWNER_ROOT";
 const VIEW: &str = "x-jcode-continuity-view";
 const PEERS: &str = "JCODE_SERVERLESS_PHONE_PEERS";

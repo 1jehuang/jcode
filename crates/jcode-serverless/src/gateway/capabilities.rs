@@ -4,6 +4,8 @@ use std::collections::HashSet;
 pub const CAP_TURNS_V1: &str = "turns.v1";
 /// Direct Cloud chat, independent of a mobile SSH relay or execution lease.
 pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
+/// Rejoin a running Direct Cloud turn on an enrolled predecessor after a roll.
+pub const CAP_MOBILE_OWNER_V1: &str = "mobile.owner.v1";
 /// Observe an original hosted session and continue only its verified revision.
 pub const CAP_NATIVE_CONTINUITY_V1: &str = "native.continuity.v1";
 /// Explicitly shared, account-verified laptop workers for direct Cloud chats.
@@ -51,6 +53,7 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     CAP_MOBILE_CLOUD_V1,
+    CAP_MOBILE_OWNER_V1,
     CAP_NATIVE_CONTINUITY_V1,
     CAP_MOBILE_DEVICE_V1,
     CAP_OWNER_DEVICE_V1,
@@ -87,6 +90,26 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURN_STREAM_V1,
     CAP_TURN_RECOVERY_V1,
 ];
+
+/// Health is a promise about the installed handlers, not just the build.
+pub(super) fn advertised(handlers: &super::GatewayHandlers) -> Vec<&'static str> {
+    let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
+    let mobile = sandbox && handlers.mobile_models.is_some();
+    SERVER_SUPPORTED_CAPABILITIES
+        .iter()
+        .filter(|&&cap| match cap {
+            CAP_ENV_SANDBOX_V1 => sandbox,
+            CAP_MOBILE_OWNER_V1 => cfg!(target_os = "linux") && mobile,
+            CAP_TURN_BACKGROUND_V1 | CAP_ENV_STATUS_V1 => handlers.turn_executor.is_some(),
+            CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
+                mobile && handlers.mobile_device.is_some()
+            }
+            CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 | CAP_SANDBOX_GITHUB_V1 => mobile,
+            _ => true,
+        })
+        .copied()
+        .collect()
+}
 
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
 /// `required` capabilities. Clients that do not send the header are treated as
