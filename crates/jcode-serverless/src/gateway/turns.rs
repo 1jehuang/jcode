@@ -52,7 +52,11 @@ pub(super) struct StoredTranscript {
         deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
     )]
     pub(super) last_session_api_cost: Option<jcode_provider_core::SessionApiCost>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "continuity::receipts"
+    )]
     pub(super) native_commits: Vec<continuity::Commit>,
 }
 

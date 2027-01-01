@@ -10,6 +10,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+#[path = "long_gap_tests.rs"]
+mod long_gap;
 #[path = "relay_reload_tests.rs"]
 pub(crate) mod relay_reload;
 

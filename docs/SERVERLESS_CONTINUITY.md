@@ -85,11 +85,16 @@ result must not trigger an automatic copy, a different computer or a retry.
    in the headers. The gateway checks again under the
    desktop's session lease. Acceptance is not completion. The phone never
    supplies history, policy, a worker binding or an execution result.
-6. The desktop view returns at most 32 contiguous identified committed pairs.
-   Recovery needs an exact anchor in that chain. A revision check rejects
-   stale desktop submissions after mobile activity. The gateway retains the
-   tool history the desktop never saw. Do not bypass this check by replacing
-   the stored transcript.
+6. By default, the desktop view returns at most 32 committed pairs. On reopen,
+   the desktop can send `X-Jcode-Desktop-Anchor` with its pending or last
+   acknowledged turn UUID. The gateway retains the last desktop receipt and
+   all subsequent phone receipts. For a longer gap it can return the exact
+   anchor and every phone pair through the current revision, subject to the
+   response size limit. This read hint never authorizes a submission.
+   Older gateways ignore the hint. A missing anchor, including one discarded
+   before the upgrade, still blocks automatic recovery. Never match by message
+   text or replace the stored transcript to get past a revision check. The
+   gateway retains tool history the desktop never saw.
 
 The gateway also keeps the last 64 submitted turn UUIDs in each native or
 direct Cloud chat checkpoint, including failed and interrupted attempts. It
