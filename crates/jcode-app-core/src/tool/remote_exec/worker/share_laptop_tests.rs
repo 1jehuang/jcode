@@ -1,4 +1,4 @@
-//! No system manager, network, installed binary or real credential is involved.
+//! No system manager, external network, installed binary or real credential is involved.
 use super::super::{
     Access, Awake, Frame, LOGIN_INTERVAL, Lease, SERVERLESS_URL_ENV, Wire, catalog, http,
 };
@@ -13,6 +13,9 @@ use tokio::io::AsyncReadExt;
 use tokio::time::{Instant, timeout};
 
 const LOGIN: &str = "JCODE_ACCOUNT_ID=owner-a\nJCODE_API_KEY=fake-test-only\n";
+
+#[path = "share_roll_tests.rs"]
+mod rolling;
 
 struct Fixture {
     install: Installation,
@@ -273,7 +276,7 @@ async fn owner_recovers_after_network_loss_and_drops_idle_worker_on_revocation()
     let (ready, connected) = tokio::sync::oneshot::channel();
     let mut signal = Some(ready);
     let mut attempts = 0;
-    let worker = device.run(&login, async |_| {
+    let worker = device.run(&login, async |_, _| {
         attempts += 1;
         match attempts {
             1 => Err(http::Failure::Conflict), // the pre-suspend socket still owns this name

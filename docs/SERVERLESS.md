@@ -478,6 +478,20 @@ local enrollment, grant lifetime, private worker namespace and directory on
 every call. Neither the service file nor the enrollment stores a bearer token.
 See `verification/hosted/README.md` for the exact bounded policy checks.
 
+During a rolling upgrade, the **old** gateway and the laptop must both
+negotiate `x-jcode-owner-drain: v1` on the authenticated owner connection.
+A drain notice carries only a boolean. The laptop requests a fresh grant and
+registers through the usual public endpoint while the old link finishes its
+work. The two links share no receipts or selection. New turns must still
+select the device. No command is replayed or moved. A restored link can
+serve again on rollback. Up to eight registrations can overlap. At the
+limit the laptop waits for a free slot instead of evicting a busy link.
+
+Older peers and explicit shares keep their single-link behavior. In particular,
+**the first upgrade from a legacy gateway cannot signal a busy laptop**.
+Check device availability from a new turn, not only the laptop service status.
+Do not restart a busy worker or resubmit its command to force a reconnect.
+
 If Wi-Fi drops, an upgraded owner laptop can return a completed Bash result
 to the original turn. When both upgrades also negotiate `x-jcode-owner-jobs: v1`,
 the enrollment can keep up to 16 **running** commands per connection. An I/O
@@ -1170,9 +1184,16 @@ is not interrupted. Only turns admitted before the drain can yield. If a
 fallback route sends a new turn or resume to an already draining gateway,
 that leg finishes there instead of handing itself back after each tool round.
 A switched workspace, active swarm, pending wait, live
-background task or queued interrupt defers migration. A turn also stays on its
-current generation if the client grant no longer covers the two-minute
-reconnection window, even if the gateway can still run inference. If the client
+background task or queued interrupt defers migration. So does a live,
+negotiated owner laptop available to a verified native turn with `env`
+access before drain, even if it has not yet been selected. A resume cannot
+carry that account authorization. The old gateway keeps the registration
+available to eligible pre-drain turns while a separate link serves the new
+front. This does not select a device, renew a grant or authorize a new turn.
+
+A turn also stays on its current generation if the client grant no longer
+covers the two-minute reconnection window, even if the gateway can still
+run inference. If the client
 disconnects or a continuation fails, do not retry the original prompt
 automatically. Receipts expire after two minutes. An accepted continuation is
 not crash-replayed from the original prompt. This is planned migration, not
@@ -1411,15 +1432,35 @@ Linux binaries and a loopback-only model, run:
 python3 -B scripts/serverless/mobile_owner_canary.py NEW_BIN NEW_REV --previous OLD_BIN OLD_REV
 ```
 
-Failed checks before exposure remove the candidate. After exposure, rollback
-first undrains the old port if necessary, verifies health, disables only the
-new switch and verifies the original route. Both processes stay up for their
-connections. If rollback itself fails, inspect the top 8788 rule and both
+Before exposure the private service has a temporary restart guard. Disabling
+checkpoint recovery does not disable the native inbox scan. A failed start
+or probe can leave work running even if no turns were resumed at boot.
+The helper only stops a started candidate when it verified an idle non-inbox
+process and rechecked the original route, listener and PID. Otherwise it
+keeps the private unit disabled for boot, with `Restart=no` and no forced
+restart statuses. It removes the unused switch artifacts, not the worker.
+
+For a retained candidate, pause further rolls. Check the original public
+route, the private unit's PID, listener, journal, `DropInPaths` and effective
+restart policy. Under the rollout lock, confirm inbox recovery has settled,
+no established clients or pinned rooms remain and authenticated status
+shows zero active turns and an empty `active_workers`. Treat missing evidence
+as busy. Let normal retirement finish or stop only that verified idle unit.
+Once inactive and unreferenced, remove only its leftover service file and
+`<unit>.service.d/roll-private.conf`, run `systemctl daemon-reload` and
+recheck the route before retrying. Do not delete tenant data or other drop-ins.
+
+After exposure, rollback undrains the old port if necessary, verifies health,
+disables the new switch and verifies the original route. Both processes stay
+up for their connections. Only after verifying guarded handoff on the restored
+front and rechecking the PIDs, listener and route does the helper request a
+cooperative drain of the rejected gateway. If the reply is lost, inspect both
+statuses rather than repeating the request. If rollback fails, inspect the top 8788 rule and both
 services immediately. For manual reversal while the old gateway still exists,
 authenticate an empty `POST /v1/admin/undrain` on its private port (unless
 legacy), verify status, then `systemctl disable --now <new-unit>-switch`
 and recheck authenticated status via the public gateway. Do not remove or reuse a generation
-until its connections and turns have finished.
+until its connections, turns, workers and pinned rooms have finished.
 
 Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
 units and simulated processes, HTTP responses, systemd and firewall rules.

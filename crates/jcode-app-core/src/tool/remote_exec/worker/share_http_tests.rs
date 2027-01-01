@@ -35,6 +35,7 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
             workdir: "/work dir".into(),
             scope: DeviceScope::parse(scope).unwrap(),
             receipts: Default::default(),
+            slot: (scope == "@owner-v1").then(super::super::roll::Slot::test_slot),
         };
         let (grant, expires) =
             checked_grant(response_body(4600).to_string().as_bytes(), "owner-a", 1000).unwrap();
@@ -60,9 +61,11 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         assert_eq!(headers[WORKDIR_HEADER], "/work dir");
         assert_eq!(headers[MOBILE_SHARE_HEADER], scope);
         if scope == "@owner-v1" {
+            assert_eq!(headers[MobileDevice::DRAIN_HEADER], "v1");
             assert_eq!(headers[MobileDevice::RECEIPT_HEADER], "v1");
             assert_eq!(headers[MobileDevice::JOB_HEADER], "v1");
         } else {
+            assert!(!headers.contains_key(MobileDevice::DRAIN_HEADER));
             assert!(!headers.contains_key(MobileDevice::RECEIPT_HEADER));
             assert!(!headers.contains_key(MobileDevice::JOB_HEADER));
         }
@@ -163,6 +166,7 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         workdir: "/work".into(),
         scope: DeviceScope::AllMobile,
         receipts: Default::default(),
+        slot: None,
     };
     let request = upgrade(&client, &device, &token, grant)
         .unwrap()
@@ -277,11 +281,15 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         workdir: "/work".into(),
         scope: DeviceScope::AllMobile,
         receipts: Default::default(),
+        slot: None,
     };
     for reply in [
         "HTTP/1.1 307 Moved\r\nLocation: https://other.invalid".to_owned(),
         "HTTP/1.1 200 OK".to_owned(),
         "HTTP/1.1 403 Denied".to_owned(),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-owner-drain: v1"
+        ),
         format!(
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-owner-jobs: v1"
         ),

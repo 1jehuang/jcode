@@ -206,6 +206,15 @@ impl Boundary {
         CURRENT.scope(self, task).await
     }
 }
+/// Sample the local route when installing a turn's workspace permit. Unlike
+/// `requested`, this includes mobile and non-migrating turns. An already
+/// draining fallback must not acquire new reasons to hold idle devices.
+pub fn before_drain() -> bool {
+    CURRENT
+        .try_with(|boundary| !boundary.drain.load(Ordering::Acquire))
+        .unwrap_or(false)
+}
+
 /// Local agents and old clients never yield execution.
 pub fn requested() -> bool {
     CURRENT.try_with(Boundary::can_yield).unwrap_or(false)

@@ -51,6 +51,34 @@ struct Registration<'a> {
     connection: Arc<Connection>,
 }
 
+impl Registration<'_> {
+    fn retire_if_unselected(&self, retire: impl FnOnce() -> bool) -> bool {
+        // The owner may be listed later in the same turn. Only negotiated
+        // laptops can also reach the new front while this link stays here.
+        // Never hold SESSION_ENVS while taking the device pool lock.
+        if self.connection.device.supports_drain_notices() {
+            let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+            for (session, entry) in envs.iter() {
+                if let Some(permit) = entry.sandbox_turn.upgrade()
+                    && permit.roll_pool.ptr_eq(&self.connection.pool)
+                    && let Some(workspace) = &permit.workspace
+                    && workspace.tenant() == self.connection.device.owner()
+                    && workspace.session() == session
+                    && permit.allows_device(workspace)
+                    && self.connection.online(workspace).is_some()
+                {
+                    return false;
+                }
+            }
+        }
+        // visible() pins a candidate under this lock before select() can use it.
+        // If only the pool and this registration own the connection, keep new
+        // pins out until release_if_idle has marked the client offline.
+        let _devices = self.pool.devices.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::strong_count(&self.connection) == 2 && retire()
+    }
+}
+
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let device = &self.connection.device;
@@ -122,13 +150,24 @@ impl Pool {
                 pool.changed.notify_waiters();
                 // The authenticated upgrade owns the renewable deadline. A
                 // second, fixed timer here would tear down a renewed link.
+                let notices = device.supports_drain_notices();
+                let poll = Duration::from_secs(if notices { 1 } else { 10 });
+                let mut announced = false;
                 loop {
                     tokio::select! {
                         _ = &mut disconnected => break,
-                        _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                            // During a rolling deployment an idle CLI reconnects to
-                            // the new generation. Don't sever an attached turn.
-                            if device.draining() && Arc::strong_count(connection) == 2 && client.release_if_idle().is_ok() {
+                        _ = tokio::time::sleep(poll) => {
+                            let draining = device.draining();
+                            if notices && draining != announced {
+                                // Tell the laptop even if a long turn owns this connection.
+                                // The old channel still serves that turn until normal release.
+                                client.frames.send(Frame::DeviceDrain { draining })?;
+                                announced = draining;
+                                continue;
+                            }
+                            if draining
+                                && registration.retire_if_unselected(|| client.release_if_idle().is_ok())
+                            {
                                 break;
                             }
                         }
@@ -269,6 +308,31 @@ impl SessionEnvs {
             .upgrade()
             .is_some_and(|permit| permit.allows_device(workspace))
     }
+}
+
+/// A native resume cannot carry an account bearer. Preserve the option to
+/// select a live owner computer by finishing on the original executor, even
+/// if the submitting worker is still selected at this tool boundary.
+pub(crate) fn defer_owner_handoff(session: &str) -> bool {
+    if !dispatch::native(session) {
+        return false;
+    }
+    let permit = SESSION_ENVS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .and_then(|entry| entry.sandbox_turn.upgrade());
+    permit.is_some_and(|permit| {
+        let (Some(pool), Some(workspace)) = (permit.roll_pool.upgrade(), &permit.workspace) else {
+            return false;
+        };
+        // visible() rechecks the current turn identity, scope and both leases.
+        workspace.session() == session
+            && pool
+                .visible(workspace)
+                .iter()
+                .any(|link| link.device.supports_drain_notices())
+    })
 }
 
 pub(super) fn authorized(workspace: &MobileWorkspace) -> bool {
@@ -690,6 +754,10 @@ fn with_current<T>(
         Binding::Sandbox(permit.workspace.as_ref()),
     )
 }
+
+#[cfg(test)]
+#[path = "mobile_device_drain_tests.rs"]
+mod drain_tests;
 
 #[cfg(test)]
 mod tests {
