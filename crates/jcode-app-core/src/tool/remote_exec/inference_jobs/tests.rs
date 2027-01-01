@@ -8,13 +8,19 @@ fn delta(text: &str) -> Part {
     }
 }
 
-fn pending(pool: &InferenceJobs, id: u64, tx: &Writer) -> Result<CancellationToken> {
+fn pending(pool: &Arc<InferenceJobs>, id: u64, tx: &Writer) -> Result<CancellationToken> {
     let stopped = CancellationToken::new();
     let guard = stopped.clone().drop_guard();
-    pool.start(id, tx, Default::default(), async move {
-        let _guard = guard;
-        std::future::pending().await
-    })?;
+    pool.start(
+        id,
+        tx,
+        Default::default(),
+        CancellationToken::new(),
+        async move {
+            let _guard = guard;
+            std::future::pending().await
+        },
+    )?;
     Ok(stopped)
 }
 
@@ -100,5 +106,20 @@ async fn exhausted_journal_aborts_instead_of_truncating_or_resubmitting() -> Res
     assert!(matches!(rx.try_recv()?, Frame::InferGone { id: 9 }));
     assert!(pending(&pool, 9, &tx).is_err());
     stopped.cancelled().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retiring_a_turn_revokes_its_detached_result_before_any_join() -> Result<()> {
+    let pool = Arc::new(InferenceJobs::default());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let lifetime = CancellationToken::new();
+    pool.start(4, &tx, Default::default(), lifetime.clone(), async { 4 })?;
+    pool.detach();
+    pool.publish(4, Part::End { error: None }).unwrap();
+    lifetime.cancel();
+    pool.resume(4, 0, None, &tx)?;
+    assert!(matches!(rx.try_recv()?, Frame::InferGone { id: 4 }));
+    assert!(pool.lock().jobs.is_empty());
     Ok(())
 }

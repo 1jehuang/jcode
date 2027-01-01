@@ -6,7 +6,7 @@ use crate::message::StreamEvent;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Weak;
 use tokio::time::{Duration, Instant};
-use tokio_util::task::AbortOnDropHandle;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 pub(super) const GRACE: Duration = Duration::from_secs(30);
 const MAX_JOBS: usize = 16;
@@ -107,7 +107,8 @@ impl Output {
 }
 
 struct Job {
-    _task: AbortOnDropHandle<u64>,
+    _task: AbortOnDropHandle<()>,
+    lifetime: CancellationToken,
     callbacks: worker_callbacks::ReturnPaths,
     // A weak writer never keeps a dead socket's flush loop alive.
     writer: Option<mpsc::WeakUnboundedSender<Frame>>,
@@ -193,7 +194,7 @@ impl InferenceJobs {
         let mut state = self.lock();
         let total = state.jobs.values().map(|j| j.bytes).sum::<usize>();
         let job = state.jobs.get_mut(&id).ok_or(())?;
-        if job.terminal {
+        if job.terminal || job.lifetime.is_cancelled() {
             return Err(());
         }
         if job.events.len() >= MAX_EVENTS
@@ -221,10 +222,11 @@ impl InferenceJobs {
     }
 
     pub(super) fn start<F>(
-        &self,
+        self: &Arc<Self>,
         id: u64,
         writer: &Writer,
         callbacks: worker_callbacks::ReturnPaths,
+        lifetime: CancellationToken,
         future: F,
     ) -> Result<()>
     where
@@ -241,10 +243,31 @@ impl InferenceJobs {
         }
         // Publication and registration share this lock, even for a provider
         // that immediately returns an error or a cached response.
+        let weak = Arc::downgrade(self);
+        let live = lifetime.clone();
+        let task = tokio::spawn(async move {
+            use futures::FutureExt;
+            // Revoke even a completed but unacknowledged result when its
+            // owning desktop turn ends. No strong cycle through the table.
+            tokio::select! {
+                biased;
+                _ = live.cancelled() => (),
+                result = std::panic::AssertUnwindSafe(future).catch_unwind() => {
+                    if result.is_ok() { live.cancelled().await; }
+                }
+            }
+            if let Some(pool) = weak.upgrade()
+                && let Some(job) = pool.lock().jobs.remove(&id)
+                && !job.terminal
+            {
+                job.send(Frame::InferGone { id });
+            }
+        });
         state.jobs.insert(
             id,
             Job {
-                _task: AbortOnDropHandle::new(tokio::spawn(future)),
+                _task: AbortOnDropHandle::new(task),
+                lifetime,
                 callbacks,
                 writer: Some(writer.downgrade()),
                 expires: None,
@@ -295,9 +318,10 @@ impl InferenceJobs {
             return Ok(());
         };
         anyhow::ensure!(job.writer.is_none(), "inference is already attached");
-        if !job
-            .expires
-            .is_some_and(|deadline| Instant::now() < deadline)
+        if job.lifetime.is_cancelled()
+            || !job
+                .expires
+                .is_some_and(|deadline| Instant::now() < deadline)
         {
             state.jobs.remove(&id);
             let _ = writer.send(Frame::InferGone { id });

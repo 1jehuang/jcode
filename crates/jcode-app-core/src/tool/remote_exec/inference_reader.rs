@@ -152,9 +152,6 @@ impl Reader {
         &mut self,
         mut waiter: AbortOnDropHandle<Option<NativeToolResult>>,
     ) -> Result<Option<NativeToolResult>> {
-        if self.link.is_none() {
-            return Ok(waiter.await?);
-        }
         // While the tool runs the provider must be waiting for this exact
         // receipt. Still service reconnections, without yielding another call.
         tokio::select! {

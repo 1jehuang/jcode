@@ -133,7 +133,10 @@ pub(super) fn submit(
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let (slot, current) = submitting_slot(envs.get(session_id), client_env)?.context(MISSING)?;
     anyhow::ensure!(name == slot && Arc::ptr_eq(&client, current), MISSING);
-    match client.submit(frame) {
+    let result = client.submit(frame);
+    // Cursor cleanup can write an interrupted milestone on failure.
+    drop(envs);
+    match result {
         Err(_) if !client.online() => anyhow::bail!(MISSING),
         result => result.map(|request| (request, cursor)),
     }
@@ -181,10 +184,25 @@ pub(crate) async fn infer(
                     }
                     let (sender, waiter) = callbacks.begin(&request.request)
                         .context("hosted turn outcome unknown: worker callback unavailable")?;
-                    yield StreamEvent::NativeToolCall { request_id: request_id.clone(), tool_name, input };
-                    drop(sender);
-                    let receipt = request.callback(waiter).await
-                        .context("hosted turn outcome unknown: native callback waiter failed")?
+                    let call = StreamEvent::NativeToolCall { request_id: request_id.clone(), tool_name, input };
+                    // The agent may spend minutes in the tool before polling
+                    // again. Keep the reader's grace clock and repair live now.
+                    let receipt = if request.request.client.inference_link.get().is_some() {
+                        let exchange = AbortOnDropHandle::new(tokio::spawn(async move {
+                            let receipt = request.callback(waiter).await;
+                            (request, receipt)
+                        }));
+                        yield call;
+                        drop(sender);
+                        let (reader,result) = exchange.await
+                            .context("hosted turn outcome unknown: callback reader stopped")?;
+                        request = reader;
+                        result
+                    } else {
+                        yield call;
+                        drop(sender);
+                        waiter.await.map_err(anyhow::Error::from)
+                    }.context("hosted turn outcome unknown: native callback waiter failed")?
                         .filter(|receipt| receipt.request_id == request_id)
                         .context("hosted turn outcome unknown: missing or mismatched native tool receipt")?;
                     let content = if receipt.is_error {

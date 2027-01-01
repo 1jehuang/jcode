@@ -5,6 +5,7 @@ use futures::{StreamExt, TryStreamExt};
 use tokio::io::{DuplexStream, duplex, split};
 use tokio::time::{Duration, timeout};
 
+mod inference_repair;
 mod liveness;
 
 type Peer = BufReader<DuplexStream>;
