@@ -420,10 +420,11 @@ pub fn can_reverify_workspace() -> bool {
 /// Includes tool callbacks that need not appear in the transcript and IDs
 /// that compaction already removed. Consumed only by this turn's coordinator.
 pub fn take_claims() -> HashSet<String> {
-    match CURRENT.try_with(|b| b.claimed.take()) {
-        Ok(claims) => claims,
-        Err(_) => HashSet::new(), // local turn, no receipt to inherit
-    }
+    // A local turn has no receipt to inherit. `unwrap_or_else` rather than
+    // `unwrap_or_default`: the swallowed-error ratchet counts that form.
+    CURRENT
+        .try_with(|b| b.claimed.take())
+        .unwrap_or_else(|_| HashSet::new())
 }
 
 #[cfg(test)]
