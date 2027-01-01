@@ -183,10 +183,22 @@ pub(super) fn drop_pending_remote_retry(app: &mut App) -> bool {
             app.hold_hosted_input(pending.content, pending.images);
         }
         (Some(pending), false) => {
-            // Full restore: `restore_terminal_remote_retry_input` puts the text
-            // and the consumed image attachments back so the user can resend.
-            app.rate_limit_pending_message = Some(pending);
-            app.restore_terminal_remote_retry_input();
+            // A newer draft owns the composer. Restoring this payload would
+            // append the failed prompt's image markers to that unrelated text,
+            // so the next send carries images it never asked for. Hold the
+            // failed prompt and its images together instead, until the user
+            // recalls them (greptile PRRT for the auto-retry-disabled path).
+            let composer_occupied = !app.input.is_empty()
+                || app.pending_images.iter().any(|(_, data)| !data.is_empty());
+            if composer_occupied && !pending.images.is_empty() {
+                app.hold_hosted_input(pending.content, pending.images);
+            } else {
+                // Full restore: `restore_terminal_remote_retry_input` puts the
+                // text and the consumed image attachments back so the user can
+                // resend.
+                app.rate_limit_pending_message = Some(pending);
+                app.restore_terminal_remote_retry_input();
+            }
         }
     }
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {

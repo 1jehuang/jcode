@@ -1078,3 +1078,31 @@ fn upload_timeout_with_auto_retry_disabled_keeps_newer_draft_separate_from_the_f
         assert_eq!(app.pending_images, image("earlier"));
     });
 }
+
+#[test]
+fn failed_prompt_with_images_is_held_whole_when_a_draft_owns_the_composer() {
+    // Auto-retry disabled while a plain user prompt fails and the user is
+    // already typing a newer draft. Restoring the failed payload appended its
+    // image markers to that draft, so sending it carried images the draft
+    // never asked for.
+    isolated(async {
+        let mut app = fixture();
+        app.input = "not-yet-sent draft".into();
+        app.pending_images = image("newer");
+        app.rate_limit_pending_message = Some(pending(false, false));
+
+        assert!(crate::tui::app::auto_retry_config::drop_pending_remote_retry(&mut app));
+
+        // The newer draft keeps exactly its own text and attachment.
+        assert_eq!(app.input, "not-yet-sent draft");
+        assert_eq!(app.pending_images, image("newer"));
+        // The failed prompt and its image are held as one record, not merged.
+        assert!(app.has_hosted_draft());
+        assert!(app.rate_limit_pending_message.is_none());
+        app.input.clear();
+        app.pending_images.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "earlier [image 1]");
+        assert_eq!(app.pending_images, image("earlier"));
+    });
+}
