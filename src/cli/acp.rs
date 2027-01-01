@@ -346,15 +346,28 @@ impl DaemonSession {
     }
 
     async fn read_event(&self) -> Result<ServerEvent> {
-        let mut line = String::new();
-        let mut reader = self.reader.lock().await;
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 {
-            return Err(DaemonDisconnected.into());
+        loop {
+            let mut line = String::new();
+            let mut reader = self.reader.lock().await;
+            let n = reader.read_line(&mut line).await?;
+            drop(reader);
+            if n == 0 {
+                return Err(DaemonDisconnected.into());
+            }
+            let event: ServerEvent = serde_json::from_str(&line).with_context(|| {
+                format!("failed to decode Jcode daemon event: {}", line.trim_end())
+            })?;
+            let event = super::commands::unwrap_turn_event(event);
+            // A bare `Done` for our own `decision_response` acknowledges the
+            // answer, it never ends a turn: swallow it here so no reader can
+            // mistake it for one, and drop the tracking entry as it is used.
+            if let ServerEvent::Done { id } = &event
+                && self.idle.decision_ack_ids.lock().await.remove(id)
+            {
+                continue;
+            }
+            return Ok(event);
         }
-        let event = serde_json::from_str(&line)
-            .with_context(|| format!("failed to decode Jcode daemon event: {}", line.trim_end()))?;
-        Ok(super::commands::unwrap_turn_event(event))
     }
 
     /// Swap in a fresh daemon connection while keeping the session's identity,

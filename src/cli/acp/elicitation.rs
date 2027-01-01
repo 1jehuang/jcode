@@ -315,16 +315,21 @@ impl AcpRuntime {
     ) -> Result<()> {
         let id = session.next_id();
         // The daemon answers this request with a bare `Done { id }` that only
-        // acknowledges the answer. The idle drain must not read it as a turn
-        // end, or it would dismiss a question that is already pending.
+        // acknowledges the answer. `read_event` swallows it instead of letting
+        // a reader mistake it for a turn end.
         session.idle.decision_ack_ids.lock().await.insert(id);
-        session
+        let sent = session
             .send(&Request::DecisionResponse {
                 id,
                 request_id: request_id.to_string(),
                 choice,
             })
-            .await
+            .await;
+        if sent.is_err() {
+            // No acknowledgment can arrive for a request that never went out.
+            session.idle.decision_ack_ids.lock().await.remove(&id);
+        }
+        sent
     }
 
     /// Resolve an incoming client response against an outbound request. A

@@ -721,9 +721,8 @@ async fn literal_suffixed_label_does_not_collide() {
         .unwrap();
 }
 
-/// A daemon-side task that acknowledges one decision response with a bare
-/// `Done { id }` and then keeps the socket open, so a later question on the
-/// same session stays pending.
+/// A daemon-side task that acknowledges the decision response with a bare
+/// `Done { id }` and then emits a genuine turn end for an unrelated request.
 fn spawn_acking_daemon() -> (crate::transport::ReadHalf, crate::transport::WriteHalf) {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
@@ -736,9 +735,10 @@ fn spawn_acking_daemon() -> (crate::transport::ReadHalf, crate::transport::Write
         let Request::DecisionResponse { id, .. } = request else {
             panic!("expected decision response, got: {line}");
         };
-        let done = json!({"type": "done", "id": id});
+        let ack = json!({"type": "done", "id": id});
+        let turn_end = json!({"type": "done", "id": 999});
         peer_writer
-            .write_all(format!("{done}\n").as_bytes())
+            .write_all(format!("{ack}\n{turn_end}\n").as_bytes())
             .await
             .unwrap();
         std::future::pending::<()>().await;
@@ -747,11 +747,11 @@ fn spawn_acking_daemon() -> (crate::transport::ReadHalf, crate::transport::Write
 }
 
 /// The daemon acknowledges our `decision_response` with a bare `Done { id }`.
-/// That is not a turn end: a question already pending on the same session
-/// must survive it, while a real turn end still retires pending questions.
+/// That is not a turn end: `read_event` swallows it, drops its tracking entry
+/// so answered questions cannot pile up, and keeps reading for a real event.
 #[cfg(unix)]
 #[tokio::test]
-async fn decision_ack_done_keeps_a_pending_question_alive() {
+async fn decision_ack_done_is_swallowed_and_untracked() {
     let mut rig = rig();
     rig.initialize(json!({"elicitation": {"form": {}}})).await;
 
@@ -780,51 +780,27 @@ async fn decision_ack_done_keeps_a_pending_question_alive() {
     .await;
     tokio::time::timeout(Duration::from_secs(5), answered)
         .await
-        .expect("first decision timed out")
+        .expect("decision forwarding timed out")
         .unwrap()
         .unwrap();
-    let ack_id = {
-        let acks = session.idle.decision_ack_ids.lock().await;
-        assert_eq!(acks.len(), 1, "the answer's request id must be tracked");
-        *acks.iter().next().expect("one tracked ack id")
-    };
+    assert_eq!(
+        session.idle.decision_ack_ids.lock().await.len(),
+        1,
+        "the answer's request id must be tracked until its ack arrives"
+    );
 
-    // Second question on the same session: still pending when the
-    // acknowledgment arrives.
-    let runtime2 = rig.runtime.clone();
-    let session_for_spawn = Arc::clone(&session);
-    let epoch2 = runtime2.session_cancel_epoch("session-1").await;
-    let pending = tokio::spawn(async move {
-        runtime2
-            .handle_decision_request(
-                &session_for_spawn,
-                "dec-2".into(),
-                "Ask again?".into(),
-                "tool-2".into(),
-                decision_options(),
-                epoch2,
-            )
-            .await
-    });
-    let elicitation2 = rig.await_elicitation_for("session-1").await;
-
-    let mut mapper = rig.runtime.event_mapper(&session);
-    rig.runtime
-        .write_idle_event(&session, &mut mapper, ServerEvent::Done { id: ack_id })
+    let event = tokio::time::timeout(Duration::from_secs(5), session.read_event())
         .await
+        .expect("the ack must not stall the reader")
         .unwrap();
-
-    // The form is still answerable: the client's reply reaches the daemon.
-    rig.client_says(&format!(
-        r#"{{"jsonrpc":"2.0","id":{},"result":{{"action":"accept","content":{{"answer":"No"}}}}}}"#,
-        elicitation2["id"]
-    ))
-    .await;
-    tokio::time::timeout(Duration::from_secs(5), pending)
-        .await
-        .expect("the acknowledged Done must not dismiss a pending question")
-        .unwrap()
-        .unwrap();
+    assert!(
+        matches!(event, ServerEvent::Done { id: 999 }),
+        "the ack must be swallowed so the next real event is returned, got: {event:?}"
+    );
+    assert!(
+        session.idle.decision_ack_ids.lock().await.is_empty(),
+        "consuming the ack must drop its tracking entry"
+    );
 }
 
 /// A `Done` that is not an acknowledgment is a turn end and retires the
