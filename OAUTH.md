@@ -449,7 +449,7 @@ Setup:
 3. Run `jcode login --provider antigravity` to sign in through the official CLI.
 4. Select Antigravity with `/model` or `--provider antigravity`.
 
-Set `JCODE_ANTIGRAVITY_CLI_PATH` to override the executable path (default `agy`).
+Set `JCODE_ANTIGRAVITY_CLI` to override the executable path (default `agy` on `PATH`). Jcode only starts `agy` after `jcode login --provider antigravity` (or when this override is set).
 Jcode supplies the current workspace and user input through ACP, not its own
 inference system prompt, tools, memory injections, or automatic continuations.
 The Antigravity agent owns conversation state and executes its own tools.

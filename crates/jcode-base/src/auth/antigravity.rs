@@ -31,8 +31,23 @@ fn executable_file(path: &std::path::Path) -> bool {
     }
 }
 
+fn connected_marker_path() -> Option<std::path::PathBuf> {
+    crate::storage::jcode_dir()
+        .ok()
+        .map(|dir| dir.join("antigravity_official_cli_connected"))
+}
+
+/// The CLI counts as available only once the user connected Antigravity to
+/// jcode: an explicit CLI override, a completed `jcode login --provider
+/// antigravity`, or previously saved tokens. Merely having `agy` on the PATH
+/// must not make jcode start it (and sign in with the user's Google account).
 pub fn official_cli_available() -> bool {
-    official_cli_path().is_some()
+    if official_cli_path().is_none() {
+        return false;
+    }
+    jcode_env::var_os("JCODE_ANTIGRAVITY_CLI").is_some()
+        || connected_marker_path().is_some_and(|path| path.exists())
+        || tokens_path().is_ok_and(|path| path.exists())
 }
 
 /// Let the official CLI own its interactive authentication and token storage.
@@ -53,6 +68,14 @@ pub async fn login_official_cli(no_browser: bool) -> anyhow::Result<()> {
         status.success(),
         "Official Antigravity login failed ({status}). Run `agy acp --login` directly for diagnostics."
     );
+    if let Some(marker) = connected_marker_path() {
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&marker, b"connected\n").with_context(|| {
+            format!("Failed to record Antigravity login at {}", marker.display())
+        })?;
+    }
     Ok(())
 }
 
@@ -698,6 +721,43 @@ mod tests {
         match previous {
             Some(value) => crate::env::set_var("JCODE_ANTIGRAVITY_CLI", value),
             None => crate::env::remove_var("JCODE_ANTIGRAVITY_CLI"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_on_path_is_unavailable_until_connected_through_jcode() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let previous_cli = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_path = jcode_env::var_os("PATH");
+        crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
+        crate::env::set_var("JCODE_HOME", dir.path().join("home"));
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("agy");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::env::set_var("PATH", &bin);
+
+        assert!(
+            !official_cli_available(),
+            "agy on PATH alone must not count as connected"
+        );
+        login_official_cli(false).await.unwrap();
+        assert!(official_cli_available());
+
+        for (key, value) in [
+            ("JCODE_ANTIGRAVITY_CLI", previous_cli),
+            ("JCODE_HOME", previous_home),
+            ("PATH", previous_path),
+        ] {
+            match value {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
         }
     }
 
