@@ -2,6 +2,7 @@
 //! explicit sandbox use during a live turn contacts the sandbox broker.
 use super::*;
 use crate::CredentialTransport;
+use anyhow::Context;
 use jcode_form_wire::{ATTACH_CAP, ATTACH_MIME, encode_attach};
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
 use std::sync::Weak;
@@ -33,6 +34,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 }
 
 pub(super) struct Submission {
+    pub(super) migration: handoff::Headers,
     pub(super) native: bool,
     pub(super) inbox: Option<continuity::inbox::Runtime>,
     pub(super) grant_expires: u64,
@@ -66,6 +68,7 @@ pub struct MobileWorkspace {
 enum WorkspaceOrigin {
     Native,
     Mobile {
+        digest: Option<[u8; 32]>,
         directory: Option<String>,
         spoken_replies: bool,
     },
@@ -210,6 +213,20 @@ impl MobileWorkspace {
             };
             owner.strong_count() != 0 && progress.update(|p| p.queue_speech(text))
         })
+    }
+
+    pub(super) fn handoff(&self) -> Option<handoff::Mobile> {
+        match &self.origin {
+            WorkspaceOrigin::Mobile {
+                digest: Some(digest),
+                directory,
+                spoken_replies: false,
+            } if self.is_live() && self.github.strong_count() == 0 => Some(handoff::Mobile {
+                digest: *digest,
+                directory: directory.clone(),
+            }),
+            _ => None,
+        }
     }
 
     pub fn directory(&self) -> &str {
@@ -526,6 +543,7 @@ pub(super) async fn handle(
         .await;
     }
     let Some(Submission {
+        migration,
         native,
         inbox,
         grant_expires,
@@ -712,20 +730,51 @@ pub(super) async fn handle(
                     .split(',')
                     .any(|cap| cap.trim() == capabilities::CAP_MOBILE_VOICE_V1)
             });
-        tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
-            .await?
-            .map(|(id, req, directory)| {
-                (
-                    id,
-                    req,
-                    WorkspaceOrigin::Mobile {
-                        directory,
-                        spoken_replies,
-                    },
-                )
-            })
+        let digest = migration
+            .enabled
+            .then(|| handoff::Mobile::digest(body, inline_html));
+        let receipt = migration.resume.clone();
+        let attempt = turn_id.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(receipt) = receipt {
+                let ApiRequest::SendMessage { session_id, .. } = input else {
+                    anyhow::bail!("missing original message");
+                };
+                let (req, directory) = handoff::Mobile::prepare(
+                    &prepare_ctx,
+                    &session_id,
+                    &attempt,
+                    &receipt,
+                    grant_expires,
+                    digest.context("missing mobile digest")?,
+                )?;
+                return Ok((session_id, req, directory));
+            }
+            mobile::prepare_turn(&prepare_ctx, &provider, input)
+        })
+        .await?
+        .map(|(id, req, directory)| {
+            (
+                id,
+                req,
+                WorkspaceOrigin::Mobile {
+                    digest,
+                    directory,
+                    spoken_replies,
+                },
+            )
+        })
     };
     let Ok((id, mut request, origin)) = prepared else {
+        if migration.resume.is_some() {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"invalid or unavailable handoff",
+            )
+            .await;
+        }
         return respond(
             stream,
             "400 Bad Request",
@@ -771,7 +820,7 @@ pub(super) async fn handle(
         stream_events,
         true,
         false,
-        handoff::Headers::default(),
+        migration,
         None,
         metrics,
     )

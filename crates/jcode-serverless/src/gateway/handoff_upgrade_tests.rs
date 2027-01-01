@@ -264,3 +264,107 @@ async fn uncertain_tool_outcome_is_never_a_migration_boundary() {
     assert!(wire.contains("unknown_outcome") && wire.contains("finished here"));
     assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn phone_resume_uses_immutable_message_and_original_identity_across_two_rolls() -> Result<()>
+{
+    let first = Fixture::new(600).await;
+    let next = Fixture::on_volume(600, first.root.clone()).await;
+    let last = Fixture::on_volume(600, first.root.clone()).await;
+    let url = |f: &Fixture, route: &str| format!("http://{}/v1/mobile/{route}", f.gateway.addr());
+    let created = response_json(
+        first
+            .client
+            .post(url(&first, "cloud"))
+            .header(GRANT_HEADER, first.grant.expose())
+            .json(&json!({"req":"create_session","working_dir":"/home/jcode/project"})),
+    )
+    .await;
+    let id = created["event"]["session"]["session_id"].as_str().unwrap();
+    let turn = uuid::Uuid::new_v4().to_string();
+    let message =
+        json!({"req":"send_message", "session_id":id, "content":"handoff chain"}).to_string();
+    let post = |f: &Fixture, route: &str, account: &str, caps: &str| {
+        f.client
+            .post(url(f, route))
+            .header(GRANT_HEADER, first.grant.expose())
+            .bearer_auth(account)
+            .header(TURN_ID_HEADER, &turn)
+            .header(STREAM_TURN_HEADER, "1")
+            .header("x-jcode-handoff", "v1")
+            .header(HEADER, "2")
+            .header(CAPABILITIES_HEADER, caps)
+    };
+    let account = "test-account-only";
+    let caps = "turns.v1,turns.recovery.v1,handoff.mobile.v1";
+    let initial = || post(&first, "turn", account, caps).body(message.clone());
+    let read = |path: String| -> Result<Value> {
+        Ok(serde_json::from_slice(&first.store.read_scoped(path)?)?)
+    };
+    let checkpoint = || read(format!("sessions/{id}.checkpoint.json"));
+    let pending = || read(format!("handoffs/{id}.json"));
+    let stream = initial().send().await?.error_for_status()?;
+    first.route(Some(&target())).await;
+    first.finish_round.notify_one();
+    let receipt = terminal_body(stream).await;
+    let token = receipt["mobile_handoff"].as_str().unwrap();
+    assert_eq!(receipt.as_object().unwrap().len(), 1);
+    let original = pending()?;
+    assert!(!original.to_string().contains(account));
+    assert!(!original.to_string().contains(first.grant.expose()));
+    assert_eq!(original["mobile"]["directory"], "/home/jcode/project");
+    let clock = checkpoint()?["turn_clock"].clone();
+    assert!(!clock.is_null());
+    assert!(checkpoint()?["pending_dispatch"].is_null());
+    let resume = |f: &Fixture, token: &str| {
+        post(f, "resume", account, caps)
+            .header("x-jcode-resume", token)
+            .body(message.clone())
+    };
+    for bad in [
+        initial().header("x-jcode-resume", token),
+        post(&next, "resume", account, caps).body(message.clone()),
+        resume(&next, token).body(format!("{message} ")),
+        resume(&next, "invalid"),
+        post(&next, "resume", "other", caps)
+            .header("x-jcode-resume", token)
+            .body(message.clone()),
+        post(&next, "resume", account, "turns.v1")
+            .header("x-jcode-resume", token)
+            .body(message.clone()),
+        post(&next, "resume", account, "handoff.mobile.v1,inline_html.v1")
+            .header("x-jcode-resume", token)
+            .body(message.clone()),
+    ] {
+        assert!(bad.send().await?.status().is_client_error());
+        assert_eq!(original, pending()?);
+    }
+    assert!(next.issued.lock().unwrap().is_empty());
+    let stream = resume(&next, token).send().await?.error_for_status()?;
+    next.route(Some(&target())).await;
+    next.finish_round.notify_one();
+    let second = terminal_body(stream).await;
+    let token2 = second["mobile_handoff"].as_str().unwrap();
+    assert_ne!(token, token2);
+    assert_eq!(pending()?["request"], original["request"]);
+    assert_eq!(clock, checkpoint()?["turn_clock"]);
+    assert_eq!(resume(&last, token).send().await?.status(), 409);
+    let stream = resume(&last, token2).send().await?.error_for_status()?;
+    last.finish_round.notify_one();
+    assert_eq!(
+        terminal_body(stream).await["response"],
+        "resumed:false:false"
+    );
+    assert_eq!(resume(&last, token2).send().await?.status(), 409);
+    assert_eq!(
+        read(format!("sessions/{id}.json"))?["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for f in [&first, &next, &last] {
+        assert_eq!(f.issued.lock().unwrap().len(), 1);
+    }
+    Ok(())
+}

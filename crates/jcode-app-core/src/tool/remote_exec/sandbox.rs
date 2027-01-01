@@ -29,6 +29,30 @@ pub(crate) fn selected(session: &str) -> bool {
             .is_some_and(|entry| entry.active_slot() == Some(SLOT))
 }
 
+/// `selected()` describes the private dispatch path on phones, not whether
+/// the user has actually selected a device. Never silently clear either a
+/// live selection or a disconnected slot on a continuation.
+pub(crate) fn mobile_checkpoint_ready(session: &str) -> bool {
+    managed(session)
+        && SESSION_ENVS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session)
+            .is_some_and(|entry| {
+                entry.active.is_none()
+                    && entry.shared.is_none()
+                    && entry
+                        .sandbox_turn
+                        .upgrade()
+                        .and_then(|p| p.workspace.clone())
+                        .is_some_and(|w| {
+                            w.mobile_id().is_some()
+                                && w.session() == session
+                                && w.device_authorized()
+                        })
+            })
+}
+
 /// Only the live authenticated turn owns this permit. Retaining a session
 /// selection across reconnects does not grant a legacy caller access to it.
 #[must_use]

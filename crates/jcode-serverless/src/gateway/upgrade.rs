@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 pub const CAPABILITY: &str = "runtime.upgrade.v1";
 pub const WORKSPACE: &str = "handoff.workspace.v1";
+pub const MOBILE: &str = "handoff.mobile.v1";
 pub const HEADER: &str = "x-jcode-connection-protocol";
 // A client offers its highest version and supports earlier versions. A gateway
 // must continue serving old clients until a compatible client release is out.

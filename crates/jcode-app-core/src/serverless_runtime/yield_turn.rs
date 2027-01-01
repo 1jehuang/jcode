@@ -15,8 +15,7 @@ pub(crate) async fn yield_after_tools(
         return handoff::deferred(Stage::WaitingForTasks);
     }
     let session = agent.session_for_history();
-    let Ok((hub, Some(origin))) = TURN_HUB.try_with(|(h, origin)| (h.clone(), origin.clone()))
-    else {
+    let Ok((hub, origin)) = TURN_HUB.try_with(|(h, origin)| (h.clone(), origin.clone())) else {
         return handoff::deferred(Stage::ConnectionBound);
     };
     if !hub.can_move(&session.id)
@@ -26,7 +25,13 @@ pub(crate) async fn yield_after_tools(
     {
         return handoff::deferred(Stage::WaitingForTasks);
     }
-    if remote_exec::selected_worker_usage(&session.id, Some(&origin))
+    if handoff::direct_mobile() {
+        if origin.is_some() || !remote_exec::sandbox::mobile_checkpoint_ready(&session.id) {
+            return handoff::deferred(Stage::WorkspaceBound);
+        }
+    } else if origin.is_none() {
+        return handoff::deferred(Stage::ConnectionBound);
+    } else if remote_exec::selected_worker_usage(&session.id, origin.as_deref())
         .await
         .1
         != Some(true)

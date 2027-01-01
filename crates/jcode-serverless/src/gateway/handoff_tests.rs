@@ -165,6 +165,7 @@ impl Fixture {
                         })
                     })
                 })),
+                mobile_models: Some(|_| vec![]),
                 turn_executor: Some(executor),
                 admin_token: Some(SecretString::new("drain-test")),
                 ..Default::default()

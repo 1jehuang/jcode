@@ -60,6 +60,7 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     super::upgrade::CAPABILITY,
     super::upgrade::WORKSPACE,
+    super::upgrade::MOBILE,
     CAP_TURNS_V1,
     CAP_MOBILE_CLOUD_V1,
     CAP_MOBILE_OWNER_V1,
@@ -121,6 +122,8 @@ pub(super) fn advertised(handlers: &super::GatewayHandlers) -> Vec<&'static str>
                 mobile && handlers.mobile_device.is_some()
             }
             CAP_MOBILE_CLOUD_V1
+            | super::upgrade::MOBILE
+            | CAP_MOBILE_VOICE_V1
             | CAP_NATIVE_INBOX_V1
             | CAP_NATIVE_CONTINUITY_V1
             | CAP_SANDBOX_GITHUB_V1
