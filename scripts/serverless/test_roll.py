@@ -41,6 +41,7 @@ class RollTest(unittest.TestCase):
         self.on_enable = None
         self.caps = ['exact_route.v1', 'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1']
         self.old_caps = self.caps.copy()
+        self.runtimes, self.semvers, self.posts = {}, {}, []
         self.broken = 0
         self.unready = self.partial = False
         self.resumed = 0
@@ -146,7 +147,17 @@ class RollTest(unittest.TestCase):
                 self.active = 8803
         return ''
 
-    def request(self, port, path, token=None, method='GET'):
+    def upgrade(self, *, legacy=False):
+        for port, caps, revision, semver in [(8803, self.old_caps, self.previous, '1.2.3'),
+                                             (8804, self.caps, '123456789', '9.0.0')]:
+            if port == 8803 and legacy:
+                continue
+            caps.append('runtime.upgrade.v1')
+            self.semvers[port] = semver
+            self.runtimes[port] = dict(revision=revision, semver=semver, protocol=2,
+                                       min_protocol=1, checkpoint=1)
+
+    def request(self, port, path, token=None, method='GET', body=None):
         front = port == 8788
         if front:
             port = self.active
@@ -156,30 +167,39 @@ class RollTest(unittest.TestCase):
                     return 503, b'{}'
         if path == '/health':
             caps = self.caps if port == 8804 else self.old_caps
-            return 200, json.dumps(dict(ok=True, capabilities=caps))
+            health = dict(ok=True, capabilities=caps)
+            if port in self.runtimes:
+                health['runtime'] = self.runtimes[port]
+            return 200, json.dumps(health)
         if token is None:
             return (200 if port == 8804 and self.allow_anon else 401), b''
         self.assertEqual(token, b'private')
         if path == '/v1/admin/status':
-            if front and port == 8803:
-                self.events.append('restored status')
+            if front:
+                self.events.append('restored status' if port == 8803 else 'candidate status')
             return 200, json.dumps(dict(ok=True, version=self.previous if port == 8803 else '123456789',
+                                        runtime_semver=self.semvers.get(port),
                                         resumed_on_boot=self.resumed, **self.activity,
                                         draining=self.draining if port == 8803 else self.candidate_draining))
+        reply = {}
+        if body is not None:
+            reply['target'] = json.loads(body)
+            self.assertIsInstance(reply['target'], dict)
+        self.posts.append((port, path, reply.get('target')))
         if port == 8804:
             self.events.append(('candidate', path))
             self.assertEqual((method, path), ('POST', '/v1/admin/drain'))
             self.assertEqual(self.active, 8803)
             self.assertFalse(self.draining)
             self.candidate_draining = True
-            return 200, json.dumps(dict(draining=True))
+            return 200, json.dumps(dict(draining=True, **reply))
         self.assertEqual((port, method), (8803, 'POST'))
         self.assertIn(path, ('/v1/admin/drain', '/v1/admin/undrain'))
         self.events.append(path)
         if 'handoff.v1' not in self.old_caps:
             return 404, b''
         self.draining = path.endswith('/drain')
-        return 200, json.dumps(dict(draining=self.draining))
+        return 200, json.dumps(dict(draining=self.draining, **reply))
 
     def roll(self):
         self.r.roll(self.previous, '123456789')
@@ -589,6 +609,101 @@ class RollTest(unittest.TestCase):
         self.assertNotIn(('stop', self.new), self.events)
         self.assertNotIn(('stop', self.old), self.events)
 
+    def test_runtime_drain_targets_verified_front_at_protocol_boundary(self):
+        self.upgrade()
+        self.runtimes[8804].update(min_protocol=2, protocol=3)
+        self.roll()
+        self.assertEqual(self.posts, [(8803, '/v1/admin/drain', self.runtimes[8804])])
+        self.assertLess(self.events.index('candidate status'), self.events.index('/v1/admin/drain'))
+
+    def test_runtime_first_upgrade_requires_v1_and_keeps_both_drains_empty(self):
+        self.upgrade(legacy=True)
+        self.runtimes[8804]['min_protocol'] = 2
+        self.refused_before_switch('incompatible gateway protocols')
+        self.assertNotIn(('enable', self.new), self.events)
+        self.runtimes[8804]['min_protocol'] = 1
+        self.broken = 2
+        with self.assertRaisesRegex(self.r.Refused, 'health check failed'):
+            self.roll()
+        self.assertEqual(self.posts, [(8803, '/v1/admin/drain', None),
+                                      (8803, '/v1/admin/undrain', None),
+                                      (8804, '/v1/admin/drain', None)])
+
+    def test_runtime_needs_bridge_before_switch(self):
+        self.upgrade()
+        self.runtimes[8804].update(min_protocol=3, protocol=3)
+        self.refused_before_switch('incompatible gateway protocols')
+        self.runtimes[8804].update(min_protocol=1, protocol=1)
+        self.runtimes[8803]['min_protocol'] = 2
+        self.refused_before_switch('incompatible gateway protocols')
+        self.runtimes[8804].update(protocol=2, checkpoint=2)
+        self.refused_before_switch('incompatible gateway checkpoints')
+        self.assertNotIn(('enable', self.new), self.events)
+        self.assertEqual(self.posts, [])
+
+    def test_runtime_cannot_drop_previous_capability(self):
+        self.upgrade()
+        self.caps.remove('runtime.upgrade.v1')
+        self.refused_before_switch('capabilities', retained=True)
+        self.assertNotIn(('enable', self.new), self.events)
+        self.assertEqual(self.posts, [])
+
+    def test_runtime_requires_authenticated_identity_and_valid_u16s(self):
+        self.upgrade()
+        good = self.runtimes[8804]
+        for bad in (None, {}, dict(good, extra=True), dict(good, revision=self.previous),
+                    dict(good, semver='1.2.3'), dict(good, semver=9), dict(good, protocol=True),
+                    dict(good, protocol=65536), dict(good, min_protocol=0), dict(good, min_protocol=3),
+                    dict(good, checkpoint=1.0), dict(good, checkpoint='1')):
+            with self.subTest(runtime=bad):
+                self.runtimes[8804] = bad
+                self.refused_before_switch('invalid gateway runtime', retained=True)
+                self.reset_retained_fixture()
+        self.semvers.pop(8803)
+        self.refused_before_switch('invalid gateway runtime')
+        self.assertNotIn(('start', self.new), self.events)
+        self.assertEqual(self.posts, [])
+
+    def test_runtime_changed_on_front_never_drains_either_generation(self):
+        self.upgrade()
+        self.on_enable = lambda: self.runtimes[8804].update(protocol=3)
+        with self.assertRaisesRegex(self.r.Refused, 'runtime changed'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertEqual(self.posts, [])
+
+    def test_runtime_changed_on_restored_front_never_drains_candidate(self):
+        self.upgrade()
+        self.broken = 1
+
+        def changed(port, path, *args):
+            if port == 8788 and self.active == 8803:
+                self.runtimes[8803]['protocol'] = 3
+            return self.request(port, path, *args)
+
+        self.r.request = changed
+        with self.assertRaisesRegex(self.r.Refused, 'runtime changed'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertEqual(self.posts, [])
+
+    def test_runtime_wrong_target_echo_rolls_back_without_retry(self):
+        self.upgrade()
+
+        def mismatch(port, path, *args):
+            result = self.request(port, path, *args)
+            if port == 8803 and path == '/v1/admin/drain':
+                return 200, json.dumps(dict(draining=True, target=dict(self.runtimes[8804], checkpoint=True)))
+            return result
+
+        self.r.request = mismatch
+        with self.assertRaisesRegex(self.r.Refused, 'drain target mismatch'):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertEqual(self.posts, [(8803, '/v1/admin/drain', self.runtimes[8804]),
+                                      (8803, '/v1/admin/undrain', None),
+                                      (8804, '/v1/admin/drain', self.runtimes[8803])])
+
     def test_legacy(self):
         self.old_caps = ['exact_route.v1']
         self.roll()
@@ -677,6 +792,7 @@ class RollTest(unittest.TestCase):
         self.assertNotIn(('stop', self.new), self.events)
 
     def test_rollback_after_drain(self):
+        self.upgrade()
         self.broken = 2
         with self.assertRaises(self.r.Refused):
             self.roll()
@@ -686,16 +802,19 @@ class RollTest(unittest.TestCase):
         self.assertTrue(self.candidate_draining)
         self.assertLess(self.events.index('restored status'),
                         self.events.index(('candidate', '/v1/admin/drain')))
+        self.assertEqual(self.posts, [(8803, '/v1/admin/drain', self.runtimes[8804]),
+                                      (8803, '/v1/admin/undrain', None),
+                                      (8804, '/v1/admin/drain', self.runtimes[8803])])
         self.assertNotIn(('stop', self.old), self.events)
         self.assertNotIn(('stop', self.new), self.events)
 
     def test_rollback_never_drains_candidate_before_front_verification(self):
         self.broken = 2
 
-        def failed_front(port, path, token=None, method='GET'):
+        def failed_front(port, path, token=None, *args):
             if port == 8788 and self.active == 8803 and path == '/v1/admin/status' and token:
                 return 503, b''
-            return self.request(port, path, token, method)
+            return self.request(port, path, token, *args)
 
         self.r.request = failed_front
         with self.assertRaisesRegex(self.r.Refused, 'admin authentication failed'):
@@ -704,6 +823,7 @@ class RollTest(unittest.TestCase):
         self.assertNotIn(('stop', self.new), self.events)
 
     def test_rollback_never_drains_a_replacement_candidate(self):
+        self.upgrade()
         self.broken = 1
 
         def restart(port, path, *args):
@@ -745,6 +865,7 @@ class RollTest(unittest.TestCase):
         self.assertNotIn(('stop', self.new), self.events)
 
     def test_rollback_lost_candidate_drain_ack_does_not_retry_or_hide_failure(self):
+        self.upgrade()
         self.broken = 2
 
         def lost_ack(port, path, *args):
