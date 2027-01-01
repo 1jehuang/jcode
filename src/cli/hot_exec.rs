@@ -19,6 +19,14 @@ fn reexec_command(exe: &std::path::Path) -> ProcessCommand {
     cmd
 }
 
+/// Restart arguments after an automatic update. `--no-update` goes first: after
+/// a `--` it would be read as one of the user's own arguments.
+pub(super) fn restart_args_after_update(user_args: Vec<String>) -> Vec<String> {
+    let mut args = vec!["--no-update".to_string()];
+    args.extend(user_args);
+    args
+}
+
 pub fn has_requested_action(run_result: &RunResult) -> bool {
     run_result.reload_session.is_some()
         || run_result.rebuild_session.is_some()
@@ -481,7 +489,9 @@ pub fn run_auto_update() -> Result<()> {
         .filter(|arg| arg != "--serverless" && arg != "--no-serverless")
         .collect();
 
-    let err = crate::platform::replace_process(reexec_command(&exe).args(&args).arg("--no-update"));
+    let err = crate::platform::replace_process(
+        reexec_command(&exe).args(restart_args_after_update(args)),
+    );
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",
