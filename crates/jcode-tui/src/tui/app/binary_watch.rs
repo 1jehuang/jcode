@@ -22,12 +22,17 @@ pub(super) fn rearm() {
     PENDING.store(true, Ordering::Release);
 }
 
+#[cfg_attr(
+    not(all(target_os = "linux", not(test))),
+    expect(
+        unused_variables,
+        reason = "inotify watcher is only implemented on Linux outside tests"
+    )
+)]
 pub(super) fn ensure_started() {
-    if STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
+    let already_started = STARTED.swap(true, Ordering::AcqRel);
     #[cfg(all(target_os = "linux", not(test)))]
-    {
+    if !already_started {
         let mut dirs: Vec<std::path::PathBuf> = Vec::new();
         if let Ok(path) = crate::build::current_binary_path()
             && let Some(dir) = path.parent()
