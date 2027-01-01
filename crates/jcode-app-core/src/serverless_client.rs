@@ -42,6 +42,7 @@ mod routing_catalog;
 mod routing_consent;
 mod routing_manifest;
 mod turn_events;
+mod upgrade;
 use turn_events::read_turn_events;
 mod usage_notice;
 
@@ -583,8 +584,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
             let local_session = sid.clone();
+            let official = gateway_url == DEFAULT_SERVERLESS_URL;
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
+                    if official
+                        && let Progress::Delta { frame, .. } = &p
+                        && let Some(notice) = &frame.runtime
+                    {
+                        upgrade::live(notice);
+                    }
                     observation.progress(&p);
                     if matches!(p, Progress::Handoff)
                         && forward_tx.send(RelayItem::Reset).await.is_err()

@@ -74,6 +74,7 @@ async fn hosted_reload_drains_without_blocking_nested_work_and_fences_exec() {
 async fn receive_reload_signal_consumes_already_pending_value() {
     let (tx, mut rx) = watch::channel(None::<ReloadSignal>);
     tx.send(Some(ReloadSignal {
+        staged: None,
         hash: "abc1234".to_string(),
         triggering_session: Some("sess-1".to_string()),
         prefer_selfdev_binary: true,
@@ -103,6 +104,7 @@ async fn receive_reload_signal_waits_for_future_value_when_initially_empty() {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     tx.send(Some(ReloadSignal {
+        staged: None,
         hash: "def5678".to_string(),
         triggering_session: Some("sess-2".to_string()),
         prefer_selfdev_binary: false,

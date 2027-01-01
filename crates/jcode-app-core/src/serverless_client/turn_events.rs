@@ -23,6 +23,7 @@ pub(super) async fn read_turn_events(
     #[serde(tag = "type", rename_all = "snake_case")]
     enum Event {
         Progress {
+            runtime: Option<serde_json::Value>,
             text: Option<String>,
             served_account: Option<String>,
             served_model: Option<String>,
@@ -169,6 +170,7 @@ pub(super) async fn read_turn_events(
                 false,
             ),
             Event::Progress {
+                runtime,
                 text,
                 served_account,
                 served_model,
@@ -188,6 +190,8 @@ pub(super) async fn read_turn_events(
                 // Keep counters for the work/replay fence, never settlement.
                 // A sparse delta may already describe the next request.
                 let mut frame = jcode_serverless::gateway::LiveTurnProgress {
+                    // A newer display schema must not lose work in this frame.
+                    runtime: runtime.and_then(|r| serde_json::from_value(r).ok()),
                     served_account,
                     served_model,
                     execution_machine,

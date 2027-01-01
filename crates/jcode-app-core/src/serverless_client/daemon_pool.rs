@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 const PREFIX: &str = "jcode-sl-";
 // The relay, not the launching CLI, owns the reverse worker. A fresh launch
 // needs env.status.v1 even for worker inference. Leave existing windows alone.
-const CURRENT: &[u8] = b"jcode-interactive-relay-v5";
+// A new launch must not attach to a relay unable to report a protocol bump.
+const CURRENT: &[u8] = b"jcode-interactive-relay-v6";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     // A v2 relay can spend the full deadline on one stalled receipt read.
@@ -161,6 +162,9 @@ fn pool_path_for_relay(
     // later launch. Hash explicit overrides only, not rotating gateway grants.
     for key in [
         SERVERLESS_VAULT_KEYS_ENV,
+        "JCODE_NO_AUTO_UPDATE",
+        "JCODE_CLOUD_NO_UPDATE",
+        "JCODE_UPDATE_CHANNEL",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_TOOLS",

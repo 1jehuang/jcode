@@ -48,6 +48,14 @@ fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result
 }
 
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    // A pooled relay outlives its launcher. Carry the caller's policy into
+    // the child and the pool key, not just the startup update check.
+    if args.no_update
+        || selfdev::client_selfdev_requested()
+        || matches!(args.command, Some(Command::SelfDev { .. }))
+    {
+        crate::env::set_var("JCODE_CLOUD_NO_UPDATE", "1");
+    }
     #[cfg(target_os = "linux")]
     if let Some(Command::Server {
         action: ServerCommand::Laptop { action },
@@ -316,6 +324,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 && (selfdev::client_selfdev_requested()
                     || args.command.is_some()
                     || (!args.no_selfdev && build::is_jcode_repo(&std::env::current_dir()?)));
+            if pool_selfdev {
+                crate::env::set_var("JCODE_CLOUD_NO_UPDATE", "1");
+            }
             if args.socket.is_none() {
                 args.socket = Some(server::use_per_run_socket());
             }

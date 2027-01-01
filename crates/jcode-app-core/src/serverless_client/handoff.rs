@@ -880,6 +880,7 @@ impl Submission<'_> {
                 ("elapsed_ms", sent.elapsed().as_millis().to_string()),
             ],
         );
+        let upgrade_refusal = status == StatusCode::UPGRADE_REQUIRED && resp.url().as_str() == url;
         let body_refusal = self.revision_supported
             && local.is_some()
             && jcode_serverless::gateway::valid_session_id(self.session_id)
@@ -962,6 +963,22 @@ impl Submission<'_> {
                 .context("hosted turn outcome unknown: unreadable turn response")?;
             let body = std::str::from_utf8(&bytes)
                 .context("hosted turn outcome unknown: invalid turn response encoding")?;
+            if upgrade_refusal && let Some(runtime) = upgrade::refusal(body) {
+                // Only the direct initial POST is pre-work. A failed resume
+                // still owns its original pending ID, even with a valid 426.
+                if !observed && let Some(input) = local {
+                    anyhow::ensure!(input.rejected(self.turn_id, false), continuity::UNVERIFIED);
+                }
+                let detail = upgrade::guidance(self.gateway_url, &runtime).await;
+                if observed {
+                    anyhow::bail!(
+                        "hosted turn outcome unknown: {detail} Your message was not resent."
+                    );
+                }
+                anyhow::bail!(
+                    "{detail} The turn was refused before execution. Your message was not resent."
+                );
+            }
             if confirmed_body_refusal(body_refusal, observed, body)
                 && let Some(input) = local
             {
