@@ -1158,6 +1158,28 @@ checking while the original turn is live, with retry sleeps capped at two
 seconds for worker inference. Use `--client-binary <path>`
 without fault injection to exercise an older client or gateway.
 
+## Runtime identity and planned upgrades
+
+`GET /health` with `runtime.upgrade.v1` separates the deployed `revision` and
+`semver` from the inclusive `min_protocol` to `protocol` range and the
+`checkpoint` format. Clients offer their highest connection protocol in
+`X-Jcode-Connection-Protocol`. Missing means v1. The v2 gateway still accepts
+v1. A different build, including a rollback, is not a reason to update a client.
+
+During a roll the status line shows the current and target builds, the target
+minimum and what the turn is waiting for. These notices are not transcript
+messages, execution evidence or authorization to retry. A turn moves after a
+settled tool round, not during a model stream or a running command. Temporary
+blockers are checked again at later boundaries. A lost tool receipt, incompatible
+checkpoint, insufficient grant lifetime or missing resume route leaves the work
+on the existing owner. Do not resubmit an uncertain turn. Check the original
+session and its result instead.
+
+A client below the required protocol gets upgrade or rebuild instructions at
+preflight or a direct **426 Upgrade Required** before new execution. Stop and
+result lookup remain available. See [Cloud client updates](UPDATE_CHANNELS.md#cloud-protocol-updates)
+for eligibility and how to opt out.
+
 ## Mid-turn handoff (`handoff.v1`)
 
 Updated clients automatically negotiate handoff for worker-backed turns. At the
@@ -1183,13 +1205,22 @@ Older clients and servers drain naturally. A model stream or tool in progress
 is not interrupted. Only turns admitted before the drain can yield. If a
 fallback route sends a new turn or resume to an already draining gateway,
 that leg finishes there instead of handing itself back after each tool round.
-A switched workspace, active swarm, pending wait, live
-background task or queued interrupt defers migration. So does a live,
-negotiated owner laptop available to a verified native turn with `env`
-access before drain, even if it has not yet been selected. A resume cannot
-carry that account authorization. The old gateway keeps the registration
-available to eligible pre-drain turns while a separate link serves the new
-front. This does not select a device, renew a grant or authorize a new turn.
+A selected workspace that cannot move, active swarm, pending wait, live
+background task or queued interrupt defers migration. The old gateway keeps
+enrolled laptops available to eligible pre-drain turns while a separate link
+serves the new front. A negotiated `handoff.workspace.v1` continuation uses
+`workspace-resume` or `scoped-workspace-resume` with fresh account verification
+and the original grant, scope and expiry. A checkpoint never selects a laptop
+or transfers credentials. Claimed tool IDs remain claimed across generations.
+
+Direct phone streams can opt into `handoff.mobile.v1` on protocol v2. A complete
+terminal receipt authorizes one `/v1/mobile/resume` with identical message bytes,
+turn ID, account and grant. The successor verifies the session directory and
+executes the original prepared request with the original clock. Each later roll
+requires a different receipt. A truncated stream or repeated receipt permits
+only result lookup. A linked GitHub envelope, voice request, detached 202 turn
+or inbox submission stays on its owner. A phone app upgrade uses the app store
+or TestFlight, never a binary supplied by a gateway.
 
 A turn also stays on its current generation if the client grant no longer
 covers the two-minute reconnection window, even if the gateway can still
@@ -1366,9 +1397,15 @@ zero resumed turns, retained capabilities plus `handoff.v1`, `handoff.guarded.v1
 and `handoff.delivery.v1`, anonymous admin denial and authenticated revision.
 Only **new TCP connections** switch. Install the updated roll tool before the
 first guarded upgrade. After verifying the active redirect, the tool sends an
-authenticated empty `POST /v1/admin/drain` only if the old gateway also
-advertises all three capabilities. Older gateways finish their existing turns in
-place. The tool rechecks the route and never restarts the old gateway. Install the
+authenticated `POST /v1/admin/drain` only if the old gateway also advertises all
+three capabilities. For a versioned pair the controller verifies overlapping
+protocols, matching checkpoints and runtime identity against authenticated
+status. It includes only the resume routes advertised by the verified front in
+the target and requires an exact echo. Never infer mobile or workspace support
+from v2 alone. On failure, undrain the predecessor and verify the restored front
+before reversing the target. Legacy drains have an empty body and require a v1
+bridge. Unguarded senders finish in place. The tool rechecks the route and never
+restarts the old gateway. Install the
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.
 
