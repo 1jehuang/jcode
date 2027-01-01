@@ -5,7 +5,9 @@ use super::{Frame, ROUTED, WorkerLifecycle, serve_worker};
 use crate::serverless_client::{DEFAULT_SERVERLESS_URL, SERVERLESS_URL_ENV};
 use crate::subscription_catalog as catalog;
 use anyhow::{Context, Result, bail, ensure};
-use jcode_serverless::gateway::{DeviceScope, valid_device_name, valid_mobile_id};
+use jcode_serverless::gateway::{
+    DeviceCheck, DeviceLease, DeviceScope, valid_device_name, valid_mobile_id,
+};
 use jcode_serverless::{SecretString, TenantId};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -17,6 +19,8 @@ mod http;
 #[cfg(target_os = "linux")]
 #[path = "share_laptop.rs"]
 pub mod laptop;
+#[path = "share_receipts.rs"]
+mod receipts;
 
 const SIGN_IN: &str = "Sign in on this computer with `jcode account login` before sharing.";
 const SIGN_IN_CHANGED: &str = "Sharing stopped: your Jcode login changed or was removed.";
@@ -43,6 +47,7 @@ struct Device {
     name: String,
     workdir: String,
     scope: DeviceScope,
+    receipts: receipts::Cache,
 }
 
 fn hostname() -> Option<String> {
@@ -96,6 +101,7 @@ impl Device {
             name,
             workdir: workdir.to_owned(),
             scope,
+            receipts: Default::default(),
         })
     }
 
@@ -128,25 +134,80 @@ impl Device {
             lease,
         };
         let (reader, writer) = tokio::io::split(stream);
-        serve_worker(
+        let result = serve_worker(
             reader,
             writer,
             None,
             WorkerLifecycle::default(),
             Some(access),
         )
-        .await
+        .await;
+        if result
+            .as_ref()
+            .err()
+            .is_none_or(super::transport::link_error)
+        {
+            self.receipts.disconnected();
+        } else {
+            self.receipts.clear();
+        }
+        result
+    }
+
+    /// One serving task per registration, not one per authorization period.
+    async fn serve_authorized<S, F>(
+        &self,
+        stream: S,
+        login: &Login,
+        awake: Awake,
+        lease: &DeviceLease,
+        check: impl FnMut() -> F + Send,
+    ) -> Result<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        F: Future<Output = DeviceCheck> + Send,
+    {
+        let serving = self.serve(
+            stream,
+            Lease::SignedIn {
+                login,
+                permission: lease.clone(),
+                awake,
+            },
+        );
+        tokio::select! {
+            biased;
+            denied = lease.maintain(check) => {
+                self.receipts.clear();
+                if denied && !awake.resumed() {
+                    bail!("Jcode Cloud refused device renewal. Check your sign-in.");
+                }
+                Ok(())
+            }
+            result = serving => result,
+        }
     }
 
     async fn run<S>(
         &self,
         login: &Login,
-        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, SystemTime), http::Failure>,
+        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, DeviceLease), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
+        // The enrollment owns jobs across short connection failures. Dropping
+        // the enclosing service (including Ctrl-C) revokes them immediately.
+        struct EnrollmentGuard<'a>(&'a receipts::Cache);
+        impl Drop for EnrollmentGuard<'_> {
+            fn drop(&mut self) {
+                self.0.clear();
+            }
+        }
+        let _guard = EnrollmentGuard(&self.receipts);
         loop {
+            // A wake or a new enrollment starts without any old receipts.
+            self.receipts.clear();
             let awake = Awake(
                 (self.scope == DeviceScope::Owner).then(|| (Instant::now(), SystemTime::now())),
             );
@@ -155,6 +216,7 @@ impl Device {
             tokio::select! {
                 biased;
                 result = login.monitor(awake) => result?,
+                _ = self.receipts.expire_idle(), if self.scope == DeviceScope::Owner => unreachable!(),
                 result = self.connections(login, awake, &mut connect) => result?,
             }
         }
@@ -164,7 +226,7 @@ impl Device {
         &self,
         login: &Login,
         awake: Awake,
-        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, SystemTime), http::Failure>,
+        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, DeviceLease), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -177,33 +239,36 @@ impl Device {
             if awake.resumed() {
                 return Ok(());
             }
-            match connection {
-                Ok(Ok((stream, expires))) => {
+            // Login verification may outlast a grant. Drop that socket before
+            // polling the worker even once and use the usual retry backoff.
+            let connection = match connection {
+                Ok(Ok((stream, lease))) => {
                     login.refresh()?;
+                    Ok((stream, lease))
+                }
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err(http::Failure::Retry),
+            };
+            match connection {
+                Ok((stream, lease)) if !lease.remaining().is_zero() => {
                     previously_connected = true;
                     eprintln!(
                         "Connected. Select {} with the env tool in Cloud.",
                         self.name
                     );
                     let connected = Instant::now();
-                    // Drop active work and obtain a fresh grant even if the gateway
-                    // does not close the socket at the end of the lease.
-                    let remaining = expires
-                        .duration_since(SystemTime::now())
-                        .unwrap_or_default();
-                    let serving = self.serve(
-                        stream,
-                        Lease::SignedIn {
-                            login,
-                            expires,
-                            awake,
-                        },
-                    );
-                    if let Ok(Err(error)) = timeout(remaining, serving).await
-                        && SystemTime::now() < expires
+                    let result = self
+                        .serve_authorized(stream, login, awake, &lease, || {
+                            http::renew(login, awake)
+                        })
+                        .await;
+                    if result.is_err() && lease.remaining().is_zero() && !awake.resumed() {
+                        return result;
+                    }
+                    if let Err(error) = result
+                        && !lease.remaining().is_zero()
                         && !awake.resumed()
-                        && !error.is::<std::io::Error>()
-                        && !error.is::<tokio::time::error::Elapsed>()
+                        && !super::transport::link_error(&error)
                     {
                         bail!("Sharing stopped: invalid or out-of-scope device request");
                     }
@@ -211,8 +276,8 @@ impl Device {
                         backoff = Duration::from_secs(1);
                     }
                 }
-                Ok(Err(http::Failure::Stop(message))) => bail!("{message}"),
-                Ok(Err(http::Failure::Conflict))
+                Err(http::Failure::Stop(message)) => bail!("{message}"),
+                Err(http::Failure::Conflict)
                     if !previously_connected && self.scope != DeviceScope::Owner =>
                 {
                     bail!(
@@ -221,7 +286,7 @@ impl Device {
                 }
                 // A previous socket may still own the name briefly, even on
                 // the first attempt after a service restart or system resume.
-                Ok(Err(http::Failure::Conflict | http::Failure::Retry)) | Err(_) => {}
+                Err(http::Failure::Conflict | http::Failure::Retry) | Ok(_) => {}
             }
             eprintln!(
                 "Device disconnected. Reconnecting in {}s...",
@@ -295,7 +360,7 @@ impl Login {
     }
 
     fn refresh(&self) -> Result<SecretString> {
-        let (current, token) = Self::load().ok().context(SIGN_IN_CHANGED)?;
+        let (current, token) = Self::load().map_err(|_| anyhow::anyhow!(SIGN_IN_CHANGED))?;
         ensure!(
             current.tenant == self.tenant
                 && current.key_hash == self.key_hash
@@ -323,7 +388,7 @@ impl Login {
 enum Lease<'a> {
     SignedIn {
         login: &'a Login,
-        expires: SystemTime,
+        permission: DeviceLease,
         awake: Awake,
     },
     #[cfg(test)]
@@ -335,7 +400,7 @@ impl Lease<'_> {
         match self {
             Self::SignedIn {
                 login,
-                expires,
+                permission,
                 awake,
             } => {
                 // Never authorize a call from the identity in the frame or wait
@@ -343,7 +408,7 @@ impl Lease<'_> {
                 // too, since the async timer may not advance during suspend.
                 login.refresh()?;
                 ensure!(
-                    !awake.resumed() && SystemTime::now() < *expires,
+                    !awake.resumed() && !permission.remaining().is_zero(),
                     "Device grant expired"
                 );
                 Ok(&login.tenant)
@@ -360,6 +425,42 @@ pub(super) struct Access<'a> {
 }
 
 impl Access<'_> {
+    pub(super) fn recorder(&self, session: &str) -> Option<impl FnOnce(&Frame) + Send + use<>> {
+        self.device.receipts.recorder(session)
+    }
+
+    pub(super) fn start<F: Future<Output = u64> + Send + 'static>(
+        &self,
+        id: u64,
+        session: &str,
+        work: F,
+    ) -> Result<(), F> {
+        if self.device.scope != DeviceScope::Owner {
+            return Err(work);
+        }
+        self.device.receipts.start(id, session, work)
+    }
+
+    pub(super) fn cancel(&self, id: u64) {
+        self.device.receipts.cancel(id);
+    }
+
+    pub(super) fn revoke(&self) {
+        self.device.receipts.clear();
+    }
+
+    pub(super) fn cancel_previous(&self, id: u64, session: &str) {
+        self.device.receipts.cancel_previous(id, session);
+    }
+
+    pub(super) fn lookup(
+        &self,
+        id: u64,
+        session: String,
+    ) -> impl Future<Output = Frame> + Send + use<> {
+        self.device.receipts.lookup(id, session)
+    }
+
     pub(super) fn directory(&self) -> PathBuf {
         PathBuf::from(&self.device.workdir)
     }
@@ -376,9 +477,21 @@ impl Access<'_> {
                 .device
                 .scope
                 .permits_frame(self.lease.owner()?, session_id),
+            Frame::ReceiptLookup { id, session_id } | Frame::ReceiptCancel { id, session_id } => {
+                *id != 0
+                    && self.device.scope == DeviceScope::Owner
+                    && self
+                        .device
+                        .scope
+                        .permits_frame(self.lease.owner()?, session_id)
+                    && self.device.receipts.enabled()
+            }
             // IDs are unique to this socket. Cancellation can only affect an
             // already admitted request from the same share.
             Frame::Cancel { id } => *id != 0,
+            Frame::DeviceRevoke => {
+                self.device.scope == DeviceScope::Owner && self.device.receipts.enabled()
+            }
             Frame::Call {
                 name,
                 session_id,
@@ -429,6 +542,34 @@ async fn share(device: Device, login: Login) -> Result<()> {
             Ok(())
         }
         result = device.run(&login, |token| http::connect(&client, &device, &login, token)) => result,
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestOwner(Device);
+
+#[cfg(test)]
+impl TestOwner {
+    pub(crate) fn new(dir: PathBuf) -> Result<Self> {
+        Ok(Self(Device::scoped(
+            Some("laptop".into()),
+            Some(dir),
+            DeviceScope::Owner,
+        )?))
+    }
+
+    pub(crate) async fn serve(
+        &self,
+        stream: tokio::io::DuplexStream,
+        tenant: &str,
+        socket: uuid::Uuid,
+    ) -> Result<()> {
+        self.0.receipts.connected(
+            socket,
+            DeviceLease::new(SystemTime::now() + Duration::from_secs(120), false),
+            true,
+        );
+        self.0.serve(stream, Lease::Fixture(tenant)).await
     }
 }
 

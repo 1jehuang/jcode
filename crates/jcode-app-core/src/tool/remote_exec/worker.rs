@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 mod share;
 #[cfg(target_os = "linux")]
 pub use share::laptop;
-#[cfg(test)]
-pub(crate) use share::serve_test_share;
 pub use share::share_mobile_device;
+#[cfg(test)]
+pub(crate) use share::{TestOwner, serve_test_share};
 
 /// Retirement stops admission on a same-binding turn rotation or clean input
 /// EOF. Revocation still drops the whole task, including its writer.
@@ -222,7 +222,8 @@ where
         let Some(frame) = frame else {
             // The owner must not reuse this worker while its writer drains.
             lifecycle.retire.cancel();
-            // A shared device's EOF can mean its access lease was revoked.
+            // Ordinary shared calls die with this socket. Negotiated owner
+            // Bash jobs are separately supervised by the live enrollment.
             if device.is_some() {
                 return Ok(());
             }
@@ -285,6 +286,14 @@ where
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
                 let shared = device.is_some();
+                let record = device
+                    .as_ref()
+                    .filter(|_| name == "bash")
+                    .and_then(|access| access.recorder(&session_id));
+                let owner_job = device
+                    .as_ref()
+                    .filter(|_| record.is_some())
+                    .map(|access| (access, session_id.clone()));
                 let terminal = bash_terminal_v1
                     .filter(|ms| {
                         cfg!(unix)
@@ -297,9 +306,11 @@ where
                     .map(|ms| (ms, Instant::now() + Duration::from_millis(ms)));
                 let results = results.clone();
                 let registry = registry.clone();
-                let task = tasks.spawn(async move {
+                let work = async move {
                     let outcome = if bash_terminal_v1.is_some() && terminal.is_none() {
-                        Err(anyhow::anyhow!("Invalid terminal Bash request; tool not started"))
+                        Err(anyhow::anyhow!(
+                            "Invalid terminal Bash request; tool not started"
+                        ))
                     } else if name == video::METHOD {
                         video::sample_on_worker(session_bound, input).await
                     } else if name == speech::METHOD && session_bound {
@@ -368,13 +379,27 @@ where
                             error: Some(format!("{error:#}")),
                         },
                     };
+                    // Save a completed result before handing it to the writer:
+                    // even a successful flush does not mean the peer received it.
+                    if let Some(record) = record {
+                        record(&frame);
+                    }
                     if results.send(frame).is_err() {
                         crate::logging::debug(&format!(
                             "Execution worker output closed for call {id}"
                         ));
                     }
                     id
-                });
+                };
+                let work = if let Some((access, session)) = owner_job {
+                    match access.start(id, &session, work) {
+                        Ok(()) => continue,
+                        Err(unstarted) => unstarted,
+                    }
+                } else {
+                    work
+                };
+                let task = tasks.spawn(work);
                 let drain_by = terminal.map(|(_, deadline)| {
                     deadline + transport::WRITE_LIMIT + Duration::from_secs(15)
                 });
@@ -442,9 +467,37 @@ where
                 running.insert(id, (task, None));
             }
             Frame::Cancel { id } => {
+                if let Some(access) = &device {
+                    access.cancel(id);
+                }
                 if let Some((task, _)) = running.remove(&id) {
                     task.abort();
                 }
+            }
+            Frame::DeviceRevoke => {
+                device
+                    .as_ref()
+                    .context("revocation outside device share")?
+                    .revoke();
+                return Ok(());
+            }
+            Frame::ReceiptCancel { id, session_id } => {
+                device
+                    .as_ref()
+                    .context("receipt cancellation outside owner share")?
+                    .cancel_previous(id, &session_id);
+            }
+            Frame::ReceiptLookup { id, session_id } => {
+                let access = device
+                    .as_ref()
+                    .context("receipt lookup outside owner share")?;
+                let response = access.lookup(id, session_id);
+                let results = results.clone();
+                let task = tasks.spawn(async move {
+                    let _ = results.send(response.await);
+                    id
+                });
+                running.insert(id, (task, None));
             }
             Frame::EnvPing { id } => {
                 if results.send(Frame::EnvPong { id }).is_err() {

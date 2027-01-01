@@ -6,7 +6,11 @@ use jcode_serverless::{
     TenantId,
     gateway::{MobileDevice, MobileDeviceHandler, MobileWorkspace},
 };
-use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{OnceLock, Weak},
+    time::Duration,
+};
 use tokio::sync::Notify;
 
 const MAX_DEVICES: usize = 8;
@@ -24,6 +28,7 @@ pub(crate) struct Inventory {
 
 struct Connection {
     device: MobileDevice,
+    pool: Weak<Pool>,
     // Reserve a unique name before sending 101. A reservation is not routable.
     client: OnceLock<Arc<Client>>,
 }
@@ -64,7 +69,7 @@ impl Drop for Registration<'_> {
 }
 
 impl Pool {
-    fn reserve(&self, device: MobileDevice) -> Option<Registration<'_>> {
+    fn reserve(self: &Arc<Self>, device: MobileDevice) -> Option<Registration<'_>> {
         let mut devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
         let links = devices.entry(device.owner().clone()).or_default();
         if links.len() >= MAX_DEVICES
@@ -76,6 +81,7 @@ impl Pool {
         }
         let connection = Arc::new(Connection {
             device,
+            pool: Arc::downgrade(self),
             client: OnceLock::new(),
         });
         links.insert(connection.device.name().to_owned(), connection.clone());
@@ -105,12 +111,12 @@ impl Pool {
                 }
                 let _presence = device.presence(&client.alive);
                 pool.changed.notify_waiters();
-                let expiration = tokio::time::sleep(device.remaining());
-                tokio::pin!(expiration);
+                if device.supports_running_receipts() {
+                    client.enable_device_revoke();
+                }
                 loop {
                     tokio::select! {
                         _ = &mut disconnected => break,
-                        _ = &mut expiration => break,
                         _ = tokio::time::sleep(Duration::from_secs(10)) => {
                             // During a rolling deployment an idle CLI reconnects to
                             // the new generation. Don't sever an attached turn.
@@ -312,8 +318,171 @@ impl Selection {
 }
 
 enum Binding<'a> {
-    Device(&'a MobileDevice, &'a MobileWorkspace),
+    Device(
+        &'a Arc<Connection>,
+        &'a MobileWorkspace,
+        &'a Weak<sandbox::Permit>,
+    ),
     Sandbox(Option<&'a MobileWorkspace>),
+}
+
+/// Not a routing binding. Only the exact turn that dispatched Bash may
+/// retrieve its terminal output. Retaining a Request cannot keep
+/// either the turn permit or the selected connection alive.
+pub(super) struct ReturnPath {
+    source: Weak<Connection>,
+    turn: Weak<sandbox::Permit>,
+}
+
+// If Stop wins before the lookup is enqueued, the old socket can no longer
+// deliver Cancel. Send only a retraction to its authenticated successor. The
+// worker also has its own cutoff, independent of this gateway or its clock.
+struct Unclaimed<'a> {
+    source: &'a Arc<Connection>,
+    id: u64,
+    session: Option<String>,
+    until: tokio::time::Instant,
+}
+
+impl Drop for Unclaimed<'_> {
+    fn drop(&mut self) {
+        let Some(session_id) = self.session.take() else {
+            return;
+        };
+        let until = self.until;
+        if !self.source.device.supports_running_receipts() || tokio::time::Instant::now() >= until {
+            return;
+        }
+        let Some(pool) = self.source.pool.upgrade() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let source = self.source.clone();
+        let id = self.id;
+        runtime.spawn(async move {
+            loop {
+                let changed = pool.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if tokio::time::Instant::now() >= until {
+                    return;
+                }
+                let client = pool
+                    .devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(source.device.owner())
+                    .into_iter()
+                    .flat_map(|links| links.values())
+                    .find(|link| {
+                        link.device.supports_running_receipts()
+                            && link.device.returns_receipts_for(&source.device)
+                    })
+                    .and_then(|link| link.client.get())
+                    .cloned();
+                if let Some(client) = client {
+                    let _ = client.frames.send(Frame::ReceiptCancel { id, session_id });
+                    return;
+                }
+                if tokio::time::timeout_at(until, changed).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+impl ReturnPath {
+    // Serialize the nonblocking enqueue with turn teardown and selection
+    // changes, just as for Call. Never hold the selection lock over I/O.
+    fn while_selected<T>(
+        &self,
+        workspace: &MobileWorkspace,
+        use_selection: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.get(workspace.session())?;
+        let link = entry.shared.as_ref()?.connection.as_ref()?;
+        if !entry.sandbox_turn.ptr_eq(&self.turn)
+            || !entry.permits(workspace)
+            || !self.source.ptr_eq(&Arc::downgrade(link))
+            || !link.device.permits(workspace)
+        {
+            return None;
+        }
+        use_selection()
+    }
+
+    pub(super) async fn lookup(self, id: u64) -> Option<Frame> {
+        let source = self.source.upgrade()?;
+        let pool = source.pool.upgrade()?;
+        let workspace = self.turn.upgrade()?.workspace.clone()?;
+        let session_id = source.device.frame_session(&workspace)?;
+        let reconnect_by = tokio::time::Instant::now() + MobileDevice::RECONNECT;
+        let mut unclaimed = Unclaimed {
+            source: &source,
+            id,
+            session: Some(session_id.clone()),
+            until: reconnect_by,
+        };
+        let next = loop {
+            let changed = pool.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.while_selected(&workspace, || Some(()))?;
+            if tokio::time::Instant::now() >= reconnect_by {
+                return None;
+            }
+            if let Some(link) = pool
+                .visible(&workspace)
+                .into_iter()
+                .find(|link| link.device.name() == source.device.name())
+            {
+                break link;
+            }
+            tokio::time::timeout_at(reconnect_by, changed).await.ok()?;
+        };
+        if !next.device.returns_receipts_for(&source.device)
+            || next.device.frame_session(&workspace)? != session_id
+        {
+            return None;
+        }
+        // RPC IDs are process-wide and never reused on this gateway. A
+        // lookup has no command, working directory or execution fallback.
+        let mut query = self.while_selected(&workspace, || {
+            next.online(&workspace)?
+                .submit(Frame::ReceiptLookup { id, session_id })
+                .ok()
+        })?;
+        // From this point the query's Drop sends a normal in-order Cancel.
+        unclaimed.session = None;
+        // Ten seconds to find the device, not ten seconds to finish Bash.
+        // The original request still enforces its initial absolute deadline.
+        let wait = if source.device.supports_running_receipts()
+            && next.device.supports_running_receipts()
+        {
+            source.device.remaining()
+        } else {
+            reconnect_by.saturating_duration_since(tokio::time::Instant::now())
+        };
+        let receipt = query.recv(wait);
+        tokio::pin!(receipt);
+        let reply = loop {
+            tokio::select! {
+                result = &mut receipt => break result.ok()?,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                    // Dropping the lookup sends Cancel, including on loss of
+                    // the original turn, revocation or a changed selection.
+                    self.while_selected(&workspace, || next.online(&workspace).map(|_| ()))?;
+                }
+            }
+        };
+        self.while_selected(&workspace, || {
+            (reply.completed_owner_bash() && next.device.permits(&workspace)).then_some(reply)
+        })
+    }
 }
 
 /// Used for routed calls and for usage reporting only. Never share a device
@@ -330,33 +499,48 @@ pub(super) fn submit(
 ) -> Result<(Arc<Client>, transport::Request)> {
     with_current(session, |client, cwd, binding| {
         let mut frame = call(cwd);
-        let mut ticket = None;
-        if let Binding::Device(device, workspace) = binding {
-            let Frame::Call {
-                name,
-                session_id,
-                working_dir,
-                ..
-            } = &mut frame
-            else {
-                anyhow::bail!(OFFLINE);
-            };
-            anyhow::ensure!(
-                session_id == session
-                    && ROUTED.contains(&name.as_str())
-                    && working_dir.as_deref() == Some(device.directory()),
-                OFFLINE
-            );
-            *session_id = device.frame_session(workspace).context(OFFLINE)?;
-        } else if let Binding::Sandbox(Some(workspace)) = binding
-            && client.guest.get().is_some()
-            && let Frame::Call { name, input, .. } = &mut frame
-            && name == "bash"
-            && let Some(Value::String(command)) = input.get_mut("command")
-        {
-            ticket = workspace.github_command(command);
-        }
-        let request = client.submit_with_ticket(frame, ticket)?;
+        let request = match binding {
+            Binding::Device(link, workspace, owner) => {
+                let device = &link.device;
+                let Frame::Call {
+                    name,
+                    session_id,
+                    working_dir,
+                    ..
+                } = &mut frame
+                else {
+                    anyhow::bail!(OFFLINE);
+                };
+                anyhow::ensure!(
+                    session_id == session
+                        && ROUTED.contains(&name.as_str())
+                        && working_dir.as_deref() == Some(device.directory()),
+                    OFFLINE
+                );
+                *session_id = device.frame_session(workspace).context(OFFLINE)?;
+                client.submit(frame).map(|mut request| {
+                    if request.bash && device.supports_receipts() {
+                        request.return_path = Some(ReturnPath {
+                            source: Arc::downgrade(link),
+                            turn: owner.clone(),
+                        });
+                    }
+                    request
+                })?
+            }
+            Binding::Sandbox(workspace) => {
+                let mut ticket = None;
+                if let Some(workspace) = workspace
+                    && client.guest.get().is_some()
+                    && let Frame::Call { name, input, .. } = &mut frame
+                    && name == "bash"
+                    && let Some(Value::String(command)) = input.get_mut("command")
+                {
+                    ticket = workspace.github_command(command);
+                }
+                client.submit_with_ticket(frame, ticket)?
+            }
+        };
         Ok((client.clone(), request))
     })
 }
@@ -442,7 +626,7 @@ fn with_current<T>(
         return use_client(
             client,
             Some(link.device.directory().to_owned()),
-            Binding::Device(&link.device, &selection.workspace),
+            Binding::Device(link, &selection.workspace, &entry.sandbox_turn),
         );
     }
     anyhow::ensure!(

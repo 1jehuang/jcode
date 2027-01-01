@@ -32,10 +32,10 @@ pub(super) async fn read_frame<R: AsyncRead + Unpin>(
     if bytes == 0 {
         return Ok(None);
     }
-    anyhow::ensure!(
-        line.last() == Some(&b'\n'),
-        "oversized or incomplete worker frame"
-    );
+    if line.last() != Some(&b'\n') {
+        anyhow::ensure!((bytes as u64) < MAX_FRAME, "oversized worker frame");
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
     // Do not include raw tool data, provider input or grant values in diagnostics.
     serde_json::from_slice(&line)
         .map(Some)
@@ -44,18 +44,32 @@ pub(super) async fn read_frame<R: AsyncRead + Unpin>(
 
 pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
+    outgoing: mpsc::UnboundedReceiver<Frame>,
+) -> Result<()> {
+    write_stream(&mut writer, outgoing, &mut true, None).await
+}
+
+async fn write_stream<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     mut outgoing: mpsc::UnboundedReceiver<Frame>,
+    boundary: &mut bool,
+    released: Option<&CancellationToken>,
 ) -> Result<()> {
     while let Some(frame) = outgoing.recv().await {
+        if released.is_some_and(CancellationToken::is_cancelled) {
+            break;
+        }
         let mut bytes = serde_json::to_vec(&frame).context("serialize worker frame")?;
         bytes.push(b'\n');
         anyhow::ensure!(bytes.len() as u64 <= MAX_FRAME, "oversized worker frame");
+        *boundary = false;
         timeout(WRITE_LIMIT, async {
             writer.write_all(&bytes).await?;
             writer.flush().await
         })
         .await
         .context("worker frame write deadline")??;
+        *boundary = true;
     }
     Ok(())
 }
@@ -63,6 +77,7 @@ pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Kind {
     Tool,
+    Receipt,
     Probe,
     Ping,
     Resources,
@@ -80,6 +95,7 @@ impl Frame {
     fn request(&self) -> Option<(u64, Kind)> {
         match *self {
             Self::Call { id, .. } => Some((id, Kind::Tool)),
+            Self::ReceiptLookup { id, .. } => Some((id, Kind::Receipt)),
             Self::ProbeEnv { id, .. } => Some((id, Kind::Probe)),
             Self::EnvPing { id } => Some((id, Kind::Ping)),
             Self::EnvResources { id, .. } => Some((id, Kind::Resources)),
@@ -95,6 +111,7 @@ impl Frame {
     fn reply(&self) -> Result<(u64, Kind, bool)> {
         Ok(match *self {
             Self::Result { id, .. } => (id, Kind::Tool, true),
+            Self::ReceiptMiss { id } => (id, Kind::Receipt, true),
             Self::OutputChunk { id, .. } => (id, Kind::Tool, false),
             Self::EnvInfo { id, .. } => (id, Kind::Probe, true),
             Self::EnvPong { id } => (id, Kind::Ping, true),
@@ -153,6 +170,8 @@ pub(super) struct Client {
     terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
+    device_revoke: Arc<AtomicBool>,
+    link_lost: AtomicBool,
 }
 
 pub(super) struct Request {
@@ -165,6 +184,7 @@ pub(super) struct Request {
     pub(super) client: Arc<Client>,
     pub(super) closed: CancellationToken,
     pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
+    pub(super) return_path: Option<mobile_device::ReturnPath>,
     replies: mpsc::UnboundedReceiver<Frame>,
 }
 
@@ -384,6 +404,7 @@ impl Client {
             },
         );
         Ok(Request {
+            return_path: None,
             activity: None,
             bash,
             terminal_ms,
@@ -407,7 +428,11 @@ impl Client {
             .active
             .get_mut(&id)
             .context("unknown worker reply ID")?;
-        anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
+        anyhow::ensure!(
+            kind == slot.kind
+                || (slot.kind == Kind::Receipt && matches!(frame, Frame::Result { .. })),
+            "worker reply kind mismatch"
+        );
         if terminal && self.guest.get().is_some() {
             drop(slot.github.take());
         }
@@ -430,6 +455,10 @@ impl Client {
             self.finish_draining(&pending);
         }
         Ok(())
+    }
+
+    pub(super) fn enable_device_revoke(&self) {
+        self.device_revoke.store(true, Ordering::Release);
     }
 
     /// Revoke a shared connection (including pending requests) when its authorization expires.
@@ -489,6 +518,25 @@ impl Request {
             })
             .map_err(|_| anyhow::anyhow!("inference worker disconnected"))
     }
+    /// Only the original tool waiter may ask for a receipt. Never extend
+    /// its deadline, start another Call, or recurse if the lookup link dies.
+    pub(super) async fn recv_tool(&mut self, limit: Duration) -> Result<Frame> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let result = self.recv(limit).await;
+        if result.is_err()
+            && self.client.link_lost.load(Ordering::Acquire)
+            && let Some(path) = self.return_path.take()
+        {
+            if deadline > tokio::time::Instant::now()
+                && let Ok(Some(frame)) =
+                    tokio::time::timeout_at(deadline, Box::pin(path.lookup(self.id))).await
+            {
+                return Ok(frame);
+            }
+        }
+        result
+    }
+
     pub(super) async fn recv(&mut self, limit: Duration) -> Result<Frame> {
         let mut frame = timeout(limit, self.replies.recv())
             .await
@@ -520,7 +568,7 @@ impl Drop for Request {
 
 pub(super) fn spawn_client_io<R, W>(
     reader: R,
-    writer: W,
+    mut writer: W,
     child: Option<tokio::process::Child>,
     announced_name: Option<String>,
     client_env: Option<String>,
@@ -541,9 +589,12 @@ where
         terminal_bash: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
+        device_revoke: Arc::default(),
+        link_lost: AtomicBool::new(false),
     });
     let weak = Arc::downgrade(&client);
     let released = client.released.clone();
+    let device_revoke = client.device_revoke.clone();
     let (eof, disconnected) = oneshot::channel();
     tokio::spawn(async move {
         let _child = child;
@@ -567,9 +618,11 @@ where
         tokio::pin!(read);
         // Losing either half must wake *all* waiters, even if the peer keeps
         // the other half open. Never detach a stuck writer or a child process.
+        let mut protocol_error = false;
+        let mut boundary = true;
         let result = tokio::select! {
             result = &mut read => result,
-            result = write_frames(writer, outgoing) => {
+            result = write_stream(&mut writer, outgoing, &mut boundary, Some(&released)) => {
                 if result.is_err() && !released.is_cancelled()
                     && let Some(client) = weak.upgrade()
                 {
@@ -582,10 +635,15 @@ where
                         if poll != 0 {
                             tokio::task::yield_now().await;
                         }
-                        if released.is_cancelled()
-                            || read.as_mut().now_or_never().is_some()
-                            || tokio::task::coop::has_budget_remaining()
-                        {
+                        if released.is_cancelled() {
+                            break;
+                        }
+                        if let Some(final_read) = read.as_mut().now_or_never() {
+                            // A broken writer must not mask a buffered bad reply.
+                            protocol_error = final_read.as_ref().is_err_and(|e| !link_error(e));
+                            break;
+                        }
+                        if tokio::task::coop::has_budget_remaining() {
                             break;
                         }
                     }
@@ -594,8 +652,27 @@ where
             },
             _ = released.cancelled() => Ok(()),
         };
+        let lost = !released.is_cancelled()
+            && !protocol_error
+            && result.as_ref().err().is_none_or(link_error);
         if let Some(client) = weak.upgrade() {
+            // EOF or an I/O loss, not a protocol violation or revocation.
+            // Publish before disconnect drops the outstanding reply senders.
+            if lost {
+                client.link_lost.store(true, Ordering::Release);
+            }
             client.disconnect();
+        }
+        // Never append a control to a partial frame or flush queued calls.
+        if !lost && boundary && device_revoke.load(Ordering::Acquire) {
+            if let Ok(mut bytes) = serde_json::to_vec(&Frame::DeviceRevoke) {
+                bytes.push(b'\n');
+                let _ = timeout(Duration::from_millis(250), async {
+                    writer.write_all(&bytes).await?;
+                    writer.flush().await
+                })
+                .await;
+            }
         }
         if let Err(error) = result {
             crate::logging::warn(&format!("Closing worker connection: {error}"));
@@ -603,4 +680,11 @@ where
         drop(eof);
     });
     (client, disconnected)
+}
+
+pub(super) fn link_error(error: &anyhow::Error) -> bool {
+    error.is::<tokio::time::error::Elapsed>()
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() != std::io::ErrorKind::InvalidData)
 }

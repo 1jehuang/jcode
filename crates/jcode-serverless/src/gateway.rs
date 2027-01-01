@@ -39,8 +39,8 @@ mod mobile_device;
 mod mobile_http;
 mod workspace_access;
 pub use mobile_device::{
-    DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
-    MobileDeviceHandler, valid_device_name, valid_mobile_id,
+    DeviceCheck, DeviceLease, DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL,
+    MOBILE_SHARE_HEADER, MobileDevice, MobileDeviceHandler, valid_device_name, valid_mobile_id,
 };
 pub use mobile_http::{AccountCheckUnavailable, MobileWorkspace};
 mod onboarding;
@@ -1282,7 +1282,21 @@ async fn handle_request(
             )
             .await;
         };
-        let Ok(tenant_id @ TenantId::Remote(_)) = verifier(req.account_token.clone()).await else {
+        let verified = verifier(req.account_token.clone()).await;
+        if req.provider == "worker"
+            && verified
+                .as_ref()
+                .is_err_and(|e| e.is::<AccountCheckUnavailable>())
+        {
+            return respond(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain",
+                b"account check unavailable",
+            )
+            .await;
+        }
+        let Ok(tenant_id @ TenantId::Remote(_)) = verified else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

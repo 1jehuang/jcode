@@ -34,6 +34,7 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
             name: "xps14".into(),
             workdir: "/work dir".into(),
             scope: DeviceScope::parse(scope).unwrap(),
+            receipts: Default::default(),
         };
         let (grant, expires) =
             checked_grant(response_body(4600).to_string().as_bytes(), "owner-a", 1000).unwrap();
@@ -50,10 +51,18 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         assert_eq!(headers[AUTHORIZATION], "Bearer token-canary");
         assert!(headers[AUTHORIZATION].is_sensitive() && headers[GRANT_HEADER].is_sensitive());
         assert_eq!(headers[UPGRADE], MOBILE_DEVICE_PROTOCOL);
+        assert_eq!(headers[DeviceLease::HEADER], DeviceLease::VERSION);
         assert_eq!(headers[CONNECTION], "Upgrade");
         assert_eq!(headers[ENV_NAME_HEADER], "xps14");
         assert_eq!(headers[WORKDIR_HEADER], "/work dir");
         assert_eq!(headers[MOBILE_SHARE_HEADER], scope);
+        if scope == "@owner-v1" {
+            assert_eq!(headers[MobileDevice::RECEIPT_HEADER], "v1");
+            assert_eq!(headers[MobileDevice::JOB_HEADER], "v1");
+        } else {
+            assert!(!headers.contains_key(MobileDevice::RECEIPT_HEADER));
+            assert!(!headers.contains_key(MobileDevice::JOB_HEADER));
+        }
         assert_eq!(headers[CAPABILITIES_HEADER], CAP_ENV_STATUS_V1);
         assert!(!format!("{request:?}").contains("token-canary"));
         assert!(!format!("{request:?}").contains("owner-a:worker:"));
@@ -147,13 +156,21 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         name: "dev".into(),
         workdir: "/work".into(),
         scope: DeviceScope::AllMobile,
+        receipts: Default::default(),
     };
     let request = upgrade(&client, &device, &token, grant).build().unwrap();
     let reply = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\nfirst\n"
     );
     let (response, mut peer) = loopback(request, reply).await;
-    let mut stream = upgraded(response).await.unwrap();
+    let (mut stream, lease) = upgraded(
+        response,
+        &device,
+        SystemTime::now() + Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    assert!(!lease.renewable());
     let mut bytes = [0; 6];
     timeout(Duration::from_secs(5), stream.read_exact(&mut bytes))
         .await
@@ -184,11 +201,21 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         name: "dev".into(),
         workdir: "/work".into(),
         scope: DeviceScope::AllMobile,
+        receipts: Default::default(),
     };
     for reply in [
         "HTTP/1.1 307 Moved\r\nLocation: https://other.invalid".to_owned(),
         "HTTP/1.1 200 OK".to_owned(),
         "HTTP/1.1 403 Denied".to_owned(),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-owner-jobs: v1"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-device-lease: v2"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nx-jcode-device-lease: v1\r\nx-jcode-device-lease: v1"
+        ),
         format!(
             "HTTP/1.0 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}"
         ),
@@ -197,6 +224,12 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}"),
         format!(
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nUpgrade: wrong"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nX-Jcode-Worker-Wire: form.v10"
+        ),
+        format!(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nX-Jcode-Worker-Wire: form.v1\r\nx-jcode-worker-wire: form.v1"
         ),
     ] {
         let request = upgrade(
@@ -208,7 +241,14 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
         .build()
         .unwrap();
         let (response, _) = loopback(request, format!("{reply}\r\n\r\nsecret-canary")).await;
-        let error = upgraded(response).await.err().unwrap();
+        let error = upgraded(
+            response,
+            &device,
+            SystemTime::now() + Duration::from_secs(60),
+        )
+        .await
+        .err()
+        .unwrap();
         assert!(matches!(error, Failure::Stop(_)));
         assert!(!format!("{error:?}").contains("secret-canary"));
     }
@@ -216,6 +256,13 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
 
 #[tokio::test]
 async fn only_device_upgrades_report_a_name_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = Device::scoped(
+        Some("desk".into()),
+        Some(dir.path().into()),
+        DeviceScope::Owner,
+    )
+    .unwrap();
     let request = exchange(&client().unwrap(), &SecretString::new("fake"))
         .build()
         .unwrap();
@@ -224,7 +271,16 @@ async fn only_device_upgrades_report_a_name_conflict() {
         expect(&response, StatusCode::OK),
         Err(Failure::Stop(_))
     ));
-    assert_eq!(upgraded(response).await.err(), Some(Failure::Conflict));
+    assert_eq!(
+        upgraded(
+            response,
+            &device,
+            SystemTime::now() + Duration::from_secs(60)
+        )
+        .await
+        .err(),
+        Some(Failure::Conflict)
+    );
 }
 
 #[tokio::test]

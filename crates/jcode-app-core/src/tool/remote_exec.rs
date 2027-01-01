@@ -171,6 +171,14 @@ enum Frame {
     Cancel {
         id: u64,
     },
+    // Negotiated owner control, not a tool. Never treat an intentional
+    // gateway shutdown of the registration as a recoverable I/O gap.
+    DeviceRevoke,
+    // Stop during a transport gap addresses only the predecessor's job.
+    ReceiptCancel {
+        id: u64,
+        session_id: String,
+    },
     ProbeEnv {
         id: u64,
         working_dir: Option<PathBuf>,
@@ -192,6 +200,15 @@ enum Frame {
         id: u64,
     },
     EnvPong {
+        id: u64,
+    },
+    // Return the original owner Bash result. Neither frame can
+    // describe or start a tool. The id is the original gateway RPC id.
+    ReceiptLookup {
+        id: u64,
+        session_id: String,
+    },
+    ReceiptMiss {
         id: u64,
     },
     EnvResources {
@@ -230,6 +247,16 @@ enum Frame {
         #[serde(default)]
         error: Option<String>,
     },
+}
+
+impl Frame {
+    // Owner Bash produces exactly this metadata after waiting for exit.
+    // Never recover a partial result, handoff or apparent success by text.
+    fn completed_owner_bash(&self) -> bool {
+        matches!(self, Self::Result { metadata: Some(Value::Object(m)), images, error: None, .. }
+            if images.is_empty() && m.len() == 1 && m.get("exit_code").is_some_and(|v|
+                v.is_null() || v.as_i64().is_some_and(|code| i32::try_from(code).is_ok())))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1161,7 +1188,7 @@ async fn receive_watched(
     } else {
         OTHER_TOOL_REPLY_TIMEOUT
     };
-    let frame = request.recv(limit).await.map_err(|err| {
+    let frame = request.recv_tool(limit).await.map_err(|err| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {
@@ -1333,9 +1360,9 @@ pub(super) use worker::RequestGroup;
 #[cfg(target_os = "linux")]
 pub use worker::laptop;
 #[cfg(test)]
-pub(crate) use worker::serve_test_share;
-#[cfg(test)]
 use worker::*;
+#[cfg(test)]
+pub(crate) use worker::{TestOwner, serve_test_share};
 pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
