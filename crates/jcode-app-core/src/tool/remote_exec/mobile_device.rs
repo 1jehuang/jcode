@@ -124,13 +124,22 @@ impl Pool {
                 if device.supports_running_receipts() {
                     client.enable_device_revoke();
                 }
+                let notices = device.supports_drain_notices();
+                let poll = Duration::from_secs(if notices { 1 } else { 10 });
+                let mut announced = false;
                 loop {
                     tokio::select! {
                         _ = &mut disconnected => break,
-                        _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                            // During a rolling deployment an idle CLI reconnects to
-                            // the new generation. Don't sever an attached turn.
-                            if device.draining()
+                        _ = tokio::time::sleep(poll) => {
+                            let draining = device.draining();
+                            if notices && draining != announced {
+                                // Tell the laptop even if a long turn owns this connection.
+                                // The old channel still serves that turn until normal release.
+                                client.frames.send(Frame::DeviceDrain { draining })?;
+                                announced = draining;
+                                continue;
+                            }
+                            if draining
                                 && registration.retire_if_unselected(|| client.release_if_idle().is_ok())
                             {
                                 break;

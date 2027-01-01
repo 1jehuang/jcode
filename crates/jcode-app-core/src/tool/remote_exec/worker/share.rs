@@ -21,6 +21,8 @@ mod http;
 pub mod laptop;
 #[path = "share_receipts.rs"]
 mod receipts;
+#[path = "share_roll.rs"]
+mod roll;
 
 const SIGN_IN: &str = "Sign in on this computer with `jcode account login` before sharing.";
 const SIGN_IN_CHANGED: &str = "Sharing stopped: your Jcode login changed or was removed.";
@@ -48,6 +50,7 @@ struct Device {
     workdir: String,
     scope: DeviceScope,
     receipts: receipts::Cache,
+    slot: Option<roll::Slot>,
 }
 
 fn hostname() -> Option<String> {
@@ -102,6 +105,7 @@ impl Device {
             workdir: workdir.to_owned(),
             scope,
             receipts: Default::default(),
+            slot: None,
         })
     }
 
@@ -191,33 +195,20 @@ impl Device {
     async fn run<S>(
         &self,
         login: &Login,
-        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, DeviceLease), http::Failure>,
+        connect: impl AsyncFnMut(&Device, SecretString) -> Result<(S, DeviceLease), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        // The enrollment owns jobs across short connection failures. Dropping
-        // the enclosing service (including Ctrl-C) revokes them immediately.
-        struct EnrollmentGuard<'a>(&'a receipts::Cache);
-        impl Drop for EnrollmentGuard<'_> {
-            fn drop(&mut self) {
-                self.0.clear();
-            }
-        }
-        let _guard = EnrollmentGuard(&self.receipts);
+        let connect = tokio::sync::Mutex::new(connect);
         loop {
-            // A wake or a new enrollment starts without any old receipts.
-            self.receipts.clear();
-            let awake = Awake(
-                (self.scope == DeviceScope::Owner).then(|| (Instant::now(), SystemTime::now())),
-            );
-            // A normal return drops the old connection on resume. A revoked
-            // login or enrollment is instead an error and stops the service.
+            let owner = self.scope == DeviceScope::Owner;
+            let awake = Awake(owner.then(|| (Instant::now(), SystemTime::now())));
             tokio::select! {
                 biased;
                 result = login.monitor(awake) => result?,
-                _ = self.receipts.expire_idle(), if self.scope == DeviceScope::Owner => unreachable!(),
-                result = self.connections(login, awake, &mut connect) => result?,
+                result = roll::supervise(self, login, awake, &connect), if owner => result?,
+                result = self.connections(login, awake, &connect), if !owner => result?,
             }
         }
     }
@@ -226,7 +217,9 @@ impl Device {
         &self,
         login: &Login,
         awake: Awake,
-        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, DeviceLease), http::Failure>,
+        connect: &tokio::sync::Mutex<
+            impl AsyncFnMut(&Device, SecretString) -> Result<(S, DeviceLease), http::Failure>,
+        >,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -235,7 +228,11 @@ impl Device {
         let mut backoff = Duration::from_secs(1);
         loop {
             // Do not reuse a grant, even after a short or unsuccessful upgrade.
-            let connection = timeout(Duration::from_secs(30), connect(login.refresh()?)).await;
+            let token = login.refresh()?;
+            let connection = timeout(Duration::from_secs(30), async {
+                connect.lock().await(self, token).await
+            })
+            .await;
             if awake.resumed() {
                 return Ok(());
             }
@@ -287,6 +284,9 @@ impl Device {
                 // A previous socket may still own the name briefly, even on
                 // the first attempt after a service restart or system resume.
                 Err(http::Failure::Conflict | http::Failure::Retry) | Ok(_) => {}
+            }
+            if self.slot.as_ref().is_some_and(|slot| !slot.retry()) {
+                return Ok(());
             }
             eprintln!(
                 "Device disconnected. Reconnecting in {}s...",
@@ -449,6 +449,18 @@ impl Access<'_> {
         self.device.receipts.clear();
     }
 
+    pub(super) fn set_draining(&self, draining: bool) -> Result<()> {
+        self.lease.owner()?;
+        let slot = self
+            .device
+            .slot
+            .as_ref()
+            .filter(|s| s.negotiated())
+            .context("unnegotiated device drain")?;
+        slot.notice(draining);
+        Ok(())
+    }
+
     pub(super) fn cancel_previous(&self, id: u64, session: &str) {
         self.device.receipts.cancel_previous(id, session);
     }
@@ -489,6 +501,14 @@ impl Access<'_> {
             // IDs are unique to this socket. Cancellation can only affect an
             // already admitted request from the same share.
             Frame::Cancel { id } => *id != 0,
+            Frame::DeviceDrain { .. } => {
+                self.device.scope == DeviceScope::Owner
+                    && self
+                        .device
+                        .slot
+                        .as_ref()
+                        .is_some_and(roll::Slot::negotiated)
+            }
             Frame::DeviceRevoke => {
                 self.device.scope == DeviceScope::Owner && self.device.receipts.enabled()
             }
@@ -541,7 +561,7 @@ async fn share(device: Device, login: Login) -> Result<()> {
             eprintln!("Sharing stopped.");
             Ok(())
         }
-        result = device.run(&login, |token| http::connect(&client, &device, &login, token)) => result,
+        result = device.run(&login, async |link, token| http::connect(&client, link, &login, token).await) => result,
     }
 }
 

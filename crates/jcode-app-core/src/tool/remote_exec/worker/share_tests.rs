@@ -94,6 +94,10 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
     );
     let metrics = |sid: &str| json!({"type":"env_resources", "id":1, "session_id":sid});
     assert!(allowed(&device, &json!({"type":"env_ping", "id":1})));
+    assert!(!allowed(
+        &device,
+        &json!({"type":"device_drain", "draining":true})
+    ));
     assert!(allowed(
         &device,
         &metrics(&format!("{OWNER}::mobile::{CHAT}"))
@@ -486,7 +490,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     // a successful connection the old socket may briefly own the same slot.
     let conflict = timeout(
         Duration::from_secs(1),
-        device(home.root()).run(&login, async |_| {
+        device(home.root()).run(&login, async |_, _| {
             Err::<(DuplexStream, DeviceLease), _>(http::Failure::Conflict)
         }),
     )
@@ -496,7 +500,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     let mut attempts = Vec::new();
     let start = Instant::now();
     let stopped = device(home.root())
-        .run(&login, async |token: SecretString| {
+        .run(&login, async |_, token: SecretString| {
             assert_eq!(token.expose(), "fake-only");
             attempts.push(start.elapsed().as_secs());
             match attempts.len() {

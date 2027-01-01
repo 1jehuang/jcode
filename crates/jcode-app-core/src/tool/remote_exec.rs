@@ -194,6 +194,10 @@ enum Frame {
     // Negotiated owner control, not a tool. Never treat an intentional
     // gateway shutdown of the registration as a recoverable I/O gap.
     DeviceRevoke,
+    // Negotiated lifecycle hint only. No address, grant or operation can cross it.
+    DeviceDrain {
+        draining: bool,
+    },
     // Stop during a transport gap addresses only the predecessor's job.
     ReceiptCancel {
         id: u64,

@@ -537,6 +537,12 @@ where
                     task.abort();
                 }
             }
+            Frame::DeviceDrain { draining } => {
+                device
+                    .as_ref()
+                    .context("drain outside device share")?
+                    .set_draining(draining)?;
+            }
             Frame::DeviceRevoke => {
                 device
                     .as_ref()
