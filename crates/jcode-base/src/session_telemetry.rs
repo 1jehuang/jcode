@@ -70,6 +70,7 @@ pub fn save_context(
                         label: usage.label,
                         email: None,
                         exhausted: usage.exhausted,
+                        extra_usage_enabled: usage.extra_usage_enabled,
                         primary_label: usage.primary_label,
                         five_hour_ratio: usage.five_hour_ratio,
                         secondary_label: usage.secondary_label,

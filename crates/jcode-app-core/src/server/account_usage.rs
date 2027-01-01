@@ -231,6 +231,7 @@ fn wire_snapshot(
         label: value.label,
         email: value.email,
         exhausted: !failed && value.exhausted,
+        extra_usage_enabled: value.extra_usage_enabled,
         primary_label: value.primary_label,
         // Failed snapshots may carry vetted last-known limits for display only.
         // The error remains authoritative for routing and exhaustion.
@@ -267,6 +268,7 @@ mod tests {
             label: "test".into(),
             email: None,
             exhausted: true,
+            extra_usage_enabled: false,
             primary_label: None,
             five_hour_ratio: Some(1.0),
             secondary_label: None,

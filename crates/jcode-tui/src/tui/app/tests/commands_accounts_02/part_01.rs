@@ -4,6 +4,7 @@ fn remote_account_fixture(label: &str) -> crate::protocol::AccountUsageSnapshot 
         label: label.into(),
         email: None,
         exhausted: false,
+        extra_usage_enabled: false,
         primary_label: None,
         five_hour_ratio: None,
         secondary_label: None,

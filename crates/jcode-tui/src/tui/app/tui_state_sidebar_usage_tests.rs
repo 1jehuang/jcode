@@ -28,6 +28,7 @@ fn snapshot() -> AccountUsageSnapshot {
         label: "solosystems".into(),
         email: None,
         exhausted: false,
+        extra_usage_enabled: false,
         primary_label: Some("5-hour".into()),
         five_hour_ratio: Some(1.0),
         secondary_label: Some("7-day".into()),

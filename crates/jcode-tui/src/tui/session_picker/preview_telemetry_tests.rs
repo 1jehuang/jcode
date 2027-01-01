@@ -22,6 +22,7 @@ fn fixture() -> (Session, SessionTelemetry) {
             label: "account-a".into(),
             email: None,
             exhausted: false,
+            extra_usage_enabled: false,
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(0.25),
             secondary_label: Some("Weekly".into()),

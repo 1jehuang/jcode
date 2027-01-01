@@ -721,6 +721,7 @@ mod usage_report_tests {
             label: "otter".into(),
             email: Some("jane5@gmail.com".into()),
             exhausted: true,
+            extra_usage_enabled: false,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.0),
             secondary_label: Some("7d".into()),
