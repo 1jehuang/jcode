@@ -104,6 +104,43 @@ fn api_key_login_replaces_stale_process_env_with_saved_file_key() {
 }
 
 #[test]
+fn jcode_subscription_device_login_follows_saved_key_rotations() {
+    use crate::subscription_catalog as account;
+    let _env = EnvGuard::new(&[
+        "JCODE_HOME",
+        "JCODE_API_KEY",
+        "JCODE_API_BASE",
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_INITIAL_PROVIDER_EXPLICIT",
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let save = |key| {
+        crate::provider_catalog::save_named_api_key(
+            account::JCODE_ENV_FILE,
+            account::JCODE_API_KEY_ENV,
+            key,
+        )
+        .unwrap()
+    };
+    save("approved");
+    crate::env::set_var("JCODE_API_KEY", "inherited");
+    let mut auth = AuthChanged::new("jcode");
+    auth.auth_method = Some(crate::protocol::AuthMethod::ProcessEnvPreseeded);
+    let _ = activate_auth_change(&AuthActivationRequest::new(None, Some(auth.clone())));
+    assert_eq!(account::configured_api_key().as_deref(), Some("inherited"));
+
+    auth.auth_method = Some(crate::protocol::AuthMethod::DeviceCode);
+    auth.credential_source = Some(crate::protocol::AuthCredentialSource::ApiKeyFile);
+    let _ = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
+    assert_eq!(account::configured_api_key().as_deref(), Some("approved"));
+    save("rotated");
+    assert_eq!(account::configured_api_key().as_deref(), Some("rotated"));
+}
+
+#[test]
 fn api_key_login_invalidates_auth_status_cached_before_activation() {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("sandbox");
     assert_eq!(
