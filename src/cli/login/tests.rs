@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn compatible_login_reads_the_requested_key_env_and_keeps_the_existing_key_on_error() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let var = "JCODE_TEST_COMPATIBLE_LOGIN_KEY";
+    let prev_var = jcode_env::var_os(var);
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var(var, " fixture-key ");
+    let profile = crate::provider_catalog::NOVITA_PROFILE;
+    let options = LoginOptions {
+        openai_compatible_api_key_env: Some(var.into()),
+        ..Default::default()
+    };
+    login_openai_compatible_flow(&profile, &options).unwrap();
+    let path = crate::storage::app_config_dir()
+        .unwrap()
+        .join(profile.env_file);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("NOVITA_API_KEY=fixture-key"));
+    crate::env::remove_var(var);
+    let error = login_openai_compatible_flow(&profile, &options).unwrap_err();
+    assert!(error.to_string().contains(var));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), saved);
+    set_or_clear_env(var, prev_var);
+    set_or_clear_env("JCODE_HOME", prev_home);
+}
+
+#[test]
 fn novita_login_saves_private_key_and_rejects_empty_replacement() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
