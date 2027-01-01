@@ -76,6 +76,56 @@ fn prior(prompt: &str) -> Value {
 }
 
 #[test]
+fn a_draining_owner_needs_a_scoped_pending_identity_and_a_live_lease() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    client.save(&id, prior("previous"));
+    let turn = uuid::Uuid::new_v4().to_string();
+    let checkpoint = json!({"tenant_id":"a","session_id":id,"provider":"openai",
+        "prompt":"private prompt", "unfinished":true, "pending_turn_id":turn,
+        "turn_clock":[turn, 1700000000123_u64]});
+    let save = |cp: &Value| client.save(&format!("{id}.checkpoint"), cp.clone());
+    let attach = || client.request(json!({"req":"attach_session", "session_id":id}));
+    save(&checkpoint);
+    assert!(attach()?.get("active_turn_id").is_none());
+    let lease = handoff::Lease::acquire(&client.ctx, &id)?.unwrap();
+    let active = attach()?;
+    assert_eq!(active["active_turn_id"], turn);
+    assert_eq!(active["active_turn_started_at_ms"], 1700000000123_u64);
+    assert!(active.get("execution_environments").is_none());
+    assert!(!active.to_string().contains("private prompt"));
+    for key in ["tenant_id", "session_id"] {
+        let mut cp = checkpoint.clone();
+        cp[key] = "unrelated".into();
+        save(&cp);
+        assert!(attach().is_err());
+    }
+    for (key, value) in [
+        ("unfinished", json!(false)),
+        ("pending_turn_id", json!(null)),
+        ("pending_turn_id", json!("not-a-turn")),
+        ("provider", json!("worker")),
+        ("pending_dispatch", json!(turn)),
+    ] {
+        let mut cp = checkpoint.clone();
+        cp[key] = value;
+        save(&cp);
+        assert!(attach()?.get("active_turn_id").is_none(), "{key}");
+    }
+    let mut mismatched = checkpoint.clone();
+    mismatched["turn_clock"][0] = "different".into();
+    save(&mismatched);
+    assert!(attach()?.get("active_turn_started_at_ms").is_none());
+    save(&checkpoint);
+    drop(lease);
+    let idle = attach()?;
+    assert!(idle.get("active_turn_id").is_none());
+    assert_eq!(idle["event"]["session"]["status"], "idle");
+    Ok(())
+}
+
+#[test]
 fn list_bounds_work_and_recovers_first_turn_without_disclosing_its_checkpoint() {
     use std::time::{Duration, UNIX_EPOCH};
     let root = tempfile::tempdir().unwrap();

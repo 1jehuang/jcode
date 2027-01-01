@@ -200,6 +200,10 @@ async fn respond_snapshot(
 // file, write to it or hold it while reading history.
 pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     let file = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
+    lease_held(&file)
+}
+
+pub(in crate::gateway) fn lease_held(file: &std::fs::File) -> Result<bool> {
     match file.try_lock_shared() {
         Ok(()) => {
             file.unlock()?;
