@@ -5,6 +5,36 @@ use super::*;
 pub(super) const CONFIG_ID_MODEL: &str = "model";
 pub(super) const CONFIG_ID_EFFORT: &str = "reasoning_effort";
 
+/// Value of a role model option that clears the session override so the role
+/// falls back to its configured default. Not a model id, so it can never
+/// collide with a real model.
+pub(super) const ROLE_MODEL_DEFAULT_VALUE: &str = "default";
+
+/// Worker-role model selectors exposed as ACP config options: the config
+/// option id, its human-readable label, and the daemon's role name used by
+/// `Request::SetAgentModel`.
+///
+/// `category` is `model_config`, not `model`. Clients resolve the session's own
+/// model by category, and at least one ACP client keeps the *last* option whose
+/// category is `model`; a role option there would hijack that lookup. The spec
+/// asks clients to render `model_config` options beside the model selector,
+/// which is exactly where these belong.
+pub(super) const ROLE_MODEL_OPTIONS: [(&str, &str, &str); 5] = [
+    ("swarm_model", "Swarm worker model", "swarm"),
+    ("memory_model", "Memory extraction model", "memory"),
+    ("review_model", "Code review model", "review"),
+    ("judge_model", "Judge model", "judge"),
+    ("ambient_model", "Ambient model", "ambient"),
+];
+
+/// The daemon role a config option id targets, if it selects a role model.
+pub(super) fn role_for_config_id(config_id: &str) -> Option<&'static str> {
+    ROLE_MODEL_OPTIONS
+        .iter()
+        .find(|(id, _, _)| *id == config_id)
+        .map(|(_, _, role)| *role)
+}
+
 pub(super) fn acp_available_commands() -> Vec<Value> {
     vec![
         json!({
@@ -137,10 +167,79 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
         }));
     }
 
+    options.extend(role_model_options(state));
+
+    options
+}
+
+/// Per-role model selectors, mirroring the daemon's session-scoped worker
+/// routing (`Request::SetAgentModel`).
+///
+/// Only offered when the daemon reported a model catalog: without one there is
+/// nothing to choose from and the host would render an empty selector. Every
+/// option always carries the `default` entry first so `currentValue` is valid
+/// whether or not a role override is stored, plus the stored override itself
+/// when it is not present in the catalog (`inherit`, or a model the active
+/// provider no longer lists).
+pub(super) fn role_model_options(state: &SessionUiState) -> Vec<Value> {
+    if state.available_models.is_empty() {
+        return Vec::new();
+    }
+    let mut options = Vec::with_capacity(ROLE_MODEL_OPTIONS.len());
+    for (config_id, label, role) in ROLE_MODEL_OPTIONS {
+        let current = state
+            .agent_model_overrides
+            .get(role)
+            .map(String::as_str)
+            .unwrap_or(ROLE_MODEL_DEFAULT_VALUE);
+        let mut select_options = vec![json!({
+            "value": ROLE_MODEL_DEFAULT_VALUE,
+            "name": "Configured default",
+            "description": "Use the configured default for this role",
+        })];
+        select_options.extend(
+            state
+                .available_models
+                .iter()
+                .map(|name| json!({ "value": name, "name": name })),
+        );
+        if current != ROLE_MODEL_DEFAULT_VALUE
+            && !state.available_models.iter().any(|name| name == current)
+        {
+            let description = if current == "inherit" {
+                "Inherit the coordinator's model"
+            } else {
+                "Not in the current provider catalog"
+            };
+            select_options.push(json!({
+                "value": current,
+                "name": current,
+                "description": description,
+            }));
+        }
+        options.push(json!({
+            "type": "select",
+            "id": config_id,
+            "name": label,
+            "category": "model_config",
+            "currentValue": current,
+            "options": select_options,
+        }));
+    }
     options
 }
 
 impl SessionUiState {
+    /// Apply a successful daemon `agent_models_changed` event. The daemon is
+    /// authoritative: it reports the complete override map, so a cleared role
+    /// disappears from `configOptions` rather than keeping a stale value.
+    pub(super) fn apply_agent_models_changed(
+        &mut self,
+        overrides: std::collections::BTreeMap<String, String>,
+    ) {
+        self.agent_model_overrides = overrides;
+    }
+
     /// Apply a successful daemon `model_changed` event. The event's
     /// `reasoning_effort` is authoritative: a switch can clear an effort the
     /// new model does not advertise, and `null` means "no explicit effort", so

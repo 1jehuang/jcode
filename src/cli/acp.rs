@@ -127,13 +127,18 @@ struct DaemonSession {
 }
 
 /// Session-scoped provider/model state used to surface ACP `configOptions`
-/// (model selector, reasoning effort) and `usage_update` notifications.
+/// (model selector, reasoning effort, per-role model selectors) and
+/// `usage_update` notifications.
 #[derive(Clone, Debug, Default)]
 struct SessionUiState {
     provider_name: Option<String>,
     model: Option<String>,
     available_models: Vec<String>,
     reasoning_effort: Option<String>,
+    /// Session-scoped worker-role model overrides mirrored from the daemon's
+    /// `agent_models_changed` events, keyed by role (swarm, review, judge,
+    /// memory, ambient). Empty means every role uses its configured default.
+    agent_model_overrides: std::collections::BTreeMap<String, String>,
 }
 
 mod usage;
@@ -233,12 +238,14 @@ impl SessionUiState {
         provider_model: Option<String>,
         available_models: Vec<String>,
         reasoning_effort: Option<String>,
+        agent_model_overrides: std::collections::BTreeMap<String, String>,
     ) -> Self {
         Self {
             provider_name,
             model: provider_model,
             available_models,
             reasoning_effort,
+            agent_model_overrides,
         }
     }
 
@@ -1080,6 +1087,7 @@ impl AcpRuntime {
                 provider_model,
                 available_models,
                 reasoning_effort,
+                agent_model_overrides,
                 ..
             } => (
                 session_id,
@@ -1088,6 +1096,7 @@ impl AcpRuntime {
                     provider_model,
                     available_models,
                     reasoning_effort,
+                    agent_model_overrides,
                 ),
             ),
             other => anyhow::bail!("expected history after session creation, got {other:?}"),
@@ -1150,6 +1159,7 @@ impl AcpRuntime {
                     provider_model,
                     available_models,
                     reasoning_effort,
+                    agent_model_overrides,
                     ..
                 } => {
                     attached_id = session_id.clone();
@@ -1158,6 +1168,7 @@ impl AcpRuntime {
                         provider_model,
                         available_models,
                         reasoning_effort,
+                        agent_model_overrides,
                     );
                     if replay_history {
                         self.replay_history(&session_id, messages).await?;
@@ -1666,6 +1677,20 @@ fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<St
 /// Apply one `session/set_config_option` change on the daemon.
 async fn apply_config_option(session: &DaemonSession, config_id: &str, value: &str) -> Result<()> {
     let request_id = session.next_id();
+    if let Some(role) = role_for_config_id(config_id) {
+        // The `default` entry clears the session override; any other value
+        // stores it. The daemon validates both the role name and the model.
+        let model = (value != ROLE_MODEL_DEFAULT_VALUE).then(|| value.to_string());
+        session
+            .send(&Request::SetAgentModel {
+                id: request_id,
+                target: role.to_string(),
+                model,
+                global: false,
+            })
+            .await?;
+        return wait_for_agent_models_changed(session, request_id).await;
+    }
     match config_id {
         CONFIG_ID_MODEL => {
             session
@@ -1776,6 +1801,26 @@ async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Res
                     provider_name,
                     reasoning_effort,
                 );
+                return Ok(());
+            }
+            ServerEvent::Error { id, message, .. } if id == request_id => {
+                anyhow::bail!(message)
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn wait_for_agent_models_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
+    loop {
+        match session.read_event().await? {
+            ServerEvent::Ack { .. } => {}
+            ServerEvent::AgentModelsChanged { id, overrides, .. } if id == request_id => {
+                session
+                    .ui_state
+                    .lock()
+                    .await
+                    .apply_agent_models_changed(overrides);
                 return Ok(());
             }
             ServerEvent::Error { id, message, .. } if id == request_id => {
@@ -2044,6 +2089,9 @@ pub(crate) async fn run_acp_command(
 
 #[cfg(test)]
 mod turn_envelope_tests;
+
+#[cfg(test)]
+mod role_model_tests;
 
 #[cfg(test)]
 mod tests;
