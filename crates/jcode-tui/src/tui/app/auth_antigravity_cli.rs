@@ -147,6 +147,9 @@ fn finish(
         .unwrap_or("")
         .to_string();
     let ok = result.is_ok() && status.as_ref().is_ok_and(|s| s.success());
+    if ok {
+        crate::auth::antigravity::record_official_cli_login();
+    }
     let message = if ok {
         format!("Successfully logged in to Antigravity via the official agy CLI. {detail}")
     } else if detail.is_empty() {

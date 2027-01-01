@@ -68,8 +68,15 @@ pub async fn login_official_cli(no_browser: bool) -> anyhow::Result<()> {
         status.success(),
         "Official Antigravity login failed ({status}). Run `agy acp --login` directly for diagnostics."
     );
-    // Best effort: the official login already succeeded, so a failed marker
-    // write must not turn it into a login error.
+    record_official_cli_login();
+    Ok(())
+}
+
+/// Records that the user connected Antigravity through jcode, after any
+/// successful official `agy acp --login` (the CLI command or the TUI's
+/// `/login antigravity`). Best effort: the login itself already succeeded, so
+/// a failed marker write must not turn it into a login error.
+pub fn record_official_cli_login() {
     if let Some(marker) = connected_marker_path() {
         let written = marker
             .parent()
@@ -82,7 +89,6 @@ pub async fn login_official_cli(no_browser: bool) -> anyhow::Result<()> {
             ));
         }
     }
-    Ok(())
 }
 
 use anyhow::{Context, Result};
@@ -776,6 +782,21 @@ mod tests {
             "agy on PATH alone must not count as connected"
         );
         login_official_cli(false).await.unwrap();
+        assert!(official_cli_available());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recorded_tui_login_makes_agy_available() {
+        let _guard = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _restore = EnvRestore::capture(&["JCODE_ANTIGRAVITY_CLI", "JCODE_HOME", "PATH"]);
+        crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
+        crate::env::set_var("JCODE_HOME", dir.path().join("home"));
+        fake_agy_on_path(dir.path());
+
+        assert!(!official_cli_available());
+        record_official_cli_login();
         assert!(official_cli_available());
     }
 
