@@ -199,6 +199,54 @@ impl Drop for EnvGuard {
 }
 
 #[tokio::test]
+async fn subscription_login_supersedes_an_inherited_key_without_pinning_the_new_one() {
+    let _lock = crate::storage::lock_test_env();
+    let _env = EnvGuard::new();
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::env::set_var("JCODE_API_KEY", "stale-shell-value");
+    let (base, requests) = server(vec![
+        (200, "", DEVICE.into()),
+        (200, "", APPROVED.into()),
+        (200, "", r#"{"account_id":"acct_fixture","email":"fixture@example.invalid","tier":"plus","status":"active"}"#.into()),
+    ]);
+    crate::env::set_var("JCODE_API_BASE", &base);
+    let client = client();
+    let flow = start(&client).await.unwrap();
+    let LoginPoll::Approved(approved) = poll(&client, &flow).await.unwrap() else {
+        panic!("not approved");
+    };
+    assert_eq!(
+        subscription_catalog::configured_api_key().as_deref(),
+        Some("stale-shell-value")
+    );
+    save(&approved).unwrap();
+    current_account(&client).await.unwrap().unwrap();
+    let request = requests.iter().last().unwrap().to_ascii_lowercase();
+    assert!(request.contains("authorization: bearer fixture-account-secret\r\n"));
+    assert!(!request.contains("stale-shell-value"));
+    assert!(jcode_env::var_os("JCODE_API_KEY").is_none());
+}
+
+#[test]
+fn subscription_rejection_clears_only_the_matching_login() {
+    use subscription_catalog as account;
+    let _lock = crate::storage::lock_test_env();
+    let _env = EnvGuard::new();
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    account::persist_account_credentials("fresh", None, None, None).unwrap();
+    crate::env::set_var("JCODE_API_KEY", "override");
+    assert!(!account::clear_rejected_account_credentials("override").unwrap());
+    assert_eq!(account::configured_api_key().as_deref(), Some("override"));
+    crate::env::remove_var("JCODE_API_KEY");
+    assert!(!account::clear_rejected_account_credentials("old").unwrap());
+    assert_eq!(account::configured_api_key().as_deref(), Some("fresh"));
+    assert!(account::clear_rejected_account_credentials("fresh").unwrap());
+    assert!(!account::has_credentials());
+}
+
+#[tokio::test]
 async fn explicit_save_and_current_account_are_sandboxed_without_paid_plan() {
     let _lock = crate::storage::lock_test_env();
     let _env = EnvGuard::new();
