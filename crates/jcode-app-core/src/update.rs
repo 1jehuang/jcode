@@ -17,6 +17,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+#[path = "update_cloud.rs"]
+mod update_cloud;
+pub use jcode_serverless::gateway::upgrade::PROTOCOL as CONNECTION_PROTOCOL;
+pub use update_cloud::{Staged, stage_cloud_protocol_update};
 #[path = "update_dev_guard.rs"]
 mod update_dev_guard;
 #[path = "update_metadata.rs"]
@@ -359,7 +363,20 @@ fn synthetic_main_release(latest_sha: &str) -> GitHubRelease {
     }
 }
 
+// Serialize channel publication across processes and update entry points.
+// The advisory lock is released by the OS even on interrupted downloads.
+fn install_lock(builds: &Path) -> Result<fs::File> {
+    let lock = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(builds.join(".install.lock"))?;
+    lock.try_lock().context("Another update is in progress")?;
+    Ok(lock)
+}
+
 fn install_main_source_update_blocking(latest_sha: &str) -> Result<PathBuf> {
+    let _lock = install_lock(&build::builds_dir()?)?;
     let path = build_from_source()?;
     crate::logging::info(&format!(
         "Main channel: built successfully at {}",
@@ -988,6 +1005,7 @@ pub fn download_and_install_blocking_with_progress(
 ) -> Result<PathBuf> {
     let started = Instant::now();
     let asset = platform_asset(release)?;
+    let _lock = install_lock(&build::builds_dir()?)?;
 
     let download_url = asset.browser_download_url.clone();
 
