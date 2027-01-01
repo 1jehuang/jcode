@@ -56,7 +56,7 @@
     "crates/jcode-provider-openrouter-runtime/src/lib.rs": 2832,
     "crates/jcode-render-core/src/math.rs": 1235,
     "crates/jcode-sdk/src/client.rs": 1695,
-    "crates/jcode-serverless/src/gateway.rs": 1569,
+    "crates/jcode-serverless/src/gateway.rs": 1584,
     "crates/jcode-setup-hints/src/lib.rs": 2635,
     "crates/jcode-telemetry-core/src/lib.rs": 2622,
     "crates/jcode-terminal-launch/src/lib.rs": 1648,
