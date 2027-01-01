@@ -691,12 +691,19 @@ where
         // its local grant and orphan deadline if the link is already broken.
         if !lost && boundary && device_revoke.load(Ordering::Acquire) {
             let mut bytes = Vec::new();
-            if wire.encode(&Frame::DeviceRevoke, &mut bytes).is_ok() {
-                let _ = timeout(Duration::from_millis(250), async {
-                    writer.write_all(&bytes).await?;
-                    writer.flush().await
-                })
-                .await;
+            if wire.encode(&Frame::DeviceRevoke, &mut bytes).is_err()
+                || !matches!(
+                    timeout(Duration::from_millis(250), async {
+                        writer.write_all(&bytes).await?;
+                        writer.flush().await
+                    })
+                    .await,
+                    Ok(Ok(()))
+                )
+            {
+                crate::logging::debug(
+                    "Device revoke could not be delivered before closing the link",
+                );
             }
         }
         if let Err(error) = result {

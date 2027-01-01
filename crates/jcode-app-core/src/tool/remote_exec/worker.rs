@@ -563,7 +563,9 @@ where
                 let response = access.lookup(id, session_id);
                 let results = results.clone();
                 let task = tasks.spawn(async move {
-                    let _ = results.send(response.await);
+                    if results.send(response.await).is_err() {
+                        crate::logging::debug("Worker writer closed before owner receipt delivery");
+                    }
                     id
                 });
                 running.insert(id, (task, None));
@@ -583,7 +585,12 @@ where
                 let results = results.clone();
                 let task = tasks.spawn(async move {
                     let resources = resources::snapshot(dir).await;
-                    let _ = results.send(Frame::EnvResourcesInfo { id, resources });
+                    if results
+                        .send(Frame::EnvResourcesInfo { id, resources })
+                        .is_err()
+                    {
+                        crate::logging::debug("Worker writer closed before resource delivery");
+                    }
                     id
                 });
                 running.insert(id, (task, None));
