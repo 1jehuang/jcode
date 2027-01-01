@@ -47,13 +47,24 @@ struct State {
 #[derive(Clone, Default)]
 pub(super) struct Cache(Arc<Mutex<State>>);
 
+// Never reuse partially modified authorizations or receipts after a panic.
+// Dropping both windows also cancels every outstanding command.
+fn lock_state(cache: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    cache.lock().unwrap_or_else(|poison| {
+        let mut state = poison.into_inner();
+        *state = State::default();
+        cache.clear_poison();
+        state
+    })
+}
+
 impl Cache {
     pub(super) fn clear(&self) {
-        *self.0.lock().unwrap() = State::default();
+        *lock_state(&self.0) = State::default();
     }
 
     pub(super) fn origin(&self) -> Option<Uuid> {
-        let state = self.0.lock().unwrap();
+        let state = lock_state(&self.0);
         let current = state.current.as_ref()?;
         (!current.lease.remaining().is_zero()).then_some(current.socket)
     }
@@ -63,7 +74,7 @@ impl Cache {
     }
 
     pub(super) fn connected(&self, socket: Uuid, lease: DeviceLease, accepts_jobs: bool) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_state(&self.0);
         if let Some(old) = &mut state.current {
             if !accepts_jobs || old.grace.as_ref().is_none_or(|g| Instant::now() >= g.until) {
                 old.accepts_jobs = false;
@@ -87,7 +98,7 @@ impl Cache {
     where
         F: Future<Output = u64> + Send + 'static,
     {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_state(&self.0);
         let Some(window) = state.current.as_mut() else {
             return Err(work);
         };
@@ -111,7 +122,7 @@ impl Cache {
     }
 
     pub(super) fn cancel(&self, id: u64) {
-        if let Some(window) = self.0.lock().unwrap().current.as_mut() {
+        if let Some(window) = lock_state(&self.0).current.as_mut() {
             window.jobs.remove(&id);
             window.entries.retain(
                 |entry| !matches!(&entry.frame, Frame::Result { id: old, .. } if *old == id),
@@ -120,7 +131,7 @@ impl Cache {
     }
 
     pub(super) fn cancel_previous(&self, id: u64, session: &str) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_state(&self.0);
         if let Some(window) = state.previous.as_mut()
             && window
                 .jobs
@@ -134,7 +145,7 @@ impl Cache {
     /// An orphan can survive only a brief I/O gap, never a second rotation,
     /// original grant expiry, logout, sleep or a failed protocol check.
     pub(super) fn disconnected(&self) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_state(&self.0);
         // A second loss cannot carry an unclaimed grandparent job forward.
         state.previous = None;
         let Some(window) = state.current.as_mut() else {
@@ -150,7 +161,7 @@ impl Cache {
         let watchdog = tokio::spawn(async move {
             tokio::time::sleep_until(until).await;
             if let Some(cache) = weak.upgrade() {
-                let mut state = cache.lock().unwrap();
+                let mut state = lock_state(&cache);
                 let State { current, previous } = &mut *state;
                 for window in [current, previous].into_iter().flatten() {
                     if window.socket == socket {
@@ -173,7 +184,7 @@ impl Cache {
         session: String,
     ) -> impl Future<Output = Frame> + Send + use<> {
         let pending = {
-            let mut state = self.0.lock().unwrap();
+            let mut state = lock_state(&self.0);
             state.previous.as_mut().and_then(|window| {
                 if window.jobs.get(&id)?.session != session {
                     return None;
@@ -223,7 +234,7 @@ impl Cache {
                 return;
             }
             let Some(cache) = cache.upgrade() else { return };
-            let mut state = cache.lock().unwrap();
+            let mut state = lock_state(&cache);
             let State { current, previous } = &mut *state;
             let window = current.as_mut().filter(|w| w.socket == socket).or_else(|| {
                 previous
@@ -255,7 +266,7 @@ impl Cache {
     }
 
     pub(super) fn take(&self, id: u64, session: &str) -> Option<Frame> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = lock_state(&self.0);
         if state.current.as_ref()?.lease.remaining().is_zero() {
             return None;
         }
@@ -275,7 +286,7 @@ impl Cache {
     pub(super) async fn expire_idle(&self) {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let mut state = self.0.lock().unwrap();
+            let mut state = lock_state(&self.0);
             let State { current, previous } = &mut *state;
             for window in [current, previous].into_iter().flatten() {
                 window
@@ -294,6 +305,26 @@ mod job_tests;
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn poisoned_cache_revokes_both_generations() {
+        let cache = Cache::default();
+        for _ in 0..2 {
+            let expires = SystemTime::now() + Duration::from_secs(60);
+            cache.connected(Uuid::new_v4(), DeviceLease::new(expires, false), false);
+        }
+        let broken = cache.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let _guard = broken.0.lock().unwrap();
+                panic!("interrupted receipt update");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(!cache.enabled());
+        assert!(cache.0.lock().unwrap().previous.is_none());
+    }
 
     fn reply(id: u64) -> Frame {
         Frame::Result {

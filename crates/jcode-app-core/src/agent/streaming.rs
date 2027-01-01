@@ -223,13 +223,17 @@ impl Agent {
         }
         const SKIPPED: &str = "Skipped: not run because an earlier tool's outcome is unknown. Check its effects before continuing dependent work.";
         for call in remaining {
-            if let Some(tx) = events {
-                let _ = tx.send(ServerEvent::ToolDone {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    output: SKIPPED.into(),
-                    error: Some(SKIPPED.into()),
-                });
+            if let Some(tx) = events
+                && tx
+                    .send(ServerEvent::ToolDone {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: SKIPPED.into(),
+                        error: Some(SKIPPED.into()),
+                    })
+                    .is_err()
+            {
+                crate::logging::debug("Viewer closed before skipped tool notification");
             }
             self.add_message(
                 Role::User,

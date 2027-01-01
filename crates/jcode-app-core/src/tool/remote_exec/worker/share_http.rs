@@ -142,7 +142,7 @@ fn upgrade(
     device: &Device,
     token: &SecretString,
     grant: HeaderValue,
-) -> RequestBuilder {
+) -> Result<RequestBuilder, Failure> {
     let request = client
         .post(format!("{DEFAULT_SERVERLESS_URL}{MOBILE_DEVICE_PATH}"))
         .version(Version::HTTP_11)
@@ -159,16 +159,16 @@ fn upgrade(
         .header(WORKDIR_HEADER, device.workdir.as_bytes())
         .header(MOBILE_SHARE_HEADER, device.scope.as_str());
     if device.scope != DeviceScope::Owner {
-        return request;
+        return Ok(request);
     }
     let mut offer = match device.receipts.origin() {
-        Some(id) => HeaderValue::from_str(&format!("v1:{id}")).expect("UUID header"),
+        Some(id) => HeaderValue::from_str(&format!("v1:{id}")).map_err(|_| BAD_UPGRADE)?,
         None => HeaderValue::from_static("v1"),
     };
     offer.set_sensitive(true);
-    request
+    Ok(request
         .header(MobileDevice::RECEIPT_HEADER, offer)
-        .header(MobileDevice::JOB_HEADER, "v1")
+        .header(MobileDevice::JOB_HEADER, "v1"))
 }
 
 async fn upgraded(
@@ -245,7 +245,7 @@ pub(super) async fn connect(
     login
         .refresh()
         .map_err(|_| Failure::Stop(SIGN_IN_CHANGED))?;
-    let response = upgrade(client, device, &token, grant).send().await?;
+    let response = upgrade(client, device, &token, grant)?.send().await?;
     upgraded(response, device, expires).await
 }
 
