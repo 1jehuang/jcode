@@ -1,0 +1,23 @@
+{
+  "version": "1.12.1",
+  "date": "2027-01-01",
+  "title": "Keep the same reply through a brief disconnect",
+  "highlights": [
+    "If a device running your model briefly loses its Cloud connection, Jcode can rejoin the original request for up to 30 seconds without sending your prompt again",
+    "New Cloud sessions can use an existing authorized Cloud login when you have not chosen a model or provider and have no local credentials configured",
+    "On a compatible shared computer, Jcode can reconnect to a running Bash command or collect its result after a short outage without starting it twice"
+  ],
+  "improvements": [
+    "Compatible workers keep the model request alive while a tool runs and return its original result if the connection drops during delivery",
+    "Background commands can keep their output, deadlines and task IDs across a supported Unix server reload",
+    "Explicit provider choices and local model endpoints keep using their configured routes",
+    "Long background waits return for a progress check without cancelling the work",
+    "Hosted chats can wait for a specific background task to finish instead of repeatedly asking for status"
+  ],
+  "fixes": [
+    "If a hosted turn cannot confirm what ran, Jcode keeps the original record and asks you to check the result instead of silently repeating the work",
+    "A held follow-up no longer interrupts recovery of the original hosted reply",
+    "A failed optional video preview no longer needs to stop the model request",
+    "New and old clients and gateways still work together, with device inference recovery enabled only when both sides support it"
+  ]
+}
