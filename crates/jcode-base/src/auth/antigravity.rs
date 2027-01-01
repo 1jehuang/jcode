@@ -810,9 +810,9 @@ mod tests {
         crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
         crate::env::set_var("JCODE_HOME", dir.path().join("home"));
         crate::env::set_var("PATH", dir.path().join("empty"));
-        let marker = connected_marker_path().unwrap();
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(&marker, b"connected\n").unwrap();
+        let tokens = tokens_path().unwrap();
+        std::fs::create_dir_all(tokens.parent().unwrap()).unwrap();
+        std::fs::write(&tokens, "{}").unwrap();
         assert!(!official_cli_available());
     }
 
