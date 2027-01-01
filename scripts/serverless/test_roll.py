@@ -22,8 +22,10 @@ class RollTest(unittest.TestCase):
         self.previous = 'abcdef123'
         self.old = 'jcode-serverless-gen20261212clock'
         self.new = 'jcode-serverless-genroll123456789'
+        self.guard = root / f'{self.new}.service.d/roll-private.conf'
+        self.guarded = False
         (root / f'{self.old}.service').write_text(
-            f'[Service]\nExecStart={r.RELEASES}/gen-abcdef123/jcode '
+            f'[Service]\nRestart=always\nRestartForceExitStatus=1\nExecStart={r.RELEASES}/gen-abcdef123/jcode '
             'gateway --bind 127.0.0.1:8803\n')
         (root / f'{self.old}-switch.service').write_text(
             f'[Unit]\nRequires={self.old}.service\nAfter={self.old}.service\n'
@@ -42,6 +44,7 @@ class RollTest(unittest.TestCase):
         self.broken = 0
         self.unready = self.partial = False
         self.resumed = 0
+        self.activity = dict(active_turns=0, active_workers=[])
         r.run = self.command
         r.verify_release = Mock()
         r.environ = lambda pid: ({b'JCODE_ADMIN_TOKEN': b'private',
@@ -113,13 +116,25 @@ class RollTest(unittest.TestCase):
                              if unit.startswith('jcode-serverless-genroll') and pid != '0')
         if args[0] == 'show' and args[2] == 'MainPID':
             return self.pids.get(args[-1], '0')
+        if args == ('daemon-reload',):
+            self.guarded = self.guard.exists()
+        if args[0] == 'show' and args[-1] == self.new:
+            if args[2] == 'Restart':
+                return 'no' if self.guarded else 'always'
+            if args[2] == 'RestartForceExitStatus':
+                return '' if self.guarded else '1'
+            if args[2] == 'DropInPaths' and self.guarded:
+                return str(self.guard)
         if args == ('start', self.new):
+            self.assertTrue(self.guarded)
+            self.assertEqual(self.guard.read_text(), '[Service]\nRestart=no\nRestartForceExitStatus=\n')
             self.pids[self.new] = '32'
         if args == ('stop', self.new):
             self.pids.pop(self.new, None)
         if args == ('enable', self.new) and self.on_enable:
             self.on_enable()
         if args == ('enable', '--now', self.new + '-switch'):
+            self.assertFalse(self.guarded)
             if self.unready:
                 raise self.r.Refused('switch readiness timed out')
             self.active = 8804
@@ -149,7 +164,7 @@ class RollTest(unittest.TestCase):
             if front and port == 8803:
                 self.events.append('restored status')
             return 200, json.dumps(dict(ok=True, version=self.previous if port == 8803 else '123456789',
-                                        resumed_on_boot=self.resumed,
+                                        resumed_on_boot=self.resumed, **self.activity,
                                         draining=self.draining if port == 8803 else self.candidate_draining))
         if port == 8804:
             self.events.append(('candidate', path))
@@ -169,14 +184,40 @@ class RollTest(unittest.TestCase):
     def roll(self):
         self.r.roll(self.previous, '123456789')
 
-    def refused_before_switch(self, reason):
+    def assert_private_retained(self):
+        self.assertEqual(self.active, 8803)
+        self.assertFalse(self.draining or self.candidate_draining)
+        self.assertNotIn(('enable', '--now', self.new + '-switch'), self.events)
+        self.assertNotIn(('stop', self.old), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+        self.assertNotIn(('disable', '--now', self.new), self.events)
+        self.assertIn(('disable', self.new), self.events)
+        self.assertTrue(self.guarded)
+        self.assertTrue((self.r.SYSTEMD / f'{self.new}.service').exists())
+        self.assertFalse((self.r.SYSTEMD / f'{self.new}-switch.service').exists())
+        self.assertFalse((self.r.LIBEXEC / f'{self.new}-switch').exists())
+
+    def reset_retained_fixture(self):
+        # Each subtest represents a separate roll on a clean host.
+        self.pids.pop(self.new)
+        self.guard.unlink()
+        self.guard.parent.rmdir()
+        (self.r.SYSTEMD / f'{self.new}.service').unlink()
+        self.guarded = False
+        self.events.clear()
+
+    def refused_before_switch(self, reason, *, retained=False):
         with self.assertRaisesRegex(self.r.Refused, reason):
             self.roll()
+        if retained:
+            self.assert_private_retained()
+            return
         self.assertEqual(self.active, 8803)
         self.assertFalse(self.draining)
         self.assertNotIn(('enable', '--now', self.new + '-switch'), self.events)
         self.assertNotIn(('stop', self.old), self.events)
         self.assertFalse((self.r.SYSTEMD / f'{self.new}.service').exists())
+        self.assertFalse(self.guard.parent.exists())
 
     def test_low_memory_blocks_overlap_without_disturbing_current(self):
         for counters in ['MemAvailable: 210000 kB\nSwapFree: 212 kB\n',
@@ -191,18 +232,72 @@ class RollTest(unittest.TestCase):
                 self.assertEqual(self.active, 8803)
                 self.assertFalse(self.draining)
 
-    def test_pressure_during_candidate_probe_only_unstages_private_candidate(self):
+    def test_ineffective_restart_guard_cleans_files_before_start(self):
+        def ignored_guard(exe, *args):
+            if args == ('show', '-p', 'Restart', '--value', self.new):
+                return 'always'
+            return self.command(exe, *args)
+
+        self.r.run = ignored_guard
+        self.refused_before_switch('cannot suppress')
+        self.assertNotIn(('start', self.new), self.events)
+        self.assertNotIn(('stop', self.new), self.events)
+
+    def test_ambiguous_start_retains_private_unit_and_blocks_automatic_retry(self):
+        def lost_ack(exe, *args):
+            result = self.command(exe, *args)
+            if args == ('start', self.new):
+                raise TimeoutError
+            return result
+
+        self.r.run = lost_ack
+        with self.assertRaises(TimeoutError):
+            self.roll()
+        self.assert_private_retained()
+        self.assertEqual(self.pids[self.new], '32')
+        with self.assertRaisesRegex(self.r.Refused, 'stale overrides'):
+            self.roll()
+        self.assertEqual(self.events.count(('start', self.new)), 1)
+        self.assert_private_retained()
+
+    def pressure_during_probe(self):
         def probe(*args, **kwargs):
             if args[0] == 8804:
                 (self.r.PROC / 'pressure/memory').write_text('full avg10=1.00 avg60=0.00\n')
             return self.request(*args, **kwargs)
         self.r.request = probe
-        with self.assertRaisesRegex(self.r.Refused, 'stalls'):
-            self.roll()
+
+    def test_pressure_unstages_proven_idle_private_candidate(self):
+        self.pressure_during_probe()
+        self.refused_before_switch('stalls')
         self.assertIn(('stop', self.new), self.events)
-        self.assertNotIn(('stop', self.old), self.events)
-        self.assertEqual(self.active, 8803)
-        self.assertFalse(self.draining)
+
+    def test_pressure_retains_inbox_candidate_even_with_zero_activity(self):
+        self.caps.append('native.inbox.v1')  # First upgrade, not on the old front.
+        self.pressure_during_probe()
+        self.refused_before_switch('stalls', retained=True)
+
+    def test_pressure_retains_busy_or_unverified_candidate(self):
+        for activity in ({}, dict(active_turns=False, active_workers=[]), dict(active_turns=1, active_workers=[]),
+                         dict(active_turns=0, active_workers=[{}])):
+            with self.subTest(activity=activity):
+                self.activity = activity
+                self.pressure_during_probe()
+                self.refused_before_switch('stalls', retained=True)
+                self.reset_retained_fixture()
+                (self.r.PROC / 'pressure/memory').write_text('full avg10=0.00 avg60=0.00\n')
+
+    def test_guard_clear_failure_after_enable_reprotects_private_inbox(self):
+        self.caps.append('native.inbox.v1')
+
+        def stale_guard(exe, *args):
+            if args == ('show', '-p', 'DropInPaths', '--value', self.new):
+                return str(self.guard)
+            return self.command(exe, *args)
+
+        self.r.run = stale_guard
+        self.refused_before_switch('guard not cleared', retained=True)
+        self.assertIn(('enable', self.new), self.events)
 
     def test_switch_and_next_template(self):
         self.roll()
@@ -210,6 +305,8 @@ class RollTest(unittest.TestCase):
         self.assertTrue(self.draining)
         self.assertNotIn(('stop', self.old), self.events)
         service = (self.r.SYSTEMD / f'{self.new}.service').read_text()
+        self.assertIn('Restart=always\nRestartForceExitStatus=1\n', service)
+        self.assertFalse(self.guard.parent.exists())
         self.assertIn('JCODE_SERVERLESS_RECOVER_INFLIGHT=off', service)
         self.assertIn(self.r.HOOK, service)
         files = self.r.templates(self.new, 'jcode-serverless-genroll999999999', 8804, 8805,
@@ -386,10 +483,14 @@ class RollTest(unittest.TestCase):
         self.mobile()
         for missing in ('mobile.owner.v1', 'mobile.cloud.v1', 'exact_route.v1'):
             with self.subTest(missing=missing):
+                self.events.clear()
                 self.caps.remove(missing)
-                self.refused_before_switch('mobile owner routing|capabilities')
+                incomplete_probe = missing != 'mobile.owner.v1'
+                self.refused_before_switch('mobile owner routing|capabilities', retained=incomplete_probe)
+                self.assertNotIn(('enable', self.new), self.events)
+                if incomplete_probe:
+                    self.reset_retained_fixture()
                 self.caps.append(missing)
-        self.assertNotIn(('enable', self.new), self.events)
 
     def test_mobile_first_enable_cannot_skip_unpinnable_legacy_front(self):
         self.caps.append('mobile.cloud.v1')
@@ -418,7 +519,8 @@ class RollTest(unittest.TestCase):
         for incomplete in (b'', self.peers, b'27:10027:8801:12:9027'):
             with self.subTest(incomplete=incomplete):
                 self.peers = incomplete
-                self.refused_before_switch('incorrect gateway peer settings')
+                self.refused_before_switch('incorrect gateway peer settings', retained=True)
+                self.reset_retained_fixture()
 
     def test_mobile_cannot_omit_unverified_draining_gateway(self):
         self.mobile()
@@ -464,9 +566,10 @@ class RollTest(unittest.TestCase):
     def test_mobile_rechecks_candidate_before_exposure(self):
         self.mobile()
         self.on_enable = lambda: self.pids.update({self.new: '33'})
-        self.refused_before_switch('gateway changed')
+        self.refused_before_switch('gateway changed', retained=True)
+        self.reset_retained_fixture()
         self.on_enable = lambda: self.listeners.update({8804: self.listeners[8803]})
-        self.refused_before_switch('not a private gateway listener')
+        self.refused_before_switch('not a private gateway listener', retained=True)
 
     def test_mobile_lost_owner_capability_restores_pre_owner_route(self):
         self.mobile()
@@ -522,7 +625,8 @@ class RollTest(unittest.TestCase):
         self.assertNotIn(('enable', self.new), self.events)
 
     def test_refuse_unsafe_candidate(self):
-        for key, invalid in [('caps', ['exact_route.v1']), ('allow_anon', True),
+        for key, invalid in [('caps', ['exact_route.v1']), ('caps', dict.fromkeys(self.caps)),
+                             ('allow_anon', True), ('resumed', False),
                              ('recovery', b'on'), ('peers', b'27:1234:8801:12:9027'), ('resumed', 1)]:
             with self.subTest(key=key):
                 saved = getattr(self, key)
@@ -531,7 +635,8 @@ class RollTest(unittest.TestCase):
                     self.roll()
                 setattr(self, key, saved)
                 self.assertNotIn(('enable', self.new), self.events)
-                self.assertFalse((self.r.SYSTEMD / f'{self.new}.service').exists())
+                self.assert_private_retained()
+                self.reset_retained_fixture()
 
     def test_wrong_approval(self):
         with self.assertRaises(self.r.Refused):
@@ -575,6 +680,7 @@ class RollTest(unittest.TestCase):
         self.broken = 2
         with self.assertRaises(self.r.Refused):
             self.roll()
+        self.assertFalse(self.guard.parent.exists())
         self.assertEqual(self.active, 8803)
         self.assertIn('/v1/admin/undrain', self.events)
         self.assertTrue(self.candidate_draining)

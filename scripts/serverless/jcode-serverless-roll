@@ -22,6 +22,7 @@ FRONT = 8788
 GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1'}
 MOBILE_CLOUD = 'mobile.cloud.v1'
 MOBILE_OWNER = 'mobile.owner.v1'
+NATIVE_INBOX = 'native.inbox.v1'
 MAX_PHONE_PEERS = 64
 
 
@@ -229,6 +230,9 @@ def probe(port, token, revision, required=()):
     code, body = request(port, '/health')
     require(code == 200, 'health check failed')
     health = json.loads(body)
+    require(isinstance(health['capabilities'], list)
+            and all(isinstance(cap, str) for cap in health['capabilities']),
+            'invalid gateway capabilities')
     caps = set(health['capabilities'])
     require(health['ok'] is True and caps.issuperset(required),
             'health or capabilities check failed')
@@ -240,8 +244,9 @@ def probe(port, token, revision, required=()):
     require(status['ok'] is True and status['version'] == revision, 'incorrect gateway revision')
     require(not status.get('draining', False), 'gateway is draining')
     if required:
-        require(status['resumed_on_boot'] == 0, 'candidate recovered live turns')
-    return caps
+        require(type(status.get('resumed_on_boot')) is int and status['resumed_on_boot'] == 0,
+                'candidate recovered live turns')
+    return caps, status
 
 
 def drain(port, token, desired):
@@ -305,15 +310,25 @@ def templates(old, new, port, target, revision, previous, peers=''):
             (SYSTEMD / f'{new}-switch.service', switch, 0o644)]
 
 
-def unstage(paths, new):
-    ctl('stop', new)
-    ctl('disable', new)
-    for path in paths:
-        path.unlink()
-    ctl('daemon-reload')
+def guard_restarts(guard):
+    # Disabling a unit prevents boot activation, not an inherited Restart=always.
+    with guard.open('x') as output:
+        output.write('[Service]\nRestart=no\nRestartForceExitStatus=\n')
 
 
-def stage(files, new):
+def check_guard(new):
+    require(ctl('show', '-p', 'Restart', '--value', new) == 'no'
+            and not ctl('show', '-p', 'RestartForceExitStatus', '--value', new),
+            'cannot suppress private gateway restarts')
+
+
+def remove_guard(guard):
+    guard.unlink(missing_ok=True)
+    if guard.parent.exists():
+        guard.parent.rmdir()
+
+
+def stage(files, new, guard):
     created = []
     try:
         for path, body, mode in files:
@@ -321,16 +336,48 @@ def stage(files, new):
                 created.append(path)
                 output.write(body)
             path.chmod(mode)
-        ctl('daemon-reload')
-        ctl('start', new)
+        guard.parent.mkdir()
+        try:
+            guard_restarts(guard)
+            ctl('daemon-reload')
+            check_guard(new)
+        except BaseException:
+            remove_guard(guard)
+            raise
         return created
     except BaseException:
-        if len(created) == len(files):
-            ctl('stop', new)
         for path in created:
             path.unlink()
         ctl('daemon-reload')
         raise
+
+
+def unstage(paths, new, guard, target, original, idle_pid):
+    if idle_pid:
+        try:
+            listener(target, idle_pid)
+            require(pid(new) == idle_pid and route()[1] == original, 'private gateway changed')
+        except Exception:
+            idle_pid = None
+    try:
+        if idle_pid:
+            ctl('stop', new)
+        else:
+            print(f'Retaining private {new} on {target}: possible background work. '
+                  'Inspect unit, jobs and restart guard before retry.', file=sys.stderr)
+            if not guard.exists():  # Failure while restoring the normal restart policy.
+                guard.parent.mkdir(exist_ok=True)
+                guard_restarts(guard)
+    finally:
+        ctl('disable', new)  # Never --now: even a failed start may have launched a worker.
+    if idle_pid:
+        remove_guard(guard)
+    for path in paths:
+        if idle_pid or path != SYSTEMD / f'{new}.service':
+            path.unlink()  # No attempt to activate either switch artifact was made.
+    ctl('daemon-reload')
+    if not idle_pid:
+        check_guard(new)
 
 
 def verify_release(revision):
@@ -372,7 +419,7 @@ def roll(previous, revision):
     listener(port, before)
     token = environ(before).get(b'JCODE_ADMIN_TOKEN')
     require(token, 'missing admin token')
-    retained = probe(port, token, previous)
+    retained, _ = probe(port, token, previous)
     required = retained | GUARDED_HANDOFF
     require_headroom()
     verify_release(revision)
@@ -385,9 +432,12 @@ def roll(previous, revision):
     switch = new + '-switch'
     current = (before, port)
     peers = phone_peers(old, target, current=current if MOBILE_CLOUD in retained else None)
-    created = stage(templates(old, new, port, target, revision, previous, peers), new)
+    guard = SYSTEMD / f'{new}.service.d/roll-private.conf'
+    created = stage(templates(old, new, port, target, revision, previous, peers), new, guard)
     exposed = draining = False
+    idle_pid = None
     try:
+        ctl('start', new)
         after = pid(new)
         for attempt in range(30):
             try:
@@ -401,7 +451,12 @@ def roll(previous, revision):
         require(env.get(b'JCODE_SERVERLESS_RECOVER_INFLIGHT') == b'off', 'recovery not off')
         require(env.get(b'JCODE_SERVERLESS_PHONE_PEERS', b'') == peers.encode(),
                 'incorrect gateway peer settings')
-        candidate = probe(target, token, revision, required)
+        candidate, status = probe(target, token, revision, required)
+        # Recovery=off and resumed_on_boot cover checkpoints, not the asynchronous
+        # inbox scan. It can adopt work even after a zero-turn status snapshot.
+        if (NATIVE_INBOX not in candidate and type(status.get('active_turns')) is int
+                and status['active_turns'] == 0 and status.get('active_workers') == []):
+            idle_pid = after
         if MOBILE_CLOUD in candidate:
             # Pre-owner predecessors can still serve the authenticated mobile endpoints.
             require(MOBILE_OWNER in candidate, 'candidate lacks mobile owner routing')
@@ -413,6 +468,10 @@ def roll(previous, revision):
             require(phone_peers(old, target, current=current, candidate=new) == peers,
                     'live gateway pins changed before switch')
             listener(target, after)
+        remove_guard(guard)
+        ctl('daemon-reload')
+        require(not ctl('show', '-p', 'DropInPaths', '--value', new),
+                'private restart guard not cleared')
         require(route()[1] == original and pid(old) == before and pid(new) == after,
                 'gateway changed before switch')
         exposed = True  # The switch can partially succeed even if systemctl returns an error.
@@ -440,7 +499,7 @@ def roll(previous, revision):
             probe(port, token, previous)
             restore(switch, target, original)
             ctl('disable', new)
-            restored = probe(FRONT, token, previous)
+            restored, _ = probe(FRONT, token, previous)
             print('Previous route restored. Both gateways retained.', file=sys.stderr)
             # The candidate may have accepted renewable laptop sockets before rollback.
             # Cooperative drain releases idle devices, not selected devices or busy tools.
@@ -458,7 +517,10 @@ def roll(previous, revision):
                 print('Restored gateway lacks guarded handoff. Candidate will drain naturally.',
                       file=sys.stderr)
         else:
-            unstage(created, new)
+            try:
+                unstage(created, new, guard, target, original, idle_pid)
+            except Exception:
+                print(f'Private cleanup unconfirmed. Inspect {new} and its switch.', file=sys.stderr)
         raise
     mode = 'Cooperative' if draining else 'Natural'
     print(f'New connections: {new} on {target}. {mode} drain: {old} on {port}.')
