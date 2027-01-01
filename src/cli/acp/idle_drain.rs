@@ -172,7 +172,7 @@ impl AcpRuntime {
         }
     }
 
-    async fn write_idle_event(
+    pub(super) async fn write_idle_event(
         &self,
         session: &Arc<DaemonSession>,
         mapper: &mut EventMapper,
@@ -185,14 +185,19 @@ impl AcpRuntime {
         // Idle-forwarded elicitations would outlive their tool or turn: the
         // prompt loop retires them on the same events, and a client that never
         // answers would otherwise keep the spawned waiter and its pending entry
-        // alive for the rest of the session.
+        // alive for the rest of the session. The daemon also answers our own
+        // `decision_response` with a bare `Done { id }`, which acknowledges the
+        // answer instead of ending a turn: dismissing pending forms there would
+        // dismiss a question that is already waiting.
         match &event {
             ServerEvent::ToolDone { id, .. } => {
                 self.cancel_pending_requests_for_tool(&session.session_id, id)
                     .await;
             }
-            ServerEvent::Done { .. } => {
-                self.cancel_pending_requests(&session.session_id).await;
+            ServerEvent::Done { id } => {
+                if !self.decision_ack_ids.lock().await.remove(id) {
+                    self.cancel_pending_requests(&session.session_id).await;
+                }
             }
             _ => {}
         }

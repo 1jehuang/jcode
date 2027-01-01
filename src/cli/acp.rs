@@ -393,6 +393,9 @@ struct AcpRuntime {
     /// the finished tool opened (a decision timeout can answer the daemon
     /// while the form is still open).
     tool_pending_request_ids: Arc<Mutex<HashMap<Value, String>>>,
+    /// Request ids of outbound `decision_response` messages whose `Done` is
+    /// only an acknowledgment, never a turn end.
+    decision_ack_ids: Arc<Mutex<HashSet<u64>>>,
     next_request_id: Arc<AtomicU64>,
 }
 
@@ -415,6 +418,7 @@ impl AcpRuntime {
             elicitation_form: Arc::new(AtomicBool::new(false)),
             pending_requests: Arc::new(Mutex::new(elicitation::PendingRequests::default())),
             tool_pending_request_ids: Arc::new(Mutex::new(HashMap::new())),
+            decision_ack_ids: Arc::new(Mutex::new(HashSet::new())),
             next_request_id: Arc::new(AtomicU64::new(1)),
         }
     }

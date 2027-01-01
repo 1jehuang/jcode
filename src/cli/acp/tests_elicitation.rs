@@ -720,3 +720,142 @@ async fn literal_suffixed_label_does_not_collide() {
         .unwrap()
         .unwrap();
 }
+
+/// A daemon-side task that consumes the decision response and keeps the
+/// socket open, so the forwarded question stays pending for the test.
+fn spawn_silent_daemon() -> (crate::transport::ReadHalf, crate::transport::WriteHalf) {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let (peer_reader, peer_writer) = peer.into_split();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let _hold = peer_writer;
+        std::future::pending::<()>().await;
+    });
+    (reader, writer)
+}
+
+/// The daemon acknowledges our `decision_response` with a bare `Done { id }`.
+/// That is not a turn end: a question already pending must survive it, while
+/// a real turn end still retires pending questions.
+#[cfg(unix)]
+#[tokio::test]
+async fn decision_ack_done_keeps_a_pending_question_alive() {
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    // First question: answered, so the runtime sends a decision response and
+    // records its id as an acknowledgment-only `Done`.
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Option { index: 1 });
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+    let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
+    let answered = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                "tool-1".into(),
+                decision_options(),
+                epoch,
+            )
+            .await
+    });
+    let elicitation = rig.await_elicitation_for("session-1").await;
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{{"action":"accept","content":{{"answer":"Yes"}}}}}}"#,
+        elicitation["id"]
+    ))
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), answered)
+        .await
+        .expect("first decision timed out")
+        .unwrap()
+        .unwrap();
+    let ack_id = {
+        let acks = rig.runtime.decision_ack_ids.lock().await;
+        assert_eq!(acks.len(), 1, "the answer's request id must be tracked");
+        *acks.iter().next().expect("one tracked ack id")
+    };
+
+    // Second question: still pending when the acknowledgment arrives.
+    let (reader2, writer2) = spawn_silent_daemon();
+    let session2 = Arc::new(DaemonSession::new("session-2".into(), reader2, writer2, 20));
+    let runtime2 = rig.runtime.clone();
+    let epoch2 = runtime2.session_cancel_epoch("session-2").await;
+    let session2_for_spawn = Arc::clone(&session2);
+    let pending = tokio::spawn(async move {
+        runtime2
+            .handle_decision_request(
+                &session2_for_spawn,
+                "dec-2".into(),
+                "Ask again?".into(),
+                "tool-2".into(),
+                decision_options(),
+                epoch2,
+            )
+            .await
+    });
+    let elicitation2 = rig.await_elicitation_for("session-2").await;
+
+    let mut mapper = rig.runtime.event_mapper(&session2);
+    rig.runtime
+        .write_idle_event(&session2, &mut mapper, ServerEvent::Done { id: ack_id })
+        .await
+        .unwrap();
+
+    // The form is still answerable: the client's reply reaches the daemon.
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{{"action":"accept","content":{{"answer":"No"}}}}}}"#,
+        elicitation2["id"]
+    ))
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("the acknowledged Done must not dismiss a pending question")
+        .unwrap()
+        .unwrap();
+}
+
+/// A `Done` that is not an acknowledgment is a turn end and retires the
+/// session's pending questions without a client reply.
+#[cfg(unix)]
+#[tokio::test]
+async fn turn_end_done_retires_pending_questions() {
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Dismissed);
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+    let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
+    let session_for_spawn = Arc::clone(&session);
+    let pending = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session_for_spawn,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                "tool-1".into(),
+                decision_options(),
+                epoch,
+            )
+            .await
+    });
+    let _ = rig.await_elicitation_for("session-1").await;
+
+    let mut mapper = rig.runtime.event_mapper(&session);
+    rig.runtime
+        .write_idle_event(&session, &mut mapper, ServerEvent::Done { id: 9_999 })
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("a turn end must retire pending questions")
+        .unwrap()
+        .unwrap();
+}
