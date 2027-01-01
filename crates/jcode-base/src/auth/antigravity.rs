@@ -68,13 +68,19 @@ pub async fn login_official_cli(no_browser: bool) -> anyhow::Result<()> {
         status.success(),
         "Official Antigravity login failed ({status}). Run `agy acp --login` directly for diagnostics."
     );
+    // Best effort: the official login already succeeded, so a failed marker
+    // write must not turn it into a login error.
     if let Some(marker) = connected_marker_path() {
-        if let Some(parent) = marker.parent() {
-            std::fs::create_dir_all(parent)?;
+        let written = marker
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&marker, b"connected\n"));
+        if let Err(error) = written {
+            crate::logging::warn(&format!(
+                "Failed to record Antigravity login at {}: {error}",
+                marker.display()
+            ));
         }
-        std::fs::write(&marker, b"connected\n").with_context(|| {
-            format!("Failed to record Antigravity login at {}", marker.display())
-        })?;
     }
     Ok(())
 }
@@ -724,23 +730,46 @@ mod tests {
         }
     }
 
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvRestore {
+        fn capture(keys: &[&'static str]) -> Self {
+            Self(keys.iter().map(|k| (*k, jcode_env::var_os(k))).collect())
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => crate::env::set_var(key, value),
+                    None => crate::env::remove_var(key),
+                }
+            }
+        }
+    }
+
     #[cfg(unix)]
-    #[tokio::test]
-    async fn agy_on_path_is_unavailable_until_connected_through_jcode() {
+    fn fake_agy_on_path(dir: &std::path::Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = lock_test_env();
-        let dir = tempfile::tempdir().unwrap();
-        let previous_cli = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
-        let previous_home = jcode_env::var_os("JCODE_HOME");
-        let previous_path = jcode_env::var_os("PATH");
-        crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
-        crate::env::set_var("JCODE_HOME", dir.path().join("home"));
-        let bin = dir.path().join("bin");
+        let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let cli = bin.join("agy");
         std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
         crate::env::set_var("PATH", &bin);
+        cli
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_on_path_is_unavailable_until_connected_through_jcode() {
+        let _guard = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _restore = EnvRestore::capture(&["JCODE_ANTIGRAVITY_CLI", "JCODE_HOME", "PATH"]);
+        crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
+        crate::env::set_var("JCODE_HOME", dir.path().join("home"));
+        fake_agy_on_path(dir.path());
 
         assert!(
             !official_cli_available(),
@@ -748,17 +777,43 @@ mod tests {
         );
         login_official_cli(false).await.unwrap();
         assert!(official_cli_available());
+    }
 
-        for (key, value) in [
-            ("JCODE_ANTIGRAVITY_CLI", previous_cli),
-            ("JCODE_HOME", previous_home),
-            ("PATH", previous_path),
-        ] {
-            match value {
-                Some(value) => crate::env::set_var(key, value),
-                None => crate::env::remove_var(key),
-            }
-        }
+    #[cfg(unix)]
+    #[test]
+    fn connection_signals_other_than_login_marker_enable_agy() {
+        let _guard = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _restore = EnvRestore::capture(&["JCODE_ANTIGRAVITY_CLI", "JCODE_HOME", "PATH"]);
+        crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
+        crate::env::set_var("JCODE_HOME", dir.path().join("home"));
+        let cli = fake_agy_on_path(dir.path());
+        assert!(!official_cli_available());
+
+        let tokens = tokens_path().unwrap();
+        std::fs::create_dir_all(tokens.parent().unwrap()).unwrap();
+        std::fs::write(&tokens, "{}").unwrap();
+        assert!(official_cli_available(), "saved tokens count as connected");
+        std::fs::remove_file(&tokens).unwrap();
+        assert!(!official_cli_available());
+
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", &cli);
+        assert!(official_cli_available(), "explicit override counts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connected_without_agy_is_unavailable() {
+        let _guard = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _restore = EnvRestore::capture(&["JCODE_ANTIGRAVITY_CLI", "JCODE_HOME", "PATH"]);
+        crate::env::remove_var("JCODE_ANTIGRAVITY_CLI");
+        crate::env::set_var("JCODE_HOME", dir.path().join("home"));
+        crate::env::set_var("PATH", dir.path().join("empty"));
+        let marker = connected_marker_path().unwrap();
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"connected\n").unwrap();
+        assert!(!official_cli_available());
     }
 
     #[tokio::test]
