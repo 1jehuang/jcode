@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 const PREFIX: &str = "jcode-sl-";
 // The relay, not the launching CLI, owns the reverse worker. A fresh launch
 // needs env.status.v1 even for worker inference. Leave existing windows alone.
-const CURRENT: &[u8] = b"jcode-interactive-relay-v5";
+// A new launch must not attach to a relay unable to report a protocol bump.
+const CURRENT: &[u8] = b"jcode-interactive-relay-v6";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     // A v2 relay can spend the full deadline on one stalled receipt read.
@@ -161,6 +162,15 @@ fn pool_path_for_relay(
     // later launch. Hash explicit overrides only, not rotating gateway grants.
     for key in [
         SERVERLESS_VAULT_KEYS_ENV,
+        "JCODE_NO_AUTO_UPDATE",
+        "JCODE_CLOUD_NO_UPDATE",
+        "JCODE_VERSION",
+        "JCODE_CHANNEL",
+        "JCODE_CHECK_UPDATES",
+        "JCODE_INSTALL_DIR",
+        "JCODE_RELEASE_METADATA_BASE",
+        "JCODE_UPDATE_RELEASE_URL",
+        "JCODE_UPDATE_CHANNEL",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_TOOLS",
@@ -304,6 +314,26 @@ mod tests {
                 assert_ne!(old, fresh);
                 assert!(is_pool_path(&old));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn protocol_update_preferences_are_relay_local() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for key in [
+            "JCODE_CLOUD_NO_UPDATE",
+            "JCODE_NO_AUTO_UPDATE",
+            "JCODE_VERSION",
+            "JCODE_CHECK_UPDATES",
+            "JCODE_UPDATE_CHANNEL",
+            "JCODE_CHANNEL",
+        ] {
+            let _unset = Env::remove(key);
+            let original = pool_path("auto")?;
+            let _pin = Env::set(key, "pinned");
+            assert_ne!(original, pool_path("auto")?, "{key}");
         }
         Ok(())
     }

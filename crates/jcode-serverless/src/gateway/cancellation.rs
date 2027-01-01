@@ -11,6 +11,7 @@ pub use background::LiveBashHandoff;
 /// permit across startup and coalesces bursts while either is busy.
 #[derive(Default)]
 pub(super) struct LiveProgress {
+    pub(super) upgrade: std::sync::OnceLock<super::upgrade::Client>,
     pub(super) inference: std::sync::OnceLock<InferenceLog>,
     pub(super) started_at_ms: std::sync::OnceLock<u64>,
     pub(super) worker: std::sync::OnceLock<Arc<worker::Binding>>,
@@ -22,7 +23,9 @@ pub(super) struct LiveProgress {
     pub(super) bash_scope: std::sync::OnceLock<String>,
     bash_handoffs: StdMutex<HashMap<String, Option<background::Request>>>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
-    lost_receipt: std::sync::OnceLock<()>,
+    pub(super) lost_receipt: std::sync::OnceLock<()>,
+    pub(super) leaving: std::sync::OnceLock<()>,
+    pub(super) forwarding: std::sync::atomic::AtomicBool,
     pub(super) changed: Notify,
     inbox_ready: Notify,
     // Keep IDs until the executor exits, including the gap between inbox
@@ -90,6 +93,9 @@ pub(super) struct ActiveTurn {
 /// Snapshot for streaming progress, reconnects and older polling clients.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTurnProgress {
+    /// Control metadata only. Never evidence of work or a reason to replay it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Box<super::upgrade::Notice>>,
     /// Same non-secret vault identity as TurnResult, available after the
     /// coordinator's first accepted inference and updated on account rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +227,7 @@ impl LiveTurnProgress {
             .and_then(|(events, text)| Some((self.events.get(events..)?, self.text.get(text..)?)));
         let (events, text) = suffix.unwrap_or((&self.events, &self.text));
         let display = Self {
+            runtime: self.runtime.clone(),
             events: events.to_vec(),
             text: text.to_owned(),
             seq: self.seq,
@@ -616,17 +623,39 @@ pub struct LiveInterleaves(Arc<LiveProgress>);
 
 impl LiveInterleaves {
     pub async fn recv(&mut self) -> Vec<InterleaveRequest> {
+        self.deliver(|batch| batch).await
+    }
+
+    /// Keep the migration gate closed while the pump moves accepted input
+    /// from the HTTP inbox into the coordinator's interrupt queue.
+    pub async fn deliver<T>(&mut self, send: impl FnOnce(Vec<InterleaveRequest>) -> T) -> T {
+        use std::sync::atomic::Ordering;
         loop {
             self.0.inbox_ready.notified().await;
-            let batch = std::mem::take(&mut self.0.snapshot().inbox);
-            if !batch.is_empty() {
-                return batch;
+            let mut p = self.0.snapshot();
+            if !p.inbox.is_empty() {
+                self.0.forwarding.store(true, Ordering::Release);
+                let batch = std::mem::take(&mut p.inbox);
+                drop(p);
+                let result = send(batch);
+                self.0.forwarding.store(false, Ordering::Release);
+                return result;
             }
         }
     }
 }
 
 impl TurnCancellations {
+    pub(super) fn active_progress(&self) -> Vec<Arc<LiveProgress>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .values()
+            .map(|(_, progress)| Arc::clone(progress))
+            .collect()
+    }
+
     /// Queue an interleave for an active turn. False when the turn is not
     /// running (finished or never registered) or its inbox is full.
     pub(super) fn interleave(
@@ -655,7 +684,7 @@ impl TurnCancellations {
             return false;
         };
         let mut p = progress.snapshot();
-        if p.inbox.len() >= MAX_PENDING_INTERLEAVES {
+        if progress.leaving.get().is_some() || p.inbox.len() >= MAX_PENDING_INTERLEAVES {
             return false;
         }
         if let Some(checked) = checked {
@@ -787,6 +816,7 @@ impl TurnCancellations {
             .map(|(_, (_, p))| Arc::clone(p))?;
         let p = progress.snapshot();
         Some(LiveTurnProgress {
+            runtime: p.runtime.clone(),
             served_account: None,
             served_model: None,
             session_api_cost: None,

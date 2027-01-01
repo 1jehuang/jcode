@@ -34,6 +34,8 @@ mod github_oauth;
 pub use github::{GitHubCommand, GitHubGuest};
 pub mod handoff;
 mod hardware;
+pub mod upgrade;
+mod upgrade_http;
 pub use hardware::TenantHardwareSnapshot;
 mod idle;
 mod inventory;
@@ -270,6 +272,7 @@ async fn handle_request(
     let mut turn_wire = None;
     let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
+    let mut saw_handoff = false;
     let mut viewer = continuity::Viewer::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -323,10 +326,16 @@ async fn handle_request(
                         || path == git_delivery::PATH
                         || matches!(
                             path,
-                            "/v1/mobile/turn" | "/v1/mobile/native-turn" | continuity::inbox::PATH
+                            "/v1/mobile/turn"
+                                | "/v1/mobile/resume"
+                                | "/v1/mobile/native-turn"
+                                | continuity::inbox::PATH
                         )
                         || (path.starts_with("/v1/sessions/")
-                            && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
+                            && (path.ends_with("/turn")
+                                || path.ends_with("/scoped-turn")
+                                || path.ends_with("/workspace-resume")
+                                || path.ends_with("/scoped-workspace-resume"))))
                 {
                     return respond(
                         &mut stream,
@@ -433,10 +442,42 @@ async fn handle_request(
                     };
                     saw_client_version = true;
                 }
+            } else if key == upgrade::HEADER {
+                let Some(protocol) = upgrade::offer(val).filter(|_| migration.protocol.is_none())
+                else {
+                    if github_auth {
+                        return github_oauth::bad_request(&mut stream).await;
+                    }
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"invalid connection protocol",
+                    )
+                    .await;
+                };
+                migration.protocol = Some(protocol);
             } else if key == "x-jcode-handoff" {
+                if std::mem::replace(&mut saw_handoff, true) {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"ambiguous handoff",
+                    )
+                    .await;
+                }
                 migration.enabled = val == "v1";
             } else if key == "x-jcode-resume" {
-                migration.resume = Some(val.to_owned());
+                if migration.resume.replace(val.to_owned()).is_some() {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"ambiguous handoff",
+                    )
+                    .await;
+                }
             } else if key == TURN_ID_HEADER {
                 if turn_id_header.is_some() {
                     return respond(
@@ -514,12 +555,7 @@ async fn handle_request(
         )
         .await;
     }
-    let turn_route = path
-        .strip_prefix("/v1/sessions/")
-        .and_then(|rest| rest.rsplit_once('/'))
-        .filter(|(_, action)| {
-            matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
-        });
+    let turn_route = upgrade_http::turn_route(path);
     if mobile_command.is_some()
         && !(method == "POST"
             && migration.resume.is_none()
@@ -586,6 +622,7 @@ async fn handle_request(
     if method == "GET" && path == "/health" {
         let body = serde_json::json!({
             "ok": true,
+            "runtime": upgrade::Runtime::current(),
             "capabilities": capabilities::advertised(&handlers),
         })
         .to_string();
@@ -733,110 +770,17 @@ async fn handle_request(
         .await;
     }
 
-    if method == "POST"
-        && matches!(
+    if method == "POST" && upgrade_http::control_path(path) {
+        return upgrade_http::control(
+            stream,
             path,
-            "/v1/admin/drain" | "/v1/admin/undrain" | "/v1/admin/error-resolution"
+            body,
+            handlers,
+            admin_token_hdr,
+            metrics,
+            storage_root,
         )
-    {
-        if !handlers.admin_token.as_ref().is_some_and(|expected| {
-            !expected.expose().is_empty()
-                && admin_token_hdr
-                    .as_ref()
-                    .is_some_and(|p| ct_eq(p.as_bytes(), expected.expose().as_bytes()))
-        }) {
-            return respond(
-                &mut stream,
-                "403 Forbidden",
-                "text/plain",
-                b"admin token required",
-            )
-            .await;
-        }
-        if path == "/v1/admin/error-resolution" {
-            return session_usage::resolutions::serve(&mut stream, storage_root, &body).await;
-        }
-        let draining = path == "/v1/admin/drain";
-        metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .draining
-            .store(draining, std::sync::atomic::Ordering::Release);
-        let body = serde_json::json!({"draining":draining}).to_string();
-        return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
-    }
-    if method == "POST" && path == "/v1/admin/reload" {
-        if let Some(expected) = &handlers.admin_token {
-            match admin_token_hdr {
-                None => {
-                    return respond(
-                        &mut stream,
-                        "401 Unauthorized",
-                        "text/plain",
-                        b"missing admin token",
-                    )
-                    .await;
-                }
-                Some(ref provided) if !ct_eq(provided.as_bytes(), expected.expose().as_bytes()) => {
-                    return respond(
-                        &mut stream,
-                        "403 Forbidden",
-                        "text/plain",
-                        b"invalid admin token",
-                    )
-                    .await;
-                }
-                Some(_) => {}
-            }
-        }
-        let req: ReloadRequest = if body.is_empty() {
-            ReloadRequest {
-                release_tag: None,
-                download_url: None,
-            }
-        } else {
-            let Ok(parsed) = serde_json::from_slice(&body) else {
-                return respond(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain",
-                    b"invalid reload json",
-                )
-                .await;
-            };
-            parsed
-        };
-        let Some(handler) = handlers.reload_handler else {
-            return respond(
-                &mut stream,
-                "501 Not Implemented",
-                "text/plain",
-                b"reload handler not configured",
-            )
-            .await;
-        };
-        match handler(req).await {
-            Ok(detail) => {
-                let out = serde_json::json!({ "reloading": true, "detail": detail }).to_string();
-                return respond(
-                    &mut stream,
-                    "202 Accepted",
-                    "application/json",
-                    out.as_bytes(),
-                )
-                .await;
-            }
-            Err(err) => {
-                let msg = format!("reload failed: {err}");
-                return respond(
-                    &mut stream,
-                    "500 Internal Server Error",
-                    "text/plain",
-                    msg.as_bytes(),
-                )
-                .await;
-            }
-        }
+        .await;
     }
 
     if method == "POST" && path == "/v1/auth/exchange" {
@@ -1128,16 +1072,54 @@ async fn handle_request(
     ctx.grant_provider = Some(grant_provider.clone());
     let format = jcode_form_wire::Format::negotiate(stream_turn, turn_wire == Some(true));
 
+    if let Some(error) = upgrade_http::refusal(method, path, turn_route.is_some(), &migration) {
+        return respond(
+            &mut stream,
+            "426 Upgrade Required",
+            "application/json",
+            error.as_bytes(),
+        )
+        .await;
+    }
+
     if method == "POST"
         && matches!(
             path,
             "/v1/mobile/cloud"
                 | "/v1/mobile/turn"
+                | "/v1/mobile/resume"
                 | "/v1/mobile/native-turn"
                 | continuity::inbox::PATH
         )
     {
         let native = path == "/v1/mobile/native-turn" || inbox.is_some();
+        let direct = matches!(path, "/v1/mobile/turn" | "/v1/mobile/resume");
+        if (path == "/v1/mobile/resume") != migration.resume.is_some()
+            || (direct
+                && saw_handoff
+                && !(migration.enabled
+                    && format.is_some()
+                    && migration.protocol.is_some_and(|v| v >= 2)
+                    && viewer.revision.is_none()
+                    && supersede_stale_turn.is_none()
+                    && capabilities_header.as_deref().is_some_and(|raw| {
+                        let offers = |name| raw.split(',').any(|cap| cap.trim() == name);
+                        offers(upgrade::MOBILE)
+                            && !offers(CAP_SANDBOX_GITHUB_V1)
+                            && !offers(capabilities::CAP_MOBILE_VOICE_V1)
+                    })))
+            || (migration.resume.is_some() && !migration.enabled)
+        {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid mobile handoff",
+            )
+            .await;
+        }
+        migration.grant_expires = grant_expires;
+        migration.workspace = direct && migration.enabled;
         let required = if inbox.is_some() {
             CAP_NATIVE_INBOX_V1
         } else {
@@ -1170,6 +1152,7 @@ async fn handle_request(
             metrics,
             (capabilities_header.as_deref(), grant_expires),
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
+                migration,
                 native,
                 inbox,
                 grant_expires,
@@ -1428,8 +1411,20 @@ async fn handle_request(
             return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
         if let Some((session_id, action)) = turn_route {
+            let offered = migration.protocol.unwrap_or(1);
             migration.requires_tool_scope = action.starts_with("scoped-");
-            if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
+            let workspace_resume = matches!(action, "workspace-resume" | "scoped-workspace-resume");
+            migration.workspace = offered >= 2
+                && mobile_command.is_none()
+                && migration.enabled
+                && turn_account.is_some()
+                && capabilities_header.as_deref().is_some_and(|caps| {
+                    check_capabilities(Some(caps), &[CAP_ENV_SANDBOX_V1, upgrade::WORKSPACE])
+                        .is_ok()
+                });
+            if (workspace_resume && !migration.workspace)
+                || (workspace_resume || matches!(action, "resume" | "scoped-resume"))
+                    != migration.resume.is_some()
                 || (migration.resume.is_some()
                     && (!migration.enabled
                         || turn_id_header.is_none()
@@ -1498,8 +1493,9 @@ async fn handle_request(
                     .await;
             }
             // Unlike check_capabilities, a missing header never opts a legacy
-            // client in. Handoff resumes cannot acquire new workspace authority.
-            let sandbox_requested = migration.resume.is_none()
+            // client in. Only a dedicated resume with an independently verified
+            // account matching the original lease can re-establish its scope.
+            let sandbox_requested = (migration.resume.is_none() || workspace_resume)
                 && capabilities_header.as_deref().is_some_and(|caps| {
                     caps.split(',').any(|cap| cap.trim() == CAP_ENV_SANDBOX_V1)
                 });

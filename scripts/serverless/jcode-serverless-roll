@@ -20,6 +20,8 @@ PENDING = Path('/etc/jcode-serverless/roll-next')
 HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
 GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1'}
+RUNTIME_UPGRADE = 'runtime.upgrade.v1'
+RESUME_ROUTES = {'handoff.mobile.v1', 'handoff.workspace.v1'}
 MOBILE_CLOUD = 'mobile.cloud.v1'
 MOBILE_OWNER = 'mobile.owner.v1'
 NATIVE_INBOX = 'native.inbox.v1'
@@ -211,7 +213,7 @@ def restore(switch, target, original):
     require(route()[1] == original, 'rollback failed, inspect route immediately')
 
 
-def request(port, path, token=None, method='GET'):
+def request(port, path, token=None, method='GET', body=None):
     # Caddy's uid, not root, is routed to the current generation.
     if port == FRONT:
         port, _ = route()
@@ -219,11 +221,38 @@ def request(port, path, token=None, method='GET'):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
     try:
         headers = {'X-Jcode-Admin-Token': token} if token else {}
-        conn.request(method, path, headers=headers)
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+        conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         return response.status, response.read()
     finally:
         conn.close()
+
+
+def drain_target(runtime, caps):
+    # Keep health identity immutable. Only the controller may add the routes
+    # it actually verified, including on a reverse drain after rollback.
+    routes = sorted(RESUME_ROUTES & caps)
+    return dict(runtime, handoffs=routes) if routes else runtime
+
+
+def valid_runtime(runtime):
+    numbers = ('protocol', 'min_protocol', 'checkpoint')
+    return (isinstance(runtime, dict) and runtime.keys() == {'revision', 'semver', *numbers}
+            and isinstance(runtime['revision'], str) and re.fullmatch('[0-9a-f]{7,40}', runtime['revision'])
+            and isinstance(runtime['semver'], str) and re.fullmatch('[a-zA-Z0-9.+-]{1,48}', runtime['semver'])
+            and all(type(runtime[k]) is int and 1 <= runtime[k] <= 65535 for k in numbers)
+            and runtime['min_protocol'] <= runtime['protocol'])
+
+
+def check_upgrade(source, target):
+    # Legacy peers speak v1 only. Require a bridge release for incompatible changes.
+    legacy = dict(min_protocol=1, protocol=1, checkpoint=1)
+    source, target = source or legacy, target or legacy
+    require(source['min_protocol'] <= target['protocol'] and target['min_protocol'] <= source['protocol'],
+            'incompatible gateway protocols')
+    require(source['checkpoint'] == target['checkpoint'], 'incompatible gateway checkpoints')
 
 
 def probe(port, token, revision, required=()):
@@ -241,21 +270,39 @@ def probe(port, token, revision, required=()):
     code, body = request(port, path, token)
     require(code == 200, 'admin authentication failed')
     status = json.loads(body)
-    require(status['ok'] is True and status['version'] == revision, 'incorrect gateway revision')
+    require(status['ok'] is True and status.get('version') == revision, 'incorrect gateway revision')
     require(not status.get('draining', False), 'gateway is draining')
+    runtime = None
+    if RUNTIME_UPGRADE in caps:
+        runtime = health.get('runtime')
+        require(valid_runtime(runtime) and runtime['revision'] == revision
+                and runtime['semver'] == status.get('runtime_semver'), 'invalid gateway runtime')
+        runtime = drain_target(runtime, caps)
     if required:
         require(type(status.get('resumed_on_boot')) is int and status['resumed_on_boot'] == 0,
                 'candidate recovered live turns')
-    return caps, status
+    return caps, status, runtime
 
 
-def drain(port, token, desired):
+def reprobe(port, token, revision, approved, required=()):
+    caps, _, runtime = probe(port, token, revision, required)
+    require(runtime == approved, 'gateway runtime changed')
+    return caps
+
+
+def drain(port, token, desired, target=None):
     action = 'drain' if desired else 'undrain'
-    code, body = request(port, '/v1/admin/' + action, token, 'POST')
-    if code == 404 and desired:
+    payload = json.dumps(target).encode() if target is not None else None
+    code, body = request(port, '/v1/admin/' + action, token, 'POST', payload)
+    if code == 404 and desired and target is None:
         print('Legacy gateway: waiting for natural disconnects')
         return False
-    require(code == 200 and json.loads(body)['draining'] is desired, action + ' refused')
+    result = json.loads(body) if code == 200 else None
+    require(isinstance(result, dict) and result.get('draining') is desired, action + ' refused')
+    if target is not None:
+        # Python equality alone would accept true or 1.0 in place of the integer 1.
+        require(result.get('target') == target and valid_runtime({k: v for k, v in result['target'].items() if k != 'handoffs'}),
+                'drain target mismatch')
     return desired
 
 
@@ -419,7 +466,7 @@ def roll(previous, revision):
     listener(port, before)
     token = environ(before).get(b'JCODE_ADMIN_TOKEN')
     require(token, 'missing admin token')
-    retained, _ = probe(port, token, previous)
+    retained, _, old_runtime = probe(port, token, previous)
     required = retained | GUARDED_HANDOFF
     require_headroom()
     verify_release(revision)
@@ -451,12 +498,13 @@ def roll(previous, revision):
         require(env.get(b'JCODE_SERVERLESS_RECOVER_INFLIGHT') == b'off', 'recovery not off')
         require(env.get(b'JCODE_SERVERLESS_PHONE_PEERS', b'') == peers.encode(),
                 'incorrect gateway peer settings')
-        candidate, status = probe(target, token, revision, required)
+        candidate, status, new_runtime = probe(target, token, revision, required)
         # Recovery=off and resumed_on_boot cover checkpoints, not the asynchronous
         # inbox scan. It can adopt work even after a zero-turn status snapshot.
         if (NATIVE_INBOX not in candidate and type(status.get('active_turns')) is int
                 and status['active_turns'] == 0 and status.get('active_workers') == []):
             idle_pid = after
+        check_upgrade(old_runtime, new_runtime)
         if MOBILE_CLOUD in candidate:
             # Pre-owner predecessors can still serve the authenticated mobile endpoints.
             require(MOBILE_OWNER in candidate, 'candidate lacks mobile owner routing')
@@ -479,37 +527,48 @@ def roll(previous, revision):
         active, rule = route()
         require(active == target and f'roll{revision}' in ' '.join(rule),
                 'switch did not take effect')
-        probe(FRONT, token, revision, required)
-        require(pid(old) == before and pid(new) == after, 'gateway restarted')
+        reprobe(FRONT, token, revision, new_runtime, required)
+        listener(port, before)
+        listener(target, after)
+        require(pid(old) == before and pid(new) == after and route()[1] == rule,
+                'generation changed before drain')
         # Older senders can strand a receipt on a lost stream or hand a
         # fallback turn to themselves. Let those connections drain naturally.
         if GUARDED_HANDOFF.issubset(retained):
             draining = True
-            require(drain(port, token, True), 'gateway refused handoff')
+            require(drain(port, token, True, new_runtime if old_runtime else None),
+                    'gateway refused handoff')
         else:
             print('Previous gateway lacks guarded handoff. Existing turns will finish in place.')
-        probe(FRONT, token, revision, required)
+        reprobe(FRONT, token, revision, new_runtime, required)
         require(pid(old) == before and pid(new) == after and route()[0] == target,
                 'generation changed during drain')
     except BaseException:
         # Never kill a potentially connected generation. Restore admission before routing back.
         if exposed:
             if draining:
+                listener(port, before)
+                require(pid(old) == before, 'gateway changed before undrain')
                 drain(port, token, False)
-            probe(port, token, previous)
+            reprobe(port, token, previous, old_runtime)
             restore(switch, target, original)
             ctl('disable', new)
-            restored, _ = probe(FRONT, token, previous)
+            restored = reprobe(FRONT, token, previous, old_runtime)
             print('Previous route restored. Both gateways retained.', file=sys.stderr)
             # The candidate may have accepted renewable laptop sockets before rollback.
             # Cooperative drain releases idle devices, not selected devices or busy tools.
             # Never yield its turns to a front that cannot receive guarded handoffs.
             if GUARDED_HANDOFF.issubset(restored):
                 try:
+                    listener(port, before)
                     listener(target, after)
+                    if new_runtime:
+                        # The front may have failed precisely because its advertised runtime changed.
+                        reprobe(target, token, revision, new_runtime, GUARDED_HANDOFF)
                     require(pid(old) == before and pid(new) == after and route()[1] == original,
                             'generation changed after rollback')
-                    require(drain(target, token, True), 'candidate refused drain')
+                    require(drain(target, token, True, old_runtime if new_runtime else None),
+                            'candidate refused drain')
                 except Exception:
                     # An ambiguous POST must not be retried or mask the rollout failure.
                     print('Candidate drain unconfirmed. Inspect both gateways.', file=sys.stderr)

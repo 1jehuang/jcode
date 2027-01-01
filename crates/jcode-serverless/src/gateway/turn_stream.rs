@@ -31,6 +31,7 @@ pub(super) struct Emitter {
     format: Format,
     progress: Arc<LiveProgress>,
     seq: u64,
+    runtime: Option<Box<super::upgrade::Notice>>,
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
@@ -58,6 +59,7 @@ impl Emitter {
             format,
             progress,
             seq: 0,
+            runtime: None,
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
@@ -181,6 +183,7 @@ impl Emitter {
             omission,
             speech,
             mut identities,
+            runtime_changed,
             machine_changed,
             environments_changed,
         ) = {
@@ -189,6 +192,10 @@ impl Emitter {
                 return Ok(None);
             }
             self.seq = p.seq;
+            let runtime_changed = p.runtime != self.runtime;
+            if runtime_changed {
+                self.runtime.clone_from(&p.runtime);
+            }
             let delta = p.text.get(self.sent_text..).unwrap_or_default().to_string();
             self.sent_text = p.text.len().max(self.sent_text);
             let events = p
@@ -223,6 +230,7 @@ impl Emitter {
                 p.video_preview_omitted && !self.sent_omission,
                 std::mem::take(&mut p.pending_speech),
                 identities,
+                runtime_changed,
                 machine_changed,
                 environments_changed,
             )
@@ -238,6 +246,7 @@ impl Emitter {
             && !omission
             && speech.is_empty()
             && identities.is_empty()
+            && !runtime_changed
             && !machine_changed
             && !environments_changed;
         if sparse && delta.is_empty() && events.is_empty() && !tokens_changed {
@@ -278,6 +287,10 @@ impl Emitter {
         }
         if environments_changed {
             event["execution_environments"] = serde_json::json!(&self.environments);
+            event["seq"] = self.seq.into();
+        }
+        if runtime_changed {
+            event["runtime"] = serde_json::json!(&self.runtime);
             event["seq"] = self.seq.into();
         }
         if machine_changed {

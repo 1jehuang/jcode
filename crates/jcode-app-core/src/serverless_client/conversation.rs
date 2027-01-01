@@ -72,6 +72,7 @@ pub(super) async fn check_gateway(
         "Could not verify serverless tool restrictions on this gateway. No inference request was sent."
     );
     let health: serde_json::Value = response.json().await?;
+    super::upgrade::preflight(&health, gateway_url, direct).await?;
     let mut support = check_context_support(&health, context, worker_inference)?;
     support.sandbox &= direct;
     support.continuity &= direct;

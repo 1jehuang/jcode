@@ -439,7 +439,7 @@ pub(super) async fn handle_live_turn(
     } else {
         ctx
     };
-    let (mut req, resumed, prior_usage, original_history) = match resumed {
+    let (mut req, resumed, prior_usage, original_history, claimed) = match resumed {
         // admit verified the resume body against the original submission,
         // even if the draining executor expanded its private conversation.
         Some(saved) => (
@@ -447,8 +447,9 @@ pub(super) async fn handle_live_turn(
             Some(saved.state),
             saved.usage,
             req.context.map(|c| c.history),
+            saved.claimed,
         ),
-        None => (req, None, None, None),
+        None => (req, None, None, None, HashSet::new()),
     };
     let started_at_ms = if resumed.is_some() {
         previous.as_ref().and_then(|cp| cp.started_at_ms(token))
@@ -461,6 +462,10 @@ pub(super) async fn handle_live_turn(
     let native_phone = ctx
         .mobile_workspace(session_id)
         .is_some_and(|w| w.continuation().is_some());
+    let direct = ctx
+        .mobile_workspace(session_id)
+        .and_then(MobileWorkspace::handoff)
+        .is_some();
     // Read and compare under the existing cross-generation lease *before*
     // SSE acceptance, accounting, or replacing the last durable checkpoint.
     let (prepared, submitted) = if resumed.is_none()
@@ -530,21 +535,32 @@ pub(super) async fn handle_live_turn(
     if resumed.is_some() {
         active.progress.snapshot().committed = true;
     }
-    let drain = metrics
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .draining
-        .clone();
     // Only migrate work that predates cutover. A fresh turn or resume that
     // reached an already draining fallback could otherwise migrate to itself
     // after every tool round, with no healthy successor to take over.
-    let can_migrate =
-        migration.enabled && !token.is_empty() && !drain.load(std::sync::atomic::Ordering::Acquire);
+    let workspace = migration.workspace && ctx.sandbox_workspace(session_id).is_some();
+    let (drain, grant_expires) = {
+        let metrics = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let can_migrate = migration.enabled
+            && !token.is_empty()
+            && !metrics.draining.load(std::sync::atomic::Ordering::Acquire);
+        let expires = can_migrate.then_some(migration.grant_expires);
+        metrics.track_runtime(
+            &active.progress,
+            migration.protocol,
+            expires,
+            workspace.then_some(direct),
+        );
+        (metrics.draining.clone(), expires)
+    };
     let boundary = handoff::Boundary {
+        mobile: direct,
         drain,
         progress: Arc::clone(&active.progress),
-        grant_expires: can_migrate.then_some(migration.grant_expires),
+        grant_expires,
         resumed: resumed.into(),
+        claimed: claimed.into(),
+        workspace,
         outgoing: outgoing.clone(),
     };
     let mut receipt = None;
@@ -581,7 +597,7 @@ pub(super) async fn handle_live_turn(
         // exclusive lease is held. It can never boot-dispatch: the original
         // prompt gets neither a queue identity nor a grant on a resume.
         in_flight: migration.resume.is_none()
-            || (continuity::native_id(session_id) && continuity::uuid(token)),
+            || ((direct || continuity::native_id(session_id)) && continuity::uuid(token)),
         turn_clock: started_at_ms.map(|ms| (token.to_owned(), ms)),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
@@ -704,7 +720,8 @@ pub(super) async fn handle_live_turn(
         // A phone never sends prior messages or a system prompt. Read the latest
         // committed history *under the turn lease* rather than at attach time.
         // Never inherit an older relay's worker binding, route or system policy.
-        if !native_phone && ctx.mobile_workspace(session_id).is_some() {
+        if !native_phone && migration.resume.is_none() && ctx.mobile_workspace(session_id).is_some()
+        {
             let context = req
                 .context
                 .as_mut()
@@ -777,9 +794,15 @@ pub(super) async fn handle_live_turn(
         handoff::merge_usage(prior_usage, &mut result);
         let outgoing_state = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(state) = outgoing_state {
-            seal_dispatch(ctx, &checkpoint, Outcome::Failed)
-                .map_err(|e| ("500 Internal Server Error", e))?;
-            receipt = Some(
+            // Direct messages never have a boot dispatch. Keep the original
+            // active clock through handoff, not a synthetic failure receipt.
+            if !direct {
+                seal_dispatch(ctx, &checkpoint, Outcome::Failed)
+                    .map_err(|e| ("500 Internal Server Error", e))?;
+            }
+            let reverify = state.workspace_until.is_some();
+            receipt = Some((
+                reverify,
                 lease
                     .publish(
                         token,
@@ -791,7 +814,7 @@ pub(super) async fn handle_live_turn(
                     )
                     .await
                     .map_err(|e| ("500 Internal Server Error", e))?,
-            );
+            ));
             return Ok((String::new(), 0, None, None, None));
         }
         // A worker fork may have used a different account after the last
@@ -856,7 +879,7 @@ pub(super) async fn handle_live_turn(
         outcome.is_ok() && receipt.is_none(),
         receipt.is_some(),
     );
-    if let Some(token) = receipt {
+    if let Some((reverify, token)) = receipt {
         let stream = stream.context("missing handoff connection")?;
         {
             let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -865,7 +888,14 @@ pub(super) async fn handle_live_turn(
         }
         drop(active);
         drop(lease);
-        let body = serde_json::json!({"handoff":token}).to_string();
+        let body = if direct {
+            serde_json::json!({"mobile_handoff":token})
+        } else if reverify {
+            serde_json::json!({"handoff":token,"reverify_workspace":true})
+        } else {
+            serde_json::json!({"handoff":token})
+        }
+        .to_string();
         if let Some(emitter) = events.as_mut() {
             return emitter.finish(stream, "200 OK", &body).await;
         }

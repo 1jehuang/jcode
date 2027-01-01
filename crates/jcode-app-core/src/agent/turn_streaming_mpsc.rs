@@ -83,7 +83,7 @@ impl Agent {
         let mut empty_post_tool_continuations = 0u32;
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
-        let mut receipts = super::streaming::ToolReceipts::default();
+        let mut receipts = super::streaming::ToolReceipts::for_turn();
         let mut preview_omission_recorded = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
@@ -1536,6 +1536,16 @@ impl Agent {
                                 {
                                     let _ = event_tx.send(event);
                                 }
+                                // The dependency has settled and its receipt is now in history.
+                                if !lease.was_interrupted(&self.graceful_shutdown)
+                                    && crate::serverless_runtime::yield_after_tools(
+                                        self,
+                                        receipts.claimed(),
+                                    )
+                                    .await
+                                {
+                                    break;
+                                }
                                 continue;
                             }
                         }
@@ -1543,8 +1553,23 @@ impl Agent {
                     }
                     NoToolCallOutcome::ContinueWithoutEvent => continue,
                     NoToolCallOutcome::ContinueWithSoftInterrupt { injected, point } => {
+                        let checkpoint = !injected.is_empty()
+                            && saw_message_end
+                            && stop_reason.as_deref().is_none_or(|reason| {
+                                matches!(reason, "stop" | "end_turn" | "completed")
+                            });
                         for event in Self::build_soft_interrupt_events(injected, point, None) {
                             let _ = event_tx.send(event);
+                        }
+                        if checkpoint
+                            && !lease.was_interrupted(&self.graceful_shutdown)
+                            && crate::serverless_runtime::yield_after_tools(
+                                self,
+                                receipts.claimed(),
+                            )
+                            .await
+                        {
+                            break;
                         }
                         continue;
                     }
@@ -1963,8 +1988,8 @@ impl Agent {
             }
             // No provider stream or foreground tool is live at point D. The
             // gateway will send a receipt instead of committing a partial answer.
-            if !self.is_graceful_shutdown()
-                && crate::serverless_runtime::yield_after_tools(self).await
+            if !lease.was_interrupted(&self.graceful_shutdown)
+                && crate::serverless_runtime::yield_after_tools(self, receipts.claimed()).await
             {
                 break;
             }

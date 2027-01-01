@@ -48,6 +48,15 @@ fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result
 }
 
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    // A pooled relay outlives its launcher. Carry the caller's policy into
+    // the child and the pool key, not just the startup update check.
+    if args.no_update
+        || !args.auto_update
+        || selfdev::client_selfdev_requested()
+        || matches!(args.command, Some(Command::SelfDev { .. }))
+    {
+        crate::env::set_var("JCODE_CLOUD_NO_UPDATE", "1");
+    }
     #[cfg(target_os = "linux")]
     if let Some(Command::Server {
         action: ServerCommand::Laptop { action },
@@ -173,15 +182,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
 
     // Serverless is opt-in until its onboarding flow is ready for everyone.
     // Opt in with --serverless or JCODE_SERVERLESS=1.
-    if should_default_to_serverless(
-        args.serverless,
-        args.no_serverless,
-        args.command.is_some(),
-        args.socket.is_some(),
-        serverless_default_enabled,
-    ) {
-        args.serverless = true;
-    }
+    args.serverless = super::startup::hosted_launch(&args);
     // Opting out has to clear inherited serverless state, not just skip the
     // opt-in above. `JCODE_SERVERLESS_*` is process-global and inherited, so a
     // client launched from a serverless session (or by the companion) still
@@ -316,6 +317,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 && (selfdev::client_selfdev_requested()
                     || args.command.is_some()
                     || (!args.no_selfdev && build::is_jcode_repo(&std::env::current_dir()?)));
+            if pool_selfdev {
+                crate::env::set_var("JCODE_CLOUD_NO_UPDATE", "1");
+            }
             if args.socket.is_none() {
                 args.socket = Some(server::use_per_run_socket());
             }
@@ -1354,7 +1358,7 @@ const SERVERLESS_EXCHANGE_NETWORK_WAIT: std::time::Duration = std::time::Duratio
 mod serverless_exchange;
 use serverless_exchange::serverless_exchange_network_error;
 
-fn serverless_default_enabled() -> bool {
+pub(super) fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
         Some(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),

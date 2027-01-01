@@ -1068,6 +1068,12 @@ impl BackgroundTaskManager {
         paths.len()
     }
 
+    /// Automatic upgrades wait for every relay's in-process tasks. This is
+    /// deliberately independent of persisted tasks owned by another process.
+    pub async fn has_live_tasks(&self) -> bool {
+        !self.tasks.read().await.is_empty()
+    }
+
     /// Runtime-owned futures cannot cross a serverless generation boundary.
     pub async fn has_live_session_tasks(&self, session_id: &str) -> bool {
         self.tasks

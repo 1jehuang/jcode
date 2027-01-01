@@ -1,41 +1,58 @@
 use super::*;
+use jcode_serverless::gateway::{handoff, upgrade::Stage};
 
-/// Only an explicitly negotiated gateway turn may cross an upgrade boundary.
-/// No host credentials, transports or active tool futures are serialized.
-pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
-    use jcode_serverless::gateway::handoff;
-    if !handoff::requested() || todo_events::armed() {
+/// Only a completed round can move. The workspace choice, credentials, live
+/// futures and transport never become checkpoint content. Recheck on every
+/// eligible round, including a dependency or interrupt that just settled.
+pub(crate) async fn yield_after_tools(
+    agent: &Agent,
+    claimed: &std::collections::HashSet<String>,
+) -> bool {
+    if !handoff::requested() {
         return false;
     }
+    if todo_events::armed() {
+        return handoff::deferred(Stage::WaitingForTasks);
+    }
     let session = agent.session_for_history();
-    let Ok(Some(origin)) =
-        TURN_HUB.try_with(|(hub, origin)| origin.clone().filter(|_| hub.can_move(&session.id)))
-    else {
-        return false;
+    let Ok((hub, origin)) = TURN_HUB.try_with(|(h, origin)| (h.clone(), origin.clone())) else {
+        return handoff::deferred(Stage::ConnectionBound);
     };
-    if remote_exec::mobile_device::defer_owner_handoff(&session.id)
-        || remote_exec::selected_worker_usage(&session.id, Some(&origin))
-            .await
-            .1
-            != Some(true)
+    if !hub.can_move(&session.id)
         || crate::background::global()
             .has_live_session_tasks(&session.id)
             .await
-        || !agent
-            .soft_interrupt_queue()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
     {
-        return false;
+        return handoff::deferred(Stage::WaitingForTasks);
     }
-    // Use the same typed session format as local reload, including compaction,
-    // message IDs, tool results and input turn identity. Round-trip before yielding.
+    if handoff::direct_mobile() {
+        if origin.is_some() || !remote_exec::sandbox::mobile_checkpoint_ready(&session.id) {
+            return handoff::deferred(Stage::WorkspaceBound);
+        }
+    } else if origin.is_none() {
+        return handoff::deferred(Stage::ConnectionBound);
+    } else if remote_exec::selected_worker_usage(&session.id, origin.as_deref())
+        .await
+        .1
+        != Some(true)
+    {
+        return handoff::deferred(Stage::WorkspaceBound);
+    }
+    if remote_exec::mobile_device::defer_owner_handoff(&session.id)
+        && !handoff::can_reverify_workspace()
+    {
+        return handoff::deferred(Stage::AuthorizationBound);
+    }
     let Ok(raw) = serde_json::to_string(session) else {
-        return false;
+        return handoff::deferred(Stage::StateTooLarge);
     };
     if raw.len() > 64 * 1024 * 1024 || serde_json::from_str::<Session>(&raw).is_err() {
+        return handoff::deferred(Stage::StateTooLarge);
+    }
+    if agent.is_graceful_shutdown() {
         return false;
     }
-    handoff::yield_state(serde_json::Value::String(raw))
+    hub.at_checkpoint(&session.id, &agent.soft_interrupt_queue(), || {
+        handoff::yield_with_claims(serde_json::Value::String(raw), claimed)
+    })
 }

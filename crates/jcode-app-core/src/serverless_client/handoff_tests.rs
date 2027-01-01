@@ -145,7 +145,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
     );
     assert_eq!(
         post.headers()[CAPABILITIES_HEADER],
-        "turns.v1,turns.recovery.v1,env.sandbox.v1"
+        "turns.v1,turns.recovery.v1,env.sandbox.v1,handoff.workspace.v1"
     );
     assert_eq!(post.headers()[AUTHORIZATION], "Bearer synthetic-key");
     assert!(!post.headers().contains_key("x-jcode-mobile-command"));
@@ -903,7 +903,7 @@ async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Res
                 supersede_stale: None,
                 cancel: cancellation::register(&gateway, session, "grant", &turn_id, None),
             };
-            let result = submission.attempt(Some(&token), None).await;
+            let result = submission.attempt(Some(&token), None, None).await;
             if capable {
                 assert!(matches!(result, Ok(TurnOutcome::Finished(_))));
             } else {
@@ -956,7 +956,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
     };
     crate::turn_cancel_registry::remote::fire(session);
     let token = uuid::Uuid::new_v4().to_string();
-    let result = turn.attempt(Some(&token), None).await;
+    let result = turn.attempt(Some(&token), None, None).await;
     assert!(
         result
             .err()
