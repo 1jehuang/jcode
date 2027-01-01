@@ -38,6 +38,18 @@ impl Staged {
     }
 }
 
+// Serialize channel publication across processes and update entry points.
+// The advisory lock is released by the OS even on interrupted downloads.
+pub(crate) fn install_lock(builds: &Path) -> Result<fs::File> {
+    let lock = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(builds.join(".install.lock"))?;
+    lock.try_lock().context("Another update is in progress")?;
+    Ok(lock)
+}
+
 fn on_channel(tag: &str, channel: UpdateChannel) -> bool {
     match channel {
         UpdateChannel::Stable => tag.starts_with('v') && update_stable::is_stable_tag(tag),
@@ -66,7 +78,11 @@ fn enabled_channel(tag: &str) -> Option<UpdateChannel> {
     {
         return None;
     }
-    let features = Config::load_strict().ok()?.features;
+    let Ok(config) = Config::load_strict() else {
+        crate::logging::warn("Automatic Cloud upgrade disabled: invalid configuration");
+        return None;
+    };
+    let features = config.features;
     let channel = features.update_channel;
     let consistent = ["JCODE_CHANNEL", "JCODE_UPDATE_CHANNEL"].iter().all(|key| {
         jcode_env::var_os(key)
@@ -146,10 +162,9 @@ fn regular(path: &Path) -> bool {
 }
 fn has_digest(path: &Path, digest: &str) -> bool {
     regular(path)
-        && fs::File::open(path)
-            .ok()
-            .and_then(|f| assets::digest(f, std::io::sink()).ok())
-            .is_some_and(|actual| actual == digest)
+        && fs::File::open(path).is_ok_and(|file| {
+            assets::digest(file, std::io::sink()).is_ok_and(|actual| actual == digest)
+        })
 }
 fn exact_files(dir: &Path, files: &Digests) -> bool {
     fs::read_dir(dir).is_ok_and(|entries| entries.count() == files.len())
@@ -219,6 +234,10 @@ impl Layout {
                         .is_some_and(|h| has_digest(path, h))
                 })
         };
+        let running_copy = |path: &Path| {
+            path.canonicalize()
+                .is_ok_and(|p| running == Some(p.as_path()))
+        };
         let mut matched = running.is_none();
         for name in ["stable", "current", "shared-server"] {
             if name == "shared-server" && !shared {
@@ -227,7 +246,7 @@ impl Layout {
             let path = channel(name);
             let stamp = marker(name);
             if !regular(&stamp)
-                || fs::read_to_string(stamp).ok()?.trim() != version
+                || !fs::read_to_string(stamp).is_ok_and(|v| v.trim() == version)
                 || path.parent()?.is_symlink()
                 || is_inside_git_repo(&path)
             {
@@ -237,8 +256,8 @@ impl Layout {
                 if !copy_matches(&path) {
                     return None;
                 }
-                matched |= running == Some(path.canonicalize().ok()?.as_path());
-            } else if fs::read_link(path).ok()? != binary {
+                matched |= running_copy(&path);
+            } else if !fs::read_link(path).is_ok_and(|dest| dest == binary) {
                 return None;
             }
         }
@@ -246,11 +265,11 @@ impl Layout {
             if !copy_matches(&self.launcher) {
                 return None;
             }
-            matched |= running == Some(self.launcher.canonicalize().ok()?.as_path())
-                || running == Some(binary.canonicalize().ok()?.as_path());
+            matched |= running_copy(&self.launcher) || running_copy(&binary);
         } else {
-            let link = fs::read_link(&self.launcher).ok()?;
-            if link != channel("stable") && link != channel("current") {
+            if !fs::read_link(&self.launcher)
+                .is_ok_and(|link| link == channel("stable") || link == channel("current"))
+            {
                 return None;
             }
             matched |= running == Some(build::resolve_binary_payload(&binary).as_path());

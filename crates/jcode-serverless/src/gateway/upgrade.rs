@@ -90,7 +90,9 @@ impl Runtime {
 }
 
 pub(super) fn offer(value: &str) -> Option<u16> {
-    let n: u16 = value.parse().ok()?;
+    let Ok(n) = value.parse::<u16>() else {
+        return None;
+    };
     (n > 0 && n.to_string() == value).then_some(n)
 }
 

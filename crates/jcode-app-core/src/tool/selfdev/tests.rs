@@ -441,22 +441,18 @@ async fn do_reload_returns_after_ack_in_direct_mode() {
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    server::acknowledge_reload_signal(&crate::server::ReloadSignal {
+    let mut signal = crate::server::ReloadSignal {
         staged: None,
         hash: "direct-hash".to_string(),
         triggering_session: None,
         prefer_selfdev_binary: true,
         request_id: "ignored".to_string(),
-    });
+    };
+    server::acknowledge_reload_signal(&signal);
 
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    server::acknowledge_reload_signal(&crate::server::ReloadSignal {
-        staged: None,
-        hash: "direct-hash".to_string(),
-        triggering_session: None,
-        prefer_selfdev_binary: true,
-        request_id,
-    });
+    signal.request_id = request_id;
+    server::acknowledge_reload_signal(&signal);
 
     let ack = waiter
         .await

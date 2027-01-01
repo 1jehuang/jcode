@@ -434,6 +434,17 @@ fn remote_working_dir_is_absolute(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
 }
 
+pub(super) fn hosted_launch(args: &Args) -> bool {
+    args.serverless
+        || dispatch::should_default_to_serverless(
+            args.serverless,
+            args.no_serverless,
+            args.command.is_some(),
+            args.socket.is_some(),
+            dispatch::serverless_default_enabled,
+        )
+}
+
 fn spawn_background_update_check(args: &Args) {
     // An updater re-exec skips just this startup check. It is not a user
     // --no-update and must not disable a future Cloud protocol upgrade.
@@ -592,7 +603,7 @@ fn should_spawn_background_update_check_with_config(args: &Args, check_updates: 
         && !args.no_update
         // Do not let the unrelated periodic installer race a Cloud session,
         // replace a modified client, or exec while it is submitting a turn.
-        && !dispatch::hosted_launch(args)
+        && !hosted_launch(args)
         && (args.no_serverless || !jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
             .is_ok_and(|value| !value.trim().is_empty()))
         && !matches!(

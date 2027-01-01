@@ -202,7 +202,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
 
     // Serverless is opt-in until its onboarding flow is ready for everyone.
     // Opt in with --serverless or JCODE_SERVERLESS=1.
-    args.serverless = hosted_launch(&args);
+    args.serverless = super::startup::hosted_launch(&args);
     // Opting out has to clear inherited serverless state, not just skip the
     // opt-in above. `JCODE_SERVERLESS_*` is process-global and inherited, so a
     // client launched from a serverless session (or by the companion) still
@@ -1454,22 +1454,11 @@ mod dispatch_tests;
 /// `--no-serverless` always wins over the default.
 pub(crate) use crate::session_policy::should_default_to_serverless;
 
-pub(super) fn hosted_launch(args: &Args) -> bool {
-    args.serverless
-        || should_default_to_serverless(
-            args.serverless,
-            args.no_serverless,
-            args.command.is_some(),
-            args.socket.is_some(),
-            serverless_default_enabled,
-        )
-}
-
 /// How long an interactive launch waits on the gateway before falling back to
 /// a local runtime. Kept well under the overall startup timeout.
 const SERVERLESS_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
-fn serverless_default_enabled() -> bool {
+pub(super) fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
         Some(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
