@@ -5,6 +5,7 @@ use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, DeviceS
 use std::net::SocketAddr;
 use tokio_util::task::AbortOnDropHandle;
 
+mod drain;
 mod receipt;
 
 const A: &str = "owner-a";

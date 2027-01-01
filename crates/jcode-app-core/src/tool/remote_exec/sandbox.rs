@@ -39,6 +39,9 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // Retention only, never authority or a device selection. A turn can
+    // outlive a socket and see a replacement from this same gateway.
+    pub(super) roll_pool: std::sync::Weak<mobile_device::Pool>,
     // Only weak references to the request credentials. The pointer identity,
     // not the public session ID, distinguishes two turns of the same chat.
     pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
@@ -80,6 +83,7 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
         authorized,
         Permit {
             env_allowed,
+            roll_pool: Default::default(),
             workspace: None,
         },
     )
@@ -87,6 +91,7 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
 
 pub(crate) fn enter_workspace(
     workspace: &jcode_serverless::gateway::MobileWorkspace,
+    devices: &Arc<mobile_device::Pool>,
     selected: bool,
     env_allowed: bool,
 ) -> Turn {
@@ -96,14 +101,19 @@ pub(crate) fn enter_workspace(
         true,
         Permit {
             env_allowed,
+            roll_pool: Arc::downgrade(devices),
             workspace: Some(workspace.clone()),
         },
     )
 }
 
-fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
-    let permit = Arc::new(permit);
+fn install(session: &str, selected: bool, authorized: bool, mut permit: Permit) -> Turn {
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    // Serialize the cutoff and publication with the drain-side permit check.
+    if !permit.env_allowed || !jcode_serverless::gateway::handoff::before_drain() {
+        permit.roll_pool = Default::default();
+    }
+    let permit = Arc::new(permit);
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {
         Arc::downgrade(&permit)

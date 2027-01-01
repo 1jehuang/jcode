@@ -49,6 +49,7 @@ impl Pool {
                 None,
                 Some(worker::enter_workspace(
                     mobile,
+                    &self.devices,
                     false,
                     registry.turn_allows("env"),
                 )),
@@ -64,7 +65,9 @@ impl Pool {
             }
             let allowed = registry.turn_allows("env");
             let permit = match &workspace {
-                Some(verified) => worker::enter_workspace(verified, selected, allowed),
+                Some(verified) => {
+                    worker::enter_workspace(verified, &self.devices, selected, allowed)
+                }
                 None => worker::enter(&session, selected, false, allowed),
             };
             (Some(selection), Some(permit))

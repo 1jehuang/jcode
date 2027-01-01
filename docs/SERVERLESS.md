@@ -984,9 +984,16 @@ is not interrupted. Only turns admitted before the drain can yield. If a
 fallback route sends a new turn or resume to an already draining gateway,
 that leg finishes there instead of handing itself back after each tool round.
 A switched workspace, active swarm, pending wait, live
-background task or queued interrupt defers migration. A turn also stays on its
-current generation if the client grant no longer covers the two-minute
-reconnection window, even if the gateway can still run inference. If the client
+background task or queued interrupt defers migration. So does a live,
+negotiated owner laptop available to a verified native turn with `env`
+access before drain, even if it has not yet been selected. A resume cannot
+carry that account authorization. The old gateway keeps the registration
+available to eligible pre-drain turns while a separate link serves the new
+front. This does not select a device, renew a grant or authorize a new turn.
+
+A turn also stays on its current generation if the client grant no longer
+covers the two-minute reconnection window, even if the gateway can still
+run inference. If the client
 disconnects or a continuation fails, do not retry the original prompt
 automatically. Receipts expire after two minutes. An accepted continuation is
 not crash-replayed from the original prompt. This is planned migration, not
