@@ -1047,3 +1047,6 @@ async fn recovery_poll_before_tool_boundary_finishes_without_stranding_a_receipt
     );
     assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
 }
+
+#[path = "handoff_upgrade_tests.rs"]
+mod upgrade_tests;

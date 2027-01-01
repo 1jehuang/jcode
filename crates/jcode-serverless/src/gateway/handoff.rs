@@ -12,8 +12,17 @@ mod tests;
 
 const RECEIPT_TTL_SECS: u64 = 120;
 
+pub(super) fn enough_time(expires: u64) -> bool {
+    expires >= now_unix_s().saturating_add(RECEIPT_TTL_SECS)
+}
+
+fn legacy_format() -> u16 {
+    1
+}
+
 #[derive(Default)]
 pub(super) struct Headers {
+    pub protocol: Option<u16>,
     pub enabled: bool,
     pub resume: Option<String>,
     /// A scoped route must never be treated as an unrestricted submission.
@@ -33,6 +42,8 @@ pub(super) struct Resume<'a> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pending {
+    #[serde(default = "legacy_format")]
+    checkpoint: u16,
     tenant: String,
     session: String,
     turn: String,
@@ -127,8 +138,9 @@ impl Lease {
             Some(r) if owned && !expired && receipt == Some(true) && pending.turn == turn => {
                 // A byte digest alone doesn't prove the draining executor
                 // understood and persisted the restriction in those bytes.
-                (pending.grant_provider.is_none()
-                    || pending.grant_provider.as_deref() == r.grant_provider)
+                pending.checkpoint == upgrade::CHECKPOINT
+                    && (pending.grant_provider.is_none()
+                        || pending.grant_provider.as_deref() == r.grant_provider)
                     && pending.request.tool_scope() == r.scope
                     && pending.matches_request(r.body)?
             }
@@ -165,6 +177,7 @@ impl Lease {
         let token = uuid::Uuid::new_v4().to_string();
         let expires = now_unix_s() + RECEIPT_TTL_SECS;
         let pending = Pending {
+            checkpoint: upgrade::CHECKPOINT,
             tenant: self.store.tenant_id().as_key().into(),
             session: self.session.clone(),
             turn: turn.into(),
@@ -195,11 +208,34 @@ impl Boundary {
     fn can_yield(&self) -> bool {
         // Both the worker and /resume must reconnect with the original client
         // grant. The gateway's longer-lived internal grant cannot do that.
-        self.drain.load(Ordering::Acquire)
-            && self
-                .grant_expires
-                .is_some_and(|expires| expires >= now_unix_s().saturating_add(RECEIPT_TTL_SECS))
-            && !self.progress.snapshot().delivery_lost
+        if !self.drain.load(Ordering::Acquire) {
+            return false;
+        }
+        if !self.grant_expires.is_some_and(enough_time) {
+            self.stage(upgrade::Stage::GrantExpiring);
+            return false;
+        }
+        if self.progress.lost_receipt.get().is_some() {
+            self.stage(upgrade::Stage::UnknownOutcome);
+            return false;
+        }
+        let p = self.progress.snapshot();
+        !p.delivery_lost
+            && p.runtime
+                .as_ref()
+                .is_none_or(|notice| notice.stage.can_retry())
+    }
+
+    fn stage(&self, next: upgrade::Stage) {
+        self.progress.update(|p| {
+            if let Some(notice) = p.runtime.as_mut()
+                && notice.stage.can_retry()
+                && notice.stage != next
+            {
+                notice.stage = next;
+                p.seq += 1;
+            }
+        });
     }
 
     pub async fn run<T>(self, task: impl Future<Output = T>) -> T {
@@ -219,6 +255,20 @@ pub fn before_drain() -> bool {
 pub fn requested() -> bool {
     CURRENT.try_with(Boundary::can_yield).unwrap_or(false)
 }
+/// A temporary blocker is checked again at each complete boundary. Do not
+/// publish a receipt, release the worker, or interrupt the running model.
+pub fn deferred(stage: upgrade::Stage) -> bool {
+    let _ = CURRENT.try_with(|b| b.stage(stage));
+    false
+}
+
+/// A lost receipt pins the rest of this turn, including later tool rounds.
+pub fn uncertain() {
+    let _ = CURRENT.try_with(|b| {
+        b.progress.lost_receipt.get_or_init(|| ());
+    });
+}
+
 pub fn take_resume() -> Option<Value> {
     // Ordinary turns run without a handoff task-local scope.
     CURRENT.try_with(|b| b.resumed.take()).unwrap_or(None)
@@ -229,6 +279,7 @@ pub fn yield_state(state: Value) -> bool {
             if !b.can_yield() {
                 return false;
             }
+            b.stage(upgrade::Stage::Moving);
             *b.outgoing.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
             true
         })

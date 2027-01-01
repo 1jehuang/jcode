@@ -58,6 +58,7 @@ pub const CAP_TURN_RECOVERY_V1: &str = "turns.recovery.v1";
 pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
+    super::upgrade::CAPABILITY,
     CAP_TURNS_V1,
     CAP_MOBILE_CLOUD_V1,
     CAP_MOBILE_OWNER_V1,
