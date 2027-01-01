@@ -317,7 +317,7 @@ impl AcpRuntime {
         // The daemon answers this request with a bare `Done { id }` that only
         // acknowledges the answer. The idle drain must not read it as a turn
         // end, or it would dismiss a question that is already pending.
-        self.decision_ack_ids.lock().await.insert(id);
+        session.idle.decision_ack_ids.lock().await.insert(id);
         session
             .send(&Request::DecisionResponse {
                 id,

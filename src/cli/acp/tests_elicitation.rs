@@ -721,41 +721,49 @@ async fn literal_suffixed_label_does_not_collide() {
         .unwrap();
 }
 
-/// A daemon-side task that consumes the decision response and keeps the
-/// socket open, so the forwarded question stays pending for the test.
-fn spawn_silent_daemon() -> (crate::transport::ReadHalf, crate::transport::WriteHalf) {
+/// A daemon-side task that acknowledges one decision response with a bare
+/// `Done { id }` and then keeps the socket open, so a later question on the
+/// same session stays pending.
+fn spawn_acking_daemon() -> (crate::transport::ReadHalf, crate::transport::WriteHalf) {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let (peer_reader, peer_writer) = peer.into_split();
+    let (peer_reader, mut peer_writer) = peer.into_split();
     tokio::spawn(async move {
         let mut reader = BufReader::new(peer_reader);
         let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let _hold = peer_writer;
+        assert!(reader.read_line(&mut line).await.unwrap() > 0);
+        let request: Request = serde_json::from_str(&line).unwrap();
+        let Request::DecisionResponse { id, .. } = request else {
+            panic!("expected decision response, got: {line}");
+        };
+        let done = json!({"type": "done", "id": id});
+        peer_writer
+            .write_all(format!("{done}\n").as_bytes())
+            .await
+            .unwrap();
         std::future::pending::<()>().await;
     });
     (reader, writer)
 }
 
 /// The daemon acknowledges our `decision_response` with a bare `Done { id }`.
-/// That is not a turn end: a question already pending must survive it, while
-/// a real turn end still retires pending questions.
+/// That is not a turn end: a question already pending on the same session
+/// must survive it, while a real turn end still retires pending questions.
 #[cfg(unix)]
 #[tokio::test]
 async fn decision_ack_done_keeps_a_pending_question_alive() {
     let mut rig = rig();
     rig.initialize(json!({"elicitation": {"form": {}}})).await;
 
-    // First question: answered, so the runtime sends a decision response and
-    // records its id as an acknowledgment-only `Done`.
-    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Option { index: 1 });
+    let (reader, writer) = spawn_acking_daemon();
     let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
     let runtime = rig.runtime.clone();
     let epoch = runtime.session_cancel_epoch("session-1").await;
+    let session_for_answer = Arc::clone(&session);
     let answered = tokio::spawn(async move {
         runtime
             .handle_decision_request(
-                &session,
+                &session_for_answer,
                 "dec-1".into(),
                 "Deploy now?".into(),
                 "tool-1".into(),
@@ -776,21 +784,20 @@ async fn decision_ack_done_keeps_a_pending_question_alive() {
         .unwrap()
         .unwrap();
     let ack_id = {
-        let acks = rig.runtime.decision_ack_ids.lock().await;
+        let acks = session.idle.decision_ack_ids.lock().await;
         assert_eq!(acks.len(), 1, "the answer's request id must be tracked");
         *acks.iter().next().expect("one tracked ack id")
     };
 
-    // Second question: still pending when the acknowledgment arrives.
-    let (reader2, writer2) = spawn_silent_daemon();
-    let session2 = Arc::new(DaemonSession::new("session-2".into(), reader2, writer2, 20));
+    // Second question on the same session: still pending when the
+    // acknowledgment arrives.
     let runtime2 = rig.runtime.clone();
-    let epoch2 = runtime2.session_cancel_epoch("session-2").await;
-    let session2_for_spawn = Arc::clone(&session2);
+    let session_for_spawn = Arc::clone(&session);
+    let epoch2 = runtime2.session_cancel_epoch("session-1").await;
     let pending = tokio::spawn(async move {
         runtime2
             .handle_decision_request(
-                &session2_for_spawn,
+                &session_for_spawn,
                 "dec-2".into(),
                 "Ask again?".into(),
                 "tool-2".into(),
@@ -799,11 +806,11 @@ async fn decision_ack_done_keeps_a_pending_question_alive() {
             )
             .await
     });
-    let elicitation2 = rig.await_elicitation_for("session-2").await;
+    let elicitation2 = rig.await_elicitation_for("session-1").await;
 
-    let mut mapper = rig.runtime.event_mapper(&session2);
+    let mut mapper = rig.runtime.event_mapper(&session);
     rig.runtime
-        .write_idle_event(&session2, &mut mapper, ServerEvent::Done { id: ack_id })
+        .write_idle_event(&session, &mut mapper, ServerEvent::Done { id: ack_id })
         .await
         .unwrap();
 

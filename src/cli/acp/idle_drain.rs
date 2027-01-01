@@ -24,6 +24,9 @@ pub(super) struct IdleDrain {
     closed: AtomicBool,
     /// Session state shared by the prompt and idle event mappers.
     pub(super) activity: Arc<std::sync::Mutex<SessionActivity>>,
+    /// Request ids of outbound `decision_response` messages whose `Done` is
+    /// only an acknowledgment, never a turn end.
+    pub(super) decision_ack_ids: Mutex<HashSet<u64>>,
 }
 
 impl IdleDrain {
@@ -195,7 +198,7 @@ impl AcpRuntime {
                     .await;
             }
             ServerEvent::Done { id } => {
-                if !self.decision_ack_ids.lock().await.remove(id) {
+                if !session.idle.decision_ack_ids.lock().await.remove(id) {
                     self.cancel_pending_requests(&session.session_id).await;
                 }
             }
