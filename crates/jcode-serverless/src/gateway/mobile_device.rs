@@ -38,6 +38,7 @@ struct ReceiptLink {
     socket: Uuid,
     previous: Option<Uuid>,
     jobs: bool,
+    drain_notices: bool,
 }
 
 /// Issued only after a matching account bearer and signed worker grant.
@@ -57,6 +58,7 @@ pub struct MobileDevice {
 impl MobileDevice {
     pub const RECEIPT_HEADER: &'static str = "x-jcode-owner-receipts";
     pub const JOB_HEADER: &'static str = "x-jcode-owner-jobs";
+    pub const DRAIN_HEADER: &'static str = "x-jcode-owner-drain";
     pub const RECONNECT: Duration = Duration::from_secs(10);
 
     pub fn supports_receipts(&self) -> bool {
@@ -66,6 +68,15 @@ impl MobileDevice {
     /// Both the issuing and retrieving connections must offer this behavior.
     pub fn supports_running_receipts(&self) -> bool {
         self.is_owner_device() && self.receipts.as_ref().is_some_and(|link| link.jobs)
+    }
+
+    /// Lifecycle only. A notice never names a destination or transfers a grant.
+    pub fn supports_drain_notices(&self) -> bool {
+        self.is_owner_device()
+            && self
+                .receipts
+                .as_ref()
+                .is_some_and(|link| link.drain_notices)
     }
 
     /// The caller also checks the original turn and both live grants. Never
@@ -183,6 +194,12 @@ impl MobileDevice {
             if link.jobs {
                 headers.insert_str(headers.len() - 2, &format!("{}: v1\r\n", Self::JOB_HEADER));
             }
+            if link.drain_notices {
+                headers.insert_str(
+                    headers.len() - 2,
+                    &format!("{}: v1\r\n", Self::DRAIN_HEADER),
+                );
+            }
         }
         tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
         Ok(())
@@ -211,6 +228,7 @@ pub(super) struct Headers {
     form_v1: bool,
     receipts: bool,
     jobs: bool,
+    drain_notices: bool,
     renewable: bool,
     previous: Option<Uuid>,
 }
@@ -225,6 +243,9 @@ impl Headers {
                 val == DeviceLease::VERSION && !std::mem::replace(&mut self.renewable, true)
             }
             MobileDevice::JOB_HEADER => val == "v1" && !std::mem::replace(&mut self.jobs, true),
+            MobileDevice::DRAIN_HEADER => {
+                val == "v1" && !std::mem::replace(&mut self.drain_notices, true)
+            }
             MobileDevice::RECEIPT_HEADER => {
                 if std::mem::replace(&mut self.receipts, true) {
                     return false;
@@ -305,7 +326,9 @@ impl Headers {
             )
             .await;
         };
-        if (self.receipts && scope != DeviceScope::Owner) || (self.jobs && !self.receipts) {
+        if (self.receipts && scope != DeviceScope::Owner)
+            || ((self.jobs || self.drain_notices) && !self.receipts)
+        {
             return respond(
                 &mut stream,
                 "400 Bad Request",
@@ -371,6 +394,7 @@ impl Headers {
                 socket: Uuid::new_v4(),
                 previous: self.previous,
                 jobs: self.jobs,
+                drain_notices: self.drain_notices,
             }),
             draining,
             lease: lease.clone(),
