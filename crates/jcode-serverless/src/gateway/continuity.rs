@@ -13,7 +13,7 @@ mod submit;
 pub(super) use submit::{Base, admit, message};
 #[cfg(test)]
 mod tests;
-pub(super) use observe::{Viewer, observe};
+pub(super) use observe::{Viewer, lease_held, observe};
 
 const MAX_COMMITS: usize = 32;
 // Independent of the visible commit tail. Even failed turns and turns that

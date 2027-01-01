@@ -11,10 +11,10 @@ mod worker_rejection;
 use guidance::{client_error_body, login_conflict};
 pub(super) use history::load_transcript;
 use history::{UPLOAD_CONFLICT, load_submission_history};
-#[cfg(target_os = "linux")]
-pub(super) use recovery::respond_pending;
 use recovery::{cancellation_token, seal_dispatch, store_checkpoint, store_result};
 pub(super) use recovery::{handle_result, resume_checkpoint};
+#[cfg(target_os = "linux")]
+pub(super) use recovery::{respond_pending, respond_snapshot};
 
 #[cfg(test)]
 #[path = "turns_tests.rs"]

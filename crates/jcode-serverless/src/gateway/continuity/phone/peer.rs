@@ -4,7 +4,9 @@
 //! by the process currently holding the authenticated session's lease.
 use super::{Reply, Write, receipts};
 use crate::TenantContext;
-use crate::gateway::{GRANT_HEADER, MAX_BODY_BYTES};
+use crate::gateway::{
+    GRANT_HEADER, LiveTurnProgress, MAX_BODY_BYTES, PROGRESS_FROM_HEADER, SERVING_MODEL_HEADER,
+};
 use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::io::Read;
@@ -15,6 +17,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+pub(in crate::gateway) mod direct;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +32,13 @@ struct Peer {
 
 #[derive(Clone, Default)]
 pub(in crate::gateway) struct Peers(Arc<[Peer]>);
+
+#[derive(Clone, Copy)]
+enum ReadMode {
+    NativeDisplay,
+    DirectProgress { probe: bool },
+    DirectResult { serving_model: bool },
+}
 
 impl Peers {
     pub(in crate::gateway) fn configured(value: Option<&str>, front: u16) -> Result<Self> {
@@ -117,21 +127,55 @@ impl Peers {
         session: &str,
         turn: &str,
         grant: &str,
-    ) -> Result<Option<crate::gateway::LiveTurnProgress>> {
+    ) -> Result<Option<LiveTurnProgress>> {
+        self.read_live(ctx, session, turn, grant, ReadMode::NativeDisplay)
+            .await
+    }
+
+    // Always request a complete, bounded snapshot. A newer front can serve
+    // older owners without assuming they understand its offsets or headers.
+    async fn read_live(
+        &self,
+        ctx: &TenantContext,
+        session: &str,
+        turn: &str,
+        grant: &str,
+        mode: ReadMode,
+    ) -> Result<Option<LiveTurnProgress>> {
+        let native = matches!(mode, ReadMode::NativeDisplay);
+        ensure!(
+            (if native {
+                super::native_id(session)
+            } else {
+                super::valid_mobile_id(session)
+            }) && super::valid_id(turn)
+                && grant.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid viewer"
+        );
         let read = async {
             let Some(mut stream) = self.connect_owner(ctx, session).await? else {
                 return Ok(None);
             };
-            ensure!(
-                super::native_id(session)
-                    && super::valid_id(turn)
-                    && grant.bytes().all(|b| b.is_ascii_graphic()),
-                "invalid viewer"
-            );
+            // /result tells the owner it can no longer deliver a handoff.
+            // A passive read must never have that effect.
+            let (action, extra) = match mode {
+                ReadMode::DirectResult { serving_model } => (
+                    "result",
+                    serving_model.then_some((SERVING_MODEL_HEADER, "1")),
+                ),
+                ReadMode::DirectProgress { probe: true } => {
+                    ("progress", Some((PROGRESS_FROM_HEADER, "probe")))
+                }
+                _ => ("progress", None),
+            };
+            let opt_in = match extra {
+                Some((name, value)) => format!("{name}: {value}\r\n"),
+                None => String::new(),
+            };
             let header = format!(
-                "GET /v1/sessions/{session}/turns/{turn}/progress HTTP/1.1\r\n\
+                "GET /v1/sessions/{session}/turns/{turn}/{action} HTTP/1.1\r\n\
                 Host: 127.0.0.1\r\n{GRANT_HEADER}: {grant}\r\nX-Jcode-Phone-Local: 1\r\n\
-                Content-Length: 0\r\nConnection: close\r\n\r\n"
+                {opt_in}Content-Length: 0\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(header.as_bytes()).await?;
             let mut bytes = Vec::new();
@@ -141,11 +185,32 @@ impl Peers {
                 .await?;
             tokio::task::spawn_blocking(move || {
                 let (status, kind, body) = response_parts("GET", &bytes, MAX_BODY_BYTES)?;
+                let result = matches!(mode, ReadMode::DirectResult { .. });
+                if (result && status == "HTTP/1.1 200 OK")
+                    || (!native && status == "HTTP/1.1 404 Not Found")
+                {
+                    // Terminal data comes only from the exact shared receipt.
+                    return Ok(None);
+                }
+                let expected = if result {
+                    "HTTP/1.1 202 Accepted"
+                } else {
+                    "HTTP/1.1 200 OK"
+                };
                 ensure!(
-                    status == "HTTP/1.1 200 OK" && kind == Some("Content-Type: application/json"),
+                    status == expected && kind == Some("Content-Type: application/json"),
                     "turn transitioning"
                 );
-                Ok(Some(serde_json::from_slice(body)?))
+                let progress: LiveTurnProgress = serde_json::from_slice(body)?;
+                if matches!(mode, ReadMode::DirectProgress { probe: true }) {
+                    // Legacy gateways can ignore a probe and return the full view.
+                    return Ok(Some(LiveTurnProgress {
+                        seq: progress.seq,
+                        committed: progress.observed_work(),
+                        ..Default::default()
+                    }));
+                }
+                Ok(Some(progress))
             })
             .await?
         };

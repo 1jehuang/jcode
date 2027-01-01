@@ -945,6 +945,25 @@ impl LiveProgress {
     }
 }
 
+/// Validate before sending any input to an executor, local or draining.
+pub(super) fn interleave_input(body: &[u8]) -> Result<InterleaveRequest, &'static str> {
+    let request: InterleaveRequest =
+        serde_json::from_slice(body).map_err(|_| "invalid interleave")?;
+    if request.content.trim().is_empty() && request.images.is_empty() {
+        return Err("empty interleave");
+    }
+    if let Some(warning) = jcode_provider_metadata::chat_key_warning(&request.content) {
+        return Err(warning);
+    }
+    if !matches!(
+        request.display_role.as_deref(),
+        None | Some("user" | "jarvis_user")
+    ) {
+        return Err("invalid interleave role");
+    }
+    Ok(request)
+}
+
 /// `POST /v1/sessions/<sid>/turns/<tid>/interleave`: inject a message into
 /// the running turn at its next safe point. 409 once the turn has finished,
 /// so the client falls back to sending it as the next turn.
@@ -975,33 +994,12 @@ pub(super) async fn handle_interleave(
         )
         .await;
     }
-    let Ok(request) = serde_json::from_slice::<InterleaveRequest>(body) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid interleave",
-        )
-        .await;
+    let request = match interleave_input(body) {
+        Ok(request) => request,
+        Err(message) => {
+            return respond(stream, "400 Bad Request", "text/plain", message.as_bytes()).await;
+        }
     };
-    if request.content.trim().is_empty() && request.images.is_empty() {
-        return respond(stream, "400 Bad Request", "text/plain", b"empty interleave").await;
-    }
-    if let Some(warning) = jcode_provider_metadata::chat_key_warning(&request.content) {
-        return respond(stream, "400 Bad Request", "text/plain", warning.as_bytes()).await;
-    }
-    if !matches!(
-        request.display_role.as_deref(),
-        None | Some("user" | "jarvis_user")
-    ) {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid interleave role",
-        )
-        .await;
-    }
     let registry = Arc::clone(
         &metrics
             .lock()
