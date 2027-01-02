@@ -6,6 +6,37 @@ use super::{
 use std::ffi::OsString;
 use std::path::Path;
 
+#[test]
+fn openrouter_routing_controls_parse_from_provider_table() {
+    let defaults: Config = toml::from_str("").unwrap();
+    assert!(defaults.provider.openrouter_sort.is_none());
+    assert!(defaults.provider.openrouter_max_price.is_none());
+    assert!(defaults.provider.openrouter_quantizations.is_none());
+    assert!(defaults.provider.openrouter_provider.is_none());
+    assert!(defaults.provider.openrouter_no_fallback.is_none());
+    let config: Config = toml::from_str(
+        r#"[provider]
+openrouter_sort = "price"
+openrouter_max_price = 0.5
+openrouter_quantizations = ["int4", "int8"]
+openrouter_provider = ["DeepSeek"]
+openrouter_no_fallback = true
+"#,
+    )
+    .unwrap();
+    assert_eq!(config.provider.openrouter_sort.as_deref(), Some("price"));
+    assert_eq!(config.provider.openrouter_max_price, Some(0.5));
+    assert_eq!(
+        config.provider.openrouter_quantizations,
+        Some(vec!["int4".into(), "int8".into()])
+    );
+    assert_eq!(
+        config.provider.openrouter_provider,
+        Some(vec!["DeepSeek".into()])
+    );
+    assert_eq!(config.provider.openrouter_no_fallback, Some(true));
+}
+
 fn restore_env_var(key: &str, previous: Option<OsString>) {
     if let Some(previous) = previous {
         crate::env::set_var(key, previous);
