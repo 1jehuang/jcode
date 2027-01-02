@@ -2180,10 +2180,8 @@ Re-run with `--force` if you really want to stop the server.";
                     "detail": msg,
                 })
             );
-        } else {
-            eprintln!("{msg}");
         }
-        return Ok(());
+        anyhow::bail!("{msg}");
     }
 
     let socket = crate::server::socket_path();
@@ -2299,18 +2297,17 @@ Re-run with `--force` if you really want to stop the server.";
         }
         if stopped && signaled_pid.is_some() {
             println!("jcode server stopped.");
-        } else if stopped && !had_listener && signaled_pid.is_none() {
-            // Nothing was running; this is still a success for an installer.
-        } else if !stopped {
-            println!(
-                "jcode server did not exit cleanly; it may still be shutting down. Re-run if needed."
-            );
         }
         if reaped {
             println!("Cleared a stale jcode socket.");
         }
     }
 
+    // Nothing running counts as stopped, so an installer can always call this with --force.
+    anyhow::ensure!(
+        stopped,
+        "jcode server did not exit cleanly; it may still be shutting down. Re-run if needed."
+    );
     Ok(())
 }
 
