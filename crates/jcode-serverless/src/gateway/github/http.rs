@@ -252,12 +252,13 @@ impl Relay {
         }
         // Recheck after upload. Never hold a strong reference to the turn
         // across network I/O, and never include upstream errors in diagnostics.
-        let access = self
-            .commands
-            .lock()
-            .ok()
-            .and_then(|commands| admission.access(&commands))
-            .context("Git access expired")?;
+        let access = {
+            let commands = self
+                .commands
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Git command registry unavailable"))?;
+            admission.access(&commands).context("Git access expired")?
+        };
         let credentials = access.credentials().context("Git access unavailable")?;
         let request = request.basic_auth("x-access-token", Some(credentials.token.expose()));
         drop(access);

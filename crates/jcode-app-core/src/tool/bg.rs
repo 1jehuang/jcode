@@ -414,6 +414,7 @@ fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static s
         background::BackgroundTaskWaitReason::Finished => "finished",
         background::BackgroundTaskWaitReason::Progress => "progress",
         background::BackgroundTaskWaitReason::Checkpoint => "checkpoint",
+        background::BackgroundTaskWaitReason::ElapsedReview => "elapsed_review",
         background::BackgroundTaskWaitReason::Stalled => "stalled",
         background::BackgroundTaskWaitReason::Timeout => "timeout",
     }
@@ -480,7 +481,7 @@ impl Tool for BgTool {
                 "notify": { "type": "boolean", "description": "delivery: default true." },
                 "wake": { "type": "boolean", "description": "delivery: default true." },
                 "stall_wake_seconds": { "type": "integer", "description": "delivery: also wake after N seconds without output (min 30)." },
-                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks without blocking." },
+                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks only. Long waits return for review at 5m of runtime, then every 10m." },
                 "return_on_progress": { "type": "boolean", "description": "wait: also return on first progress event. Default true." },
                 "wait_mode": { "type": "string", "enum": ["any", "all", "first_failure"], "description": "Multi-task wait. Default any." },
                 "tail_lines": { "type": "integer", "description": "Last N lines for output/tail/wait preview." },
@@ -761,6 +762,7 @@ impl BgTool {
                 let capped_wait =
                     super::codemode::cap_wait_seconds(requested_wait.min(MAX_WAIT_SECONDS));
                 let wait_duration = Duration::from_secs(capped_wait);
+                let started = tokio::time::Instant::now();
                 // watch/delivery only updates notification settings and does not
                 // block. Only the actual wait action owns foreground metadata.
 
@@ -789,6 +791,7 @@ impl BgTool {
                             ("user_message".to_string(), tasks)
                         }
                     };
+                    let waited = started.elapsed();
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
                     if capped_wait < requested_wait.min(MAX_WAIT_SECONDS) {
@@ -796,7 +799,9 @@ impl BgTool {
                             "Wait capped at {capped_wait}s by the script time limit.\n"
                         ));
                     }
-                    if reason == "user_message" {
+                    if reason == "elapsed_review" {
+                        output.push_str(&wait::review_note(&tasks, waited));
+                    } else if reason == "user_message" {
                         output.push_str(USER_INPUT_WAIT_NOTE);
                         output.push_str("\n\n");
                     }
@@ -810,12 +815,22 @@ impl BgTool {
                             ),
                             display_status(task)
                         ));
+                        if reason == "elapsed_review"
+                            && !is_terminal(&task.status)
+                            && let Some(progress) = &task.progress
+                        {
+                            output.push_str(&format!(
+                                "  Progress: {}\n",
+                                background::format_progress_summary(progress)
+                            ));
+                        }
                     }
                     return Ok(ToolOutput::new(output).with_title("bg wait multiple").with_metadata(json!({
                         "wait_reason": reason,
                         "wait_mode": mode,
                         "timed_out": reason == "timeout",
                         "max_wait_seconds": capped_wait,
+                        "waited_seconds": waited.as_secs(),
                         "tasks": tasks.iter().map(|task| task_metadata(manager, task)).collect::<Vec<_>>(),
                     })));
                 }
@@ -826,6 +841,7 @@ impl BgTool {
                     ));
                 };
                 let current = manager.status(&task_id).await;
+                let review_after = wait::review_after(current.as_slice());
                 let blocking = capped_wait > 0
                     && current
                         .as_ref()
@@ -840,7 +856,7 @@ impl BgTool {
                 let wait_result = tokio::select! {
                     result = manager.wait(
                         &task_id,
-                        wait_duration,
+                        wait_duration.min(review_after),
                         params
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
@@ -851,11 +867,19 @@ impl BgTool {
                     }
                 };
                 drop(wait_guard);
+                let waited = started.elapsed();
                 match wait_result {
                     Some(wait_result) => {
                         let task = wait_result.task;
                         require_wait_receipt(&ctx, &task)?;
-                        let reason = wait_result.reason;
+                        let reason = match wait_result.reason {
+                            background::BackgroundTaskWaitReason::Timeout
+                                if review_after <= wait_duration && waited >= review_after =>
+                            {
+                                background::BackgroundTaskWaitReason::ElapsedReview
+                            }
+                            reason => reason,
+                        };
                         let reason_str = wait_reason_label(reason);
                         let mut output = match reason {
                             background::BackgroundTaskWaitReason::AlreadyFinished => {
@@ -869,6 +893,9 @@ impl BgTool {
                             }
                             background::BackgroundTaskWaitReason::Checkpoint => {
                                 "Background task emitted a checkpoint event.\n\n".to_string()
+                            }
+                            background::BackgroundTaskWaitReason::ElapsedReview => {
+                                wait::review_note(std::slice::from_ref(&task), waited)
                             }
                             background::BackgroundTaskWaitReason::Stalled => {
                                 "Background task stall watchdog fired: no output or progress for its stall window. The task is still running; inspect it and decide whether to keep waiting or cancel.\n\n".to_string()
@@ -926,6 +953,7 @@ impl BgTool {
                                 "wait_reason": reason_str,
                                 "timed_out": matches!(reason, background::BackgroundTaskWaitReason::Timeout),
                                 "max_wait_seconds": capped_wait,
+                                "waited_seconds": waited.as_secs(),
                                 "return_on_progress": params.return_on_progress.unwrap_or_else(default_wait_return_on_progress),
                                 "exit_code": task.exit_code,
                                 "progress": task.progress,
@@ -964,207 +992,9 @@ fn ctx(session: &str) -> ToolContext {
 mod ownership_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use anyhow::{Result, anyhow};
+#[path = "bg_review_tests.rs"]
+mod review_tests;
 
-    #[tokio::test]
-    async fn multi_wait_metadata_tracks_only_blocking_lifetime() {
-        let dir = tempfile::tempdir().unwrap();
-        let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
-        let sid = "bg_multi_wait_metadata";
-        let ctx = ctx(sid);
-        let task = manager
-            .spawn("test", sid, |_| async {
-                std::future::pending::<Result<background::TaskResult>>().await
-            })
-            .await;
-        let ids = vec![task.task_id.clone()];
-        let result = wait_many(&manager, &ctx, &ids, Duration::ZERO, false, "all")
-            .await
-            .unwrap();
-        assert_eq!(result.0, "timeout");
-        assert_eq!(crate::wait_registry::current(sid), None);
-
-        let mut future = Box::pin(wait_many(
-            &manager,
-            &ctx,
-            &ids,
-            Duration::from_secs(30),
-            false,
-            "all",
-        ));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                tokio::select! {
-                    result = &mut future => panic!("unexpected completion: {result:?}"),
-                    _ = tokio::time::sleep(Duration::from_millis(5)) => {
-                        if crate::wait_registry::current(sid).is_some() { break; }
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            crate::wait_registry::current(sid).map(|(reason, _)| reason),
-            Some("Waiting for test".into())
-        );
-        drop(future);
-        assert_eq!(crate::wait_registry::current(sid), None);
-        manager.cancel(&task.task_id).await.unwrap();
-    }
-
-    #[test]
-    fn status_filter_schema_is_a_typed_enum_and_arrays_still_parse() -> Result<()> {
-        let schema = BgTool::new().parameters_schema();
-        let filter = &schema["properties"]["status_filter"];
-        assert_eq!(filter["type"], json!("string"));
-        let advertised = filter["enum"]
-            .as_array()
-            .ok_or_else(|| anyhow!("status_filter should define an enum"))?;
-        for value in advertised {
-            assert!(
-                !parse_status_filter(Some(value)).is_empty(),
-                "advertised status_filter {value} selects nothing"
-            );
-        }
-
-        // Unadvertised forms stay accepted at runtime.
-        let both = parse_status_filter(Some(&json!(["running", "failed"])));
-        assert_eq!(both, HashSet::from(["running", "failed"]));
-        assert!(parse_status_filter(Some(&json!("all"))).is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn schema_advertises_only_parameters_the_input_accepts() -> Result<()> {
-        let schema = BgTool::new().parameters_schema();
-        let properties = schema["properties"]
-            .as_object()
-            .ok_or_else(|| anyhow!("bg schema should define properties"))?;
-
-        // Every advertised parameter must deserialize into BgInput.
-        for (name, property) in properties {
-            let sample = match property["type"].as_str() {
-                Some("boolean") => json!(true),
-                Some("integer") => json!(1),
-                Some("array") => json!(["a"]),
-                _ => property["enum"][0]
-                    .as_str()
-                    .map_or(json!("x"), |value| json!(value)),
-            };
-            let mut input = json!({"action": "list", "intent": "Check schema"});
-            input[name.as_str()] = sample;
-            assert!(
-                serde_json::from_value::<BgInput>(input).is_ok(),
-                "advertised parameter {name} is rejected"
-            );
-        }
-
-        // Aliases and rarely used knobs are accepted but not paid for per request.
-        for hidden in ["lines", "dry_run", "graceful_timeout_ms"] {
-            assert!(!properties.contains_key(hidden), "{hidden} is advertised");
-        }
-        let actions = schema["properties"]["action"]["enum"]
-            .as_array()
-            .ok_or_else(|| anyhow!("action should define an enum"))?;
-        assert!(!actions.contains(&json!("watch")));
-        assert!(!actions.contains(&json!("subscribe")));
-        let hidden: BgInput = serde_json::from_value(json!({
-            "action": "subscribe",
-            "intent": "Check hidden aliases",
-            "lines": 5,
-            "dry_run": true,
-            "graceful_timeout_ms": 1000,
-            "status_filter": ["running"]
-        }))?;
-        assert_eq!(resolve_action(&hidden)?, "subscribe");
-        assert_eq!(hidden.lines, Some(5));
-        assert_eq!(hidden.dry_run, Some(true));
-        assert_eq!(hidden.graceful_timeout_ms, Some(1000));
-        Ok(())
-    }
-
-    #[test]
-    fn bg_intent_is_required_and_nonblank() {
-        for action in [
-            "list",
-            "status",
-            "output",
-            "tail",
-            "cancel",
-            "cleanup",
-            "watch",
-            "delivery",
-            "subscribe",
-            "wait",
-        ] {
-            assert!(serde_json::from_value::<BgInput>(json!({"action": action})).is_err());
-            for intent in [
-                Value::Null,
-                json!(""),
-                json!(" \t\n"),
-                json!("\u{2003}"),
-                json!(7),
-                json!(false),
-                json!([]),
-                json!({}),
-            ] {
-                assert!(
-                    serde_json::from_value::<BgInput>(json!({"action": action, "intent": intent}))
-                        .is_err(),
-                    "accepted invalid intent for {action}"
-                );
-            }
-            let params: BgInput = serde_json::from_value(
-                json!({"action": action, "intent": " Inspect background work "}),
-            )
-            .unwrap();
-            assert_eq!(resolve_action(&params).unwrap(), action);
-        }
-    }
-
-    #[test]
-    fn bg_schema_requires_nonblank_intent() {
-        for schema in [
-            BgTool::new().parameters_schema(),
-            BgTool::new().to_definition().input_schema,
-        ] {
-            assert!(
-                schema["required"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("intent"))
-            );
-            assert_eq!(schema["properties"]["intent"]["type"], "string");
-            assert_eq!(schema["properties"]["intent"]["minLength"], 1);
-            assert_eq!(schema["properties"]["intent"]["pattern"], "\\S");
-        }
-    }
-
-    #[test]
-    fn resolve_action_infers_wait_from_intent_only_call() -> Result<()> {
-        let params: BgInput = serde_json::from_value(json!({
-            "intent": "Wait for library tests",
-            "latest": true
-        }))?;
-
-        assert_eq!(resolve_action(&params)?, "wait");
-        Ok(())
-    }
-
-    #[test]
-    fn resolve_action_reports_clear_error_when_missing_and_not_inferable() -> Result<()> {
-        let params: BgInput = serde_json::from_value(json!({
-            "intent": "Background task",
-        }))?;
-
-        let err = resolve_action(&params).expect_err("action should be required");
-        assert!(
-            err.to_string().contains("Missing required bg action"),
-            "err={err:?}"
-        );
-        Ok(())
-    }
-}
+#[cfg(test)]
+#[path = "bg_tests.rs"]
+mod tests;

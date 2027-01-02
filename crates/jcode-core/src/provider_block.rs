@@ -168,7 +168,9 @@ impl ProviderBlock {
 
     fn body(body: &str) -> Option<Self> {
         if body.starts_with('{') {
-            let frame: serde_json::Value = serde_json::from_str(body).ok()?;
+            let Ok(frame) = serde_json::from_str::<serde_json::Value>(body) else {
+                return None;
+            };
             if recovery::error_envelope_stop(&frame).is_some() {
                 return None;
             }

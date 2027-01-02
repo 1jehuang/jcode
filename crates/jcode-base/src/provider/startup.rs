@@ -95,6 +95,17 @@ impl MultiProvider {
     }
 
     pub(super) fn new_with_auth_status(auth_status: auth::AuthStatus) -> Self {
+        Self::load_runtimes(auth_status, false)
+    }
+
+    /// The desktop relay already owns the native account pool. Use the same
+    /// provider factories and catalogs as local mode, without initializing a
+    /// second Claude/OpenAI transport or applying process-wide startup choices.
+    pub fn worker_catalog() -> Self {
+        Self::load_runtimes(auth::AuthStatus::check_fast(), true)
+    }
+
+    fn load_runtimes(auth_status: auth::AuthStatus, worker_catalog: bool) -> Self {
         let provider_init_start = std::time::Instant::now();
         // A restarted/reexec'd daemon has no usage RAM yet. Restore dated,
         // account-scoped last-good limits before choosing or binding a route.
@@ -104,7 +115,8 @@ impl MultiProvider {
         let provider_state = ProviderState::from_parts(cfg, &auth_status);
         let initial_provider = Self::initial_provider_from_env();
         let mut default_named_provider_profile: Option<String> = None;
-        if initial_provider.is_none()
+        if !worker_catalog
+            && initial_provider.is_none()
             && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
             && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
             && let Some(pref) = provider_state.default_provider_key()
@@ -131,9 +143,9 @@ impl MultiProvider {
         }
 
         let creds_start = std::time::Instant::now();
-        let has_claude_creds =
-            auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key();
-        let has_openai_creds = auth::codex::load_credentials().is_ok();
+        let has_claude_creds = !worker_catalog
+            && (auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key());
+        let has_openai_creds = !worker_catalog && auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
         let has_antigravity_creds = auth::antigravity::official_cli_available();
         let has_gemini_creds = auth::gemini::load_tokens().is_ok() || auth::gemini::has_api_key();
@@ -276,6 +288,14 @@ impl MultiProvider {
             None
         };
 
+        let mut profiles = HashMap::new();
+        if auth_status.grok_build == auth::AuthState::Available
+            && let Some(grok) =
+                external::instantiate_expected_external_provider(external::GROK_BUILD_RUNTIME)
+        {
+            profiles.insert(GROK_BUILD_PROFILE_ID.to_owned(), grok);
+        }
+
         let copilot_premium_zero = matches!(
             jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
             Some("0")
@@ -358,7 +378,7 @@ impl MultiProvider {
             cursor_acp: RwLock::new(cursor_acp_provider),
             bedrock: RwLock::new(bedrock_provider),
             openrouter: RwLock::new(openrouter),
-            openai_compatible_profiles: RwLock::new(HashMap::new()),
+            openai_compatible_profiles: RwLock::new(profiles),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
             working_dir: RwLock::new(None),
@@ -379,6 +399,10 @@ impl MultiProvider {
             routes_memo: Mutex::new(None),
             post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
+
+        if worker_catalog {
+            return result;
+        }
 
         // An explicit CLI/environment provider selection owns startup routing.
         // Applying the configured default model here can reactivate its configured

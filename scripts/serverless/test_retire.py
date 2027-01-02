@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,9 @@ class Retirement(unittest.TestCase):
         for path in (self.units, self.releases, self.proc, self.local / 'bin',
                      self.local / 'sbin', self.local / 'libexec', self.runtime):
             path.mkdir(parents=True)
+        (self.proc / 'fd').mkdir()
+        (self.proc / 'environ').write_bytes(b'JCODE_ADMIN_TOKEN=test-only\0')
+        self.status = dict(ok=True, active_turns=0, active_workers=[])
         self.gateway = self.release('gen-abcdef123', old=False)
         self.proxy = self.release('proxy-da73281de-1f2974cfbd62')
         self.orphan = self.release('gen-old')
@@ -39,12 +43,24 @@ class Retirement(unittest.TestCase):
         source = Path(__file__).with_name('jcode-serverless-retire').read_text()
         for prefix in ('/etc/systemd', '/opt/jcode-serverless', '/usr/local', '/proc', '/run/'):
             source = source.replace(prefix, str(self.root) + prefix)
-        # Stub host commands and only the authenticated drain probe.
+        # Exercise the drain decision itself, replacing only host commands and HTTP I/O.
         stubs = '''
 iptables() { echo '-A OUTPUT -p tcp --dport 8788 -j REDIRECT --to-ports 9901'; }
 ss() { :; }
 python3() {
-    if [[ $3 == *.service ]]; then cat >/dev/null; else command python3 "$@"; fi
+    if [[ $3 == *.service ]]; then
+        command python3 -I -c '
+import http.client, io, os, subprocess, sys
+from unittest.mock import Mock
+subprocess.check_output = Mock(return_value="123")
+response = io.BytesIO(os.environ["STATUS"].encode())
+response.status = 200
+http.client.HTTPConnection = Mock()
+http.client.HTTPConnection.return_value.getresponse.return_value = response
+exec(sys.stdin.read())' "$3" "$4"
+    else
+        command python3 "$@"
+    fi
 }
 systemctl() {
     case "$1" in
@@ -56,7 +72,8 @@ systemctl() {
 '''
         result = subprocess.run(['bash'], input=stubs + overrides + '\n' + source,
                                 text=True, capture_output=True, timeout=10,
-                                env={'PATH': '/usr/bin:/bin', 'DRY_RUN': str(int(dry))})
+                                env={'PATH': '/usr/bin:/bin', 'DRY_RUN': str(int(dry)),
+                                     'STATUS': json.dumps(self.status)})
         self.assertEqual(result.returncode == 0, success, result.stderr)
         return result.stdout
 
@@ -106,6 +123,29 @@ systemctl() {
     def test_cannot_measure_connections(self):
         self.retire(overrides='ss() { return 1; }')
         self.assertTrue(self.unit.exists() and self.gateway.exists())
+
+    def test_connected_device_blocks_retirement_even_with_idle_telemetry(self):
+        self.retire(overrides='ss() { echo "0 0 127.0.0.1:9900 127.0.0.1:45678"; }')
+        self.assertTrue(self.unit.exists() and self.gateway.exists())
+
+    def test_forwarded_worker_survives_turn_completion_until_disconnect(self):
+        # The worker's TCP socket still has the new front's port, not the owner's.
+        self.status['active_workers'] = [dict(tenant_id='tenant', session_id='session')]
+        self.assertIn('busy or unable to verify drain', self.retire())
+        self.assertTrue(self.unit.exists() and self.gateway.exists())
+        self.status['active_workers'] = []
+        self.retire()
+        self.assertFalse(self.unit.exists() or self.gateway.exists())
+
+    def test_busy_or_unverifiable_status_blocks_retirement(self):
+        idle = self.status
+        for status in (dict(idle, active_turns=1), dict(idle, active_turns=False),
+                       dict(idle, ok=False), dict(ok=True, active_turns=0),
+                       dict(idle, active_workers=None), dict(idle, active_workers=0)):
+            with self.subTest(status=status):
+                self.status = status
+                self.assertIn('busy or unable to verify drain', self.retire())
+                self.assertTrue(self.unit.exists() and self.gateway.exists())
 
     def test_first_redirect_protects_live_gateway(self):
         output = self.retire(overrides='''

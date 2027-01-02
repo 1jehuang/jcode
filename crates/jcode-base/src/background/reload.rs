@@ -321,8 +321,11 @@ impl BackgroundTaskManager {
                 .await;
             let stale = status
                 .and_then(|status| status.completed_at)
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
-                .is_some_and(|at| chrono::Utc::now() - at.to_utc() > PENDING_COMPLETION_MAX_AGE);
+                .is_some_and(|at| {
+                    chrono::DateTime::parse_from_rfc3339(&at).is_ok_and(|at| {
+                        chrono::Utc::now() - at.to_utc() > PENDING_COMPLETION_MAX_AGE
+                    })
+                });
             if stale {
                 crate::logging::info(&format!(
                     "Dropping a day-old completion for background task {}",

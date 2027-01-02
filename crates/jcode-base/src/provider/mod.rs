@@ -1741,6 +1741,99 @@ impl MultiProvider {
     }
 }
 
+impl MultiProvider {
+    fn fork_runtimes(&self) -> Self {
+        let fork_start = std::time::Instant::now();
+        let active = self.active_provider();
+
+        let mut lap = std::time::Instant::now();
+        let mut laps: Vec<(&str, u128)> = Vec::new();
+        let mut mark = |name: &'static str, laps: &mut Vec<(&str, u128)>| {
+            laps.push((name, lap.elapsed().as_millis()));
+            lap = std::time::Instant::now();
+        };
+        mark("model_active", &mut laps);
+        // Ordinary forks inherit the exact credential and model intent. A new
+        // constructor reads process-global auth, and replaying the model
+        // through a setter would turn a provisional selection into a pin.
+        let anthropic = self.anthropic_provider().map(|p| p.fork());
+        mark("anthropic", &mut laps);
+        let openai = self.openai_provider().map(|p| p.fork());
+        mark("openai", &mut laps);
+        let copilot_api = self.copilot_provider().map(|p| p.fork());
+        let antigravity_provider = self.antigravity_provider().map(|p| p.fork());
+        let gemini_provider = self.gemini_provider().map(|p| p.fork());
+        mark("copy", &mut laps);
+        let cursor_provider = self.cursor_provider().map(|p| p.fork());
+        mark("cursor", &mut laps);
+        let cursor_acp_provider = self
+            .cursor_acp
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|p| p.fork());
+        let bedrock_provider = self.bedrock_provider().map(|p| Arc::new(p.fork_provider()));
+        mark("bedrock", &mut laps);
+        // Recreating these from the process-wide active profile can switch
+        // credentials. Keep each transport's catalog, selection and namespace.
+        let openrouter = self.openrouter_provider().map(|p| p.fork());
+        let profiles = self
+            .openai_compatible_profiles
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|(id, p)| (id.clone(), p.fork()))
+            .collect();
+        let active_profile = ProviderRegistry::new(self).active_compatible_profile_id();
+        // Forks inherit the external selection (e.g. Cursor ACP) so background
+        // work keeps using the same runtime and account as the parent session.
+        let active_external = self.active_external_provider();
+
+        mark("openrouter", &mut laps);
+        let provider = Self {
+            anthropic: RwLock::new(anthropic),
+            openai: RwLock::new(openai),
+            copilot_api: RwLock::new(copilot_api),
+            antigravity: RwLock::new(antigravity_provider),
+            gemini: RwLock::new(gemini_provider),
+            cursor: RwLock::new(cursor_provider),
+            cursor_acp: RwLock::new(cursor_acp_provider),
+            bedrock: RwLock::new(bedrock_provider),
+            openrouter: RwLock::new(openrouter),
+            openai_compatible_profiles: RwLock::new(profiles),
+            active_openai_compatible_profile: RwLock::new(active_profile),
+            session_id: RwLock::new(self.bound_session_id()),
+            working_dir: RwLock::new(self.bound_working_dir()),
+            active: RwLock::new(active),
+            active_external: RwLock::new(active_external),
+            startup_notices: RwLock::new(Vec::new()),
+            initial_provider: self.initial_provider,
+            catalog_scope: self.catalog_scope,
+            routes_memo: Mutex::new(None),
+            post_auth_refreshes_pending: Arc::clone(&self.post_auth_refreshes_pending),
+        };
+
+        provider.bind_instantiated_providers();
+        let runtimes_ms = fork_start.elapsed().as_millis();
+        let catalog_start = std::time::Instant::now();
+        provider.spawn_anthropic_catalog_refresh_if_needed();
+        provider.spawn_openai_catalog_refresh_if_needed();
+        provider.spawn_cursor_acp_catalog_refresh_if_needed();
+        let catalog_ms = catalog_start.elapsed().as_millis();
+        crate::logging::info(&format!(
+            "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, total={}ms",
+            runtimes_ms,
+            laps.iter()
+                .map(|(name, ms)| format!("{name}={ms}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            catalog_ms,
+            fork_start.elapsed().as_millis()
+        ));
+        provider
+    }
+}
+
 impl Default for MultiProvider {
     fn default() -> Self {
         Self::new()
@@ -2469,13 +2562,13 @@ impl Provider for MultiProvider {
     }
 
     async fn prefetch_models(&self) -> Result<()> {
-        self.refresh_catalogs(false).await
+        self.refresh_catalogs(false, None).await
     }
 
     async fn refresh_model_catalog(&self) -> Result<ModelCatalogRefreshSummary> {
         let before_models = self.available_models_display();
         let before_routes = self.model_routes();
-        self.refresh_catalogs(true).await?;
+        self.refresh_catalogs(true, None).await?;
         Ok(summarize_model_catalog_refresh(
             before_models,
             self.available_models_display(),
@@ -3021,93 +3114,7 @@ impl Provider for MultiProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        let fork_start = std::time::Instant::now();
-        let active = self.active_provider();
-
-        let mut lap = std::time::Instant::now();
-        let mut laps: Vec<(&str, u128)> = Vec::new();
-        let mut mark = |name: &'static str, laps: &mut Vec<(&str, u128)>| {
-            laps.push((name, lap.elapsed().as_millis()));
-            lap = std::time::Instant::now();
-        };
-        // Ordinary forks inherit the exact credential and model intent. A new
-        // constructor reads process-global auth, and replaying the model
-        // through a setter would turn a provisional selection into a pin.
-        let anthropic = self.anthropic_provider().map(|p| p.fork());
-        mark("anthropic", &mut laps);
-        let openai = self.openai_provider().map(|p| p.fork());
-        mark("openai", &mut laps);
-        let copilot_api = self.copilot_provider().map(|p| p.fork());
-        let antigravity_provider = self.antigravity_provider().map(|p| p.fork());
-        let gemini_provider = self.gemini_provider().map(|p| p.fork());
-        mark("copy", &mut laps);
-        let cursor_provider = self.cursor_provider().map(|p| p.fork());
-        mark("cursor", &mut laps);
-        let cursor_acp_provider = self
-            .cursor_acp
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .map(|p| p.fork());
-        let bedrock_provider = self.bedrock_provider().map(|p| Arc::new(p.fork_provider()));
-        mark("bedrock", &mut laps);
-        // Recreating these from the process-wide active profile can switch
-        // credentials. Keep each transport's catalog, selection and namespace.
-        let openrouter = self.openrouter_provider().map(|p| p.fork());
-        let profiles = self
-            .openai_compatible_profiles
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .map(|(id, p)| (id.clone(), p.fork()))
-            .collect();
-        let active_profile = ProviderRegistry::new(self).active_compatible_profile_id();
-        // Forks inherit the external selection (e.g. Cursor ACP) so background
-        // work keeps using the same runtime and account as the parent session.
-        let active_external = self.active_external_provider();
-
-        mark("openrouter", &mut laps);
-        let provider = Self {
-            anthropic: RwLock::new(anthropic),
-            openai: RwLock::new(openai),
-            copilot_api: RwLock::new(copilot_api),
-            antigravity: RwLock::new(antigravity_provider),
-            gemini: RwLock::new(gemini_provider),
-            cursor: RwLock::new(cursor_provider),
-            cursor_acp: RwLock::new(cursor_acp_provider),
-            bedrock: RwLock::new(bedrock_provider),
-            openrouter: RwLock::new(openrouter),
-            openai_compatible_profiles: RwLock::new(profiles),
-            active_openai_compatible_profile: RwLock::new(active_profile),
-            session_id: RwLock::new(self.bound_session_id()),
-            working_dir: RwLock::new(self.bound_working_dir()),
-            active: RwLock::new(active),
-            active_external: RwLock::new(active_external),
-            startup_notices: RwLock::new(Vec::new()),
-            initial_provider: self.initial_provider,
-            catalog_scope: self.catalog_scope,
-            routes_memo: Mutex::new(None),
-            post_auth_refreshes_pending: Arc::clone(&self.post_auth_refreshes_pending),
-        };
-
-        provider.bind_instantiated_providers();
-        let runtimes_ms = fork_start.elapsed().as_millis();
-        let catalog_start = std::time::Instant::now();
-        provider.spawn_anthropic_catalog_refresh_if_needed();
-        provider.spawn_openai_catalog_refresh_if_needed();
-        provider.spawn_cursor_acp_catalog_refresh_if_needed();
-        let catalog_ms = catalog_start.elapsed().as_millis();
-        crate::logging::info(&format!(
-            "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, total={}ms",
-            runtimes_ms,
-            laps.iter()
-                .map(|(name, ms)| format!("{name}={ms}"))
-                .collect::<Vec<_>>()
-                .join(" "),
-            catalog_ms,
-            fork_start.elapsed().as_millis()
-        ));
-        Arc::new(provider)
+        Arc::new(self.fork_runtimes())
     }
 
     fn fork_for_new_session(&self) -> Arc<dyn Provider> {

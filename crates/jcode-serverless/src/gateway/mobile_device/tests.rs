@@ -128,6 +128,22 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
         format!("{enrolled}\r\nAuthorization: Bearer alice"),
         format!("{enrolled}\r\n{MOBILE_SHARE_HEADER}: *"),
         format!("{enrolled}\r\n{CAPABILITIES_HEADER}: {CAP_ENV_STATUS_V1}"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1:broken"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-receipts: v1"),
+        format!("{enrolled}\r\nx-jcode-device-lease: v1\r\nx-jcode-device-lease: v1"),
+        format!("{enrolled}\r\nx-jcode-device-lease: v2"),
+        format!("{enrolled}\r\nx-jcode-owner-jobs: v1"),
+        format!("{good}\r\nx-jcode-owner-drain: v1"),
+        format!("{enrolled}\r\nx-jcode-owner-drain: v1"),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-drain: v2"),
+        format!(
+            "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-drain: v1\r\nx-jcode-owner-drain: v1"
+        ),
+        format!("{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v2"),
+        format!(
+            "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v1\r\nx-jcode-owner-jobs: v1"
+        ),
+        format!("{good}\r\nx-jcode-owner-receipts: v1"),
         format!("{good}\r\n{MOBILE_SHARE_HEADER}: @owner-v1"),
     ] {
         let reply = request(bad).await?;
@@ -140,11 +156,96 @@ async fn only_explicit_upgrades_with_matching_worker_and_account_are_admitted() 
     assert!(reply.contains(&format!("Upgrade: {MOBILE_DEVICE_PROTOCOL}\r\n")));
     assert!(!reply.contains("X-Jcode-Worker-Wire"));
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    let reply = request(enrolled).await?;
+    let reply = request(enrolled.clone()).await?;
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
     assert!(reply.contains("\r\nX-Jcode-Worker-Wire: form.v1\r\n"));
     assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert!(!reply.contains(MobileDevice::RECEIPT_HEADER));
+    assert!(!reply.contains(DeviceLease::HEADER));
+    let reply = request(format!("{enrolled}\r\nx-jcode-device-lease: v1")).await?;
+    assert!(reply.contains("\r\nx-jcode-device-lease: v1\r\n"));
+    assert!(!reply.contains(MobileDevice::JOB_HEADER));
+    let jobs = request(format!(
+        "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-jobs: v1"
+    ))
+    .await?;
+    assert!(jobs.contains("\r\nx-jcode-owner-jobs: v1\r\n"));
+    assert!(!jobs.contains(DeviceLease::HEADER));
+    assert!(!jobs.contains(MobileDevice::DRAIN_HEADER));
+    let roll = request(format!(
+        "{enrolled}\r\nx-jcode-owner-receipts: v1\r\nx-jcode-owner-drain: v1"
+    ))
+    .await?;
+    assert!(roll.starts_with("HTTP/1.1 101"));
+    assert_eq!(roll.matches("\r\nx-jcode-owner-drain: v1\r\n").count(), 1);
+    let mut offer = "v1".to_owned();
+    for _ in 0..2 {
+        let response = request(format!("{enrolled}\r\nx-jcode-owner-receipts: {offer}")).await?;
+        assert!(!response.contains(MobileDevice::JOB_HEADER));
+        let nonce = response
+            .lines()
+            .find_map(|line| line.strip_prefix("x-jcode-owner-receipts: "))
+            .unwrap();
+        assert_eq!(Uuid::parse_str(nonce)?.get_version_num(), 4);
+        assert_ne!(offer, format!("v1:{nonce}"));
+        offer = format!("v1:{nonce}");
+    }
     Ok(())
+}
+
+#[tokio::test]
+async fn changed_owner_revokes_the_existing_socket_instead_of_registering_a_replacement()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let signer = TenantGrantSigner::new(SecretString::new("device-only"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let wait = release.clone();
+    let gateway = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse()?,
+        root.path().into(),
+        "http://127.0.0.1:1".into(),
+        signer.clone(),
+        GatewayHandlers {
+            account_verifier: Some(Arc::new(move |token| {
+                assert_eq!(token, "device-only-bearer");
+                let idx = seen.fetch_add(1, Ordering::SeqCst);
+                let wait = wait.clone();
+                Box::pin(async move {
+                    if idx == 0 {
+                        return TenantId::remote("alice");
+                    }
+                    wait.notified().await;
+                    TenantId::remote("bob")
+                })
+            })),
+            mobile_device: Some(Arc::new(|device, mut stream| {
+                Box::pin(async move {
+                    device.accept(&mut stream).await?;
+                    std::future::pending().await
+                })
+            })),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let grant = signer.issue(&TenantId::remote("alice")?, "worker", 60);
+    let mut stream = BufReader::new(TcpStream::connect(gateway.addr()).await?);
+    stream.get_mut().write_all(format!("POST {MOBILE_DEVICE_PATH} HTTP/1.1\r\nHost: localhost\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n{GRANT_HEADER}: {}\r\nAuthorization: Bearer device-only-bearer\r\n{ENV_NAME_HEADER}: desk\r\n{WORKDIR_HEADER}: /code\r\n{MOBILE_SHARE_HEADER}: @owner-v1\r\nx-jcode-device-lease: v1\r\n\r\n", grant.expose()).as_bytes()).await?;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(stream.read_line(&mut head).await?, 0);
+        }
+        assert!(head.starts_with("HTTP/1.1 101"));
+        assert!(head.contains("x-jcode-device-lease: v1"));
+        release.notify_one();
+        assert_eq!(stream.read(&mut [0u8; 1]).await?, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
 }
 
 #[test]
@@ -165,7 +266,8 @@ fn owner_admission_needs_live_independent_device_and_turn_proofs() -> Result<()>
         directory: "/work".into(),
         status: false,
         form_v1: false,
-        expires: Instant::now() + Duration::from_secs(ttl),
+        receipts: None,
+        lease: DeviceLease::new(SystemTime::now() + Duration::from_secs(ttl), false),
         draining: Default::default(),
     };
     let alice = context("alice")?;

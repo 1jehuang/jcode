@@ -10,7 +10,7 @@ pub(crate) enum ServerCommand {
     /// Serve workspace tool calls for a remote runtime (`JCODE_EXEC_WORKER` over stdio,
     /// or outbound reverse connection via `--connect`). Holds no model credentials.
     ExecWorker {
-        /// Connect outbound to a remote serverless gateway (e.g. `18.234.83.103:8788`)
+        /// Connect outbound to a remote serverless gateway (e.g. `https://runtime.jcode.sh`)
         #[arg(long)]
         connect: Option<String>,
         /// Session ID to attach to when using `--connect`

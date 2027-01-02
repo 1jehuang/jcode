@@ -1,0 +1,18 @@
+{
+  "version": "1.12.2",
+  "date": "2027-01-01",
+  "title": "Keep Cloud work moving through planned updates",
+  "highlights": [
+    "Compatible Cloud turns can move to a new runtime after a tool finishes, without repeating the command or resending your message",
+    "Cloud shows the current and target runtime, the connection protocol needed, and what is keeping a turn on its original server",
+    "Cloud starts a verified client update only when a newer connection protocol is required. A routine runtime change no longer triggers the startup installer"
+  ],
+  "improvements": [
+    "If a hosted turn still needs a connected laptop, the original server keeps that connection available until the work can move safely",
+    "A verified Unix relay can reload after active commands, queued results and session checkpoints have settled"
+  ],
+  "fixes": [
+    "Custom, modified, pinned and opted-out installations stay in place and receive instructions instead of an automatic Cloud upgrade",
+    "An unconfirmed tool outcome keeps the turn on its original server instead of repeating work"
+  ]
+}

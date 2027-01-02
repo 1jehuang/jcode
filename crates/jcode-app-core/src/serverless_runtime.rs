@@ -59,44 +59,8 @@ mod worker_inference;
 
 tokio::task_local! { static TURN_HUB: (Arc<swarm::Hub>,Option<String>); }
 
-/// Only an explicitly negotiated gateway turn may cross an upgrade boundary.
-/// No host credentials, transports or active tool futures are serialized.
-pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
-    use jcode_serverless::gateway::handoff;
-    if !handoff::requested() || todo_events::armed() {
-        return false;
-    }
-    let session = agent.session_for_history();
-    let Ok(Some(origin)) =
-        TURN_HUB.try_with(|(hub, origin)| origin.clone().filter(|_| hub.can_move(&session.id)))
-    else {
-        return false;
-    };
-    if remote_exec::selected_worker_usage(&session.id, Some(&origin))
-        .await
-        .1
-        != Some(true)
-        || crate::background::global()
-            .has_live_session_tasks(&session.id)
-            .await
-        || !agent
-            .soft_interrupt_queue()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-    {
-        return false;
-    }
-    // Use the same typed session format as local reload, including compaction,
-    // message IDs, tool results and input turn identity. Round-trip before yielding.
-    let Ok(raw) = serde_json::to_string(session) else {
-        return false;
-    };
-    if raw.len() > 64 * 1024 * 1024 || serde_json::from_str::<Session>(&raw).is_err() {
-        return false;
-    }
-    handoff::yield_state(serde_json::Value::String(raw))
-}
+mod yield_turn;
+pub(crate) use yield_turn::yield_after_tools;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -875,6 +839,28 @@ pub async fn start_agent_gateway(
     .await
 }
 
+/// Run the real relay and credential exchange on loopback, without calling
+/// the production subscription service from integration tests.
+#[cfg(test)]
+pub(crate) async fn start_loopback_gateway(
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    provider_factory: ProviderFactory,
+    account_verifier: jcode_serverless::gateway::AccountVerifier,
+) -> Result<ServerlessGateway> {
+    start_gateway_with(
+        "127.0.0.1:0".parse()?,
+        storage_root,
+        proxy_endpoint,
+        signer,
+        provider_factory,
+        account_verifier,
+        Arc::new(sandbox::Pool::default()),
+    )
+    .await
+}
+
 async fn start_gateway_with(
     bind_addr: SocketAddr,
     storage_root: PathBuf,
@@ -1022,17 +1008,20 @@ async fn start_gateway_with(
                 Some(format!("serverless:{session_id}")),
             );
             if let Some(state) = jcode_serverless::gateway::handoff::take_resume() {
-                anyhow::ensure!(
-                    remote_exec::selected_worker_usage(
-                        &scoped,
-                        req.context
-                            .as_ref()
-                            .and_then(|c| c.submitting_client_env.as_deref())
-                    )
-                    .await
-                    .1 == Some(true),
-                    "handoff requires original execution environment"
-                );
+                let origin = req
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.submitting_client_env.as_deref());
+                let ready = if jcode_serverless::gateway::handoff::direct_mobile() {
+                    mobile.is_some()
+                        && origin.is_none()
+                        && remote_exec::sandbox::mobile_checkpoint_ready(&scoped)
+                } else {
+                    mobile.is_none()
+                        && origin.is_some()
+                        && remote_exec::selected_worker_usage(&scoped, origin).await.1 == Some(true)
+                };
+                anyhow::ensure!(ready, "handoff requires original execution environment");
                 session = serde_json::from_str(
                     state
                         .as_str()
@@ -1108,7 +1097,12 @@ async fn start_gateway_with(
                 };
                 served.set_automatic_model_fallback(policy);
             }
-            if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
+            if let Some(sink) = mobile.and_then(|phone| phone.speech_sink()) {
+                // This phone submits only final, gated utterances or deliberate
+                // typed messages. It has no desktop microphone or worker slot.
+                remote_exec::register_mobile_speech(&registry, &scoped, sink).await;
+                agent.hosted_jarvis = Some(jcode_serverless::gateway::JarvisMode::SpokenReplies);
+            } else if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
                 let origin = submitting_env
                     .as_deref()
                     .context("Jarvis requires a submitting client")?;

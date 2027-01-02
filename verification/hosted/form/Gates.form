@@ -9,6 +9,10 @@ def wsTurn (sameRequest sameOwner sameSession : Bit) : Bit :=
   andB sameRequest (andB sameOwner sameSession)
 def wsActive (live remote beforeExpiry : Bit) : Bit :=
   andB live (andB remote beforeExpiry)
+# Reobserve the live lease AFTER the account check. This only updates the
+# device deadline, never the original Git grant or a pinned socket.
+def wsRenew (active authenticated extends : Bit) : Bit :=
+  andB active (andB authenticated extends)
 def wsSelection (active env current : Bit) : Bit :=
   andB active (andB env current)
 def wsDevice (active scope connected : Bit) : Bit :=
@@ -39,6 +43,7 @@ theorem ws_rule : WsRule (fun (a b c : Bit) => andB a (andB b c)) :=
 theorem ws_account : WsRule wsAccount := ws_rule
 theorem ws_turn : WsRule wsTurn := ws_rule
 theorem ws_active : WsRule wsActive := ws_rule
+theorem ws_renew : WsRule wsRenew := ws_rule
 theorem ws_selection : WsRule wsSelection := ws_rule
 theorem ws_device : WsRule wsDevice := ws_rule
 theorem ws_guest : WsRule wsGuest := ws_rule

@@ -14,7 +14,9 @@ const PER_TENANT: usize = 64;
 const TOTAL: usize = 4096;
 
 pub(in crate::gateway) fn command_id(raw: &str) -> Option<Uuid> {
-    let id = Uuid::parse_str(raw).ok()?;
+    let Ok(id) = Uuid::parse_str(raw) else {
+        return None;
+    };
     (id.get_version() == Some(uuid::Version::Random)
         && id.get_variant() == uuid::Variant::RFC4122
         && id.hyphenated().to_string() == raw)
@@ -76,7 +78,7 @@ impl Deliveries {
         workspace: &mut MobileWorkspace,
         command: Uuid,
     ) -> Option<Arc<Access>> {
-        if workspace.is_mobile() || !workspace.device_authorized() {
+        if workspace.is_mobile() || !workspace.git_authority().active(now_unix_s()) {
             return None;
         }
         let key = Key {
@@ -85,7 +87,12 @@ impl Deliveries {
             command,
         };
         let access = Access::attach(workspace, OnceLock::new());
-        self.join(key, Side::Native(Arc::downgrade(&access))).ok()?;
+        if self
+            .join(key, Side::Native(Arc::downgrade(&access)))
+            .is_err()
+        {
+            return None;
+        }
         Some(access)
     }
 
@@ -107,7 +114,7 @@ impl Deliveries {
             };
             let turn = turn
                 .upgrade()
-                .filter(|turn| turn.owner.device_authorized())
+                .filter(|turn| turn.owner.git_authority().active(now_unix_s()))
                 .ok_or(CONFLICT)?;
             return turn.credentials.set(Some(login)).map_err(|_| CONFLICT);
         }

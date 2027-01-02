@@ -6,6 +6,28 @@ use sha2::{Digest, Sha256};
 
 type Metrics = Arc<StdMutex<GatewayMetrics>>;
 
+/// Nagle affects latency, not whether the stream is usable.
+pub(super) fn low_latency(stream: &TcpStream) {
+    if stream.set_nodelay(true).is_err() {
+        oplog::log("gateway could not enable TCP_NODELAY");
+    }
+}
+
+/// The pin narrows a verified grant. It is never sufficient to authorize a
+/// join. A duplicate or non-canonical extension does not negotiate support.
+pub(super) fn inference_pin(caps: Option<&str>) -> Option<[u8; 16]> {
+    let mut offers = caps?.split(',').filter_map(|s| {
+        s.trim()
+            .strip_prefix(CAP_INFERENCE_JOBS_V1)?
+            .strip_prefix(':')
+    });
+    let raw = offers.next()?;
+    let Ok(id) = uuid::Uuid::parse_str(raw) else {
+        return None;
+    };
+    (offers.next().is_none() && !id.is_nil() && id.to_string() == raw).then_some(id.into_bytes())
+}
+
 pub(super) fn routable(ctx: &TenantContext, session: &str, turn: &str) -> bool {
     continuity::uuid(turn) && ctx.mobile_workspace(session).is_none()
 }
@@ -229,7 +251,7 @@ async fn serve(
     };
     // Don't hold a tiny call or cancel behind the 101 or a previous RPC.
     if form_v1 {
-        let _ = stream.set_nodelay(true);
+        low_latency(&stream);
     }
     let switch_resp = WorkerCapabilities::upgrade_response(WORKER_UPGRADE_PROTOCOL, form_v1);
     stream.write_all(switch_resp.as_bytes()).await?;

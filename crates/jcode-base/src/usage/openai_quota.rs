@@ -88,7 +88,10 @@ impl Observation {
                 .filter_map(|window| window.resets_at.as_deref())
             {
                 if let Ok(at) = chrono::DateTime::parse_from_rfc3339(reset) {
-                    until = until.min(at.timestamp_millis().try_into().ok()?);
+                    let Ok(reset) = u64::try_from(at.timestamp_millis()) else {
+                        return None;
+                    };
+                    until = until.min(reset);
                 }
             }
             (until > chrono::Utc::now().timestamp_millis() as u64).then_some(until)
@@ -124,8 +127,11 @@ impl Observation {
 
     pub(super) fn routing_observation(self) -> Option<QuotaObservation> {
         if let Some(reset_unix_ms) = self.deadline() {
+            let Ok(observed) = u64::try_from(self.observed_unix_us) else {
+                return None;
+            };
             return Some(QuotaObservation::Exhausted {
-                observed_unix_ms: u64::try_from(self.observed_unix_us).ok()? / 1_000,
+                observed_unix_ms: observed / 1_000,
                 reset_unix_ms,
             });
         }
