@@ -189,7 +189,15 @@ pub(crate) fn configure_provider_profile(
     };
 
     let config_path = Config::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
-    let content = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let content = match std::fs::read_to_string(&config_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        other => other.with_context(|| {
+            format!(
+                "failed to read existing config at {}",
+                config_path.display()
+            )
+        })?,
+    };
     let existing = parse_config_or_default(&content).with_context(|| {
         format!(
             "failed to parse existing config at {}",
@@ -658,6 +666,20 @@ mod tests {
             model_catalog: false,
             json: false,
         }
+    }
+
+    #[test]
+    fn provider_add_keeps_a_config_it_could_not_read() -> anyhow::Result<()> {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir()?;
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let unreadable = [0xff, 0xfe, b'\n'];
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(&config_path, unreadable)?;
+        let error = configure_provider_profile(base_options()).err();
+        assert!(error.is_some_and(|e| e.to_string().contains("failed to read existing config")));
+        assert_eq!(std::fs::read(config_path)?, unreadable);
+        Ok(())
     }
 
     #[test]

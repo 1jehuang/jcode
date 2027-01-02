@@ -230,10 +230,17 @@ pub fn supports_modified_enter_reporting() -> Option<bool> {
     }
 }
 
+fn read_existing(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
+    }
+}
+
 /// Configure tmux so a capable outer terminal's Shift+Enter reaches jcode.
 pub fn apply_tmux(home: &Path) -> std::io::Result<Applied> {
     let path = tmux_config_path(home);
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = read_existing(&path)?;
     match tmux_config_with_block(&existing) {
         None => Ok(Applied::AlreadyConfigured),
         Some(updated) => {
@@ -251,7 +258,7 @@ pub fn apply_tmux(home: &Path) -> std::io::Result<Applied> {
 /// Configure WezTerm to opt in to the kitty keyboard protocol.
 pub fn apply_wezterm(home: &Path) -> std::io::Result<Applied> {
     let path = wezterm_config_path(home);
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let existing = read_existing(&path)?;
     if wezterm_config_is_configured(&existing) {
         return Ok(Applied::AlreadyConfigured);
     }
@@ -305,6 +312,28 @@ pub fn apple_terminal_guidance() -> Applied {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_never_overwrites_a_config_it_could_not_read() -> std::io::Result<()> {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir()?;
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let unreadable = [0xff, 0xfe, b'\n'];
+        let tmux = tmux_config_path(home.path());
+        let wezterm = wezterm_config_path(home.path());
+        for path in [&tmux, &wezterm] {
+            std::fs::create_dir_all(path.parent().expect("parent"))?;
+            std::fs::write(path, unreadable)?;
+        }
+        let tmux_result = apply_tmux(home.path());
+        let wezterm_result = apply_wezterm(home.path());
+        assert!(tmux_result.is_err());
+        assert!(wezterm_result.is_err());
+        for path in [&tmux, &wezterm] {
+            assert_eq!(std::fs::read(path)?, unreadable);
+        }
+        Ok(())
+    }
 
     #[test]
     fn tmux_is_diagnosed_first_because_it_masks_a_capable_terminal() {
