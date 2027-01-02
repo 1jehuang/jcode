@@ -978,7 +978,9 @@ pub fn extract_session_search_snippet(
 
         let start = text[..start]
             .rfind(char::is_whitespace)
-            .map(|p| p + 1)
+            // A multi-byte space such as U+3000 or U+00A0 ends several bytes
+            // after its start; move to the boundary past the whole character.
+            .map(|p| ceil_char_boundary(text, p + 1))
             .unwrap_or(start);
         let end = text[end..]
             .find(char::is_whitespace)
@@ -1033,6 +1035,24 @@ mod session_search_tests {
         assert_eq!(query.terms, vec!["airpods", "reconnect", "bluetooth"]);
         assert_eq!(query.min_term_matches, 2);
         assert!(query.is_actionable());
+    }
+
+    #[test]
+    fn snippet_starts_after_multi_byte_whitespace() {
+        let query = SessionSearchQueryProfile::new("needle");
+        for separator in ['\u{3000}', '\u{00a0}'] {
+            let text = format!("一二{separator}三四五六needle");
+            let anchor = text.find("needle");
+            let snippet = extract_session_search_snippet(&text, anchor, &query, 12);
+            assert!(
+                snippet.ends_with("needle"),
+                "snippet must not split a multi-byte space: {snippet:?}"
+            );
+            assert!(
+                !snippet.contains(separator),
+                "snippet must start after the whole space: {snippet:?}"
+            );
+        }
     }
 
     #[test]
