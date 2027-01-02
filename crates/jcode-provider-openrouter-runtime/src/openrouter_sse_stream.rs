@@ -558,6 +558,7 @@ async fn stream_response(
             .header("X-Title", "jcode");
     }
     req = apply_opencode_session_header(req, &api_base, conversation_id);
+    req = apply_trustedrouter_title_header(req, &api_base);
     req = apply_grok_cli_turn_headers(req, &auth, &model, conversation_id);
 
     // Clone only headers and transport, before serializing the (possibly very

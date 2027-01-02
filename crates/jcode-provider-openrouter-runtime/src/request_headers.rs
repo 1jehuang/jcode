@@ -1,5 +1,5 @@
 //! Per-host request headers for OpenAI-compatible coding endpoints (Kimi
-//! coding agents, OpenCode Go/Zen session ids).
+//! coding agents, OpenCode Go/Zen session ids, TrustedRouter app title).
 
 pub(crate) const KIMI_CODING_USER_AGENT: &str = "claude-cli/1.0.0";
 pub(crate) const KIMI_CODING_X_APP: &str = "cli";
@@ -75,3 +75,18 @@ pub(crate) fn apply_opencode_session_header(
 }
 
 pub(crate) const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// TrustedRouter reads `X-Title` as the calling app's name, like OpenRouter.
+/// The value is fixed and carries no user, machine or session data.
+pub(crate) fn apply_trustedrouter_title_header(
+    req: reqwest::RequestBuilder,
+    api_base: &str,
+) -> reqwest::RequestBuilder {
+    let is_trustedrouter = reqwest::Url::parse(api_base)
+        .is_ok_and(|url| url.host_str() == Some("api.trustedrouter.com"));
+    if is_trustedrouter {
+        req.header("X-Title", "jcode")
+    } else {
+        req
+    }
+}

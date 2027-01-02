@@ -359,6 +359,21 @@ fn opencode_session_header_is_sent_on_the_wire_only_to_opencode_hosts() {
 }
 
 #[test]
+fn trustedrouter_title_header_is_sent_on_the_wire_only_to_trustedrouter() {
+    let raw = captured_request_for_host("api.trustedrouter.com", "conv").to_ascii_lowercase();
+    assert!(raw.contains("x-title: jcode\r\n"), "{raw}");
+    assert!(!raw.contains("http-referer"), "{raw}");
+
+    for host in ["example.test", "opencode.ai"] {
+        let raw = captured_request_for_host(host, "conv").to_ascii_lowercase();
+        assert!(
+            !raw.contains("x-title"),
+            "{host} received the header:\n{raw}"
+        );
+    }
+}
+
+#[test]
 fn issue_2020_explicit_none_respects_compatible_profile_opt_in_on_wire() {
     let _lock = ENV_LOCK.lock();
     let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
