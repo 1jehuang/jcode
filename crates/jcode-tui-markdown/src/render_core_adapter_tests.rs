@@ -6,7 +6,8 @@
 //! byte-identical `Line` equality. The goal is to prove the shared core
 //! reproduces the legacy renderer's meaning before any switchover.
 
-use crate::{render_markdown, render_markdown_via_core};
+use crate::{render_markdown, render_markdown_lazy, render_markdown_via_core};
+use ratatui::style::Modifier;
 use ratatui::text::Line;
 
 /// Visible text of each non-blank line, trimmed, for loose comparison.
@@ -58,6 +59,38 @@ fn parity_heading_and_paragraph() {
 #[test]
 fn parity_emphasis() {
     assert_content_parity("This is *italic* and **bold** and `code`.");
+}
+
+#[test]
+fn nested_emphasis_keeps_outer_style_until_it_closes() {
+    for (markdown, modifier) in [
+        ("**outer __inner__ tail** after", Modifier::BOLD),
+        ("_outer *inner* tail_ after", Modifier::ITALIC),
+    ] {
+        for lines in [
+            render_markdown(markdown),
+            render_markdown_lazy(markdown, None, 0..100),
+            render_markdown_via_core(markdown),
+        ] {
+            for (word, styled) in [
+                ("outer", true),
+                ("inner", true),
+                ("tail", true),
+                ("after", false),
+            ] {
+                let span = lines
+                    .iter()
+                    .flat_map(|line| &line.spans)
+                    .find(|span| span.content.contains(word))
+                    .expect("word remains visible");
+                assert_eq!(
+                    span.style.add_modifier.contains(modifier),
+                    styled,
+                    "{word} in {markdown}",
+                );
+            }
+        }
+    }
 }
 
 #[test]

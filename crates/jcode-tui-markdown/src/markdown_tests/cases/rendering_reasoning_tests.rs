@@ -33,6 +33,28 @@ fn test_reasoning_emphasis_does_not_leak_into_following_text() {
 }
 
 #[test]
+fn nested_reasoning_emphasis_does_not_dim_outer_emphasis() {
+    let markdown = format!(
+        "_outer {} tail_",
+        crate::reasoning_partial_markup("thinking")
+    );
+    for lines in [
+        render_markdown(&markdown),
+        render_markdown_lazy(&markdown, None, 0..100),
+    ] {
+        for (word, color) in [("thinking", md_dim_color()), ("tail", text_color())] {
+            let span = lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .find(|span| span.content.contains(word))
+                .expect("word remains visible");
+            assert_eq!(span.style.fg, Some(color), "{word}");
+            assert!(span.style.add_modifier.contains(Modifier::ITALIC), "{word}");
+        }
+    }
+}
+
+#[test]
 fn test_reasoning_summary_line_markup_folds_to_single_dim_italic_trace() {
     let sentinel = crate::REASONING_SENTINEL;
 

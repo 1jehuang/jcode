@@ -18,8 +18,8 @@ use crate::model::{
 
 #[derive(Clone, Copy, Default)]
 struct InlineStyle {
-    bold: bool,
-    italic: bool,
+    strong_depth: usize,
+    emphasis_depth: usize,
     strike: bool,
     /// Whether this text is the label of a link. Carried here rather than
     /// inferred at the end tag because the label's spans are emitted while the
@@ -33,8 +33,8 @@ struct InlineStyle {
 impl InlineStyle {
     fn attrs(self) -> TextAttrs {
         TextAttrs {
-            bold: self.bold,
-            italic: self.italic,
+            bold: self.strong_depth > 0,
+            italic: self.emphasis_depth > 0,
             strikethrough: self.strike,
             underline: false,
         }
@@ -43,7 +43,7 @@ impl InlineStyle {
     fn role(self) -> StyleRole {
         if self.link {
             StyleRole::Link
-        } else if self.bold {
+        } else if self.strong_depth > 0 {
             StyleRole::Strong
         } else {
             StyleRole::Text
@@ -368,8 +368,8 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                     _ => None,
                 };
             }
-            Event::Start(Tag::Emphasis) => style.italic = true,
-            Event::Start(Tag::Strong) => style.bold = true,
+            Event::Start(Tag::Emphasis) => style.emphasis_depth += 1,
+            Event::Start(Tag::Strong) => style.strong_depth += 1,
             Event::Start(Tag::Strikethrough) => style.strike = true,
             Event::Start(Tag::Link { dest_url, .. }) => {
                 style.link = true;
@@ -732,8 +732,10 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 in_code_block = false;
                 code_buf.clear();
             }
-            Event::End(TagEnd::Emphasis) => style.italic = false,
-            Event::End(TagEnd::Strong) => style.bold = false,
+            Event::End(TagEnd::Emphasis) => {
+                style.emphasis_depth = style.emphasis_depth.saturating_sub(1);
+            }
+            Event::End(TagEnd::Strong) => style.strong_depth = style.strong_depth.saturating_sub(1),
             Event::End(TagEnd::Strikethrough) => style.strike = false,
             Event::End(TagEnd::Link) => {
                 style.link = false;

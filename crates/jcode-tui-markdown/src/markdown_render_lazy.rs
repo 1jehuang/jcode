@@ -31,13 +31,13 @@ fn render_markdown_lazy_with_link_urls(
     let mut centered_blocks = CenteredStructuredBlockState::default();
 
     // Style stack for nested formatting
-    let mut bold = false;
-    let mut italic = false;
-    // True while inside an emphasis run that opened with the reasoning sentinel.
+    let mut strong_depth = 0usize;
+    let mut emphasis_depth = 0usize;
+    // Emphasis depth at which the reasoning sentinel opened its run.
     // Smart-punctuation (e.g. apostrophes) splits a single reasoning line into
     // multiple text events; only the first carries the sentinel, so we latch the
     // dim/italic styling for the whole emphasis span.
-    let mut reasoning_emphasis = false;
+    let mut reasoning_emphasis_depth = None;
     let mut strike = false;
     let mut in_code_block = false;
     let mut code_block_lang: Option<String> = None;
@@ -118,13 +118,15 @@ fn render_markdown_lazy_with_link_urls(
                 heading_level = None;
             }
 
-            Event::Start(Tag::Strong) => bold = true,
-            Event::End(TagEnd::Strong) => bold = false,
+            Event::Start(Tag::Strong) => strong_depth += 1,
+            Event::End(TagEnd::Strong) => strong_depth = strong_depth.saturating_sub(1),
 
-            Event::Start(Tag::Emphasis) => italic = true,
+            Event::Start(Tag::Emphasis) => emphasis_depth += 1,
             Event::End(TagEnd::Emphasis) => {
-                italic = false;
-                reasoning_emphasis = false;
+                if reasoning_emphasis_depth == Some(emphasis_depth) {
+                    reasoning_emphasis_depth = None;
+                }
+                emphasis_depth = emphasis_depth.saturating_sub(1);
             }
 
             Event::Start(Tag::Strikethrough) => strike = true,
@@ -563,12 +565,12 @@ fn render_markdown_lazy_with_link_urls(
                     // (and smart-punctuation may split it across events), so latch
                     // on its presence anywhere and strip every occurrence.
                     let has_sentinel = text.contains(crate::REASONING_SENTINEL);
-                    if has_sentinel {
+                    if has_sentinel && reasoning_emphasis_depth.is_none() {
                         // Latch for the rest of this emphasis span so smart-
                         // punctuation splits keep the dim/italic styling.
-                        reasoning_emphasis = true;
+                        reasoning_emphasis_depth = Some(emphasis_depth);
                     }
-                    let is_reasoning = reasoning_emphasis;
+                    let is_reasoning = reasoning_emphasis_depth.is_some();
                     let stripped;
                     let text: &str = if has_sentinel {
                         stripped = text.replace(crate::REASONING_SENTINEL, "");
@@ -579,7 +581,7 @@ fn render_markdown_lazy_with_link_urls(
                     let mut style = if is_thinking_duration || is_reasoning {
                         Style::default().fg(md_dim_color()).italic()
                     } else {
-                        match (bold, italic) {
+                        match (strong_depth > 0, emphasis_depth > 0) {
                             (true, true) => Style::default().fg(bold_color()).bold().italic(),
                             (true, false) => Style::default().fg(bold_color()).bold(),
                             (false, true) => Style::default().fg(text_color()).italic(),
