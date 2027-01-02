@@ -374,9 +374,7 @@ pub(in super::super) async fn process_remote_followups(
                 title: None,
                 tool_data: None,
             });
-            let review = app
-                .hosted_input_guard()
-                .then(|| (interleave_msg.clone(), interleave_images.clone()));
+            let unsent = (interleave_msg.clone(), interleave_images.clone());
             if let Err(e) = begin_remote_send(
                 app,
                 remote,
@@ -389,8 +387,11 @@ pub(in super::super) async fn process_remote_followups(
             )
             .await
             {
-                if let Some((text, images)) = review {
+                let (text, images) = unsent;
+                if app.hosted_input_guard() {
                     app.hold_hosted_input(text, images);
+                } else {
+                    crate::tui::app::input::prepend_queued_payload(app, text, images);
                 }
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to send message: {}",
