@@ -617,6 +617,88 @@ fn resolve_swarm_spawn_model_auth_route_prefixes_pin_expected_routes() {
 }
 
 #[test]
+fn resolve_swarm_spawn_model_rotates_exhausted_saved_account() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let expires = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    for index in 1..=2 {
+        let label = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+            label: format!("claude-{index}"),
+            access: format!("access-{index}"),
+            refresh: format!("refresh-{index}"),
+            expires,
+            email: None,
+            subscription_type: Some("max".into()),
+            scopes: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(label, format!("claude-{index}"));
+    }
+    crate::provider::record_provider_unavailable_for_account_label(
+        "claude",
+        Some("claude-1"),
+        "quota exhausted",
+    );
+
+    let selection = resolve_swarm_spawn_selection(
+        None,
+        Some("claude-oauth@claude-1:claude-sonnet-5".to_string()),
+        &coordinator_identity(
+            Some("claude-opus-5-5"),
+            Some("claude-oauth"),
+            Some("claude-oauth@claude-2"),
+        ),
+    );
+
+    assert_eq!(
+        selection.model.as_deref(),
+        Some("claude-oauth@claude-2:claude-sonnet-5")
+    );
+    assert_eq!(selection.provider_key.as_deref(), Some("claude-oauth"));
+    assert_eq!(
+        selection.route_api_method.as_deref(),
+        Some("claude-oauth@claude-2")
+    );
+}
+
+#[test]
+fn resolve_swarm_spawn_model_keeps_ready_saved_account_pin() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let expires = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    for index in 1..=2 {
+        crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+            label: format!("claude-{index}"),
+            access: format!("access-{index}"),
+            refresh: format!("refresh-{index}"),
+            expires,
+            email: None,
+            subscription_type: Some("max".into()),
+            scopes: Vec::new(),
+        })
+        .unwrap();
+    }
+
+    let selection = resolve_swarm_spawn_selection(
+        None,
+        Some("claude-oauth@claude-1:claude-sonnet-5".to_string()),
+        &coordinator_identity(
+            Some("claude-opus-5-5"),
+            Some("claude-oauth"),
+            Some("claude-oauth@claude-2"),
+        ),
+    );
+
+    assert_eq!(
+        selection.model.as_deref(),
+        Some("claude-oauth@claude-1:claude-sonnet-5")
+    );
+    assert_eq!(selection.provider_key.as_deref(), Some("claude-oauth"));
+    assert_eq!(
+        selection.route_api_method.as_deref(),
+        Some("claude-oauth@claude-1")
+    );
+}
+
+#[test]
 fn resolve_swarm_spawn_model_inherit_sentinel_uses_coordinator_model() {
     for sentinel in ["inherit", "INHERIT", "coordinator", " inherit ", ""] {
         let selection = resolve_swarm_spawn_selection(
