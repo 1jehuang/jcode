@@ -690,6 +690,39 @@ fn check_history_panel_snapshot(authoritative: bool, session_changed: bool) {
 }
 
 #[test]
+fn test_catalog_history_preserves_session_compaction_mode() {
+    use crate::config::CompactionMode;
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut app = create_test_app();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let id = "ses_compaction";
+        let mut history = delta_history_event(id, vec![], None);
+        if let crate::protocol::ServerEvent::History {
+            is_canary,
+            compaction_mode,
+            ..
+        } = &mut history
+        {
+            *is_canary = Some(false);
+            *compaction_mode = CompactionMode::Proactive;
+        }
+        app.handle_server_event(history, &mut remote);
+        assert_eq!(app.remote_compaction_mode, Some(CompactionMode::Proactive));
+        let mut catalog = delta_history_event(id, vec![], None);
+        if let crate::protocol::ServerEvent::History {
+            available_models, ..
+        } = &mut catalog
+        {
+            *available_models = vec!["gpt-5.4".to_string()];
+        }
+        app.handle_server_event(catalog, &mut remote);
+        assert_eq!(app.remote_compaction_mode, Some(CompactionMode::Proactive));
+    });
+}
+
+#[test]
 fn test_catalog_history_preserves_restored_panels_and_images() {
     check_history_panel_snapshot(false, false);
 }
