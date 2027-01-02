@@ -417,6 +417,7 @@ impl BackgroundTaskManager {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
+            let _status_guard = self.progress_updates.lock().await;
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
@@ -1055,6 +1056,7 @@ impl BackgroundTaskManager {
         };
 
         for path in pending {
+            let _status_guard = self.progress_updates.lock().await;
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
@@ -1102,6 +1104,7 @@ impl BackgroundTaskManager {
         // Read all status files from disk
         if let Ok(mut entries) = fs::read_dir(&self.output_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
+                let _status_guard = self.progress_updates.lock().await;
                 let path = entry.path();
                 if path.extension().map(|e| e == "json").unwrap_or(false)
                     && let Some(status) = self.read_status_file(&path).await
@@ -1119,10 +1122,24 @@ impl BackgroundTaskManager {
         results
     }
 
+    /// Read ownership without settling a task or publishing completion.
+    pub async fn task_belongs_to_session(&self, task_id: &str, session_id: &str) -> bool {
+        let _status_guard = self.progress_updates.lock().await;
+        self.owned_by(session_id, task_id).await
+    }
+
     /// Get status of a specific task
     pub async fn status(&self, task_id: &str) -> Option<TaskStatusFile> {
         let status_path = self.status_path_for(task_id);
-        let status = self.read_status_file(&status_path).await?;
+        let mut status = self.read_status_file(&status_path).await?;
+        let _status_guard;
+        // Lock only to finalize: a suspended writer in the caller's own task may hold it.
+        if status.status == BackgroundTaskStatus::Running
+            && (status.detached || Self::status_is_reconcilable_orphan(&status))
+        {
+            _status_guard = self.progress_updates.lock().await;
+            status = self.read_status_file(&status_path).await?;
+        }
         let status = self
             .finalize_detached_status_if_needed(status, &status_path)
             .await;
@@ -1314,16 +1331,31 @@ impl BackgroundTaskManager {
             };
 
             #[cfg(unix)]
-            {
-                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
-                tokio::time::sleep(_graceful_timeout).await;
-                if crate::platform::is_process_running(pid) {
-                    let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
-                }
-            }
+            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
             #[cfg(windows)]
+            let _ = crate::platform::signal_detached_process_group(pid, 0);
+            drop(_status_guard);
+            #[cfg(unix)]
+            tokio::time::sleep(_graceful_timeout).await;
+
+            let _status_guard = self.progress_updates.lock().await;
+            let Some(latest) = self.read_status_file(&status_path).await else {
+                return Ok(CancelOutcome::NotRunning);
+            };
+            if latest.status != BackgroundTaskStatus::Running
+                || !latest.detached
+                || latest.task_id != status.task_id
+                || latest.pid != Some(pid)
+                || latest.started_at != status.started_at
+                || latest.owner_pid != status.owner_pid
+                || latest.owner_instance != status.owner_instance
             {
-                let _ = crate::platform::signal_detached_process_group(pid, 0);
+                return Ok(CancelOutcome::NotRunning);
+            }
+            status = latest;
+            #[cfg(unix)]
+            if crate::platform::is_process_running(pid) {
+                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
             }
 
             let completed_at = Utc::now();

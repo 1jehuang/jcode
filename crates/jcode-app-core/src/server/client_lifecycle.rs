@@ -2322,13 +2322,15 @@ pub(super) async fn handle_client(
                             "Use the original idle desktop window to acknowledge the tool outcome.");
                         return super::client_session::acknowledge_hosted_turn(&agent, &sessions, &client_session_id, &args).await;
                     }
+                    // Stop/status control remains available while a turn owns the Agent mutex.
                     let loop_busy = super::runtime_ssh_loops::handles(&command)
                         && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
                     if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {
                         return Ok(result);
                     }
-                    // Supplemental SSH/cloud commands intentionally precede the shared
-                    // enum parser so new host workflows do not require a wire-enum release.
+                    // Background cancellation also cannot wait for the Agent mutex.
+                    if command == "background_cancel" { return super::runtime_commands::background_cancel(&client_session_id, &args).await; }
+                    // Supplemental SSH/cloud commands precede the shared enum parser.
                     if super::runtime_ssh_sessions::handles(&command)
                         || super::runtime_ssh_loops::handles(&command)
                         || super::runtime_ssh_accounts::handles(&command)
