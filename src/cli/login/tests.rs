@@ -787,6 +787,73 @@ async fn muse_device_login_slow_down_accumulates_delay_challenge_loop() {
 }
 
 #[test]
+fn failed_custom_endpoint_login_rejects_newlines_before_writing() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    std::fs::write(sandbox.root().join("no_telemetry"), "").unwrap();
+    let profile = crate::provider_catalog::OPENAI_COMPAT_PROFILE;
+    let path = sandbox.env_file_path(profile.env_file);
+    let login = |base: &str, key: &str, model: &str| {
+        login_openai_compatible_flow(
+            &profile,
+            &LoginOptions {
+                openai_compatible_api_base: Some(base.into()),
+                openai_compatible_api_key: Some(key.into()),
+                openai_compatible_default_model: Some(model.into()),
+                ..LoginOptions::default()
+            },
+        )
+    };
+    login("https://old.example.invalid/v1", "sk-test-old", "old").unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    for base in ["https://new.example.invalid/v1", "http://localhost:1234/v1"] {
+        for (key, model) in [("bad\nkey", "new"), ("new", "bad\rmodel")] {
+            let error = login(base, key, model).unwrap_err();
+            assert!(error.to_string().contains("newline"));
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+        }
+    }
+}
+
+#[test]
+fn failed_custom_endpoint_login_keeps_the_stored_endpoint() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    std::fs::write(sandbox.root().join("no_telemetry"), "").unwrap();
+    let profile = crate::provider_catalog::OPENAI_COMPAT_PROFILE;
+    let path = sandbox.env_file_path(profile.env_file);
+    let login = |api_base: &str, api_key: &str| {
+        login_openai_compatible_flow(
+            &profile,
+            &LoginOptions {
+                openai_compatible_api_base: Some(api_base.into()),
+                openai_compatible_api_key: Some(api_key.into()),
+                openai_compatible_default_model: Some(format!("model-of-{api_key}")),
+                ..LoginOptions::default()
+            },
+        )
+    };
+    login("https://old.example.invalid/v1", "sk-test-old").unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+
+    let error = login("https://new.example.invalid/v1", "  ").unwrap_err();
+    assert!(error.to_string().contains("No API key provided"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    assert_eq!(
+        resolve_openai_compatible_profile(profile).api_base,
+        "https://old.example.invalid/v1"
+    );
+
+    login("https://new.example.invalid/v1", "sk-test-new").unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    for line in [
+        "JCODE_OPENAI_COMPAT_API_BASE=https://new.example.invalid/v1",
+        "JCODE_OPENAI_COMPAT_DEFAULT_MODEL=model-of-sk-test-new",
+        "OPENAI_COMPAT_API_KEY=sk-test-new",
+    ] {
+        assert!(saved.lines().any(|saved| saved == line), "missing {line}");
+    }
+}
+
+#[test]
 fn obtain_api_key_prefers_flag_then_env_var() {
     let options = LoginOptions {
         openai_compatible_api_key: Some("  sk-flag  ".into()),
