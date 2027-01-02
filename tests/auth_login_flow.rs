@@ -10,9 +10,9 @@ use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -146,6 +146,20 @@ struct FakeModelsServer {
     api_base: String,
     requests: mpsc::Receiver<String>,
     request_count: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for FakeModelsServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take()
+            && let Err(panic) = worker.join()
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
 }
 
 fn spawn_models_server(
@@ -173,18 +187,23 @@ fn spawn_raw_models_server(
     let body = body.into();
     let status = status.into();
 
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while request_count_thread.load(Ordering::SeqCst) < max_requests
-            && Instant::now() < deadline
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let worker = std::thread::spawn(move || {
+        while !worker_stop.load(Ordering::Relaxed)
+            && request_count_thread.load(Ordering::SeqCst) < max_requests
         {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // Accepted sockets can inherit nonblocking mode on macOS.
+                    stream.set_nonblocking(false).expect("set blocking reads");
                     stream
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .expect("set read timeout");
                     let mut request = vec![0u8; 8192];
-                    let n = stream.read(&mut request).unwrap_or(0);
+                    let Ok(n @ 1..) = stream.read(&mut request) else {
+                        continue;
+                    };
                     let request = String::from_utf8_lossy(&request[..n]).into_owned();
                     request_count_thread.fetch_add(1, Ordering::SeqCst);
                     let _ = request_tx.send(request);
@@ -212,6 +231,8 @@ fn spawn_raw_models_server(
         api_base: format!("http://{addr}/v1"),
         requests: request_rx,
         request_count,
+        stop,
+        worker: Some(worker),
     }
 }
 
