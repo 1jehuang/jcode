@@ -194,7 +194,7 @@ impl BackgroundTaskManager {
             Option<String>,
             String,
             PathBuf,
-            (bool, bool),
+            watch::Sender<(bool, bool)>,
         );
         let snapshot: Vec<Snapshot> = {
             let map = self.tasks.read().await;
@@ -207,7 +207,7 @@ impl BackgroundTaskManager {
                         task.display_name.clone(),
                         task.session_id.clone(),
                         task.status_path.clone(),
-                        *task.delivery_flags.borrow(),
+                        task.delivery_flags.clone(),
                     )
                 })
                 .collect()
@@ -229,8 +229,9 @@ impl BackgroundTaskManager {
 
         let mut completions = Vec::new();
         let map = self.tasks.read().await;
-        for (task_id, tool_name, display_name, session_id, status_path, (notify, wake)) in snapshot
+        for (task_id, tool_name, display_name, session_id, status_path, delivery_flags) in snapshot
         {
+            let (notify, wake) = *delivery_flags.borrow();
             if map.contains_key(&task_id) || !(notify || wake) {
                 continue;
             }
@@ -240,9 +241,6 @@ impl BackgroundTaskManager {
             if status.status == BackgroundTaskStatus::Running {
                 continue;
             }
-            // The snapshot predates the receipt loss and can still request a wake.
-            let wake =
-                wake && !(is_hosted_bash(&tool_name, &session_id) && status.outcome_unknown());
             let output_file = self.output_dir.join(format!("{task_id}.output"));
             let output = match tokio::fs::read_to_string(&output_file).await {
                 Ok(output) => output,
@@ -255,6 +253,14 @@ impl BackgroundTaskManager {
                 }
             };
             let output_preview = status.completion_preview(output);
+            // A foreground wait may have returned this result during the read.
+            let (notify, wake) = *delivery_flags.borrow();
+            if !(notify || wake) {
+                continue;
+            }
+            // The delivery flags predate the receipt loss and can still request a wake.
+            let wake =
+                wake && !(is_hosted_bash(&tool_name, &session_id) && status.outcome_unknown());
             completions.push(BackgroundTaskCompleted {
                 task_id,
                 tool_name,

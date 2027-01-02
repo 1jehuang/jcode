@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
 
+mod delivery;
 mod elapsed_review;
 mod handoff;
 mod model;
@@ -44,6 +45,7 @@ use model::{
     progress_event_record, progress_wait_reason, push_task_event, task_dir, terminal_event_record,
 };
 
+use delivery::{HeldDeliveries, held_stop_wake, held_wake};
 /// First elapsed-runtime checkpoint for command notifications and foreground waits.
 pub const REVIEW_AFTER: Duration = Duration::from_secs(5 * 60);
 
@@ -69,8 +71,8 @@ fn lost_bash_receipt(reason: &str) -> String {
 impl TaskStatusFile {
     // Publish the same snapshot we persisted, including any decision to
     // suppress a wake when the gateway lost the command receipt.
-    fn publish_completion(&self, output_file: PathBuf, output_preview: String) {
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+    fn completion(&self, output_file: PathBuf, output_preview: String) -> BackgroundTaskCompleted {
+        BackgroundTaskCompleted {
             task_id: self.task_id.clone(),
             tool_name: self.tool_name.clone(),
             display_name: self.display_name.clone(),
@@ -83,7 +85,7 @@ impl TaskStatusFile {
             duration_secs: self.duration_secs.unwrap_or(0.0),
             notify: self.notify,
             wake: self.wake,
-        }));
+        }
     }
 }
 
@@ -100,6 +102,7 @@ pub struct BackgroundTaskManager {
     /// Status files already seen in a terminal state by [`Self::sweep`]. A
     /// finished task never runs again, so the periodic sweep skips them.
     settled: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
+    held_deliveries: HeldDeliveries,
     /// Makes noticing a detached exit and reporting it one step, so two
     /// readers cannot both report it or lose its exit code to each other.
     detached_exit: Arc<Mutex<()>>,
@@ -126,6 +129,7 @@ impl BackgroundTaskManager {
             progress_updates: Arc::new(Mutex::new(())),
             stall_watchdogs: Arc::new(RwLock::new(HashMap::new())),
             settled: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            held_deliveries: Arc::default(),
             detached_exit: Arc::new(Mutex::new(())),
             detached: Default::default(),
             resumed: Default::default(),
@@ -274,6 +278,16 @@ impl BackgroundTaskManager {
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
+        let status_guard = self.progress_updates.lock().await;
+        if let Some(latest) = self.read_status_file(status_path).await {
+            status = latest;
+        }
+        if status.status != BackgroundTaskStatus::Running
+            || !status.detached
+            || status.pid != Some(pid)
+        {
+            return status;
+        }
         let exit_code = reaped_exit.or_else(|| Self::parse_exit_code_from_output(&output));
         let completed_at = Utc::now();
         let duration_secs = Self::status_duration_secs(&status.started_at, completed_at);
@@ -302,10 +316,12 @@ impl BackgroundTaskManager {
             terminal_event_record(final_status, exit_code, final_error.as_deref()),
         );
 
+        let published_wake = held_wake(&self.held_deliveries, &status, status.wake);
         Self::write_status_file(status_path, &status).await;
+        drop(status_guard);
         self.track_detached(&status.task_id, false);
 
-        status.publish_completion(output_path, status.completion_preview(output));
+        self.publish_completion(&status, published_wake, output);
 
         status
     }
@@ -365,6 +381,13 @@ impl BackgroundTaskManager {
         if !Self::status_is_reconcilable_orphan(&status) {
             return status;
         }
+        let status_guard = self.progress_updates.lock().await;
+        if let Some(latest) = self.read_status_file(status_path).await {
+            status = latest;
+        }
+        if !Self::status_is_reconcilable_orphan(&status) {
+            return status;
+        }
         // Belt and braces: never rewrite a task this process is executing.
         if self.is_live_task(&status.task_id) {
             return status;
@@ -388,11 +411,14 @@ impl BackgroundTaskManager {
             &mut status,
             terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
         );
+        let published_wake = held_wake(&self.held_deliveries, &status, status.wake);
         Self::write_status_file(status_path, &status).await;
+        drop(status_guard);
 
-        let output_path = self.output_path_for(&status.task_id);
-        let output = fs::read_to_string(&output_path).await.unwrap_or_default();
-        status.publish_completion(output_path, status.completion_preview(output));
+        let output = fs::read_to_string(self.output_path_for(&status.task_id))
+            .await
+            .unwrap_or_default();
+        self.publish_completion(&status, published_wake, output);
 
         status
     }
@@ -655,6 +681,7 @@ impl BackgroundTaskManager {
         let started_at_rfc3339_for_task = started_at_rfc3339.clone();
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let status_updates = Arc::clone(&self.progress_updates);
+        let held_deliveries = Arc::clone(&self.held_deliveries);
         let tasks_for_prune = Arc::clone(&self.tasks);
         let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -721,6 +748,7 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(status, exit_code, error.as_deref()),
             );
+            let published_wake = held_wake(&held_deliveries, &final_status, final_status.wake);
             Self::write_status_file(&status_path_clone, &final_status).await;
 
             // Drop this task from the live map now that its terminal status is
@@ -743,8 +771,11 @@ impl BackgroundTaskManager {
             let output = tokio::fs::read_to_string(&output_path_clone)
                 .await
                 .unwrap_or_default();
-            final_status
-                .publish_completion(output_path_clone, final_status.completion_preview(output));
+            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+                wake: published_wake,
+                ..final_status
+                    .completion(output_path_clone, final_status.completion_preview(output))
+            }));
 
             result
         }));
@@ -861,6 +892,7 @@ impl BackgroundTaskManager {
         let display_name_owned = initial_status.display_name.clone();
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let status_updates = Arc::clone(&self.progress_updates);
+        let held_deliveries = Arc::clone(&self.held_deliveries);
         let tasks_for_prune = Arc::clone(&self.tasks);
         let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
         let terminal = model::TerminalClaim::default();
@@ -956,6 +988,7 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
+            let published_wake = held_wake(&held_deliveries, &final_status, final_status.wake);
             Self::write_status_file(&status_path_clone, &final_status).await;
 
             // Prune the live-map entry only after the terminal status file is
@@ -969,10 +1002,13 @@ impl BackgroundTaskManager {
             }
             tasks_for_prune.write().await.remove(&task_id_clone);
 
-            final_status.publish_completion(
-                output_path_clone,
-                final_status.completion_preview(output_text),
-            );
+            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+                wake: published_wake,
+                ..final_status.completion(
+                    output_path_clone,
+                    final_status.completion_preview(output_text),
+                )
+            }));
 
             Ok(TaskResult {
                 exit_code,
@@ -1162,47 +1198,6 @@ impl BackgroundTaskManager {
     /// Minimum accepted stall window, to keep watchdogs from spamming wakes.
     pub const MIN_STALL_WAKE_SECONDS: u64 = 30;
 
-    /// Update delivery behavior for an existing background task.
-    ///
-    /// This supports retroactively enabling notify/wake after the task was already started.
-    pub async fn update_delivery(
-        &self,
-        task_id: &str,
-        notify: bool,
-        wake: bool,
-    ) -> Result<Option<TaskStatusFile>> {
-        let _status_guard = self.progress_updates.lock().await;
-        let (notify, wake) = normalize_delivery(notify, wake);
-        let status_path = self.status_path_for(task_id);
-        let Some(mut status) = self.read_status_file(&status_path).await else {
-            return Ok(None);
-        };
-        let wake = wake && !status.outcome_unknown();
-        status.notify = notify;
-        status.wake = wake;
-        let event_status = status.status.clone();
-        let event_exit_code = status.exit_code;
-        let event_progress = status.progress.clone();
-        push_task_event(
-            &mut status,
-            BackgroundTaskEventRecord {
-                kind: BackgroundTaskEventKind::DeliveryUpdated,
-                timestamp: Utc::now().to_rfc3339(),
-                message: Some(format!("notify={}, wake={}", notify, wake)),
-                status: Some(event_status),
-                exit_code: event_exit_code,
-                progress: event_progress,
-            },
-        );
-        Self::write_status_file(&status_path, &status).await;
-
-        if let Some(task) = self.tasks.read().await.get(task_id) {
-            let _ = task.delivery_flags.send((notify, wake));
-        }
-
-        Ok(Some(status))
-    }
-
     /// Stop tracking a running task. A true result is not proof that a
     /// remote shell stopped. Use cancel_outcome_with_grace for user feedback.
     pub async fn cancel(&self, task_id: &str) -> Result<bool> {
@@ -1231,7 +1226,7 @@ impl BackgroundTaskManager {
     ) -> Result<CancelOutcome> {
         // Never hold the map or status lock while awaiting the task: completion
         // needs both locks before it can exit.
-        let task = {
+        let (task, stop_wake_allowed) = {
             let mut tasks = self.tasks.write().await;
             if let Some(task) = tasks.get(task_id)
                 && !task.terminal.take()
@@ -1240,12 +1235,27 @@ impl BackgroundTaskManager {
                 // pruning and notifying, especially for a lost receipt.
                 return Ok(CancelOutcome::NotRunning);
             }
-            tasks.remove(task_id)
+            let task = tasks.remove(task_id);
+            if let Some(task) = &task {
+                task.handle.abort();
+            }
+            // Abandoning a wait during abort cleanup cannot reactivate a held stop.
+            let stop_wake_allowed =
+                task.is_none() || held_stop_wake(&self.held_deliveries, task_id, true);
+            (task, stop_wake_allowed)
         };
         if let Some(mut task) = task {
-            task.handle.abort();
             let _ = (&mut task.handle).await;
             let _status_guard = self.progress_updates.lock().await;
+
+            // An external publisher may have saved a result without claiming the live task.
+            if self
+                .read_status_file(&task.status_path)
+                .await
+                .is_some_and(|status| status.status != BackgroundTaskStatus::Running)
+            {
+                return Ok(CancelOutcome::NotRunning);
+            }
 
             // Hosted Bash owns a receipt, not the shell. Cancel is best effort
             // without a worker acknowledgement. After a device handoff only
@@ -1286,9 +1296,14 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
+            let published_wake = stop_wake_allowed
+                && held_stop_wake(&self.held_deliveries, &final_status.task_id, wake_flag);
             Self::write_status_file(&task.status_path, &final_status).await;
             let output_path = self.output_path_for(&final_status.task_id);
-            final_status.publish_completion(output_path, message);
+            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+                wake: published_wake,
+                ..final_status.completion(output_path, message)
+            }));
 
             Ok(if remote_bash {
                 CancelOutcome::StoppedWaiting
@@ -1296,15 +1311,20 @@ impl BackgroundTaskManager {
                 CancelOutcome::Cancelled
             })
         } else {
-            let _status_guard = self.progress_updates.lock().await;
-
             let status_path = self.status_path_for(task_id);
+            let Some(status) = self.read_status_file(&status_path).await else {
+                return Ok(CancelOutcome::NotRunning);
+            };
+            let status = self
+                .finalize_detached_status_if_needed(status, &status_path)
+                .await;
+            if status.status != BackgroundTaskStatus::Running {
+                return Ok(CancelOutcome::NotRunning);
+            }
+            let _status_guard = self.progress_updates.lock().await;
             let Some(mut status) = self.read_status_file(&status_path).await else {
                 return Ok(CancelOutcome::NotRunning);
             };
-            status = self
-                .finalize_detached_status_if_needed(status, &status_path)
-                .await;
             if status.status != BackgroundTaskStatus::Running || !status.detached {
                 return Ok(CancelOutcome::NotRunning);
             }
@@ -1339,9 +1359,14 @@ impl BackgroundTaskManager {
                 &mut status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
+            let published_wake =
+                held_stop_wake(&self.held_deliveries, &status.task_id, status.wake);
             Self::write_status_file(&status_path, &status).await;
             let output_path = self.output_path_for(&status.task_id);
-            status.publish_completion(output_path, "Cancelled by user".to_string());
+            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+                wake: published_wake,
+                ..status.completion(output_path, "Cancelled by user".to_string())
+            }));
             Ok(CancelOutcome::Cancelled)
         }
     }
