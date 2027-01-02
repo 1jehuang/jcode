@@ -97,14 +97,16 @@ fn test_ctrl_up_recalls_queued_command_for_editing() {
 
 #[test]
 fn test_reload_round_trip_preserves_queued_commands() {
-    let mut app = create_test_app();
-    let session_id = format!("test-queued-commands-reload-{}", std::process::id());
-    app.queued_commands.push("/compact".to_string());
-    app.save_input_for_reload(&session_id);
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let session_id = format!("test-queued-commands-reload-{}", std::process::id());
+        app.queued_commands.push("/compact".to_string());
+        app.save_input_for_reload(&session_id);
 
-    let restored = App::new_for_remote(Some(session_id));
-    assert_eq!(restored.queued_commands, vec!["/compact"]);
-    assert!(!restored.is_processing);
+        let restored = App::new_for_remote(Some(session_id));
+        assert_eq!(restored.queued_commands, vec!["/compact"]);
+        assert!(!restored.is_processing);
+    });
 }
 
 #[test]
@@ -214,4 +216,32 @@ fn test_remote_queued_commands_run_before_queued_prompts() {
     assert!(app.queued_commands.is_empty());
     assert!(app.help_scroll.is_some());
     assert_eq!(app.queued_messages(), &["then do this"], "prompt waits its turn");
+}
+
+#[test]
+fn test_save_and_restore_reload_state_preserves_queued_messages() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let session_id = format!("test-reload-{}", std::process::id());
+
+        app.input = "draft".to_string();
+        app.cursor_pos = 3;
+        app.queued_messages.push("queued one".to_string());
+        app.queued_messages.push("queued two".to_string());
+        app.hidden_queued_system_messages
+            .push("continue silently".to_string());
+        app.save_input_for_reload(&session_id);
+
+        let restored =
+            App::restore_input_for_reload(&session_id).expect("reload state should exist");
+        assert_eq!(restored.input, "draft");
+        assert_eq!(restored.cursor, 3);
+        assert_eq!(restored.queued_messages, vec!["queued one", "queued two"]);
+        assert_eq!(
+            restored.hidden_queued_system_messages,
+            vec!["continue silently"]
+        );
+
+        assert!(App::restore_input_for_reload(&session_id).is_none());
+    });
 }
