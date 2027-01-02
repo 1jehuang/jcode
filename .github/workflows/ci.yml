@@ -119,6 +119,10 @@ jobs:
           # artifacts produced before RUSTUP_TOOLCHAIN=stable pinned the job.
           key: ${{ matrix.os }}-stablepin
 
+      - name: Run Cargo artifact cleanup regressions
+        shell: bash
+        run: python3 tests/test_cleanup_scripts.py
+
       # Check the exact same tree as the Rust, SMT and TLC consumers below.
       - name: Check native Form workspace specification and generated bindings
         if: runner.os == 'Linux'
