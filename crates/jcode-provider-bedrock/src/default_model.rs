@@ -1,7 +1,11 @@
 use super::*;
 
 impl BedrockProvider {
-    /// Offline fallback. A live or region-matched cached catalog can promote it.
+    /// The built-in default model used when nothing was configured: the shipped
+    /// Claude flagship. Callers that find a strictly newer usable release in a
+    /// live or cached catalog replace it via
+    /// [`Self::replace_placeholder_default_model`]; it is never demoted to an
+    /// older model.
     pub const PLACEHOLDER_DEFAULT_MODEL: &'static str = DEFAULT_MODEL;
 
     // Only confirmed source regions. Never map Canada or GovCloud to the US,
