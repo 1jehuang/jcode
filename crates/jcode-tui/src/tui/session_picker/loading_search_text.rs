@@ -26,6 +26,11 @@ pub(in super::super) fn transcript_paths(session: &SessionInfo) -> Vec<PathBuf> 
                 dir.join(format!("{session_id}.json")),
             ]
         }
+        ResumeTarget::OpenCodeSession { session_path, .. }
+            if crate::opencode_db::is_db_path(std::path::Path::new(session_path)) =>
+        {
+            Vec::new()
+        }
         ResumeTarget::ClaudeCodeSession { session_path, .. }
         | ResumeTarget::CodexSession { session_path, .. }
         | ResumeTarget::PiSession { session_path }

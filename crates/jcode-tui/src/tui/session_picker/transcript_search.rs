@@ -5,9 +5,7 @@ use super::loading::{search_query_tokens, transcript_paths};
 #[path = "transcript_search_shard_search.rs"]
 mod shard_search;
 
-#[cfg(test)]
-use super::ResumeTarget;
-use super::SessionInfo;
+use super::{ResumeTarget, SessionInfo};
 use serde::de::DeserializeSeed;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -21,6 +19,7 @@ use std::sync::{
 use std::time::Duration;
 use std::time::Instant;
 
+mod opencode;
 mod text_cache;
 mod word_scores;
 use word_scores::WordScores;
@@ -166,6 +165,7 @@ fn fuzzy_metadata_rank_with_scores(
 pub(super) struct Entry {
     id: String,
     paths: Vec<PathBuf>,
+    opencode_db: Option<(PathBuf, String)>,
     search_index: String,
     title: String,
     short_name: String,
@@ -189,6 +189,7 @@ impl Entry {
         Self {
             id: session.id.clone(),
             paths: transcript_paths(session),
+            opencode_db: opencode::target(session),
             search_index: session.search_index.clone(),
             title: session.title.clone(),
             short_name: session.short_name.clone(),
@@ -212,29 +213,6 @@ impl Entry {
                 session.first_user_prompt.as_deref().unwrap_or(""),
             ),
         }
-    }
-
-    /// Cheap check that this entry still reflects `session`, so an unchanged
-    /// history is reused across keystrokes without comparing whole indexes.
-    fn describes(&self, session: &SessionInfo) -> bool {
-        let (old, new) = (
-            self.search_index.as_bytes(),
-            session.search_index.as_bytes(),
-        );
-        let probe = INDEX_PROBE_BYTES.min(old.len());
-        self.id == session.id
-            && old.len() == new.len()
-            && old[..probe] == new[..probe]
-            && old[old.len() - probe..] == new[new.len() - probe..]
-            && self.title == session.title
-            && self.short_name == session.short_name
-            && self.save_label == session.save_label
-            && self.working_dir == session.working_dir
-            && self.server_name == session.server_name
-            && self.cloud == (session.server_icon.as_deref() == Some("☁"))
-            && self.has_prompt == session.first_user_prompt.is_some()
-            && self.opening_prompt == session.first_user_prompt.as_deref().unwrap_or("")
-            && self.user_intention == session.user_intention.as_deref().unwrap_or("")
     }
 
     fn exact_field(&self, query: &str) -> bool {
