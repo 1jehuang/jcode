@@ -1152,6 +1152,19 @@ pub struct FeatureConfig {
     /// Run sessions on the serverless runtime. `None` = never chose (off).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serverless: Option<bool>,
+    /// Terminal beep warnings before the KV-cache TTL expires.
+    ///
+    /// Controls how many minutes of lead time the countdown-beep feature covers:
+    ///
+    /// - `0` — disabled; no beeps are ever emitted.
+    /// - `1` — 1 beep at 1 minute remaining.
+    /// - `2` — 1 beep at 2 minutes remaining, 2 beeps at 1 minute remaining.
+    /// - `3` — 1 beep at 3 min, 2 beeps at 2 min, 3 beeps at 1 min remaining.
+    ///
+    /// Values above 3 are clamped to 3. Only applies to providers with a known
+    /// cache TTL (Anthropic, OpenRouter); providers that don't publish a TTL
+    /// (Copilot, Cursor) are always silent regardless of this setting.
+    pub cache_countdown_beeps: u8,
 }
 
 impl Default for FeatureConfig {
@@ -1169,6 +1182,7 @@ impl Default for FeatureConfig {
             kv_cache_miss_notices: true,
             update_channel: UpdateChannel::default(),
             serverless: None,
+            cache_countdown_beeps: 1,
         }
     }
 }
