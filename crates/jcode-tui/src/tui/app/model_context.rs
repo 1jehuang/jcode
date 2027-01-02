@@ -241,6 +241,7 @@ impl App {
             "RECOVERY_DRAFT_RESTORE",
             "held_payload",
         );
+        self.cancel_prompt_history_search();
         let restored = payload.raw_input.unwrap_or(payload.content);
         let image_indices: Vec<Option<usize>> = payload
             .images
@@ -1155,6 +1156,7 @@ impl App {
         if prompt.trim().is_empty() {
             return;
         }
+        self.cancel_prompt_history_search();
         if !self.input.is_empty() {
             // User already started a new prompt; do not overwrite it.
             return;
