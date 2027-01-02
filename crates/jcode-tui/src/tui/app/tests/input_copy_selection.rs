@@ -561,6 +561,91 @@ fn test_input_composer_click_still_moves_caret() {
 }
 
 #[test]
+fn test_input_composer_click_after_lost_release_uses_the_drawn_rows() {
+    with_temp_jcode_home(|| {
+        let _render_lock = scroll_render_test_lock();
+        let mut app = create_test_app();
+        app.input = (0..60)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.cursor_pos = app.input.len();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        render_and_snap(&app, &mut terminal);
+        let points = input_pane_screen_points(80, 24);
+        let event = |kind, col, row| MouseEvent {
+            kind,
+            column: col,
+            row,
+            modifiers: KeyModifiers::empty(),
+        };
+        let (first, last) = (points.first().unwrap(), points.last().unwrap());
+        app.handle_copy_selection_mouse_with(
+            event(MouseEventKind::Down(MouseButton::Left), last.0, last.1),
+            |_| true,
+        );
+        app.handle_copy_selection_mouse_with(
+            event(MouseEventKind::Drag(MouseButton::Left), first.0, first.1),
+            |_| true,
+        );
+        render_and_snap(&app, &mut terminal);
+        for _ in 0..3 {
+            assert!(app.progress_copy_selection_edge_autoscroll());
+            render_and_snap(&app, &mut terminal);
+        }
+
+        // The button was released outside the terminal, so no Up event arrived.
+        let (col, row, point) = input_pane_screen_points(80, 24)[0];
+        app.handle_mouse_event(event(MouseEventKind::Down(MouseButton::Left), col, row));
+        let expected = app
+            .input
+            .split_inclusive('\n')
+            .take(point.abs_line)
+            .map(str::len)
+            .sum::<usize>()
+            + point.column;
+        assert_eq!(app.cursor_pos, expected);
+    });
+}
+
+#[test]
+fn test_input_composer_click_beside_centered_dictation_hits_the_drawn_column() {
+    with_temp_jcode_home(|| {
+        let _render_lock = scroll_render_test_lock();
+        let mut app = create_test_app();
+        app.set_centered(true);
+        app.input = "fix the parser".to_string();
+        app.cursor_pos = 0;
+        // A time in the future keeps the preview from going stale on a slow machine.
+        app.external_voice = Some((
+            crate::protocol::VoiceActivity::Recording {
+                elapsed_ms: 100,
+                levels: vec![0.2],
+                live: "and then run the tests".to_string(),
+            },
+            Instant::now() + Duration::from_secs(3600),
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let screen = render_and_snap(&app, &mut terminal);
+        let (row, line) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("fix the parser and then run the tests"))
+            .unwrap_or_else(|| panic!("dictation must be drawn after the input:\n{screen}"));
+        let col = line[..line.find("parser").unwrap()].chars().count();
+        app.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col as u16,
+            row: row as u16,
+            modifiers: KeyModifiers::empty(),
+        });
+        assert_eq!(app.cursor_pos, "fix the ".len(), "{screen}");
+    });
+}
+
+#[test]
 fn test_input_composer_drag_then_release_copies_via_full_mouse_path() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();

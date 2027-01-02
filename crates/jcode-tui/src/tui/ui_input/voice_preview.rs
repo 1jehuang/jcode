@@ -15,6 +15,20 @@ pub(super) fn voice_ghost(
     ))
 }
 
+/// The input followed by the live voice transcript, exactly as it is drawn.
+pub(super) fn input_with_ghost<'a>(
+    input: &'a str,
+    ghost: Option<&str>,
+) -> std::borrow::Cow<'a, str> {
+    match ghost.filter(|text| !text.is_empty()) {
+        Some(text) if input.is_empty() || input.ends_with(char::is_whitespace) => {
+            format!("{input}{text}").into()
+        }
+        Some(text) => format!("{input} {text}").into(),
+        None => input.into(),
+    }
+}
+
 fn dim_color_of(color: Color) -> Color {
     match color {
         Color::Rgb(r, g, b) => rgb(
