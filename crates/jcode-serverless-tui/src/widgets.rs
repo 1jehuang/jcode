@@ -159,8 +159,18 @@ pub fn clip_str(text: &str, max_cells: usize) -> String {
     out
 }
 
+pub fn pad_str(text: &str, cells: usize) -> String {
+    let mut out = clip_str(text, cells);
+    let width = UnicodeWidthStr::width(out.as_str());
+    out.push_str(&" ".repeat(cells.saturating_sub(width)));
+    out
+}
+
 #[test]
 fn clipped_previews_keep_cell_width_and_sanitize_controls() {
+    assert_eq!(pad_str("ab", 4), "ab  ");
+    assert_eq!(pad_str("界a", 4), "界a ");
+    assert_eq!(pad_str("界界界", 4), "界… ");
     assert_eq!(clip_str("abc", 0), "");
     assert_eq!(clip_str("abc", 1), "…");
     assert_eq!(clip_str("abc", 3), "abc");
