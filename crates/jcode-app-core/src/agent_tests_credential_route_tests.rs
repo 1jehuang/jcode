@@ -373,3 +373,57 @@ async fn hosted_resume_keeps_the_hosted_wrapper_and_named_route() {
     );
     agent.ensure_session_lease().unwrap();
 }
+
+#[derive(Clone)]
+struct DirectProfileRouteProvider(&'static str);
+
+#[async_trait]
+impl Provider for DirectProfileRouteProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        unreachable!("direct profile route identity test never executes inference")
+    }
+
+    fn name(&self) -> &str {
+        "OpenRouter"
+    }
+
+    fn model(&self) -> String {
+        "nvidia/llama-3.3-nemotron-super-49b-v1".into()
+    }
+
+    fn active_route_api_method(&self) -> Option<String> {
+        Some(self.0.into())
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[test]
+fn live_provider_route_identity_preserves_direct_profile_and_subscription_routes() {
+    assert_eq!(
+        crate::agent::live_provider_route_identity(&DirectProfileRouteProvider(
+            "openai-compatible:nvidia-nim"
+        )),
+        (
+            Some("nvidia-nim".to_string()),
+            Some("openai-compatible:nvidia-nim".to_string())
+        )
+    );
+    assert_eq!(
+        crate::agent::live_provider_route_identity(&DirectProfileRouteProvider(
+            crate::subscription_catalog::JCODE_ROUTE_API_METHOD
+        )),
+        (
+            Some("jcode".to_string()),
+            Some(crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string())
+        )
+    );
+}

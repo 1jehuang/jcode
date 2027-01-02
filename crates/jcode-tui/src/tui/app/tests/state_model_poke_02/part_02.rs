@@ -129,7 +129,12 @@ fn test_agents_ctrl_g_toggles_scope_and_saves_to_the_chosen_scope() {
         assert!(!app.agent_models_global_scope);
         let roles = app.inline_interactive_state.as_ref().expect("role list");
         assert!(roles.is_agent_target_picker());
-        assert!(roles.entries.iter().all(|entry| entry.name.ends_with("[session]")));
+        assert!(
+            roles
+                .entries
+                .iter()
+                .all(|entry| entry.name.ends_with("[session]"))
+        );
         configure_test_remote_models(&mut app);
         app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
         app.is_remote = false;
@@ -505,4 +510,71 @@ fn test_model_picker_preview_enter_selects_model() {
     assert!(app.inline_interactive_state.is_none());
     assert!(app.input().is_empty());
     assert_eq!(app.cursor_pos(), 0);
+}
+
+#[test]
+fn test_model_picker_ctrl_s_opens_swarm_model_picker_in_session_scope() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models(&mut app);
+        app.agent_models_global_scope = true;
+        app.open_model_picker();
+
+        app.handle_inline_interactive_key(KeyCode::Char('s'), KeyModifiers::CONTROL)
+            .expect("Ctrl+S should open the swarm model picker");
+
+        assert!(!app.agent_models_global_scope);
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("swarm model picker should be open");
+        assert!(picker.entries.iter().any(|entry| matches!(
+            entry.action,
+            crate::tui::PickerAction::AgentModelChoice {
+                target: crate::tui::AgentModelTarget::Swarm,
+                ..
+            }
+        )));
+        assert!(picker.entries.iter().all(|entry| {
+            entry
+                .options
+                .iter()
+                .all(|option| option.detail.starts_with("[session]"))
+        }));
+    });
+}
+
+#[test]
+fn test_model_picker_preview_ctrl_s_opens_swarm_model_picker() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models(&mut app);
+
+        for c in "/model".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+                .unwrap();
+        }
+        assert!(
+            app.inline_interactive_state
+                .as_ref()
+                .is_some_and(|picker| picker.preview)
+        );
+
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL)
+            .expect("Ctrl+S should open the swarm model picker from preview");
+
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("swarm model picker should be open");
+        assert!(!picker.preview);
+        assert!(app.input().is_empty());
+        assert!(picker.entries.iter().any(|entry| matches!(
+            entry.action,
+            crate::tui::PickerAction::AgentModelChoice {
+                target: crate::tui::AgentModelTarget::Swarm,
+                ..
+            }
+        )));
+    });
 }

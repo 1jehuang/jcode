@@ -1,6 +1,111 @@
 use super::*;
 use crate::message::provider_native::visible_text_parts;
 
+pub(crate) fn provider_model_with_explicit_pin(provider: &dyn Provider) -> String {
+    let model = provider.model();
+    provider
+        .explicit_provider_pin_for_current_model()
+        .map(|pin| format!("{model}@{pin}"))
+        .unwrap_or(model)
+}
+
+pub(crate) fn new_session_provider_key(provider: &dyn Provider) -> Option<String> {
+    // This is only for newly created sessions. Saved route/account pins
+    // remain untouched and must pass the inference capability guard.
+    if provider.name() == "serverless" {
+        return Some("serverless".to_string());
+    }
+    if let Some(label) = provider.oauth_account_label() {
+        let method = if provider.name().eq_ignore_ascii_case("openai") {
+            "openai-oauth"
+        } else {
+            "claude-oauth"
+        };
+        return Some(format!("{method}@{label}"));
+    }
+    if provider.explicit_provider_pin_for_current_model().is_some() {
+        // Provider pins are explicit OpenRouter route identity. Prefer that
+        // over ambient runtime env state when a CLI-created Agent snapshots
+        // a provider that was configured before the Agent existed.
+        return crate::provider::MultiProvider::session_provider_key_for_model_request(
+            &provider_model_with_explicit_pin(provider),
+            provider.name(),
+        );
+    }
+
+    crate::session::derive_session_provider_key(provider.name())
+}
+
+/// Resolve the exact session provider key and route API method a live provider
+/// is currently using. Unlike [`new_session_provider_key`], this reflects the
+/// provider's live credential choice (explicit API-key pins and named OAuth
+/// accounts) so spawned sessions inherit the route the coordinator actually
+/// runs on instead of falling back to the provider default.
+pub(crate) fn live_provider_route_identity(
+    provider: &dyn Provider,
+) -> (Option<String>, Option<String>) {
+    let name = provider.name();
+    let normalized = name.trim().to_ascii_lowercase();
+    if normalized == "serverless" {
+        let route = provider.active_route_api_method();
+        let provider_key = route.clone().or_else(|| Some("serverless".to_string()));
+        return (provider_key, route);
+    }
+    if let Some(method) = provider.active_route_api_method() {
+        if method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD {
+            return (Some("jcode".to_string()), Some(method));
+        }
+        let model = provider_model_with_explicit_pin(provider);
+        let request = crate::provider::MultiProvider::model_switch_request_for_session_route(
+            &model,
+            None,
+            Some(method.as_str()),
+        );
+        let provider_key =
+            crate::provider::MultiProvider::session_provider_key_for_model_request(&request, name);
+        return (provider_key, Some(method));
+    }
+    if let Some(label) = provider.oauth_account_label() {
+        let method = match normalized.as_str() {
+            "openai" => Some("openai-oauth"),
+            "claude" | "anthropic" => Some("claude-oauth"),
+            _ => None,
+        };
+        if let Some(method) = method {
+            let route = format!("{method}@{label}");
+            return (Some(route.clone()), Some(route));
+        }
+    }
+    if provider.explicit_provider_pin_for_current_model().is_some() {
+        let model = provider_model_with_explicit_pin(provider);
+        let provider_key =
+            crate::provider::MultiProvider::session_provider_key_for_model_request(&model, name);
+        return (provider_key, None);
+    }
+    let dual_auth = match normalized.as_str() {
+        "openai" => Some(jcode_provider_core::DualAuthProvider::OpenAI),
+        "claude" | "anthropic" => Some(jcode_provider_core::DualAuthProvider::Anthropic),
+        _ => None,
+    };
+    if let Some(dual_auth) = dual_auth
+        && let Some(credential) = provider.active_resolved_credential()
+    {
+        let mode = match credential {
+            jcode_provider_core::ResolvedCredential::Oauth => jcode_provider_core::AuthMode::Oauth,
+            jcode_provider_core::ResolvedCredential::ApiKey => {
+                jcode_provider_core::AuthMode::ApiKey
+            }
+        };
+        let route = jcode_provider_core::AuthRoute::new(dual_auth, mode);
+        return (
+            Some(route.session_provider_key().to_string()),
+            Some(route.route_api_method().to_string()),
+        );
+    }
+
+    (new_session_provider_key(provider), None)
+}
+
 fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -> Option<String> {
     messages
         .iter()
@@ -229,42 +334,11 @@ impl Agent {
     }
 
     pub fn provider_model(&self) -> String {
-        let model = self.provider.model();
-        self.provider
-            .explicit_provider_pin_for_current_model()
-            .map(|pin| format!("{model}@{pin}"))
-            .unwrap_or(model)
+        provider_model_with_explicit_pin(self.provider.as_ref())
     }
 
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
-        // This is only for newly created sessions. Saved route/account pins
-        // remain untouched and must pass the inference capability guard.
-        if self.provider.name() == "serverless" {
-            return Some("serverless".to_string());
-        }
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            return Some(format!("{method}@{label}"));
-        }
-        if self
-            .provider
-            .explicit_provider_pin_for_current_model()
-            .is_some()
-        {
-            // Provider pins are explicit OpenRouter route identity. Prefer that
-            // over ambient runtime env state when a CLI-created Agent snapshots
-            // a provider that was configured before the Agent existed.
-            return crate::provider::MultiProvider::session_provider_key_for_model_request(
-                &self.provider_model(),
-                self.provider.name(),
-            );
-        }
-
-        crate::session::derive_session_provider_key(self.provider.name())
+        new_session_provider_key(self.provider.as_ref())
     }
 
     pub(super) fn uses_local_provider(&self) -> bool {

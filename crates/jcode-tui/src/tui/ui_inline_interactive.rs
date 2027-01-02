@@ -234,7 +234,7 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
         Some(
-            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
+            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Ctrl+S swarm model · Shift+Tab next favorite",
         )
     } else {
         None

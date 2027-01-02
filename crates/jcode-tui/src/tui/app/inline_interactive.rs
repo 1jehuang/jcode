@@ -2065,15 +2065,18 @@ impl App {
         if !active {
             return Ok(false);
         }
-        // Use Ctrl+O (set default) and Ctrl+N (toggle favorite) so the picker
-        // preview no longer steals Ctrl+B / Ctrl+F / Alt+F, which are the tmux
-        // prefix and readline word-navigation keys users rely on while editing
-        // the `/model` command line. Cycling favorites stays on Shift+Tab.
+        // Use Ctrl+O (set default), Ctrl+N (toggle favorite), and Ctrl+S
+        // (swarm model) so the picker preview no longer steals Ctrl+B / Ctrl+F
+        // / Alt+F, which are the tmux prefix and readline word-navigation keys
+        // users rely on while editing the `/model` command line. Cycling
+        // favorites stays on Shift+Tab.
         let is_default =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'o');
         let is_favorite =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'n');
-        if is_default || is_favorite {
+        let is_swarm_model =
+            modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 's');
+        if is_default || is_favorite || is_swarm_model {
             self.handle_inline_interactive_key(code, modifiers)?;
             return Ok(true);
         }
@@ -3191,6 +3194,17 @@ impl App {
                     && key_char_eq_ignore_ascii_case(code, 'r')))
         {
             self.edit_selected_account_priority(code)?;
+            return Ok(());
+        }
+        if modifiers.contains(KeyModifiers::CONTROL)
+            && key_char_eq_ignore_ascii_case(code, 's')
+            && self
+                .inline_interactive_state
+                .as_ref()
+                .is_some_and(picker_is_runtime_model_picker)
+        {
+            self.agent_models_global_scope = false;
+            self.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
             return Ok(());
         }
         // `/agents` pickers: Ctrl+G switches between editing this session and

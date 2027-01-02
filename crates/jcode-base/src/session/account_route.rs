@@ -75,11 +75,10 @@ impl Session {
                 "claude-oauth"
             };
             self.route_api_method = Some(format!("{method}@{label}"));
-        } else if self
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
+        } else {
+            // A switch to a provider that does not report its own route must not
+            // keep a previous profile's route, or resume would reconstruct the
+            // old provider ahead of the new provider_key.
             self.route_api_method = None;
         }
     }

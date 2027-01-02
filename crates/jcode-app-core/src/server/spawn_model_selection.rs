@@ -88,18 +88,36 @@ pub(super) async fn resolve_coordinator_spawn_identity(
     }
 
     // Agent busy (mid-turn) or not resident: read the authoritative persisted
-    // session snapshot instead of falling back to config defaults.
+    // session snapshot instead of falling back to config defaults. Prefer the
+    // live provider registered for the session when available, because the
+    // persisted snapshot can lag behind an in-flight model/route change (or
+    // may not exist yet for a brand-new session).
+    let live_provider = crate::server::state::provider_for_session(req_session_id);
     match Session::load_startup_stub(req_session_id) {
         Ok(session) => {
-            let identity = CoordinatorSpawnIdentity {
+            let mut identity = CoordinatorSpawnIdentity {
                 model: session.model.clone(),
                 provider_key: session.provider_key.clone(),
                 route_api_method: session.route_api_method.clone(),
                 allow_account_failover: session.allow_account_failover,
                 is_canary: session.is_canary,
             };
+            if let Some(provider) = live_provider.as_deref() {
+                let live_model = crate::agent::provider_model_with_explicit_pin(provider);
+                if !live_model.trim().is_empty() {
+                    let (provider_key, route_api_method) =
+                        crate::agent::live_provider_route_identity(provider);
+                    identity.model = Some(live_model);
+                    // Replace the model and its route together: keeping a
+                    // persisted route from an older model/provider can pair
+                    // e.g. a GPT model with a Claude credential prefix.
+                    identity.provider_key = provider_key;
+                    identity.route_api_method = route_api_method;
+                    identity.allow_account_failover = provider.automatic_account_failover();
+                }
+            }
             crate::logging::info(&format!(
-                "Swarm spawn: coordinator {} agent busy/unavailable, inheriting identity from persisted session (model={:?} provider_key={:?} route={:?} canary={})",
+                "Swarm spawn: coordinator {} agent busy/unavailable, inheriting identity from persisted session/live provider (model={:?} provider_key={:?} route={:?} canary={})",
                 req_session_id,
                 identity.model,
                 identity.provider_key,
@@ -109,6 +127,29 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             identity
         }
         Err(error) => {
+            if let Some(provider) = live_provider.as_deref() {
+                let live_model = crate::agent::provider_model_with_explicit_pin(provider);
+                if !live_model.trim().is_empty() {
+                    let (provider_key, route_api_method) =
+                        crate::agent::live_provider_route_identity(provider);
+                    let identity = CoordinatorSpawnIdentity {
+                        model: Some(live_model),
+                        provider_key,
+                        route_api_method,
+                        allow_account_failover: provider.automatic_account_failover(),
+                        is_canary: false,
+                    };
+                    crate::logging::info(&format!(
+                        "Swarm spawn: coordinator {} persisted session unavailable ({}), inheriting identity from live provider (model={:?} provider_key={:?} route={:?})",
+                        req_session_id,
+                        error,
+                        identity.model,
+                        identity.provider_key,
+                        identity.route_api_method,
+                    ));
+                    return identity;
+                }
+            }
             crate::logging::warn(&format!(
                 "Swarm spawn: failed to load persisted coordinator session {} for model inheritance: {} (spawned agent will use server defaults)",
                 req_session_id, error

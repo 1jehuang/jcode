@@ -18,6 +18,7 @@ mod provider;
 mod response_recovery;
 mod runtime_recovery;
 mod status;
+pub(crate) use status::{live_provider_route_identity, provider_model_with_explicit_pin};
 mod streaming;
 #[cfg(test)]
 mod swarm_reminder_tests;
