@@ -79,6 +79,14 @@ impl Session {
             .route_api_method
             .as_deref()
             .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
+            // A saved external-runtime route (`cursor-acp`) outlives the ACP
+            // selection: `/model gemini:<id>` used to keep it, and resume gives
+            // that route priority, so the new native model went to ACP and was
+            // rejected there. Leaving the runtime clears its route.
+            || self
+                .route_api_method
+                .as_deref()
+                .is_some_and(is_external_runtime_route)
         {
             self.route_api_method = None;
         }
@@ -224,4 +232,10 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// True when a saved `route_api_method` names an external provider runtime
+/// (not a built-in `ActiveProvider`), the route `/model cursor-acp:<id>` pins.
+fn is_external_runtime_route(method: &str) -> bool {
+    method == crate::provider::external::CURSOR_ACP_RUNTIME
 }

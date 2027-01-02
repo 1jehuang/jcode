@@ -373,3 +373,81 @@ async fn hosted_resume_keeps_the_hosted_wrapper_and_named_route() {
     );
     agent.ensure_session_lease().unwrap();
 }
+
+/// Provider stub that reports no active route method, standing in for a
+/// native runtime after the user leaves Cursor ACP.
+struct NativeAfterAcpProvider {
+    model: Arc<std::sync::Mutex<String>>,
+    name: &'static str,
+}
+
+#[async_trait]
+impl Provider for NativeAfterAcpProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        unreachable!("NativeAfterAcpProvider does not complete requests")
+    }
+
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn model(&self) -> String {
+        self.model.lock().unwrap().clone()
+    }
+
+    fn set_model(&self, request: &str) -> Result<()> {
+        let model = request
+            .split_once(':')
+            .map(|(_, model)| model)
+            .unwrap_or(request);
+        *self.model.lock().unwrap() = model.to_string();
+        Ok(())
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            model: Arc::clone(&self.model),
+            name: self.name,
+        })
+    }
+}
+
+/// Leaving Cursor ACP must clear the saved `cursor-acp` route. `/model
+/// gemini:<id>` used to keep it beside the new model and provider key, and
+/// resume gives that route priority, so the native model was sent to ACP.
+#[tokio::test]
+async fn leaving_cursor_acp_clears_the_saved_acp_route() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAfterAcpProvider {
+        model: Arc::new(std::sync::Mutex::new("gemini-3.5-pro".to_string())),
+        name: "Gemini",
+    });
+    let mut agent = Agent::new(provider, Registry::empty());
+    // A session that had selected Cursor ACP before switching away.
+    agent.session.route_api_method = Some("cursor-acp".to_string());
+    agent.session.provider_key = Some("cursor-acp".to_string());
+    agent.persist_session_now().unwrap();
+
+    agent.set_model("gemini:gemini-3.5-pro").unwrap();
+    assert_eq!(
+        agent.session.route_api_method, None,
+        "leaving ACP must clear the stale external route"
+    );
+    agent.persist_session_now().unwrap();
+    let saved = crate::session::Session::load(&agent.session.id).unwrap();
+    assert_eq!(
+        saved.route_api_method, None,
+        "the cleared route must be what resume reads"
+    );
+    assert_ne!(
+        saved.provider_key.as_deref(),
+        Some("cursor-acp"),
+        "the provider key must not keep pointing at ACP"
+    );
+}
