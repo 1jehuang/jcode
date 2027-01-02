@@ -787,6 +787,27 @@ async fn muse_device_login_slow_down_accumulates_delay_challenge_loop() {
 }
 
 #[test]
+fn compatible_logins_read_the_key_from_the_named_env_var() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    std::fs::write(sandbox.root().join("no_telemetry"), "").unwrap();
+    let var = "JCODE_TEST_COMPATIBLE_LOGIN_KEY";
+    crate::env::set_var(var, " sk-test-secret ");
+    let options = LoginOptions {
+        openai_compatible_api_key_env: Some(var.into()),
+        ..LoginOptions::default()
+    };
+    for profile in [
+        crate::provider_catalog::NOVITA_PROFILE,
+        crate::provider_catalog::OLLAMA_PROFILE,
+    ] {
+        login_openai_compatible_flow(&profile, &options).unwrap();
+        let saved = std::fs::read_to_string(sandbox.env_file_path(profile.env_file)).unwrap();
+        assert!(saved.contains(&format!("{}=sk-test-secret\n", profile.api_key_env)));
+    }
+    crate::env::remove_var(var);
+}
+
+#[test]
 fn obtain_api_key_prefers_flag_then_env_var() {
     let options = LoginOptions {
         openai_compatible_api_key: Some("  sk-flag  ".into()),
