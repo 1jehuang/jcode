@@ -18,12 +18,11 @@ fn background_notification(message: &str) -> ServerEvent {
 }
 
 fn notice_mapper() -> EventMapper {
-    EventMapper::new("root".into(), AcpProfile::Standard).with_client_capabilities(
-        AcpClientCapabilities {
+    EventMapper::new("root".into(), AcpProfile::Standard, true, false, false)
+        .with_client_capabilities(AcpClientCapabilities {
             notices: true,
             ..AcpClientCapabilities::default()
-        },
-    )
+        })
 }
 
 #[test]
@@ -50,6 +49,62 @@ fn background_task_notification_becomes_a_notice_without_repeating_its_title() {
     );
     assert!(description.contains("abc123"), "{description}");
     assert!(description.contains("completed · 754.2s · exit 0"));
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["taskId"],
+        "abc123"
+    );
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["state"], "completed",
+        "a completion notice keeps its terminal state"
+    );
+}
+
+#[test]
+fn progress_notice_meta_reports_a_running_task() {
+    let progress = "**Background task progress** `abc123` · `bash`\n\n[#####-------] 42% · Running tests (reported)";
+    let updates = notice_mapper().map_event(background_notification(progress));
+    assert_eq!(updates.len(), 1);
+    let notice = &updates[0];
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["taskId"],
+        "abc123"
+    );
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["state"], "running",
+        "a progress notice must not report a completion state"
+    );
+}
+
+#[test]
+fn started_and_stalled_notice_meta_report_a_running_task() {
+    let started =
+        "**Background task started** `abc123` · `bash`\n\nJcode is running this in the background.";
+    let stalled = "**Background task stalled** `abc123` · `bash` · no output or progress for 30s (running 120s total)";
+    for message in [started, stalled] {
+        let updates = notice_mapper().map_event(background_notification(message));
+        assert_eq!(updates.len(), 1, "notice for: {message}");
+        let notice = &updates[0];
+        assert_eq!(
+            notice["_meta"]["com.jcode/backgroundTask"]["taskId"],
+            "abc123"
+        );
+        assert_eq!(
+            notice["_meta"]["com.jcode/backgroundTask"]["state"], "running",
+            "a non-terminal notice must not look completed: {message}"
+        );
+    }
+}
+
+#[test]
+fn failed_completion_notice_meta_keeps_its_terminal_state() {
+    let failed = "**Background task** `abc123` · `bash` · ✗ failed · 12.0s · exit 1";
+    let updates = notice_mapper().map_event(background_notification(failed));
+    assert_eq!(updates.len(), 1);
+    let notice = &updates[0];
+    assert_eq!(
+        notice["_meta"]["com.jcode/backgroundTask"]["state"],
+        "failed"
+    );
 }
 
 #[test]
@@ -82,7 +137,7 @@ fn identical_consecutive_notifications_are_deduplicated() {
 
 #[test]
 fn notifications_fall_back_to_message_chunks_without_the_notices_capability() {
-    let updates = EventMapper::new("root".into(), AcpProfile::Standard)
+    let updates = EventMapper::new("root".into(), AcpProfile::Standard, false, false, false)
         .map_event(background_notification(BACKGROUND_DONE));
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
@@ -117,18 +172,6 @@ fn notice_titles_follow_scope_or_sender() {
 }
 
 #[test]
-fn notice_descriptions_are_plain_text() {
-    let updates = notice_mapper().map_event(background_notification(BACKGROUND_DONE));
-    assert_eq!(
-        updates[0]["description"],
-        "abc123 · bash · ✓ completed · 754.2s · exit 0\n\n\
-         Compiling...\n\
-         test result: ok. 42 passed\n\n\
-         Full output: bg action=\"output\" task_id=\"abc123\""
-    );
-}
-
-#[test]
 fn markdown_to_plain_text_keeps_words_and_drops_markup() {
     assert_eq!(
         markdown_to_plain_text(
@@ -148,5 +191,24 @@ fn markdown_to_plain_text_keeps_words_and_drops_markup() {
     assert_eq!(
         markdown_to_plain_text("## Status\n\\*literal\\*"),
         "Status\n*literal*"
+    );
+    // A glob inside a code span is text even when it contains asterisks.
+    assert_eq!(
+        markdown_to_plain_text("**Use `**/*.rs` files**"),
+        "Use **/*.rs files"
+    );
+    // An escaped marker is text too, and cannot close the emphasis.
+    assert_eq!(markdown_to_plain_text("*a \\* b*"), "a * b");
+}
+
+#[test]
+fn notice_descriptions_are_plain_text() {
+    let updates = notice_mapper().map_event(background_notification(BACKGROUND_DONE));
+    assert_eq!(
+        updates[0]["description"],
+        "abc123 · bash · ✓ completed · 754.2s · exit 0\n\n\
+         Compiling...\n\
+         test result: ok. 42 passed\n\n\
+         Full output: bg action=\"output\" task_id=\"abc123\""
     );
 }

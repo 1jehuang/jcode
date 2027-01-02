@@ -111,14 +111,18 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
             .iter()
             .map(|name| json!({ "value": name, "name": name }))
             .collect();
-        options.push(json!({
+        let mut option = json!({
             "type": "select",
             "id": CONFIG_ID_MODEL,
             "name": "Model",
             "category": "model",
             "currentValue": model,
             "options": select_options,
-        }));
+        });
+        if let Some(meta) = session_models(state) {
+            option["_meta"] = json!({ "com.jcode/models": meta });
+        }
+        options.push(option);
     }
 
     let efforts = available_efforts(state);
@@ -162,3 +166,52 @@ impl SessionUiState {
 #[cfg(test)]
 #[path = "effort_tests.rs"]
 mod effort_tests;
+
+pub(super) fn initialize_result(_params: &Value, profile: AcpProfile) -> Value {
+    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
+    // version regardless of the `protocolVersion` the client requested.
+    let protocol_version = ACP_PROTOCOL_VERSION;
+    let mut agent_capabilities = json!({
+        "loadSession": true,
+        "promptCapabilities": {
+            "image": true,
+            "audio": false,
+            "embeddedContext": true,
+        },
+        "mcpCapabilities": {
+            "http": false,
+            "sse": false,
+        },
+        "sessionCapabilities": {
+            "close": {},
+            "list": {},
+            "resume": {},
+            "fork": {},
+        }
+    });
+
+    if profile.is_extended()
+        && let Some(object) = agent_capabilities.as_object_mut()
+    {
+        object.insert(
+            "_meta".to_string(),
+            json!({
+                "jcode": {
+                    "profile": profile.as_str(),
+                    "extensions": ["raw_server_event"]
+                }
+            }),
+        );
+    }
+
+    json!({
+        "protocolVersion": protocol_version,
+        "agentCapabilities": agent_capabilities,
+        "agentInfo": {
+            "name": "jcode",
+            "title": "Jcode",
+            "version": jcode_build_meta::pkg_version(),
+        },
+        "authMethods": [],
+    })
+}

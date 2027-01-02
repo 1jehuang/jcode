@@ -450,6 +450,7 @@ impl AcpRuntime {
                 }
             }
             "session/new" => self.handle_session_new(message).await?,
+            "session/list" => self.handle_session_list(message).await?,
             "session/load" => self.handle_session_load(message, true).await?,
             "session/resume" => self.handle_session_load(message, false).await?,
             "session/prompt" => self.handle_session_prompt(message).await?,
@@ -535,6 +536,20 @@ impl AcpRuntime {
                     format!("Failed to create Jcode session: {err:#}"),
                 )
                 .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_session_list(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        match session_list::session_list_result(&message.params) {
+            Ok(result) => self.write_result(id, result).await?,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, format!("{err}"))
+                    .await?;
             }
         }
         Ok(())
@@ -1818,12 +1833,29 @@ struct EventMapper {
     session_id: String,
     profile: AcpProfile,
     client: AcpClientCapabilities,
+    /// Whether the client advertised `session.notices`, so daemon
+    /// notifications map to `session/update` notices instead of conversation
+    /// text.
+    notices_enabled: bool,
+    /// Whether the client advertised `session.compaction`, gating the
+    /// `compaction_update` / `compaction_summary_chunk` variants.
+    compaction_enabled: bool,
+    last_memory_state: Option<&'static str>,
+    /// Last consecutive notification identity (sender, type tag, message), so
+    /// identical repeats (progress spam) are dropped instead of
+    /// re-notifying. Any other event clears it: only an unbroken run of the
+    /// same notification is treated as a repeat.
+    last_notification: Option<(String, Option<String>, String, String)>,
     /// Cross-prompt session state, shared with the idle drain.
     activity: Arc<std::sync::Mutex<SessionActivity>>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
     /// Last content sent per tool call, so later images keep its text.
     tool_contents: HashMap<String, Vec<Value>>,
+    /// Whether the ACP client advertised the unstable `plan` capability,
+    /// switching todo snapshots from the baseline `plan` update to the
+    /// identified `plan_update` form.
+    plan_supported: bool,
 }
 
 mod event_mapper;
@@ -1832,6 +1864,7 @@ use idle_drain::*;
 mod notices;
 mod subagents;
 use subagents::*;
+mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -1866,52 +1899,11 @@ fn compatibility_option_value(
 }
 
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
-    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
-    // version regardless of the `protocolVersion` the client requested.
-    let _ = params;
-    let protocol_version = ACP_PROTOCOL_VERSION;
-    let mut agent_capabilities = json!({
-        "loadSession": true,
-        "promptCapabilities": {
-            "image": true,
-            "audio": false,
-            "embeddedContext": true,
-        },
-        "mcpCapabilities": {
-            "http": false,
-            "sse": false,
-        },
-        "sessionCapabilities": {
-            "close": {},
-            "fork": {},
-            "resume": {},
-        }
-    });
-
-    if profile.is_extended()
-        && let Some(object) = agent_capabilities.as_object_mut()
-    {
-        object.insert(
-            "_meta".to_string(),
-            json!({
-                "jcode": {
-                    "profile": profile.as_str(),
-                    "extensions": ["raw_server_event"]
-                }
-            }),
-        );
-    }
-
-    json!({
-        "protocolVersion": protocol_version,
-        "agentCapabilities": agent_capabilities,
-        "agentInfo": {
-            "name": "jcode",
-            "title": "Jcode",
-            "version": jcode_build_meta::pkg_version(),
-        },
-        "authMethods": [],
-    })
+    // The canonical implementation lives in `session_configuration`; this
+    // wrapper only exists to keep the glob import from silently shadowing it
+    // again: `initialize` must advertise `sessionCapabilities.list`, so any
+    // local redefinition here would hide session discovery from clients.
+    session_configuration::initialize_result(params, profile)
 }
 
 #[path = "acp_parameter_validation.rs"]

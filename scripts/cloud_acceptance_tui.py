@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import socket
@@ -79,6 +80,19 @@ class CloudTUI:
         text = self.tmux("capture-pane", "-p", "-S", "-1000", "-t", "acceptance")
         (self.root / "frame.txt").write_text(text)
         return text
+
+    def composer_ready(self, frame):
+        """True when the real TUI is up and accepting input.
+
+        Once a provider resolves, the client renders the composer prompt
+        (\`1>\` or a bare \`>\`) and never prints the onboarding summary that
+        carries "Ready to use". Waiting for that summary timed out on every
+        scenario even though the client was fully interactive, so readiness is
+        read from the composer itself.
+        """
+        if "JCODE_ACCEPTANCE_EXIT=" in frame:
+            raise AssertionError("TUI exited during startup; see frame.txt")
+        return re.search(r"^\s*(?:\d+)?>\s*$", frame, re.MULTILINE) is not None
 
     def wait_text(self, text, timeout=45):
         def visible():
@@ -244,11 +258,19 @@ LogLevel VERBOSE
             frame = self.frame()
             if "JCODE_ACCEPTANCE_EXIT=" in frame:
                 raise AssertionError("TUI exited during startup; see frame.txt")
-            return "Welcome to jcode" in frame or "Ready to use" in frame
+            return (
+                "Welcome to jcode" in frame
+                or "Ready to use" in frame
+                or self.composer_ready(frame)
+            )
         wait_for(ready, "TUI startup")
         if "Welcome to jcode" in self.frame():
             self.tmux("send-keys", "-t", "acceptance", "Right", "Enter")
-        self.wait_text("Ready to use")
+        # Accept either the onboarding summary ("Ready to use") or the live
+        # composer prompt; a session with a resolved provider only shows the
+        # latter, and it is strictly stronger evidence of readiness.
+        wait_for(lambda: self.composer_ready(self.frame()) or
+                 "Ready to use" in self.frame(), "TUI ready to accept input")
         self.checkpoint("Real TUI is ready")
 
     def state(self):
@@ -279,16 +301,14 @@ LogLevel VERBOSE
         # client, not transcript text that is also visible on the old client.
         def attached():
             frame = self.frame()
-            header = next((line.strip() for line in frame.splitlines()
-                           if line.strip().startswith("server:")), "")
-            if header:
-                on_cloud = header.startswith("server: SSH ")
-            else:
-                # A long transcript (e.g. repeated auto-poke notices) scrolls
-                # the header away. The status line still names the SSH host
-                # for a client attached through the cloud host.
-                on_cloud = "\u2601 cloud-acceptance:" in frame
-            if on_cloud != cloud:
+            # The `server:` banner scrolls with the transcript, so a notice
+            # flood (auto-poke retries, runtime overlays) can push it out of
+            # the captured pane entirely. The bottom status line is pinned
+            # chrome and always answers which machine this client runs on:
+            # the `☁ <host>` prefix renders only when the client itself is
+            # the SSH-attached one, which in this harness is exclusively the
+            # cloud client.
+            if ("\u2601 cloud-acceptance" in frame) != cloud:
                 return False
             state = self.state()
             return state.get("remote_session_id") == self.sid

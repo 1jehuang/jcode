@@ -73,6 +73,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) saved: bool,
     #[serde(default)]
     pub(super) save_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) client_instance_id: Option<String>,
 }
 
 impl Session {
@@ -114,6 +116,7 @@ impl Session {
         session.is_debug = snapshot.is_debug;
         session.saved = snapshot.saved;
         session.save_label = snapshot.save_label;
+        session.client_instance_id = snapshot.client_instance_id;
         session.replay_events.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();

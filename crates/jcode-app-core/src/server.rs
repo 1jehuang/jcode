@@ -787,6 +787,9 @@ impl Server {
         // path. Lookups retain an authoritative fallback until it completes.
         if !temporary_server {
             crate::recent_session_index::backfill_resume_metadata_in_background();
+            // Rows indexed before the is_debug column carried the default;
+            // reread their snapshots once, off the request path.
+            crate::recent_session_index::backfill_is_debug_flags_in_background();
         }
 
         // Persist auxiliary discovery metadata after the server is already live.

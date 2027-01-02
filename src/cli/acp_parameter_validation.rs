@@ -1,10 +1,22 @@
 use super::*;
 
+/// Upstream name for the required-cwd check: `session/new` and
+/// `session/load`/`session/resume` call sites in `acp.rs`.
 pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
-    let cwd = match params.get("cwd").and_then(Value::as_str) {
-        Some(cwd) if !cwd.trim().is_empty() => PathBuf::from(cwd),
-        _ => std::env::current_dir().map_err(|err| err.to_string())?,
-    };
+    required_cwd_from_params(params)
+}
+
+/// `session/new`, `session/load` and `session/resume` require an absolute
+/// `cwd`; jcode must not substitute its own process directory silently.
+pub(super) fn required_cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
+    // Paths can carry meaningful trailing spaces; only blank-check, never
+    // trim the value used.
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.trim().is_empty())
+        .ok_or_else(|| "Missing required cwd".to_string())?;
+    let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
         return Err(format!("ACP cwd must be absolute: {}", cwd.display()));
     }
@@ -16,11 +28,12 @@ pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, St
 pub(super) fn optional_absolute_cwd(
     params: &Value,
 ) -> std::result::Result<Option<PathBuf>, String> {
+    // Same rule as required cwd: blank-check without trimming, since the
+    // path value itself is preserved.
     let Some(cwd) = params
         .get("cwd")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
+        .filter(|cwd| !cwd.trim().is_empty())
     else {
         return Ok(None);
     };
@@ -86,3 +99,7 @@ pub(super) fn explicit_skill_from_params(params: &Value) -> Option<String> {
         .find(|name| !name.is_empty())
         .map(str::to_string)
 }
+
+#[cfg(test)]
+#[path = "acp_parameter_validation_tests.rs"]
+mod parameter_validation_tests;

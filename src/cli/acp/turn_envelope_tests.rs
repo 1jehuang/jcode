@@ -22,9 +22,9 @@ fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
             name: "read".into(),
         },
     ] {
-        let plain =
-            EventMapper::new("session".into(), AcpProfile::Standard).map_event(event.clone());
-        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard)
+        let plain = EventMapper::new("session".into(), AcpProfile::Standard, false, false, false)
+            .map_event(event.clone());
+        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard, false, false, false)
             .map_event(envelope(envelope(event)));
         assert!(!plain.is_empty());
         assert_eq!(wrapped, plain);

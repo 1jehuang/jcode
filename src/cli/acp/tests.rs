@@ -71,6 +71,7 @@ struct AcpTestHome {
     _directory: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_runtime_dir: Option<OsString>,
+    previous_socket: Option<OsString>,
 }
 
 impl AcpTestHome {
@@ -78,12 +79,20 @@ impl AcpTestHome {
         let directory = tempfile::tempdir().expect("ACP test home");
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        let previous_socket = jcode_env::var_os("JCODE_SOCKET");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
+        // `JCODE_SOCKET` outranks the runtime dir in `socket_path()`, so tests that
+        // bind or delete the socket path must not inherit a live daemon's socket.
+        crate::env::set_var(
+            "JCODE_SOCKET",
+            directory.path().join("runtime").join("jcode.sock"),
+        );
         Self {
             _directory: directory,
             previous_home,
             previous_runtime_dir,
+            previous_socket,
         }
     }
 }
@@ -99,6 +108,11 @@ impl Drop for AcpTestHome {
             crate::env::set_var("JCODE_RUNTIME_DIR", previous);
         } else {
             crate::env::remove_var("JCODE_RUNTIME_DIR");
+        }
+        if let Some(previous) = &self.previous_socket {
+            crate::env::set_var("JCODE_SOCKET", previous);
+        } else {
+            crate::env::remove_var("JCODE_SOCKET");
         }
     }
 }
@@ -161,6 +175,9 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
 
     let socket = crate::server::socket_path();
     std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
+    // A previous run in this test home can leave the socket file behind;
+    // binding over it fails with AddrInUse, so drop it first.
+    let _ = std::fs::remove_file(&socket);
     let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
     let prompt_rx = spawn_fake_acp_daemon(listener);
 
@@ -310,7 +327,13 @@ fn initialize_full_advertises_jcode_extension_meta() {
 
 #[test]
 fn event_mapper_maps_tool_lifecycle() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new(
+        "session1".to_string(),
+        AcpProfile::Standard,
+        false,
+        false,
+        false,
+    );
     let start = mapper.map_event(ServerEvent::ToolStart {
         id: "tool1".to_string(),
         name: "bash".to_string(),
@@ -336,7 +359,13 @@ fn event_mapper_maps_tool_lifecycle() {
 
 #[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new(
+        "session1".to_string(),
+        AcpProfile::Standard,
+        false,
+        false,
+        false,
+    );
     for id in ["a", "b"] {
         mapper.map_event(ServerEvent::ToolStart {
             id: id.to_string(),
@@ -379,7 +408,13 @@ fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
 
 #[test]
 fn event_mapper_suppresses_incomplete_legacy_tool_input() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new(
+        "session1".to_string(),
+        AcpProfile::Standard,
+        false,
+        false,
+        false,
+    );
     assert!(
         mapper
             .map_event(ServerEvent::ToolInput {

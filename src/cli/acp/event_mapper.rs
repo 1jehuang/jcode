@@ -1,21 +1,67 @@
 use super::*;
+use crate::protocol::{MemoryStateSnapshot, NotificationType};
+
+fn memory_state_key(state: &MemoryStateSnapshot) -> &'static str {
+    match state {
+        MemoryStateSnapshot::Idle => "idle",
+        MemoryStateSnapshot::Embedding => "embedding",
+        MemoryStateSnapshot::SidecarChecking { .. } => "sidecar_checking",
+        MemoryStateSnapshot::FoundRelevant { .. } => "found_relevant",
+        MemoryStateSnapshot::Extracting { .. } => "extracting",
+        MemoryStateSnapshot::Maintaining { .. } => "maintaining",
+        MemoryStateSnapshot::ToolAction { .. } => "tool_action",
+    }
+}
+
+fn memory_state_label(state: &MemoryStateSnapshot) -> String {
+    match state {
+        MemoryStateSnapshot::Idle => "idle".into(),
+        MemoryStateSnapshot::Embedding => "embedding".into(),
+        MemoryStateSnapshot::SidecarChecking { count } => {
+            format!("checking sidecar ({count} memories)")
+        }
+        MemoryStateSnapshot::FoundRelevant { count } => format!("found {count} relevant memories"),
+        MemoryStateSnapshot::Extracting { reason } => format!("extracting memories ({reason})"),
+        MemoryStateSnapshot::Maintaining { phase } => format!("maintaining memories ({phase})"),
+        MemoryStateSnapshot::ToolAction { action, .. } => format!("memory tool: {action}"),
+    }
+}
 
 impl EventMapper {
-    pub(super) fn new(session_id: String, profile: AcpProfile) -> Self {
+    pub(super) fn new(
+        session_id: String,
+        profile: AcpProfile,
+        notices_enabled: bool,
+        compaction_enabled: bool,
+        plan_supported: bool,
+    ) -> Self {
         Self {
             session_id,
             profile,
             client: AcpClientCapabilities::default(),
+            notices_enabled,
+            compaction_enabled,
+            last_memory_state: None,
+            last_notification: None,
             activity: Arc::default(),
             current_tool_id: None,
             tool_inputs: HashMap::new(),
             tool_contents: HashMap::new(),
+            plan_supported,
         }
     }
 
     pub(super) fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
-        match super::super::commands::unwrap_turn_event(event) {
+        let event = super::super::commands::unwrap_turn_event(event);
+        // Only an unbroken run of the same notification counts as a repeat;
+        // anything else ends the chain so a later identical message still
+        // notifies.
+        if !matches!(event, ServerEvent::Notification { .. }) {
+            self.last_notification = None;
+        }
+        match event {
             ServerEvent::TextDelta { text } => vec![agent_message_chunk(text)],
+            ServerEvent::ReasoningDelta { text } => vec![agent_thought_chunk(text)],
             ServerEvent::TextReplace { text } => vec![agent_message_chunk(text)],
             // ACP chunks cannot retract prior output. Surface the corrected
             // source links rather than silently discarding provider metadata.
@@ -73,9 +119,11 @@ impl EventMapper {
                 output,
                 error,
             } => {
+                // Long sessions would otherwise retain every tool input buffer.
+                let input = self.tool_inputs.remove(&id);
                 let content = vec![tool_text_content(&output)];
                 self.tool_contents.insert(id.clone(), content.clone());
-                vec![json!({
+                let mut update = json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": id,
                     "title": tool_title(&name),
@@ -86,7 +134,14 @@ impl EventMapper {
                         "output": output,
                         "error": error,
                     }
-                })]
+                });
+                if let Some(input) = input
+                    && let Some(raw_input) = parse_json_object(&input)
+                    && let Some(object) = update.as_object_mut()
+                {
+                    object.insert("rawInput".to_string(), raw_input);
+                }
+                vec![update]
             }
             ServerEvent::GeneratedImage {
                 id,
@@ -111,13 +166,22 @@ impl EventMapper {
             ServerEvent::SidePaneImages { session_id, images } if session_id == self.session_id => {
                 self.map_images(images)
             }
-            ServerEvent::Compaction { trigger, .. } if self.profile.is_extended() => vec![json!({
-                "sessionUpdate": "agent_message_chunk",
+            // A peer client's prompt on a shared session is conversation
+            // history: report it as a user message chunk so a multi-client
+            // attach shows what the other side asked.
+            ServerEvent::PeerUserMessage { content } => vec![json!({
+                "sessionUpdate": "user_message_chunk",
                 "content": {
                     "type": "text",
-                    "text": format!("\n[Jcode compacted context: {trigger}]\n"),
+                    "text": content,
                 }
             })],
+            ServerEvent::Todos {
+                session_id,
+                payload,
+                ..
+            } if session_id == self.session_id => self.todos_plan_update(&payload),
+            ServerEvent::Compaction { trigger, .. } => self.map_compaction(&trigger),
             ServerEvent::SessionRenamed { display_title, .. } => vec![json!({
                 "sessionUpdate": "session_info_update",
                 "title": display_title,
@@ -129,30 +193,284 @@ impl EventMapper {
                     "text": format!("\n[Jcode MCP status: {}]\n", servers.join(", ")),
                 }
             })],
-            ServerEvent::ReasoningDelta { text } => vec![json!({
-                "sessionUpdate": "agent_thought_chunk",
-                "content": {
-                    "type": "text",
-                    "text": text,
+            ServerEvent::MemoryInjected {
+                count,
+                entries,
+                display_prompt,
+                prompt_chars,
+                computed_age_ms,
+                prompt,
+            } => {
+                if self.notices_enabled {
+                    let mut description = format!(
+                        "{count} relevant memories injected into context ({prompt_chars} chars, {computed_age_ms}ms old)"
+                    );
+                    if let Some(display) = display_prompt
+                        && !display.is_empty()
+                    {
+                        description.push('\n');
+                        description.push_str(&display);
+                    }
+                    let mut notice = json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "Memory injected",
+                        "description": description,
+                    });
+                    notice["_meta"] = json!({
+                        "com.jcode/memoryInjection": {
+                            "count": count,
+                            "prompt_chars": prompt_chars,
+                            "computed_age_ms": computed_age_ms,
+                            "prompt": prompt,
+                            "entries": entries.map(|list| json!(list)).unwrap_or(json!([])),
+                        }
+                    });
+                    vec![notice]
+                } else {
+                    vec![agent_message_chunk(format!(
+                        "\n[Jcode memory injected: {count} memories, {prompt_chars} chars]\n"
+                    ))]
                 }
-            })],
-            ServerEvent::Todos {
-                session_id,
-                payload,
-                ..
-            } if session_id == self.session_id => plan_update(&payload).into_iter().collect(),
+            }
+            ServerEvent::MemoryActivity { activity } => {
+                let key = memory_state_key(&activity.state);
+                if self.last_memory_state == Some(key) {
+                    return Vec::new();
+                }
+                self.last_memory_state = Some(key);
+                let label = memory_state_label(&activity.state);
+                if self.notices_enabled {
+                    vec![json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "Memory activity",
+                        "description": label,
+                    })]
+                } else if matches!(
+                    activity.state,
+                    MemoryStateSnapshot::Extracting { .. }
+                        | MemoryStateSnapshot::Maintaining { .. }
+                ) {
+                    vec![agent_message_chunk(format!("\n[Jcode memory: {label}]\n"))]
+                } else {
+                    Vec::new()
+                }
+            }
+            ServerEvent::KvCacheMiss {
+                reason,
+                harness_caused,
+                missed_tokens,
+                expected_tokens,
+                read_tokens,
+                documented_cause,
+                message,
+            } => {
+                if self.notices_enabled {
+                    let mut notice = json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "KV cache miss",
+                        "description": message,
+                    });
+                    notice["_meta"] = json!({
+                        "com.jcode/kvCacheMiss": {
+                            "reason": reason,
+                            "harness_caused": harness_caused,
+                            "missed_tokens": missed_tokens,
+                            "expected_tokens": expected_tokens,
+                            "read_tokens": read_tokens,
+                            "documented_cause": documented_cause,
+                        }
+                    });
+                    vec![notice]
+                } else {
+                    vec![agent_message_chunk(format!("\n[Jcode: {message}]\n"))]
+                }
+            }
             ServerEvent::Notification {
                 from_session,
                 from_name,
                 notification_type,
                 message,
-            } => self.map_notification(
-                &from_session,
-                from_name.as_deref(),
-                &notification_type,
-                &message,
-            ),
+            } => {
+                if message.trim().is_empty() {
+                    return Vec::new();
+                }
+                let type_tag = match &notification_type {
+                    NotificationType::Message { scope, .. } => {
+                        format!("message:{}", scope.as_deref().unwrap_or(""))
+                    }
+                    NotificationType::FileConflict { .. } => "file_conflict".to_string(),
+                    NotificationType::SharedContext { .. } => "shared_context".to_string(),
+                };
+                let identity = (
+                    from_session.clone(),
+                    from_name.clone(),
+                    type_tag,
+                    message.clone(),
+                );
+                if self.last_notification.as_ref() == Some(&identity) {
+                    return Vec::new();
+                }
+                self.last_notification = Some(identity);
+                if self.notices_enabled {
+                    let title = match &notification_type {
+                        NotificationType::Message { scope, .. } => match scope.as_deref() {
+                            Some("background_task") => "Background task",
+                            Some("background_activity") => "Background activity",
+                            _ => from_name.as_deref().unwrap_or("Swarm message"),
+                        },
+                        NotificationType::FileConflict { .. } => "File conflict",
+                        NotificationType::SharedContext { .. } => "Shared context",
+                    };
+                    let title = if title.is_empty() {
+                        "Notification"
+                    } else {
+                        title
+                    };
+                    let body = super::notices::strip_repeated_heading(&message, title);
+                    let mut notice = json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": title,
+                    });
+                    let description = super::notices::markdown_to_plain_text(body);
+                    if !description.is_empty() {
+                        notice["description"] = json!(description);
+                    }
+                    // Background-task notices keep their plain-text
+                    // description for hosts that only render that, and carry
+                    // the structured id/state pair under `_meta` so capable
+                    // hosts can act on the task without parsing prose.
+                    if let NotificationType::Message {
+                        scope: Some(scope), ..
+                    } = &notification_type
+                        && scope == "background_task"
+                        && let Some(task) = background_task_meta(&message)
+                    {
+                        notice["_meta"] = task;
+                    }
+                    vec![notice]
+                } else {
+                    let title = super::notices::notification_title(
+                        &from_session,
+                        from_name.as_deref(),
+                        &notification_type,
+                    );
+                    let body = super::notices::strip_repeated_heading(&message, &title);
+                    vec![agent_message_chunk(if body.is_empty() {
+                        format!("\n[Jcode: {title}]\n")
+                    } else {
+                        format!("\n[Jcode: {title}] {body}\n")
+                    })]
+                }
+            }
             _ => Vec::new(),
+        }
+    }
+
+    /// Map a daemon compaction report. The daemon emits one event after the
+    /// compaction finished, but ACP models compactions as id-addressed
+    /// timeline entities with an in-progress phase and a terminal status, so
+    /// both updates are emitted back to back under one fresh id.
+    ///
+    /// Requires the client's `session.compaction` capability. Clients
+    /// without it keep the previous behavior: a plain agent message in the
+    /// extended profile, nothing otherwise.
+    fn map_compaction(&mut self, trigger: &str) -> Vec<Value> {
+        if !self.compaction_enabled {
+            if self.profile.is_extended() {
+                return vec![agent_message_chunk(format!(
+                    "\n[Jcode compacted context: {trigger}]\n"
+                ))];
+            }
+            return Vec::new();
+        }
+        // The sequence lives on the session-shared activity state, not on
+        // this mapper: a fresh mapper per prompt would restart a per-mapper
+        // counter and reuse ids across turns, overwriting earlier timeline
+        // entries on the client.
+        let sequence = self
+            .activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_compaction_sequence();
+        let compaction_id = format!("jcode-compaction-{}-{sequence}", self.session_id);
+        vec![
+            json!({
+                "sessionUpdate": "compaction_update",
+                "compactionId": compaction_id,
+                "status": "in_progress",
+            }),
+            json!({
+                "sessionUpdate": "compaction_update",
+                "compactionId": compaction_id,
+                "status": "completed",
+                "summary": [{
+                    "type": "text",
+                    "text": format!("Context compacted ({trigger})."),
+                }],
+            }),
+        ]
+    }
+    /// Map a daemon todo snapshot payload to an ACP `plan` update. The payload
+    /// carries `todos: [{content, status, priority, ...}]`; ACP plan entries
+    /// accept pending/in_progress/completed, so cancelled todos are dropped the
+    /// same way the TUI todo view drops them and any other status is clamped to
+    /// `pending` to stay inside the closed enum.
+    ///
+    /// A client that advertised the unstable `plan` capability must never see
+    /// the baseline `plan` update: its plan surface is the identified
+    /// `plan_update`/`plan_removed` pair, so the same todo list is reported
+    /// as one `items` plan with a stable plan id.
+    fn todos_plan_update(&mut self, payload: &str) -> Vec<Value> {
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            return Vec::new();
+        };
+        let Some(todos) = value.get("todos").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let entries: Vec<Value> = todos
+            .iter()
+            .filter(|todo| {
+                let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+                !crate::todo::todo_status_is_cancelled(status)
+            })
+            .map(|todo| {
+                let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+                let status = crate::todo::canonical_todo_status(status).unwrap_or("");
+                let status = match status {
+                    "completed" => "completed",
+                    "in_progress" => "in_progress",
+                    _ => "pending",
+                };
+                let priority = todo
+                    .get("priority")
+                    .and_then(Value::as_str)
+                    .filter(|p| matches!(*p, "high" | "medium" | "low"))
+                    .unwrap_or("medium");
+                json!({
+                    "content": todo.get("content").and_then(Value::as_str).unwrap_or(""),
+                    "status": status,
+                    "priority": priority,
+                })
+            })
+            .collect();
+        if self.plan_supported {
+            vec![json!({
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "items",
+                    "planId": "jcode-todo-plan",
+                    "entries": entries,
+                }
+            })]
+        } else {
+            vec![json!({
+                "sessionUpdate": "plan",
+                "entries": entries,
+            })]
         }
     }
 
@@ -204,6 +522,70 @@ impl EventMapper {
     }
 }
 
+fn agent_thought_chunk(text: String) -> Value {
+    json!({
+        "sessionUpdate": "agent_thought_chunk",
+        "content": {
+            "type": "text",
+            "text": text,
+        }
+    })
+}
+
+/// Extract `{taskId, state}` from a background-task notification message.
+/// The daemon renders `**Background task** `taskId` · `tool` · state · ...`,
+/// so the first backticked token is the task id and the dot-separated third
+/// segment is the terminal state. The state segment carries a display symbol
+/// (`✓ completed`, `↻ superseded`, `✗ failed`); hosts get the plain name.
+/// Only the completion header carries that state segment: progress, started,
+/// and stalled notices share the same background_task scope but describe a
+/// running task, and their parsed state would be a detail line (e.g. a
+/// percentage), not a terminal state. Those headers are matched explicitly
+/// and report `running` so a client never marks a live task finished.
+/// Unparseable messages return None and the notice ships without `_meta`.
+fn background_task_meta(message: &str) -> Option<Value> {
+    let task_id = message.split('`').nth(1)?.trim();
+    if task_id.is_empty() {
+        return None;
+    }
+    const RUNNING_HEADERS: [&str; 4] = [
+        "**Background task started**",
+        "**Background task progress**",
+        "**Background task stalled**",
+        "**Background task elapsed review**",
+    ];
+    let first_line = message.lines().next().unwrap_or(message);
+    let state = if RUNNING_HEADERS
+        .iter()
+        .any(|header| first_line.starts_with(header))
+    {
+        "running"
+    } else {
+        message
+            .split('·')
+            .nth(2)
+            .map(str::trim)
+            .map(strip_display_state_symbol)
+            .unwrap_or("completed")
+    };
+    Some(json!({
+        "com.jcode/backgroundTask": {
+            "taskId": task_id,
+            "state": state,
+        }
+    }))
+}
+
+/// Drop the display glyph the TUI renders in front of the state name so the
+/// published metadata stays machine-readable.
+fn strip_display_state_symbol(state: &str) -> &str {
+    const SYMBOLS: [&str; 5] = ["✓ ", "✗ ", "↻ ", "⏸ ", "● "];
+    SYMBOLS
+        .iter()
+        .find_map(|symbol| state.strip_prefix(symbol))
+        .unwrap_or(state)
+}
+
 fn tool_text_content(text: &str) -> Value {
     json!({
         "type": "content",
@@ -217,3 +599,7 @@ fn tool_text_content(text: &str) -> Value {
 #[cfg(test)]
 #[path = "image_tests.rs"]
 mod image_tests;
+
+#[cfg(test)]
+#[path = "event_mapper_compaction_tests.rs"]
+mod compaction_tests;

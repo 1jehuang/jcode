@@ -14,6 +14,12 @@ pub(super) struct AcpClientCapabilities {
     /// `clientCapabilities.session.notices: {}`. Without it, notifications
     /// fall back to plain agent message chunks.
     pub(super) notices: bool,
+    /// `clientCapabilities.session.compaction: {}`, gating the
+    /// `compaction_update` / `compaction_summary_chunk` variants.
+    pub(super) compaction: bool,
+    /// `clientCapabilities.plan: {}`, switching todo snapshots from the
+    /// baseline `plan` update to the identified `plan_update` form.
+    pub(super) plan: bool,
 }
 
 impl AcpClientCapabilities {
@@ -21,6 +27,12 @@ impl AcpClientCapabilities {
         let capabilities = params.get("clientCapabilities");
         Self {
             subagents: capability_enabled(capabilities.and_then(|caps| caps.get("subagents"))),
+            compaction: capability_enabled(
+                capabilities
+                    .and_then(|caps| caps.get("session"))
+                    .and_then(|session| session.get("compaction")),
+            ),
+            plan: capability_enabled(capabilities.and_then(|caps| caps.get("plan"))),
             notices: capability_enabled(
                 capabilities
                     .and_then(|caps| caps.get("session"))
@@ -40,8 +52,10 @@ fn capability_enabled(value: Option<&Value>) -> bool {
 #[derive(Debug, Default)]
 pub(super) struct SessionActivity {
     subagents: HashMap<String, AnnouncedSubagent>,
-    /// Last daemon notification mapped, to drop identical repeats.
-    pub(super) last_notification: Option<String>,
+    /// Compactions seen this session, so `compactionId`s stay unique across
+    /// prompts and mappers: `run_prompt` builds a fresh mapper per turn, so a
+    /// per-mapper counter would restart and collide on the client timeline.
+    compaction_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +120,12 @@ impl EventMapper {
 }
 
 impl SessionActivity {
+    /// Next compaction sequence number for this session, shared across
+    /// prompt and idle mappers so ids never repeat.
+    pub(super) fn next_compaction_sequence(&mut self) -> u64 {
+        self.compaction_count += 1;
+        self.compaction_count
+    }
     /// Diff a swarm snapshot against the announced roster and produce the
     /// `subagent_update`s that announce new children and patch changed ones.
     ///
@@ -238,42 +258,4 @@ fn subagent_state(status: &str) -> Value {
         "failed" | "crashed" => json!({ "state": "idle", "stopReason": "error" }),
         _ => json!({ "state": "unknown" }),
     }
-}
-
-/// Map a daemon todo card snapshot onto an ACP `plan` update. Cancelled todos
-/// are dropped, as the TUI hides them, and other statuses fall back to pending.
-pub(super) fn plan_update(payload: &str) -> Option<Value> {
-    let payload: Value = serde_json::from_str(payload).ok()?;
-    let todos = payload.get("todos")?.as_array()?;
-    let entries: Vec<Value> = todos
-        .iter()
-        .filter_map(|todo| {
-            let content = todo.get("content")?.as_str()?.trim();
-            let status = todo
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("pending");
-            let status = match status {
-                "cancelled" => return None,
-                "in_progress" | "completed" => status,
-                _ => "pending",
-            };
-            let priority = todo
-                .get("priority")
-                .and_then(Value::as_str)
-                .filter(|p| matches!(*p, "high" | "medium" | "low"))
-                .unwrap_or("medium");
-            (!content.is_empty()).then(|| {
-                json!({
-                    "content": content,
-                    "priority": priority,
-                    "status": status,
-                })
-            })
-        })
-        .collect();
-    Some(json!({
-        "sessionUpdate": "plan",
-        "entries": entries,
-    }))
 }

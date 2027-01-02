@@ -2905,7 +2905,11 @@ fn handle_server_event_inner(
             } else {
                 Vec::new()
             };
-            if matches!(role.as_str(), "system" | "background_task")
+            // The provider-facing role can stay `user` for a swarm delivery
+            // (legacy relays, phone turns with no caller id), but identified
+            // client input keeps its `user` role.
+            if (matches!(role.as_str(), "system" | "background_task")
+                || (role == "user" && client_ids.is_empty()))
                 && let Some(swarm) =
                     super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
@@ -3000,6 +3004,7 @@ fn handle_server_event_inner(
             display_prompt,
             prompt_chars: _,
             computed_age_ms,
+            entries: _,
         } => {
             // The server confirms actual context injection. A stale local
             // toggle must not hide what the model received.
