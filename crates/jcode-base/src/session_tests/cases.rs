@@ -2170,32 +2170,135 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
     let _lock = lock_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _disable = EnvVarGuard::remove("JCODE_DISABLE_POWER_INHIBIT");
+    let _prevent = EnvVarGuard::remove("JCODE_PREVENT_SLEEP_WHILE_STREAMING");
+    crate::config::invalidate_config_cache();
 
     let reason = "Jcode streaming model response";
+    // `pmset -g assertions` is system-wide: a real jcode streaming on the same
+    // machine holds an assertion with the same name. Match this process only.
+    let own_pid = format!("pid {}(", std::process::id());
+    let own_assertion = |stdout: &str| {
+        stdout
+            .lines()
+            .any(|line| line.contains(&own_pid) && line.contains(reason))
+    };
     {
         let _streaming = StreamingGuard::new("session_power");
 
-        let output = jcode_env::command("pmset")
+        let output = jcode_env::command("/usr/bin/pmset")
             .args(["-g", "assertions"])
             .output()
             .expect("pmset -g assertions should run on macOS");
         assert!(output.status.success(), "pmset should succeed");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            stdout.contains(reason),
-            "pmset output should show the streaming assertion; output was:\n{stdout}"
+            own_assertion(&stdout),
+            "pmset output should show the streaming assertion for {own_pid}; output was:\n{stdout}"
         );
     }
 
-    let output = jcode_env::command("pmset")
+    let output = jcode_env::command("/usr/bin/pmset")
         .args(["-g", "assertions"])
         .output()
         .expect("pmset -g assertions should run on macOS");
+    assert!(output.status.success(), "pmset should succeed");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        !stdout.contains(reason),
-        "streaming assertion should be released after guard drop; output was:\n{stdout}"
+        !own_assertion(&stdout),
+        "streaming assertion for {own_pid} should be released after guard drop; output was:\n{stdout}"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn streaming_guard_respects_prevent_sleep_while_streaming_false_config() {
+    let _lock = lock_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "[power]\nprevent_sleep_while_streaming = false\n",
+    )
+    .expect("write config.toml");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _disable = EnvVarGuard::remove("JCODE_DISABLE_POWER_INHIBIT");
+    let _prevent = EnvVarGuard::remove("JCODE_PREVENT_SLEEP_WHILE_STREAMING");
+    crate::config::invalidate_config_cache();
+
+    let reason = "Jcode streaming model response";
+    let own_pid = format!("pid {}(", std::process::id());
+    let session_id = "session_power_disabled";
+    let _streaming = StreamingGuard::new(session_id);
+
+    assert!(
+        crate::storage::streaming_session_ids()
+            .iter()
+            .any(|id| id == session_id),
+        "streaming marker must still be recorded when sleep prevention is disabled"
+    );
+
+    let output = jcode_env::command("/usr/bin/pmset")
+        .args(["-g", "assertions"])
+        .output()
+        .expect("pmset -g assertions should run on macOS");
+    assert!(output.status.success(), "pmset should succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout
+            .lines()
+            .any(|line| line.contains(&own_pid) && line.contains(reason)),
+        "streaming assertion must not be created when prevent_sleep_while_streaming=false:\n{stdout}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn streaming_guard_respects_prevent_sleep_env_overrides() {
+    let _lock = lock_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+
+    let reason = "Jcode streaming model response";
+    let own_pid = format!("pid {}(", std::process::id());
+
+    for (key, value, session_id) in [
+        (
+            "JCODE_PREVENT_SLEEP_WHILE_STREAMING",
+            "false",
+            "session_power_env_false",
+        ),
+        (
+            "JCODE_DISABLE_POWER_INHIBIT",
+            "1",
+            "session_power_env_disable",
+        ),
+    ] {
+        let _disable = EnvVarGuard::remove("JCODE_DISABLE_POWER_INHIBIT");
+        let _prevent = EnvVarGuard::remove("JCODE_PREVENT_SLEEP_WHILE_STREAMING");
+        let _override = EnvVarGuard::set(key, value);
+        crate::config::invalidate_config_cache();
+
+        let _streaming = StreamingGuard::new(session_id);
+        assert!(
+            crate::storage::streaming_session_ids()
+                .iter()
+                .any(|id| id == session_id),
+            "streaming marker must still be recorded when {key}={value}"
+        );
+
+        let output = jcode_env::command("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .expect("pmset -g assertions should run on macOS");
+        assert!(output.status.success(), "pmset should succeed");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout
+                .lines()
+                .any(|line| line.contains(&own_pid) && line.contains(reason)),
+            "streaming assertion must not be created when {key}={value}:\n{stdout}"
+        );
+    }
 }
 
 /// Issue #432: `/rewind N` must interpret N against the same numbered list the
