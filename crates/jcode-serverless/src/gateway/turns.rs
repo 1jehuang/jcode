@@ -199,20 +199,16 @@ pub(super) async fn respond_snapshot(
     partial: bool,
     receipts: &response_usage::ReceiptHeaders,
 ) -> Result<()> {
-    let mut projection = String::new();
+    let mut projection = String::from("Cache-Control: no-store\r\n");
     if partial && let Some((events, text)) = receipts.after() {
-        projection = format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n");
+        projection.push_str(&format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n"));
     }
     if !receipts.serving_model {
         progress.served_model = None;
     }
-    result_response(
-        stream,
-        "202 Accepted",
-        &projection,
-        &serde_json::to_vec(&progress)?,
-    )
-    .await
+    progress
+        .write_snapshot(stream, "202 Accepted", &projection)
+        .await
 }
 
 async fn result_response(

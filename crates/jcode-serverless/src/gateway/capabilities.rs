@@ -8,6 +8,9 @@ pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
 pub const CAP_MOBILE_OWNER_V1: &str = "mobile.owner.v1";
 /// Observe an original hosted session and continue only its verified revision.
 pub const CAP_NATIVE_CONTINUITY_V1: &str = "native.continuity.v1";
+/// Preserve exact stopped-attempt admission across rolls. The capability
+/// alone never authorizes a send: each chat needs its own after_turn_id.
+const CAP_NATIVE_AFTER_TURN_V1: &str = "native.after_turn.v1";
 /// Explicitly shared, account-verified laptop workers for direct Cloud chats.
 pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
 /// A separate, locally enrolled computer for account-verified hosted turns.
@@ -58,6 +61,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_MOBILE_CLOUD_V1,
     CAP_MOBILE_OWNER_V1,
     CAP_NATIVE_CONTINUITY_V1,
+    CAP_NATIVE_AFTER_TURN_V1,
     CAP_MOBILE_DEVICE_V1,
     CAP_OWNER_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,
@@ -110,6 +114,7 @@ pub(super) fn advertised(handlers: &super::GatewayHandlers) -> Vec<&'static str>
             CAP_MOBILE_CLOUD_V1
             | super::upgrade::MOBILE
             | CAP_NATIVE_CONTINUITY_V1
+            | CAP_NATIVE_AFTER_TURN_V1
             | CAP_SANDBOX_GITHUB_V1 => mobile,
             _ => true,
         })

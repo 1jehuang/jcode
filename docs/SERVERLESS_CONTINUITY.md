@@ -66,12 +66,17 @@ result must not trigger an automatic copy, a different computer or a retry.
    holder. `ready` requires a committed checkpoint matching the transcript tip
    and a supported execution mode. A pending handoff, failed or interrupted
    attempt, unknown outcome, unsupported mode or legacy checkpoint blocks
-   continuation. A read conflict during a transition is not permission to send.
+   continuation of that attempt. A read conflict never authorizes sending.
+   A blocked mobile view can separately offer `after_turn_id` for a **new**
+   message. Without that field, do not infer permission from a lost lease,
+   elapsed time, a computer heartbeat or `native.after_turn.v1` in health.
 4. An explicit send checks the login, tab, draft, outstanding deliveries,
    offline relay, provider and current revision. `POST /v1/mobile/native-turn`
-   accepts only the session ID, committed revision, new content and optional
+   accepts the session ID, committed revision, new content and optional
    `images` (up to four validated MIME/base64 pairs), with a fresh turn UUID
-   in the headers. The gateway checks again under the
+   in the headers. After a stopped turn, include the exact `after_turn_id`
+   and omit the revision only when there was no prior commit. Neither ID
+   acknowledges tool effects. The gateway checks again under the
    desktop's session lease. Acceptance is not completion. The phone never
    supplies history, policy, a worker binding or an execution result.
 5. The desktop view returns at most 32 contiguous identified committed pairs.
