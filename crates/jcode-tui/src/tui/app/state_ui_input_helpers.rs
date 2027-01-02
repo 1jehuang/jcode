@@ -534,6 +534,26 @@ impl App {
             return self.rank_suggestions(input, topics);
         }
 
+        if prefix.starts_with("/overview ") {
+            return self.rank_suggestions(
+                input,
+                vec![
+                    (
+                        "/overview status".into(),
+                        "Show the current info panel style",
+                    ),
+                    (
+                        "/overview on".into(),
+                        "One consolidated Overview panel in the margins",
+                    ),
+                    (
+                        "/overview off".into(),
+                        "Separate widgets each dock on their own",
+                    ),
+                ],
+            );
+        }
+
         if prefix.starts_with("/colors ") || prefix.starts_with("/color ") {
             let base = if prefix.starts_with("/color ") {
                 "/color"

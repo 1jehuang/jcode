@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "todos_overview_tests.rs"]
+mod overview_summary;
+
 #[test]
 fn live_status_elapsed_and_tokens_invalidate_pinned_payload() {
     let mut agent = crate::tui::ui::TodoCardAgent {

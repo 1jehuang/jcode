@@ -9,7 +9,13 @@
 
 use crate::auth;
 use crate::provider_activity::UsageDestination;
+mod constructors;
+mod effort;
 use anyhow::{Context, Result};
+use effort::{ClaudeOutputConfig, ClaudeThinking, claude_reasoning_parts};
+// The included `effort_tests.rs` resolves these through `super::*`.
+#[cfg(test)]
+use effort::{CLAUDE_THINKING_ANSWER_HEADROOM, normalized_memory_effort};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -38,8 +44,12 @@ const CLAUDE_API_URL: &str = "https://api.anthropic.com/v1/messages?beta=true";
 const CLAUDE_API_KEY_URL: &str = "https://api.anthropic.com/v1/messages";
 
 /// Beta headers required for OAuth. No `claude-code-*` beta, see
-/// `ANTHROPIC_OAUTH_BETA_HEADERS` in jcode-provider-core.
-const OAUTH_BETA_HEADERS: &str = "oauth-2025-04-20";
+/// `ANTHROPIC_OAUTH_BETA_HEADERS` in jcode-provider-core. When
+/// `agents.memory_effort` adds `output_config` effort or manual thinking, the
+/// request also needs the effort/thinking betas (mirrors the runtime's
+/// header handling).
+const OAUTH_BETA_HEADERS: &str =
+    "oauth-2025-04-20,effort-2025-11-24,interleaved-thinking-2025-05-14";
 
 /// Billing attribution block that Claude subscription (OAuth) requests need.
 /// Anthropic strips it before the model sees it. No identity sentence is sent,
@@ -157,145 +167,6 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Create a new sidecar client, auto-selecting the best available backend.
-    /// Prefers OpenAI (GPT-5.6 Luna with no reasoning) if creds exist, falls back to Claude.
-    pub fn new() -> Self {
-        let configured_model = crate::config::config().agents.memory_model.clone();
-        Self::with_configured_model(configured_model)
-    }
-
-    pub fn for_session(session: &crate::session::Session) -> Self {
-        let model = session
-            .effective_agent_model("memory", crate::config::Config::load().agents.memory_model);
-        let inherit = model.as_deref() == Some("inherit");
-        let model = if inherit {
-            session.model.clone()
-        } else {
-            model
-        };
-        if let Some(model) = model.as_deref()
-            && let Some(provider) = crate::provider::active_provider_fork()
-        {
-            let request = if inherit {
-                crate::provider::MultiProvider::model_switch_request_for_session_route(
-                    model,
-                    session.provider_key.as_deref(),
-                    session.route_api_method.as_deref(),
-                )
-            } else {
-                model.to_string()
-            };
-            if crate::provider::set_model_with_auth_refresh(provider.as_ref(), &request).is_ok() {
-                return Self {
-                    client: crate::provider::shared_http_client(),
-                    model: provider.model(),
-                    max_tokens: DEFAULT_MAX_TOKENS,
-                    backend: SidecarBackend::Provider,
-                    provider: Some(provider),
-                    reasoning_override: None,
-                };
-            }
-        }
-        // No live routing provider: retain extraction auto-selection as fallback
-        // for unsupported coordinator models and strip transport prefixes for
-        // the dedicated OpenAI/Claude clients.
-        let model = model.map(|model| {
-            model
-                .split_once(':')
-                .map(|(_, id)| id.to_string())
-                .unwrap_or(model)
-        });
-        Self::with_configured_model(model)
-    }
-
-    fn with_configured_model(configured_model: Option<String>) -> Self {
-        let (backend, model, provider) = if let Some(model) = configured_model {
-            match crate::provider::provider_for_model(&model) {
-                Some("openai") => (SidecarBackend::OpenAI, model, None),
-                Some("claude") => (SidecarBackend::Claude, model, None),
-                _ => {
-                    crate::logging::warn(&format!(
-                        "Ignoring unsupported memory sidecar model override '{}'; expected an OpenAI or Claude model",
-                        model
-                    ));
-                    Self::auto_select_backend()
-                }
-            }
-        } else {
-            Self::auto_select_backend()
-        };
-
-        Self {
-            client: crate::provider::shared_http_client(),
-            model,
-            max_tokens: DEFAULT_MAX_TOKENS,
-            backend,
-            provider,
-            reasoning_override: None,
-        }
-    }
-
-    /// Pick the best available sidecar backend.
-    ///
-    /// Preference order:
-    /// 1. OpenAI GPT-5.6 Luna at reasoning=none if Codex creds exist.
-    /// 2. Claude haiku (dedicated fast/cheap OAuth path) if Claude creds exist.
-    /// 3. The live agent provider (works for EVERY provider jcode supports:
-    ///    Copilot, Antigravity, Gemini, Cursor, Bedrock, OpenRouter, and even
-    ///    OpenAI/Claude API-key setups), dispatched via `complete_simple`.
-    ///
-    /// Only when no provider is registered at all do we fall back to Claude,
-    /// which then fails on use with a clear credentials error.
-    fn auto_select_backend() -> (
-        SidecarBackend,
-        String,
-        Option<Arc<dyn crate::provider::Provider>>,
-    ) {
-        if auth::codex::load_credentials().is_ok() {
-            (
-                SidecarBackend::OpenAI,
-                SIDECAR_OPENAI_MODEL.to_string(),
-                None,
-            )
-        } else if auth::claude::load_credentials().is_ok() {
-            (
-                SidecarBackend::Claude,
-                SIDECAR_CLAUDE_MODEL.to_string(),
-                None,
-            )
-        } else if let Some(provider) = crate::provider::active_provider_fork() {
-            // Dispatch through whatever provider the user is running on. The
-            // model string is informational here; the provider already has the
-            // user's selected model and routes accordingly.
-            (SidecarBackend::Provider, provider.model(), Some(provider))
-        } else {
-            // No credentials and no live provider: default to Claude so the
-            // eventual error message is actionable.
-            (
-                SidecarBackend::Claude,
-                SIDECAR_CLAUDE_MODEL.to_string(),
-                None,
-            )
-        }
-    }
-
-    /// Whether a usable LLM backend is actually reachable for the sidecar right
-    /// now. Unlike [`Sidecar::auto_select_backend`] this does NOT fall back to a
-    /// Claude placeholder when nothing is logged in: it returns `true` only when
-    /// real Codex/Claude credentials exist or a live agent provider is
-    /// registered.
-    ///
-    /// Re-evaluated live (reads credentials/provider state on each call) so that
-    /// adding or removing a login is reflected without a restart. This is the
-    /// signal the memory system uses to decide whether the LLM precision judge
-    /// can run; if it returns `false`, memory's sidecar mode is treated as
-    /// unavailable rather than silently degrading to the no-LLM path.
-    pub fn llm_backend_available() -> bool {
-        auth::codex::load_credentials().is_ok()
-            || auth::claude::load_credentials().is_ok()
-            || crate::provider::active_provider_fork().is_some()
-    }
-
     /// Return the currently selected sidecar model name.
     pub fn model_name(&self) -> &str {
         &self.model
@@ -585,16 +456,23 @@ impl Sidecar {
         let creds = auth::claude::load_credentials()
             .context("Failed to load Claude credentials for sidecar")?;
 
+        let (thinking, output_config, request_max_tokens) = claude_reasoning_parts(
+            &self.model,
+            self.reasoning_override.as_deref(),
+            self.max_tokens,
+        );
         let label = crate::provider_activity::anthropic_credential_label(true, &creds.access_token);
         let destination = UsageDestination::anthropic(true, label.as_deref());
         let request = ClaudeMessagesRequest {
             model: &self.model,
-            max_tokens: self.max_tokens,
+            max_tokens: request_max_tokens,
             system: build_claude_system_param(system),
             messages: vec![ClaudeMessage {
                 role: "user",
                 content: user_message,
             }],
+            thinking,
+            output_config,
         };
 
         let builder = crate::provider::anthropic::apply_oauth_attribution_headers(
@@ -631,22 +509,36 @@ impl Sidecar {
         user_message: &str,
         api_key: &str,
     ) -> Result<String> {
+        let (thinking, output_config, request_max_tokens) = claude_reasoning_parts(
+            &self.model,
+            self.reasoning_override.as_deref(),
+            self.max_tokens,
+        );
         let request = ClaudeMessagesRequest {
             model: &self.model,
-            max_tokens: self.max_tokens,
+            max_tokens: request_max_tokens,
             system: build_claude_api_key_system_param(system),
             messages: vec![ClaudeMessage {
                 role: "user",
                 content: user_message,
             }],
+            thinking,
+            output_config,
         };
 
+        // Manual/adaptive thinking needs the interleaved-thinking beta
+        // (mirrors the runtime's `anthropic_beta_header_with_thinking`).
+        let api_key_betas = if request.thinking.is_some() {
+            "prompt-caching-2024-07-31,interleaved-thinking-2025-05-14"
+        } else {
+            "prompt-caching-2024-07-31"
+        };
         let builder = self
             .client
             .post(CLAUDE_API_KEY_URL)
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
-            .header("anthropic-beta", "prompt-caching-2024-07-31")
+            .header("anthropic-beta", api_key_betas)
             .header("content-type", "application/json")
             .json(&request);
         drop(request);
@@ -874,6 +766,10 @@ struct ClaudeMessagesRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<ClaudeApiSystem<'a>>,
     messages: Vec<ClaudeMessage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<ClaudeThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<ClaudeOutputConfig>,
 }
 
 #[derive(Serialize)]
@@ -921,6 +817,69 @@ mod tests {
     use super::*;
     use crate::auth::codex;
     use std::ffi::OsString;
+    include!("sidecar/effort_tests.rs");
+
+    /// A stub whose set_reasoning_effort records the request, so tests can
+    /// verify the sidecar pins `agents.memory_effort` on the fork. The fork
+    /// shares the recorder so the test observes what the sidecar's fork got.
+    #[derive(Default)]
+    struct EffortRecordingStub {
+        set_effort: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        rejected: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for EffortRecordingStub {
+        async fn complete(
+            &self,
+            _messages: &[crate::message::Message],
+            _tools: &[crate::message::ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            let stream = futures::stream::once(async {
+                Ok(jcode_message_types::StreamEvent::TextDelta(
+                    "ok".to_string(),
+                ))
+            });
+            Ok(Box::pin(stream))
+        }
+
+        fn name(&self) -> &str {
+            "effort-stub"
+        }
+
+        fn model(&self) -> String {
+            "effort-stub-model".to_string()
+        }
+
+        fn set_model(&self, _model: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+            std::sync::Arc::new(EffortRecordingStub {
+                set_effort: std::sync::Arc::clone(&self.set_effort),
+                rejected: std::sync::atomic::AtomicBool::new(
+                    self.rejected.load(std::sync::atomic::Ordering::Relaxed),
+                ),
+            })
+        }
+
+        fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+            if self.rejected.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("stub rejects efforts");
+            }
+            *self.set_effort.lock().unwrap() = Some(effort.to_string());
+            Ok(())
+        }
+    }
+
+    impl EffortRecordingStub {
+        fn recorded_effort(&self) -> Option<String> {
+            self.set_effort.lock().unwrap().clone()
+        }
+    }
 
     #[tokio::test]
     async fn openai_private_request_preserves_wire_body_headers_and_results() {
@@ -1253,7 +1212,7 @@ mod tests {
         })
         .expect("write Claude test auth");
 
-        let sidecar = Sidecar::with_configured_model(None);
+        let sidecar = Sidecar::with_configured_model(None, None);
         assert_eq!(sidecar.backend, SidecarBackend::OpenAI);
         assert_eq!(sidecar.model, SIDECAR_OPENAI_MODEL);
         codex::set_active_account_override(None);
@@ -1457,7 +1416,7 @@ mod tests {
             reply: "[2,1]".to_string(),
         }));
 
-        let sidecar = Sidecar::with_configured_model(None);
+        let sidecar = Sidecar::with_configured_model(None, None);
         assert_eq!(
             sidecar.backend_name(),
             "provider",
@@ -1485,7 +1444,7 @@ mod tests {
             name: "configured-profile",
             reply: "configured-profile-response".to_string(),
         }));
-        let sidecar = Sidecar::with_configured_model(None);
+        let sidecar = Sidecar::with_configured_model(None, None);
 
         // Model switches and catalog refreshes can replace the process-global
         // provider while a background memory request is queued. Dispatch must
@@ -1536,7 +1495,7 @@ mod tests {
                 name: provider,
                 reply: "[1]".to_string(),
             }));
-            let sidecar = Sidecar::with_configured_model(None);
+            let sidecar = Sidecar::with_configured_model(None, None);
             assert_eq!(
                 sidecar.backend_name(),
                 "provider",
@@ -1587,6 +1546,8 @@ mod tests {
                         role: "user",
                         content: "hello\n\"world\"",
                     }],
+                    thinking: None,
+                    output_config: None,
                 };
                 let builder = reqwest::Client::new()
                     .post("http://127.0.0.1/unused")

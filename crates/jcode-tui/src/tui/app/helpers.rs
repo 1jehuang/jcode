@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 mod clipboard_helper;
+mod memory_snapshot;
+pub(super) use memory_snapshot::overview_memory_rows_cached;
 mod git_line_cache;
 #[cfg_attr(test, allow(dead_code))]
 mod git_watch;
@@ -230,6 +232,135 @@ pub(crate) fn clear_todos_cache_for_tests() {
     }
 }
 
+/// Compact TODO counts for the Overview row, through the same
+/// stale-while-revalidate `TODOS_CACHE` the todos view goals path uses, so a
+/// local todo write (invalidated on the `todo` tool call) reaches the row
+/// immediately and the frame thread never reads the todo store directly.
+/// Mirrors the status vocabulary of `build_todos_view_markdown`.
+pub(super) fn overview_todos_summary(
+    session_id: Option<&str>,
+) -> Option<crate::tui::info_widget::TodosSummary> {
+    if crate::tui::is_ssh_remote() || session_id.is_none() {
+        return None;
+    }
+    let session_id = session_id?;
+    #[cfg(not(test))]
+    const TTL: Duration = Duration::from_secs(1);
+
+    fn summarize(todos: &[TodoItem]) -> Option<crate::tui::info_widget::TodosSummary> {
+        if todos.is_empty() {
+            return None;
+        }
+        let blocked = todos
+            .iter()
+            .filter(|todo| todo.status != "completed" && !todo.blocked_by.is_empty())
+            .count();
+        Some(crate::tui::info_widget::TodosSummary {
+            total: todos.len(),
+            completed: todos
+                .iter()
+                .filter(|todo| todo.status == "completed")
+                .count(),
+            in_progress: todos
+                .iter()
+                .filter(|todo| todo.status == "in_progress")
+                .count(),
+            pending: todos.iter().filter(|todo| todo.status == "pending").count(),
+            blocked,
+        })
+    }
+
+    // Tests never touch the refresh path (see `spawn_ambient_info_refresh`);
+    // they seed the cache explicitly.
+    #[cfg(test)]
+    {
+        TODOS_CACHE
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(session_id).cloned())
+            .map(|(_, todos, _, _)| todos)
+            .and_then(|todos| summarize(&todos))
+    }
+
+    #[cfg(not(test))]
+    {
+        use std::time::Instant;
+
+        // Refresh the whole entry (todos + goals), like the seeded gather, so
+        // the cache stays consistent for every consumer.
+        fn refresh_entry(session_id: &str) {
+            let todos = crate::todo::load_todos(session_id).unwrap_or_default();
+            let goals = crate::todo::load_goals(session_id).unwrap_or_default();
+            if let Ok(mut cache) = TODOS_CACHE.lock() {
+                cache.insert(
+                    session_id.to_string(),
+                    (Instant::now(), todos, goals, false),
+                );
+            }
+        }
+
+        if let Ok(mut cache) = TODOS_CACHE.lock()
+            && let Some((ts, todos, _goals, refreshing)) = cache.get_mut(session_id)
+        {
+            if ts.elapsed() < TTL || *refreshing {
+                return summarize(todos);
+            }
+            let stale = summarize(todos);
+            *refreshing = true;
+            let session_id = session_id.to_string();
+            std::thread::spawn(move || refresh_entry(&session_id));
+            stale
+        } else {
+            let session_id = session_id.to_string();
+            if let Ok(mut cache) = TODOS_CACHE.lock() {
+                cache.insert(
+                    session_id.clone(),
+                    (
+                        backdated_now(TTL + Duration::from_secs(1)),
+                        Vec::new(),
+                        Vec::new(),
+                        true,
+                    ),
+                );
+            }
+            std::thread::spawn(move || refresh_entry(&session_id));
+            None
+        }
+    }
+}
+
+/// TODO rows for the Overview's closing list, from the same stale-while-revalidate
+/// `TODOS_CACHE` as the summary row. Only content text and status cross into
+/// the widget data; identity stays in the store.
+pub(super) fn overview_todo_rows(
+    session_id: Option<&str>,
+) -> Vec<crate::tui::info_widget::TodoRow> {
+    if crate::tui::is_ssh_remote() {
+        return Vec::new();
+    }
+    let Some(session_id) = session_id else {
+        return Vec::new();
+    };
+    let todos = TODOS_CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(session_id).map(|(_, todos, _, _)| todos.clone()));
+    let Some(todos) = todos else {
+        return Vec::new();
+    };
+    todos
+        .into_iter()
+        .map(|todo: TodoItem| {
+            let blocked = todo.status != "completed" && !todo.blocked_by.is_empty();
+            crate::tui::info_widget::TodoRow {
+                content: todo.content,
+                status: todo.status,
+                blocked,
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub(super) struct CachedContextSnapshot {
     pub session_key: String,
@@ -402,15 +533,11 @@ pub(super) fn format_tokens(tokens: u64) -> String {
     }
 }
 
-/// Test-only clipboard sink.
-///
-/// A headless CI runner has no Wayland socket, no X11 display, and a
-/// non-terminal stdout, so every real clipboard path correctly fails and
-/// `copy_to_clipboard` returns false. Tests that only care about shortcut
-/// wiring (does Alt+S reach the copy handler with the right text?) then fail
-/// for an environment reason rather than a code reason. Capturing into this
-/// sink lets those tests assert the wiring *and* the copied text without
-/// depending on a desktop session (refs #596).
+/// Test-only clipboard sink. A headless CI runner has no Wayland socket, no
+/// X11 display, and non-terminal stdout, so every real clipboard path fails
+/// and `copy_to_clipboard` returns false; shortcut-wiring tests would then
+/// fail for environment reasons. Capturing here lets them assert the wiring
+/// and the copied text without a desktop session (refs #596).
 #[cfg(test)]
 static TEST_CLIPBOARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -446,22 +573,13 @@ fn is_remote_ssh_session() -> bool {
     jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok()
 }
 
-/// Runs the session-appropriate copy chain and reports its outcome.
-///
-/// The *order* is the contract (it is what the original bug violated):
-///
-/// - **Remote (SSH) session**: OSC 52 runs first, because it is the only path
-///   to the user's (client-side) clipboard, and the native server-side
-///   clipboard (NSPasteboard / Win32) would otherwise succeed headless and
-///   short-circuit the chain. The local clipboard is then also filled so
-///   paste inside jcode keeps working. If OSC 52 is unavailable (e.g. stdout
-///   is not a TTY), the local clipboard is still the fallback.
-/// - **Local session**: the native clipboard is authoritative and OSC 52 only
-///   runs if it fails (a working native clipboard must not emit terminal
-///   escape sequences).
-///
-/// The writers are closures so the order can be unit-tested with stubs,
-/// without touching any real clipboard.
+/// Runs the session-appropriate copy chain and reports its outcome. The
+/// *order* is the contract (what the original bug violated): remote (SSH)
+/// sessions run OSC 52 first (only path to the client clipboard; the native
+/// server clipboard would succeed headless and short-circuit) then fill the
+/// local clipboard for in-app paste; local sessions trust the native
+/// clipboard and run OSC 52 only on failure. Writers are closures so the
+/// order is unit-testable with stubs.
 fn run_copy_chain(
     remote: bool,
     mut osc52: impl FnMut() -> bool,
@@ -557,15 +675,11 @@ fn copy_to_local_macos_clipboard(text: &str) -> bool {
 /// is authoritative and OSC 52 is the final fallback (see
 /// [`copy_to_local_clipboard`] for the per-platform native chain).
 pub(crate) fn copy_to_clipboard(text: &str) -> bool {
-    // Under test, never touch the OS clipboard. Beyond making results identical
-    // on a desktop and a headless runner, the Linux path below spawns `wl-copy`,
-    // which forks a clipboard server that does not exit; waiting on it hangs the
-    // test binary indefinitely. Tests that assert copied text call
-    // `capture_clipboard_for_tests` first and then read the sink; tests that
-    // only assert "a copy happened" get a truthy result either way.
-    //
-    // The OS paths are cfg'd out (not merely skipped) so the test build does
-    // not carry an unreachable tail after this block's `return`.
+    // Under test, never touch the OS clipboard: besides identical results on
+    // desktop vs headless, the Linux path spawns `wl-copy`, which forks a
+    // clipboard server that never exits and would hang the test binary.
+    // Tests asserting copied text call `capture_clipboard_for_tests` first;
+    // the OS paths are cfg'd out so the test build carries no dead tail.
     #[cfg(test)]
     {
         if let Ok(mut sink) = TEST_CLIPBOARD.lock() {
@@ -1058,13 +1172,10 @@ fn resumed_window_title(session_id: &str) -> String {
     )
 }
 
-/// Open `session_id` in a new terminal window.
-///
-/// Routes through `terminal_launch` on every platform. This used to be a
-/// hardcoded `Ok(false)` off Unix, which made `/judge`, `/fork`, `/review`,
-/// `/transfer` and crash-restore silently print "No terminal found" on Windows
-/// even though the launcher already had Windows Terminal / Alacritty / WezTerm
-/// detection plus a `cmd /C start` fallback (see #715).
+/// Open `session_id` in a new terminal window, routed through
+/// `terminal_launch` on every platform. This used to be a hardcoded `Ok(false)`
+/// off Unix, printing "No terminal found" on Windows despite the launcher
+/// already having terminal detection plus a `cmd /C start` fallback (#715).
 pub(super) fn spawn_in_new_terminal(
     exe: &Path,
     session_id: &str,
@@ -1236,16 +1347,11 @@ pub(super) fn gather_git_info() -> Option<GitInfo> {
 
     const TTL: Duration = Duration::from_secs(5);
 
-    // Tests never probe the live repository. The probe runs on a background
-    // thread and writes its answer into this process-global cache, so the
-    // first test to call this gets `None` while every later test in the same
-    // binary silently inherits the developer's real branch and dirty counts.
-    // That made frame assertions depend on how many tests ran before them and
-    // on whether the checkout happened to be clean.
-    //
-    // Tests that want git data seed it explicitly with
-    // `seed_git_info_cache_for_tests`, which marks the entry `refreshing` and
-    // is honored by the read below.
+    // Tests never probe the live repository: the background probe writes this
+    // process-global cache, so the first test gets `None` and later ones
+    // silently inherit the developer's real branch and dirty counts, making
+    // frame assertions order- and dirt-dependent. Tests seed explicitly via
+    // `seed_git_info_cache_for_tests` (marks the entry `refreshing`).
     #[cfg(test)]
     {
         return GIT_INFO_CACHE
@@ -1347,13 +1453,10 @@ fn run_git_info_refresh() {
 }
 
 /// Start the git probe and give it up to `budget` to land before returning.
-///
-/// Called once just before the first frame. The probe usually finishes in a
-/// couple of tens of milliseconds, so a short bounded wait lets the very first
-/// frame already show the branch, dirty counts, and commits instead of
-/// painting without them and growing a git section ~100ms later. If git is
-/// slow (huge repo, cold cache, network filesystem) the wait times out and the
-/// result arrives through the normal `GitInfoRefreshed` wake.
+/// Called once before the first frame: the probe usually lands in tens of
+/// milliseconds, so a short wait lets that frame already show branch, dirty
+/// counts, and commits. Slow git times out and arrives via the normal
+/// `GitInfoRefreshed` wake.
 pub(crate) fn prime_git_info(budget: Duration) {
     #[cfg(not(test))]
     {
@@ -1491,15 +1594,12 @@ pub(super) fn gather_ambient_info(ambient_enabled: bool) -> Option<AmbientWidget
     stale
 }
 
-/// Refresh the ambient cache off the render path.
-///
-/// Under `cfg(test)` there is no render loop to serve, and the background
-/// refresh is exactly what makes the suite parallel-unsafe: it re-reads the
-/// queue under whatever `JCODE_HOME` is current when the thread runs, not when
-/// it was queued, so an in-flight refresh can overwrite the cleared process
-/// cache with data loaded from another test's temp home (upstream #596). The
-/// synchronous tests read via `gather_ambient_info_inner` directly, so keeping
-/// the refresh inline under tests is both correct and deterministic.
+/// Refresh the ambient cache off the render path. Under `cfg(test)` the
+/// background refresh is what makes the suite parallel-unsafe: it re-reads
+/// under whatever `JCODE_HOME` is live when the thread runs, so an in-flight
+/// refresh can overwrite the cleared cache with another test's temp home
+/// (upstream #596). Tests read `gather_ambient_info_inner` directly, so an
+/// inline refresh under tests is correct and deterministic.
 fn spawn_ambient_info_refresh(ambient_enabled: bool) {
     #[cfg(test)]
     {

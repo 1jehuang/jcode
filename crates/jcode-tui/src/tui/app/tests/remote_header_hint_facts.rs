@@ -522,7 +522,10 @@ fn serverless_live_identity_repaints_router_and_usage() {
         let data = app.info_widget_data();
         assert_eq!(data.auth_method, AuthMethod::OpenAIApiKey);
         assert_eq!(data.usage_info.unwrap().provider, UsageProvider::CostBased);
-        assert!(overview(&app).contains("API key · 42 in + 0 out"));
+        // The base contract never presents a default-zero subtotal as a
+        // session price, so an unpriced CostBased report keeps the token
+        // counts and the "price unknown" caveat instead of `$0.0000`.
+        assert!(overview(&app).contains("API key · 42 in + 0 out · price unknown"));
         app.status_notice = None;
         assert!(!app.handle_server_event(update(2, None), &mut remote));
         assert!(app.status_notice.is_none());

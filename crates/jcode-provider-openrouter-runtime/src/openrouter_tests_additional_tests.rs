@@ -97,6 +97,7 @@ fn named_openai_compatible_provider_exposes_static_models_as_routes() {
         model_catalog: true,
         default_model: Some("glm-51-nvfp4".to_string()),
         models: vec![jcode_base::config::NamedProviderModelConfig {
+            name: None,
             id: "glm-51-nvfp4".to_string(),
             ..Default::default()
         }],

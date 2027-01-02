@@ -268,3 +268,108 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
                 && span.style.add_modifier.contains(Modifier::UNDERLINED))
     );
 }
+
+#[test]
+fn model_picker_renders_configured_short_label_instead_of_raw_id() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.label-gw]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.label-gw.models]]
+id = "vendor/my-model"
+name = "Juno"
+
+[providers.other-gw]
+type = "openai-compatible"
+base_url = "https://gateway-b.example.test/v1"
+
+[[providers.other-gw.models]]
+id = "vendor/my-model"
+name = "Vela"
+"#,
+    )
+    .expect("write config");
+
+    let mut state = model_picker_state();
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].name = "vendor/my-model".to_string();
+    picker.entries[0].options[0].provider = "label-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:label-gw".to_string();
+
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Juno"),
+        "configured label should be rendered:\n{text}"
+    );
+    assert!(
+        !text.contains("vendor/my-model"),
+        "raw id should not be the visible row title:\n{text}"
+    );
+
+    // Removing the env marker does not un-configure the profile: the config
+    // cache still resolves `label-gw`'s label for this row, so the visible
+    // text must stay `Juno`.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Juno"),
+        "configured label survives without the env marker:\n{text}"
+    );
+
+    // A row from a provider without any configured label keeps the raw id.
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].options[0].provider = "foreign-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:foreign-gw".to_string();
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("vendor/my-model"),
+        "a provider without a configured label keeps the raw id:\n{text}"
+    );
+
+    // Two profiles naming the same wire id must not fight over the row: with
+    // `label-gw` active locally, a row owned by `other-gw` shows `other-gw`'s
+    // label, never the ambient profile's.
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].options[0].provider = "other-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:other-gw".to_string();
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Vela"),
+        "the row's own provider label wins over the ambient profile:\n{text}"
+    );
+    assert!(
+        !text.contains("Juno"),
+        "the locally active profile must not stamp its name on another\n        profile's row:\n{text}"
+    );
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    if let Some(prev_marker) = prev_marker {
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", prev_marker);
+    } else {
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    }
+    crate::config::Config::invalidate_cache();
+}

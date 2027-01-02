@@ -487,8 +487,10 @@ fn test_copy_selection_mouse_drag_extracts_expected_multiline_range() {
     let _print_end_col = (print_text.find(");").expect("print end") + 2) as u16;
 
     let base_y = layout.messages_area.y;
-    let start_row = base_y + (fn_line_idx - visible_start) as u16;
-    let end_row = base_y + (print_line_idx - visible_start) as u16;
+    let start_row = crate::tui::ui::copy_viewport_display_row_for_line(fn_line_idx)
+        .unwrap_or(base_y + (fn_line_idx - visible_start) as u16);
+    let end_row = crate::tui::ui::copy_viewport_display_row_for_line(print_line_idx)
+        .unwrap_or(base_y + (print_line_idx - visible_start) as u16);
 
     let start_x = (layout.messages_area.x..layout.messages_area.x + layout.messages_area.width)
         .find(|&column| {
@@ -564,7 +566,8 @@ fn test_copy_selection_mouse_click_does_not_enter_mode() {
         })
         .expect("println line");
 
-    let row = layout.messages_area.y + (target.0 - visible_start) as u16;
+    let row = crate::tui::ui::copy_viewport_display_row_for_line(target.0)
+        .unwrap_or(layout.messages_area.y + (target.0 - visible_start) as u16);
     let col = (layout.messages_area.x..layout.messages_area.x + layout.messages_area.width)
         .find(|&column| {
             crate::tui::ui::copy_viewport_point_from_screen(column, row)
@@ -621,8 +624,10 @@ fn test_copy_selection_mouse_drag_auto_copies_and_keeps_highlight() {
     let fn_col = unicode_width::UnicodeWidthStr::width(&fn_text[..fn_byte]) as u16;
 
     let base_y = layout.messages_area.y;
-    let start_row = base_y + (fn_line_idx - visible_start) as u16;
-    let end_row = base_y + (print_line_idx - visible_start) as u16;
+    let start_row = crate::tui::ui::copy_viewport_display_row_for_line(fn_line_idx)
+        .unwrap_or(base_y + (fn_line_idx - visible_start) as u16);
+    let end_row = crate::tui::ui::copy_viewport_display_row_for_line(print_line_idx)
+        .unwrap_or(base_y + (print_line_idx - visible_start) as u16);
 
     let start_x = (layout.messages_area.x..layout.messages_area.x + layout.messages_area.width)
         .find(|&column| {

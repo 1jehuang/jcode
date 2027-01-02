@@ -824,3 +824,69 @@ fn local_live_api_cost_reprices_split_cache_without_rewinding_output() {
         assert!((app.cost.total_cost - 0.037).abs() < 1e-6);
     });
 }
+
+/// A priced request followed by an unpriced or partial one flips
+/// `price_available` to false: the usage row shows "price unknown", and the
+/// Overview's separate spend row must not present the positive subtotal as
+/// the session price. `session_cost` only flows when the price is complete.
+#[test]
+fn partial_pricing_hides_the_session_spend_row_amount() {
+    let mut app = create_test_app();
+    app.cost.total_cost = 1.25;
+    app.cost.priced = true;
+    // One unpriced request after the priced one: the subtotal is incomplete.
+    app.cost.incomplete = true;
+    let data = app.info_widget_data();
+    assert!(
+        data.session_cost.is_none(),
+        "an incomplete price must not render as the session price"
+    );
+
+    // The incomplete flag clearing restores the spend amount.
+    app.cost.incomplete = false;
+    let data = app.info_widget_data();
+    assert_eq!(
+        data.session_cost,
+        Some(1.25),
+        "a complete price reaches the spend row"
+    );
+}
+
+/// A turn with a silent or partial request leaves nonzero observed tok/s
+/// counters, but `compute_streaming_tps` rejects that window. The turn-end
+/// recording must reject it the same way: an incomplete sample entering the
+/// recent-window average would bend the next ten turns' avg tok/s row.
+#[test]
+fn incomplete_stream_windows_do_not_enter_the_average() {
+    let mut app = create_test_app();
+    app.streaming.streaming_tps_observed_output_tokens = 900;
+    app.streaming.streaming_tps_observed_elapsed = Duration::from_secs(3);
+    app.streaming.streaming_tps_incomplete = true;
+    super::local::record_turn_stream_window(&mut app);
+    assert_eq!(
+        app.info_widget_data().avg_tokens_per_second,
+        None,
+        "an incomplete window must not feed the avg tok/s row"
+    );
+
+    // The remote-call flavor of incompleteness is rejected too.
+    app.streaming.streaming_tps_incomplete = false;
+    app.cost.remote_call.tps_timed = true;
+    app.cost.remote_call.tps_overflow = true;
+    super::local::record_turn_stream_window(&mut app);
+    assert_eq!(
+        app.info_widget_data().avg_tokens_per_second,
+        None,
+        "a tps_overflow window must not feed the avg tok/s row"
+    );
+
+    // A complete window still records.
+    app.cost.remote_call.tps_timed = false;
+    app.cost.remote_call.tps_overflow = false;
+    super::local::record_turn_stream_window(&mut app);
+    assert_eq!(
+        app.info_widget_data().avg_tokens_per_second,
+        Some(300.0),
+        "a complete window must reach the avg tok/s row"
+    );
+}
