@@ -4,13 +4,16 @@ use crate::protocol::{Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
+
+mod elicitation;
+use elicitation::{PendingRequestMap, parse_elicitation_form};
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
@@ -55,6 +58,11 @@ struct JsonRpcMessage {
     id: Option<Value>,
     method: Option<String>,
     params: Value,
+    /// Top-level `result` of a client's response to a request we sent.
+    result: Option<Value>,
+    /// Top-level `error` of a client's response, kept whole so the code
+    /// and message both reach the pending-request waiter.
+    error: Option<Value>,
 }
 
 impl JsonRpcMessage {
@@ -80,6 +88,8 @@ impl JsonRpcMessage {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             params: object.get("params").cloned().unwrap_or(Value::Null),
+            result: object.get("result").cloned(),
+            error: object.get("error").cloned(),
         })
     }
 }
@@ -222,7 +232,10 @@ fn is_refusal_stop_reason(reason: &str) -> bool {
 fn prompt_response(stop_reason: &str, usage: &TurnUsage) -> Value {
     let mut response = json!({ "stopReason": stop_reason });
     if let Some(usage) = usage.to_acp() {
-        response["usage"] = usage;
+        response
+            .as_object_mut()
+            .expect("prompt response is an object")
+            .insert("usage".to_string(), usage);
     }
     response
 }
@@ -304,9 +317,8 @@ impl DaemonSession {
 
     /// Send a prompt unless `session/cancel` already won the writer lock.
     /// Serializing the check with sends and connection replacement means a
-    /// prompt cancelled while the session was reattaching never reaches the
-    /// restored daemon, and a later cancel always follows the prompt on the
-    /// same connection. Returns whether the prompt was sent.
+    /// prompt cancelled mid-reattach never reaches the restored daemon, and a
+    /// later cancel always follows the prompt on the same connection.
     async fn send_prompt(&self, request: &Request) -> Result<bool> {
         let mut writer = self.writer.lock().await;
         if self.cancel_requested.load(Ordering::SeqCst) {
@@ -337,12 +349,25 @@ impl DaemonSession {
         let mut line = String::new();
         let mut reader = self.reader.lock().await;
         let n = reader.read_line(&mut line).await?;
+        drop(reader);
         if n == 0 {
             return Err(DaemonDisconnected.into());
         }
-        let event = serde_json::from_str(&line)
+        let event: ServerEvent = serde_json::from_str(&line)
             .with_context(|| format!("failed to decode Jcode daemon event: {}", line.trim_end()))?;
-        Ok(super::commands::unwrap_turn_event(event))
+        let event = super::commands::unwrap_turn_event(event);
+        // A bare `Done` for our own `decision_response` acknowledges the
+        // answer, it never ends a turn: report it as a plain ack so no reader
+        // mistakes it for one, and drop the tracking entry as it is consumed.
+        // Never loop for another event here: the idle drain calls this only
+        // once data arrived, so a second read would hold the reader and block
+        // the next foreground request.
+        if let ServerEvent::Done { id } = &event
+            && self.idle.decision_ack_ids.lock().await.remove(id)
+        {
+            return Ok(ServerEvent::Ack { id: *id });
+        }
+        Ok(event)
     }
 
     /// Swap in a fresh daemon connection while keeping the session's identity,
@@ -371,6 +396,17 @@ struct AcpRuntime {
     /// Dial this socket instead of the shared daemon, without spawning one.
     /// Lets tests stand in a daemon that restarts.
     socket_override: Option<PathBuf>,
+    /// Whether the client advertised `clientCapabilities.elicitation.form`,
+    /// gating `elicitation/create` forwarding of daemon decisions.
+    elicitation_form: Arc<AtomicBool>,
+    /// Outbound request ids -> waiters; entries live only while expected.
+    pending_requests: PendingRequestMap,
+    /// `elicitation/create` request ids -> the tool call their decision
+    /// belongs to, so a `ToolDone` for that call can close exactly the forms
+    /// the finished tool opened (a decision timeout can answer the daemon
+    /// while the form is still open).
+    tool_pending_request_ids: Arc<Mutex<HashMap<Value, String>>>,
+    next_request_id: Arc<AtomicU64>,
 }
 
 impl AcpRuntime {
@@ -389,6 +425,10 @@ impl AcpRuntime {
             provider_profile,
             client_capabilities: Arc::default(),
             socket_override: None,
+            elicitation_form: Arc::new(AtomicBool::new(false)),
+            pending_requests: Arc::new(Mutex::new(elicitation::PendingRequests::default())),
+            tool_pending_request_ids: Arc::new(Mutex::new(HashMap::new())),
+            next_request_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -426,9 +466,11 @@ impl AcpRuntime {
 
     async fn handle_message(&self, message: JsonRpcMessage) -> Result<()> {
         let Some(method) = message.method.as_deref() else {
-            if let Some(id) = message.id {
+            if let Some(id) = &message.id
+                && !self.resolve_pending_response(&message).await
+            {
                 self.write_error_value(
-                    id,
+                    id.clone(),
                     JSONRPC_INVALID_REQUEST,
                     "JSON-RPC request missing method".to_string(),
                 )
@@ -444,6 +486,8 @@ impl AcpRuntime {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     AcpClientCapabilities::from_initialize_params(&message.params);
+                self.elicitation_form
+                    .store(parse_elicitation_form(&message.params), Ordering::SeqCst);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -682,10 +726,11 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         if let Some(session) = session {
-            // Only forward a cancel when an ACP prompt is in flight. An idle
-            // daemon cancel can emit a stray interrupt that the next prompt
-            // would otherwise misattribute to itself.
+            // Only forward a cancel when an ACP prompt is in flight; an idle
+            // daemon cancel can emit a stray interrupt the next prompt would
+            // misattribute to itself.
             if session.prompt_running.load(Ordering::SeqCst) {
+                self.cancel_pending_requests(&session.session_id).await;
                 let _ = session.cancel_prompt().await;
             }
         }
@@ -709,6 +754,7 @@ impl AcpRuntime {
         };
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
             session.idle.close();
+            self.cancel_pending_requests(&session_id).await;
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
         }
@@ -764,9 +810,9 @@ impl AcpRuntime {
                     .await
                 {
                     Ok(session) => {
-                        // A fork must stay addressable by the id just returned. If the
-                        // daemon attached a different (for example transient) session,
-                        // the client would resume a conversation that never reached disk.
+                        // A fork must stay addressable by the returned id; a
+                        // different session would resume a conversation that
+                        // never reached disk.
                         if session.session_id != child_id {
                             self.write_error_value(
                                 id,
@@ -865,8 +911,8 @@ impl AcpRuntime {
         let _foreground = session.foreground().await;
 
         // Model and effort changes are idempotent, so a dead connection is
-        // reattached and the change retried. Any failure becomes a JSON-RPC
-        // error rather than ending the ACP process.
+        // reattached and retried; failures become a JSON-RPC error instead of
+        // ending the ACP process.
         let apply_result = self
             .with_reconnect(&session, || {
                 apply_config_option(&session, &config_id, &value)
@@ -903,8 +949,8 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Compatibility entry points used by ACP hosts that implemented the
-    /// pre-configOptions model and reasoning controls. Normalize them through
+    /// Compatibility entry points for ACP hosts that implemented the
+    /// pre-configOptions model and reasoning controls; normalized through
     /// the standard config option path so both interfaces stay in sync.
     async fn handle_compat_config_option(
         &self,
@@ -985,10 +1031,9 @@ impl AcpRuntime {
         Ok(stream.into_split())
     }
 
-    /// Reattach `session` after its daemon connection dropped, for example
-    /// because the shared daemon restarted. The daemon persists sessions
-    /// across restarts, so this resubscribes to the same session id on a new
-    /// socket, the way a TUI client reconnects, and swaps the socket in place.
+    /// Reattach `session` after its daemon connection dropped (shared daemon
+    /// restart). The daemon persists sessions, so this resubscribes to the
+    /// same session id on a new socket, like a TUI client reconnecting.
     async fn reconnect_session(&self, session: &DaemonSession) -> Result<()> {
         let cwd = session
             .working_dir
@@ -1069,7 +1114,7 @@ impl AcpRuntime {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         let subscribe_id = 1;
         session
-            .send(&acp_subscription(subscribe_id, &cwd, None))
+            .send(&acp_subscription(self, subscribe_id, &cwd, None))
             .await?;
         wait_for_done(&session, subscribe_id).await?;
         let history = request_history(&session).await?;
@@ -1131,6 +1176,7 @@ impl AcpRuntime {
         let resume_id = 1;
         session
             .send(&acp_subscription(
+                self,
                 resume_id,
                 &cwd,
                 Some(target_session_id.clone()),
@@ -1340,6 +1386,9 @@ impl AcpRuntime {
                     // turn ran or its user message was persisted is unknown,
                     // so never resend it. Reattach so the session keeps
                     // working, and let the client decide whether to resend.
+                    // Retire any forwarded elicitation first so its spawned
+                    // waiter cannot outlive this failed prompt.
+                    self.cancel_pending_requests(&session.session_id).await;
                     let reattach = self.reconnect_session(&session).await;
                     cleanup_prompt_state(&session).await;
                     return Err(match reattach {
@@ -1354,6 +1403,7 @@ impl AcpRuntime {
                     });
                 }
                 Err(err) => {
+                    self.cancel_pending_requests(&session.session_id).await;
                     cleanup_prompt_state(&session).await;
                     return Err(err);
                 }
@@ -1365,11 +1415,42 @@ impl AcpRuntime {
             outcome.observe(&event, prompt_id);
             match event {
                 ServerEvent::Ack { .. } => {}
+                ServerEvent::DecisionRequest {
+                    request_id,
+                    question,
+                    tool_call_id,
+                    options,
+                } => {
+                    self.clone()
+                        .spawn_decision_request(
+                            &session,
+                            request_id,
+                            question,
+                            tool_call_id,
+                            options,
+                        )
+                        .await;
+                }
+                ServerEvent::ToolDone { ref id, .. } => {
+                    // A decision timeout can answer the daemon while the
+                    // elicitation form is still open; retire exactly the
+                    // forms this tool opened so the client sees them close
+                    // instead of a stale question outliving its tool call.
+                    // The completion still belongs to the client's tool
+                    // timeline, so route it through the mapper like any
+                    // other tool event.
+                    self.cancel_pending_requests_for_tool(&session.session_id, id)
+                        .await;
+                    let updates = mapper.map_event_routed(event);
+                    self.write_routed_updates(&session.session_id, updates)
+                        .await?;
+                }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
                 | ServerEvent::TurnStopped { .. }
                 | ServerEvent::ProviderGuardrail { .. } => {}
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
+                    self.cancel_pending_requests(&session.session_id).await;
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
                         cleanup_prompt_state(&session).await;
@@ -1382,16 +1463,9 @@ impl AcpRuntime {
                         .await?;
                     return Ok(());
                 }
-                ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
-                    if outcome.acked {
-                        turn_usage.begin_call();
-                    }
-                }
-                ServerEvent::MessageEnd { .. } => {
-                    if outcome.acked {
-                        turn_usage.message_end();
-                    }
-                }
+                event @ (ServerEvent::KvCacheRequest { .. }
+                | ServerEvent::RetryRollback { .. }
+                | ServerEvent::MessageEnd { .. }) => turn_usage.on_boundary(&event, outcome.acked),
                 event @ ServerEvent::TokenUsage {
                     effective_budget, ..
                 } => {
@@ -1462,6 +1536,7 @@ impl AcpRuntime {
         }
 
         let stop_reason = outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst));
+        self.cancel_pending_requests(&session.session_id).await;
         cleanup_prompt_state(&session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
@@ -1638,8 +1713,16 @@ impl AcpRuntime {
 /// client-side account countdown, so ACP always delegates usage/rate-limit
 /// account failover to the daemon (`supports_server_failover`), which applies
 /// the configured pool rules and retries the same turn.
-fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<String>) -> Request {
+fn acp_subscription(
+    runtime: &AcpRuntime,
+    id: u64,
+    cwd: &std::path::Path,
+    target_session_id: Option<String>,
+) -> Request {
     Request::Subscribe {
+        // Only with an elicitation-capable client can the chooser reach the
+        // user; otherwise the daemon should not ask.
+        supports_decisions: runtime.elicitation_form(),
         system_prompt: None,
         tool_allowlist: None,
         supports_pdf_panels: false,
@@ -2047,6 +2130,10 @@ mod turn_envelope_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "acp/tests_elicitation.rs"]
+mod tests_elicitation;
 
 #[cfg(test)]
 mod subagent_tests;

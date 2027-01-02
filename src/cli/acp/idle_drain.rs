@@ -24,6 +24,9 @@ pub(super) struct IdleDrain {
     closed: AtomicBool,
     /// Session state shared by the prompt and idle event mappers.
     pub(super) activity: Arc<std::sync::Mutex<SessionActivity>>,
+    /// Request ids of outbound `decision_response` messages whose `Done` is
+    /// only an acknowledgment, never a turn end.
+    pub(super) decision_ack_ids: Mutex<HashSet<u64>>,
 }
 
 impl IdleDrain {
@@ -106,12 +109,16 @@ impl AcpRuntime {
 
     async fn run_idle_drain(&self, session: Weak<DaemonSession>) {
         let mut mapper = None;
+        let mut eof_retired = false;
         loop {
             let Some(session) = session.upgrade() else {
                 return;
             };
             let drain = &session.idle;
             if drain.is_closed() {
+                // The session is gone: its forwarded questions can never be
+                // answered, so retire their waiters before leaving.
+                self.cancel_pending_requests(&session.session_id).await;
                 return;
             }
             if drain.foreground_active() {
@@ -137,6 +144,7 @@ impl AcpRuntime {
                 match session.read_event().await {
                     Ok(event) => {
                         let mapper = mapper.get_or_insert_with(|| self.event_mapper(&session));
+                        eof_retired = false;
                         if let Err(err) = self.write_idle_event(&session, mapper, event).await {
                             crate::logging::warn(&format!(
                                 "ACP: stopping idle drain for {}: {err:#}",
@@ -153,7 +161,13 @@ impl AcpRuntime {
                 continue;
             }
             // The socket is closed. A later request reconnects or reports the
-            // failure, so wait for it instead of spinning on EOF.
+            // failure, so wait for it instead of spinning on EOF. A question
+            // forwarded while the socket was alive can never be answered now,
+            // so retire it once instead of leaving its waiter behind.
+            if !eof_retired {
+                eof_retired = true;
+                self.cancel_pending_requests(&session.session_id).await;
+            }
             tokio::select! {
                 _ = drain.foreground_released.notified() => {}
                 _ = drain.foreground_wanted.notified() => {}
@@ -161,15 +175,49 @@ impl AcpRuntime {
         }
     }
 
-    async fn write_idle_event(
+    pub(super) async fn write_idle_event(
         &self,
-        session: &DaemonSession,
+        session: &Arc<DaemonSession>,
         mapper: &mut EventMapper,
         event: ServerEvent,
     ) -> Result<()> {
         if self.profile.is_extended() {
             self.write_jcode_extension_event(&session.session_id, &event)
                 .await?;
+        }
+        // Idle-forwarded elicitations would outlive their tool or turn: the
+        // prompt loop retires them on the same events, and a client that never
+        // answers would otherwise keep the spawned waiter and its pending entry
+        // alive for the rest of the session. Acknowledgments for our own
+        // `decision_response` never reach here: `read_event` swallows them.
+        match &event {
+            ServerEvent::ToolDone { id, .. } => {
+                self.cancel_pending_requests_for_tool(&session.session_id, id)
+                    .await;
+            }
+            ServerEvent::Done { .. } => {
+                // Acks for our own `decision_response` are swallowed in
+                // `DaemonSession::read_event`, so a `Done` reaching here is a
+                // real turn end.
+                self.cancel_pending_requests(&session.session_id).await;
+            }
+            _ => {}
+        }
+        // A background task can wake an attached session between prompts, when
+        // this drain owns the reader. `EventMapper` has no decision form to
+        // send, so the event would be dropped and `ask_user` would wait out its
+        // timeout. Forward it the same way the prompt loop does.
+        if let ServerEvent::DecisionRequest {
+            request_id,
+            question,
+            tool_call_id,
+            options,
+        } = event
+        {
+            self.clone()
+                .spawn_decision_request(session, request_id, question, tool_call_id, options)
+                .await;
+            return Ok(());
         }
         let updates = mapper.map_event_routed(event);
         self.write_routed_updates(&session.session_id, updates)

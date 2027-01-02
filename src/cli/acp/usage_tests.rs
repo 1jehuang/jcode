@@ -216,3 +216,19 @@ fn prompt_usage_rejects_incomplete_or_overflowed_turns_without_hiding_unpriced_t
         );
     }
 }
+
+#[test]
+fn message_end_settles_a_call_whose_counters_arrive_after_it() {
+    // The daemon can emit MessageEnd before the last TokenUsage, so the
+    // prompt loop must flag the boundary or a later begin_call drops the
+    // settled totals from the response.
+    let mut usage = TurnUsage::new(AcpProfile::Extended);
+    usage.observe_snapshot(&snapshot(10, 2, None, None, None), "openai");
+    usage.begin_call();
+    usage.message_end();
+    usage.observe_snapshot(&snapshot(0, 0, Some(0), Some(0), Some(Unpriced)), "openai");
+    assert_eq!(
+        usage.to_acp().unwrap(),
+        json!({"totalTokens":12,"inputTokens":10,"outputTokens":2})
+    );
+}

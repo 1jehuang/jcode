@@ -157,10 +157,10 @@ impl Process {
 
     fn kill(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = self.id() {
-            if let Err(error) = crate::platform::signal_detached_process_group(pid, libc::SIGKILL) {
-                crate::logging::warn(&format!("Background process group kill failed: {error}"));
-            }
+        if let Some(pid) = self.id()
+            && let Err(error) = crate::platform::signal_detached_process_group(pid, libc::SIGKILL)
+        {
+            crate::logging::warn(&format!("Background process group kill failed: {error}"));
         }
         #[cfg(not(unix))]
         {

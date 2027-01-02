@@ -67,6 +67,62 @@ fn migrates_old_schema_without_treating_metadata_as_resume_entries() -> Result<(
 }
 
 #[test]
+fn first_upgrade_backfills_debug_flags_on_the_same_open() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_first_upgrade", "Debug session");
+    debug_session.is_debug = true;
+    debug_session.save()?;
+    let index_path = crate::storage::jcode_dir()?.join("session-metadata-v1.sqlite3");
+    {
+        // Simulate a pre-upgrade database: the index table exists with rows
+        // but no is_debug column and no marker table, as created by an older
+        // binary. save()'s connection already migrated the shared schema, so
+        // rewrite the table back to the old shape like the retry test does.
+        let connection = Connection::open(&index_path)?;
+        connection.execute_batch(
+            "CREATE TABLE recent_sessions_old AS SELECT * FROM recent_sessions;
+             DROP TABLE recent_sessions;
+             CREATE TABLE recent_sessions (
+                 session_id TEXT PRIMARY KEY NOT NULL,
+                 working_dir TEXT,
+                 generated_title TEXT,
+                 custom_title TEXT,
+                 todo_title TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 last_active_at_ms INTEGER
+             );
+             INSERT INTO recent_sessions (session_id, generated_title, updated_at_ms)
+             SELECT session_id, generated_title, updated_at_ms FROM recent_sessions_old;
+             DROP TABLE recent_sessions_old;",
+        )?;
+    }
+    // The FIRST open after the upgrade must backfill: it adds the column
+    // (ALTER defaults every row to 0), inserts the pending marker, and then
+    // reads the marker back inside the same open, collecting the ids and
+    // writing the real flags before this call returns.
+    let connection = open_at(&index_path)?;
+    let entries = recent_with(&connection, 10)?;
+    let debug_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == debug_session.id)
+        .unwrap();
+    assert!(
+        debug_entry.is_debug,
+        "first upgrade open must backfill the debug flag"
+    );
+    // The marker must clear once the backfill commits, so later opens skip it.
+    let pending: i64 = connection.query_row(
+        "SELECT pending FROM session_index_migration_state WHERE key = 'is_debug_backfill'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(pending, 0);
+    Ok(())
+}
+
+#[test]
 fn save_populates_resume_index_before_any_resume_lookup() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir()?;
@@ -304,6 +360,157 @@ fn resume_timestamp_roundtrip_preserves_nanoseconds() -> Result<()> {
         resume_entries()?[&session.id].updated_at,
         session.updated_at
     );
+    Ok(())
+}
+
+/// A database created before the `is_debug` column existed carries rows the
+/// ALTER TABLE would default to non-debug. The migration must re-read each
+/// row's session file so closed debug sessions keep their flag instead of
+/// resurfacing as normal conversations.
+#[test]
+fn is_debug_migration_backfills_existing_rows_from_snapshots() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_backfill", "Debug session");
+    debug_session.is_debug = true;
+    debug_session.save()?;
+    let mut normal_session = session("session_sqlite_normal_backfill", "Normal session");
+    normal_session.save()?;
+    // Rewrite the index without is_debug, simulating a database written by
+    // an older build. The shared in-process connection already has the new
+    // schema (save() opened it), so exercise the migration through open_at
+    // like the old-schema test does.
+    let index_path = crate::storage::jcode_dir()?.join("session-metadata-v1.sqlite3");
+    {
+        let connection = Connection::open(&index_path)?;
+        connection.execute_batch(
+            "CREATE TABLE recent_sessions_old AS SELECT * FROM recent_sessions;
+             DROP TABLE recent_sessions;
+             CREATE TABLE recent_sessions (
+                 session_id TEXT PRIMARY KEY NOT NULL,
+                 working_dir TEXT,
+                 generated_title TEXT,
+                 custom_title TEXT,
+                 todo_title TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 last_active_at_ms INTEGER
+             );
+             INSERT INTO recent_sessions (session_id, generated_title, updated_at_ms)
+             SELECT session_id, generated_title, updated_at_ms FROM recent_sessions_old;
+             DROP TABLE recent_sessions_old;",
+        )?;
+    }
+    let connection = open_at(&index_path)?;
+    let entries = recent_with(&connection, 10)?;
+    let debug_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == debug_session.id)
+        .unwrap();
+    assert!(
+        debug_entry.is_debug,
+        "pre-migration debug session must stay flagged as debug"
+    );
+    let normal_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == normal_session.id)
+        .unwrap();
+    assert!(
+        !normal_entry.is_debug,
+        "pre-migration normal session must stay non-debug"
+    );
+    Ok(())
+}
+
+/// An interrupted backfill (crash after the schema transaction committed but
+/// before the flag UPDATEs landed) must retry on the next open: the pending
+/// marker row keeps the backfill armed, and a completed backfill clears it.
+#[test]
+fn interrupted_is_debug_backfill_retries_on_next_open() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_retry", "Debug session");
+    debug_session.is_debug = true;
+    debug_session.save()?;
+    let index_path = crate::storage::jcode_dir()?.join("session-metadata-v1.sqlite3");
+    {
+        // Simulate the crash: the is_debug column was added by an interrupted
+        // previous run (every row still carries the DEFAULT 0 value) and the
+        // marker says pending. Rewrite the table without is_debug first,
+        // because save()'s connection already migrated the shared schema.
+        let connection = Connection::open(&index_path)?;
+        connection.execute_batch(
+            "CREATE TABLE recent_sessions_old AS SELECT * FROM recent_sessions;
+             DROP TABLE recent_sessions;
+             CREATE TABLE recent_sessions (
+                 session_id TEXT PRIMARY KEY NOT NULL,
+                 working_dir TEXT,
+                 generated_title TEXT,
+                 custom_title TEXT,
+                 todo_title TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 last_active_at_ms INTEGER
+             );
+             INSERT INTO recent_sessions (session_id, generated_title, updated_at_ms)
+             SELECT session_id, generated_title, updated_at_ms FROM recent_sessions_old;
+             DROP TABLE recent_sessions_old;
+             ALTER TABLE recent_sessions ADD COLUMN is_debug INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE IF NOT EXISTS session_index_migration_state (
+                 key TEXT PRIMARY KEY NOT NULL,
+                 pending INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO session_index_migration_state (key, pending)
+             VALUES ('is_debug_backfill', 1)
+             ON CONFLICT(key) DO UPDATE SET pending = 1;",
+        )?;
+    }
+    let connection = open_at(&index_path)?;
+    let entries = recent_with(&connection, 10)?;
+    let debug_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == debug_session.id)
+        .unwrap();
+    assert!(
+        debug_entry.is_debug,
+        "the pending marker must make the next open retry the backfill"
+    );
+    let pending: i64 = connection.query_row(
+        "SELECT pending FROM session_index_migration_state
+         WHERE key = 'is_debug_backfill'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(pending, 0, "a finished retry must clear the marker");
+    // Reopening after completion must not re-read or break anything.
+    drop(open_at(&index_path)?);
+    Ok(())
+}
+
+/// The backfill read must prefer the journal's newest is_debug over the
+/// snapshot: large sessions persist metadata-only saves in the journal.
+#[test]
+fn is_debug_backfill_applies_journal_overrides() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_journal", "Journal session");
+    debug_session.save()?;
+    let snapshot_path = crate::session::session_path(&debug_session.id)?;
+    let journal_path = crate::session::session_journal_path(&debug_session.id)?;
+    // The snapshot says non-debug (the DEFAULT a fresh ALTER would give it);
+    // a metadata-only journal save flipped it to debug. The stub deserializer
+    // only reads meta.is_debug, so a minimal journal entry is enough.
+    std::fs::write(
+        &journal_path,
+        "{\"meta\":{\"is_debug\":true}}\n{\"meta\":{\"is_debug\":true}}\n",
+    )?;
+    let flag = read_session_is_debug(&snapshot_path).expect("snapshot + journal readable");
+    assert!(flag, "the journal's is_debug must override the snapshot's");
+    // And the journal-less path keeps the snapshot value.
+    std::fs::remove_file(&journal_path)?;
+    let flag = read_session_is_debug(&snapshot_path).expect("snapshot readable");
+    assert!(!flag, "without a journal the snapshot flag stands");
     Ok(())
 }
 

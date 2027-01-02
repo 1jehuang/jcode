@@ -1,5 +1,18 @@
 use super::*;
 
+fn ctx(session: &str) -> ToolContext {
+    ToolContext {
+        session_id: session.into(),
+        message_id: "test".into(),
+        tool_call_id: "bg".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        decision_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    }
+}
+
 #[tokio::test]
 async fn latest_wait_does_not_select_an_older_lost_receipt_after_id_wrap() -> Result<()> {
     use crate::tool::{ToolExecutionMode, remote_exec::UnknownToolOutcome};

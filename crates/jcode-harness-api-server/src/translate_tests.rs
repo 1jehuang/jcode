@@ -3281,6 +3281,7 @@ fn history_image_boundaries_survive_loss_of_tool_data() {
 
 #[path = "translate_attachment_recovery_tests.rs"]
 mod attachment_recovery_tests;
+use attachment_recovery_tests::recovery_attach;
 
 #[test]
 fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
@@ -3798,6 +3799,9 @@ mod context_cap;
 #[path = "translate_tests/usage.rs"]
 mod usage;
 
+/// The account router's choice reaches remote clients so they can show which
+/// OAuth account a session bills against. A later event that omits the key
+/// keeps the known label, and an explicit null clears it.
 #[test]
 fn account_label_follows_the_daemons_routed_account() {
     let mut state = state_with_session();

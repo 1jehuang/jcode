@@ -324,6 +324,7 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
         tool_call_id: "after-parent".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
     };
