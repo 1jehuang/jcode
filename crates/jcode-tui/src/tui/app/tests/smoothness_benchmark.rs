@@ -8,6 +8,20 @@
 // smoothness: changes that make committed blocks pop, content reposition, or
 // the screen reflow will fail here before anyone sees them live.
 
+thread_local! {
+    static PACED_NOW: std::cell::Cell<std::time::Instant> =
+        std::cell::Cell::new(std::time::Instant::now());
+}
+
+fn paced_now() -> std::time::Instant {
+    PACED_NOW.get()
+}
+
+fn flush_paced_frame(app: &mut App) -> Vec<crate::tui::stream_buffer::StreamOp> {
+    PACED_NOW.set(PACED_NOW.get() + std::time::Duration::from_millis(16));
+    app.stream_buffer.flush_smooth_frame()
+}
+
 /// Render one frame and feed the messages area into the recorder.
 fn observe_smoothness_frame(
     app: &App,
@@ -62,6 +76,8 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    // Keep wrapping independent of the time the machine takes to draw each frame.
+    app.stream_buffer.set_clock(paced_now);
 
     // 60 rows, not 32: the header grew when unconfigured providers became dim
     // rows (8101d1077), and at 32 rows the streamed turn no longer fit, so each
@@ -94,7 +110,7 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
         );
         // Drain with multiple paced frames per burst, drawing each.
         for _ in 0..4 {
-            let ops = app.stream_buffer.flush_smooth_frame();
+            let ops = flush_paced_frame(&mut app);
             app.apply_stream_ops(ops);
             observe_smoothness_frame(&app, &mut terminal, &mut recorder);
         }
@@ -120,7 +136,7 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
             &mut remote,
         );
         for _ in 0..4 {
-            let ops = app.stream_buffer.flush_smooth_frame();
+            let ops = flush_paced_frame(&mut app);
             app.apply_stream_ops(ops);
             observe_smoothness_frame(&app, &mut terminal, &mut recorder);
         }
@@ -142,7 +158,7 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
         &mut remote,
     );
     for _ in 0..4 {
-        let ops = app.stream_buffer.flush_smooth_frame();
+        let ops = flush_paced_frame(&mut app);
         app.apply_stream_ops(ops);
         observe_smoothness_frame(&app, &mut terminal, &mut recorder);
     }
