@@ -1375,6 +1375,8 @@ fn test_action_tools_degrade_to_tool_name_when_action_absent() {
             !summary.contains("missing"),
             "tool={name} summary={summary:?}"
         );
+        let label = summary.split_whitespace().next();
+        assert_eq!(label, Some(name), "summary={summary:?}");
     }
 }
 

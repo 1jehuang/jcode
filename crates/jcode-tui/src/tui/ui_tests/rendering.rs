@@ -541,24 +541,21 @@ fn test_render_memory_tiles_allows_boxes_below_other_boxes() {
     );
     let rendered: Vec<String> = lines.iter().map(extract_line_text).collect();
 
-    let correction_idx = rendered
-        .iter()
-        .position(|line| line.contains(" correction "))
-        .expect("correction box present");
-
     assert!(
-        correction_idx > 0,
-        "expected correction box to render below first row: {:?}",
-        rendered
+        rendered.iter().any(|line| line.contains(" correction ")),
+        "correction box present: {rendered:?}"
     );
-    assert!(
-        rendered
-            .iter()
-            .skip(1)
-            .any(|line| line.contains(" correction ")),
-        "expected at least one box to appear on a later visual row: {:?}",
-        rendered
-    );
+    // A box starts in the same column where another box already ended.
+    let cells: Vec<Vec<char>> = rendered.iter().map(|line| line.chars().collect()).collect();
+    let stacked = cells.iter().enumerate().any(|(row, line)| {
+        line.iter().enumerate().any(|(col, cell)| {
+            *cell == '╭'
+                && cells[..row]
+                    .iter()
+                    .any(|above| above.get(col) == Some(&'╰'))
+        })
+    });
+    assert!(stacked, "expected a box below another box: {rendered:?}");
 }
 
 #[test]

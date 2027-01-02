@@ -423,7 +423,11 @@ fn overscroll_line_compacts_before_dropping_and_always_keeps_dir_model_context()
         }
         let len = unicode_width::UnicodeWidthStr::width(trimmed.as_str());
         assert!(len <= width as usize, "fits at width {width}: {row}");
-        prev_len = prev_len.min(len.max(1));
+        assert!(
+            len <= prev_len,
+            "must not grow as the terminal narrows, at width {width}: {row}"
+        );
+        prev_len = len;
     }
 }
 
