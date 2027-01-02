@@ -471,10 +471,21 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
     requires_api_key: true,
 };
 
+pub const MARTLLM_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
+    id: "martllm",
+    display_name: "MartLLM",
+    api_base: "https://api.martllm.com/v1",
+    api_key_env: "MARTLLM_API_KEY",
+    env_file: "martllm.env",
+    setup_url: "https://martllm.com/dashboard/keys",
+    default_model: Some("deepseek/deepseek-v4.1-flash"),
+    requires_api_key: true,
+};
+
 // Give the two borrowed catalogs a single address. As const arrays they
 // were materialized by multiple codegen units, so loading the executable
 // dirtied a separate set of relocated pointers for every copy, per process.
-pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
+pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 46] = [
     OPENCODE_PROFILE,
     OPENCODE_GO_PROFILE,
     ZAI_PROFILE,
@@ -489,6 +500,7 @@ pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
     CORTECS_PROFILE,
     OPENROUTER_OPENAI_COMPAT_PROFILE,
     ORCAROUTER_PROFILE,
+    MARTLLM_PROFILE,
     ANTHROPIC_OPENAI_COMPAT_PROFILE,
     OPENAI_NATIVE_OPENAI_COMPAT_PROFILE,
     GEMINI_OPENAI_COMPAT_PROFILE,
@@ -629,6 +641,19 @@ pub const ORCAROUTER_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDesc
     recommended: false,
     target: LoginProviderTarget::OpenAiCompatible(ORCAROUTER_PROFILE),
     order: LoginProviderSurfaceOrder::new(Some(39), Some(39), Some(39), Some(39), Some(39)),
+};
+
+pub const MARTLLM_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
+    id: "martllm",
+    display_name: "MartLLM",
+    auth_kind: LoginProviderAuthKind::ApiKey,
+    auth_state_key: LoginProviderAuthStateKey::OpenRouterLike,
+    auth_status_method: "API key",
+    aliases: &["mart-llm"],
+    menu_detail: "API key, OpenAI-compatible marketplace",
+    recommended: false,
+    target: LoginProviderTarget::OpenAiCompatible(MARTLLM_PROFILE),
+    order: LoginProviderSurfaceOrder::new(Some(41), Some(41), Some(41), Some(41), Some(41)),
 };
 
 pub const BEDROCK_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
@@ -1258,7 +1283,7 @@ pub const GOOGLE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     order: LoginProviderSurfaceOrder::new(Some(13), None, None, None, None),
 };
 
-pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
+pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 58] = [
     AUTO_IMPORT_LOGIN_PROVIDER,
     CLAUDE_LOGIN_PROVIDER,
     ANTHROPIC_API_LOGIN_PROVIDER,
@@ -1267,6 +1292,7 @@ pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
     JCODE_LOGIN_PROVIDER,
     OPENROUTER_LOGIN_PROVIDER,
     ORCAROUTER_LOGIN_PROVIDER,
+    MARTLLM_LOGIN_PROVIDER,
     BEDROCK_LOGIN_PROVIDER,
     AZURE_LOGIN_PROVIDER,
     OPENCODE_LOGIN_PROVIDER,

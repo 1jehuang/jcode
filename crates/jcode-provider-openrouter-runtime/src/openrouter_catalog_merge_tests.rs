@@ -363,3 +363,160 @@ fn named_profiles_keep_distinct_disk_cache_namespaces() {
         .expect("second profile should find its own cache");
     assert_eq!(second_entry.models[0].id, "second-only-model");
 }
+
+/// Minimal multi-response `/models` endpoint for explicit-refresh and
+/// failure-path coverage. Serves one response per connection, in order.
+fn spawn_sequence_models_server(responses: Vec<(u16, &'static str)>) -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
+    let addr = listener.local_addr().expect("fake provider addr");
+    std::thread::spawn(move || {
+        for (status, body) in responses {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let reason = if status == 200 {
+                "OK"
+            } else {
+                "Internal Server Error"
+            };
+            let response = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{addr}/v1")
+}
+
+#[tokio::test]
+async fn martllm_profile_discovers_future_model_routes_refresh_and_keeps_last_good() {
+    let _lock = ENV_LOCK.lock();
+    let temp = tempfile::TempDir::new().expect("create temp home");
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let _base = EnvVarGuard::remove("JCODE_OPENROUTER_API_BASE");
+    let _model = EnvVarGuard::remove("JCODE_OPENROUTER_MODEL");
+    let _catalog = EnvVarGuard::remove("JCODE_OPENROUTER_MODEL_CATALOG");
+    let _key = EnvVarGuard::set("MARTLLM_API_KEY", "test-martllm-key");
+
+    // Shaped like the live MartLLM GET /v1/models payload: vendor-prefixed id,
+    // display_name, modalities, endpoints and prices. This model is absent
+    // from every fallback array, so it can only appear through live discovery.
+    let first_body = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "vendor/future-model-2099",
+                "object": "model",
+                "display_name": "Future Model 2099",
+                "available": true,
+                "context_length": 262144,
+                "max_output_tokens": 65536,
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"]
+                },
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "endpoints": ["/v1/chat/completions"],
+                "pricing": {"input_usd": 0.01, "output_usd": 0.02}
+            }
+        ]
+    }"#;
+    let refreshed_body = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "vendor/refreshed-model-2100",
+                "object": "model",
+                "display_name": "Refreshed Model 2100",
+                "available": true,
+                "context_length": 131072,
+                "max_output_tokens": 32768,
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"]
+                },
+                "input_modalities": ["text"],
+                "output_modalities": ["text"],
+                "endpoints": ["/v1/chat/completions"]
+            }
+        ]
+    }"#;
+    let api_base = spawn_sequence_models_server(vec![
+        (200, first_body),
+        (200, refreshed_body),
+        (500, r#"{"error":"upstream unavailable"}"#),
+    ]);
+
+    let mut provider = OpenRouterProvider::new_openai_compatible_profile_runtime(
+        jcode_base::provider_catalog::MARTLLM_PROFILE,
+    )
+    .expect("MartLLM profile initializes");
+    provider.api_base = api_base;
+    assert_eq!(provider.profile_id.as_deref(), Some("martllm"));
+
+    // 1. Live discovery adds a model that exists in no fallback array.
+    let models = provider
+        .refresh_models()
+        .await
+        .expect("fetch MartLLM catalog");
+    assert_eq!(models[0].id, "vendor/future-model-2099");
+    let display = provider.available_models_display();
+    assert!(
+        display.contains(&"vendor/future-model-2099".to_string()),
+        "future model should be listed after discovery: {display:?}"
+    );
+
+    // 2. Picker routes expose it under the MartLLM profile route.
+    let routes = provider.model_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.model == "vendor/future-model-2099")
+        .expect("discovered model should appear in picker routes");
+    assert_eq!(route.provider, "MartLLM");
+    assert_eq!(route.api_method, "openai-compatible:martllm");
+    assert!(route.available);
+    provider
+        .set_model("vendor/future-model-2099")
+        .expect("discovered model should be selectable");
+    assert_eq!(provider.model(), "vendor/future-model-2099");
+
+    // The in-memory cache is fresh at this point.
+    let (fetched, cached_at) = {
+        let cache = provider.models_cache.read().await;
+        (cache.fetched, cache.cached_at)
+    };
+    assert!(fetched);
+    assert!(cached_at.is_some_and(|ts| ts > 0));
+
+    // 3. Explicit refresh bypasses that fresh cache.
+    let refreshed = provider
+        .refresh_models()
+        .await
+        .expect("explicit refresh should fetch despite fresh cache");
+    assert_eq!(refreshed[0].id, "vendor/refreshed-model-2100");
+    assert!(
+        provider
+            .available_models_display()
+            .contains(&"vendor/refreshed-model-2100".to_string())
+    );
+
+    // 4. A failed refresh keeps the last good catalog.
+    assert!(provider.refresh_models().await.is_err());
+    let after_failure = provider.available_models_display();
+    assert!(
+        after_failure.contains(&"vendor/refreshed-model-2100".to_string()),
+        "failed refresh must preserve last good catalog: {after_failure:?}"
+    );
+}
