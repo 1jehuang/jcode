@@ -11,6 +11,28 @@ fn fixture(count: usize) -> String {
 }
 
 #[test]
+fn todo_card_draws_saved_completion_aliases_as_completed() {
+    let todos = r#"[{"id":"a","content":"old","status":"finished","priority":"high"},
+        {"id":"b","content":"next","status":"pending","priority":"high"}]"#;
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        for content in [todos.to_string(), format!("{{\"todos\":{todos}}}")] {
+            let plain = render_todos_message(
+                &DisplayMessage::todos(content),
+                80,
+                crate::config::DiffDisplayMode::Off,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+            assert!(plain.contains("●○"), "{plain}");
+            assert!(plain.contains("✓ old"), "{plain}");
+            assert!(plain.contains("○ next"), "{plain}");
+        }
+    });
+}
+
+#[test]
 fn todo_payload_cache_reuses_exact_content_and_replaces_changed_payload() {
     let mut cache = TodoPayloadCache::default();
     let content = fixture(2);

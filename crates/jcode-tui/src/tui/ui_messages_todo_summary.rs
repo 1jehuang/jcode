@@ -1,5 +1,14 @@
 use super::*;
 
+/// Saved sessions can say "finished" or "done". The card compares canonical names.
+pub(super) fn canonicalize_statuses(todos: &mut [crate::todo::TodoItem]) {
+    for todo in todos {
+        if let Some(status) = crate::todo::canonical_todo_status(&todo.status) {
+            todo.status = status.to_string();
+        }
+    }
+}
+
 /// Compact finished work by existing subgroup/lane, without inventing a new
 /// plan title or repeating item text. Stage-spanning lanes share one strip.
 pub(super) fn render_finished_todo_summary(
