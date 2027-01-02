@@ -18,10 +18,25 @@ Tests:
 import socket
 import json
 import os
+from pathlib import Path
 import sys
 import time
 
-DEBUG_SOCKET = f"/run/user/{os.getuid()}/jcode-debug.sock"
+
+def runtime_dir() -> Path:
+    """Match the server's runtime dir rule (crates/jcode-storage/src/lib.rs)."""
+    for name in ("JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR"):
+        value = os.environ.get(name)
+        if value:
+            return Path(value)
+    if sys.platform == "darwin":
+        temp = os.environ.get("TMPDIR")
+        if temp:
+            return Path(temp)
+    return Path(f"/run/user/{os.getuid()}")
+
+
+DEBUG_SOCKET = str(runtime_dir() / "jcode-debug.sock")
 TEST_DIR = "/tmp/swarm-test"
 
 

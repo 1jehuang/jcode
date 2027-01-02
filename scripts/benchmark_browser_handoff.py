@@ -16,11 +16,25 @@ import secrets
 import signal
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+
+
+def runtime_dir() -> Path:
+    """Match the server's runtime dir rule (crates/jcode-storage/src/lib.rs)."""
+    for name in ('JCODE_RUNTIME_DIR', 'XDG_RUNTIME_DIR'):
+        value = os.environ.get(name)
+        if value:
+            return Path(value)
+    if sys.platform == 'darwin':
+        temp = os.environ.get('TMPDIR')
+        if temp:
+            return Path(temp)
+    return Path(f'/run/user/{os.getuid()}')
 
 
 TASKS = {
@@ -576,7 +590,7 @@ def bridge_call(action, tab_id, **params):
 def guard_tab(tab_id):
     """Read-only preflight, invoked only for explicitly requested live runs."""
     global _TAB_LOCK
-    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
+    runtime = runtime_dir()
     fd = os.open(runtime / f'jcode-browser-acceptance-tab-{tab_id}.lock',
                  os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     _TAB_LOCK = os.fdopen(fd, 'w')

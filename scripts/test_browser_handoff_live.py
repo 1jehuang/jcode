@@ -21,6 +21,19 @@ from urllib.parse import urlsplit
 from browser_handoff_fixture import FixtureHandler, PAGES
 
 
+def runtime_dir() -> Path:
+    """Match the server's runtime dir rule (crates/jcode-storage/src/lib.rs)."""
+    for name in ("JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR"):
+        value = os.environ.get(name)
+        if value:
+            return Path(value)
+    if sys.platform == "darwin":
+        temp = os.environ.get("TMPDIR")
+        if temp:
+            return Path(temp)
+    return Path(f"/run/user/{os.getuid()}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tab-id", type=int, required=True,
@@ -60,7 +73,7 @@ def main():
     test_executable = executables.pop()
     if not Path(test_executable).is_file():
         parser.error("Cargo's library test executable is missing")
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    runtime = runtime_dir()
     lock_fd = os.open(runtime / f"jcode-browser-acceptance-tab-{args.tab_id}.lock",
                       os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
