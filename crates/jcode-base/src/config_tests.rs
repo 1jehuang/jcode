@@ -446,6 +446,10 @@ fn test_generated_default_config_has_expected_user_defaults() {
         parsed.display.show_thinking,
         "freshly created user config should request model reasoning"
     );
+    assert!(
+        parsed.display.show_tps,
+        "freshly created user config should show streaming tokens/sec by default"
+    );
     assert_eq!(
         parsed.display.reasoning_display(),
         jcode_config_types::ReasoningDisplayMode::Full,
@@ -773,6 +777,23 @@ fn no_emoji_environment_override_disables_emoji() {
     assert!(cfg.display.emoji);
 
     restore_env_var("JCODE_NO_EMOJI", prev);
+}
+
+#[test]
+fn show_tps_environment_override_uses_standard_boolean_values() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = jcode_env::var_os("JCODE_SHOW_TPS");
+    crate::env::set_var("JCODE_SHOW_TPS", "false");
+    let mut cfg = Config::default();
+    cfg.apply_env_overrides();
+    assert!(!cfg.display.show_tps);
+
+    crate::env::set_var("JCODE_SHOW_TPS", "true");
+    cfg.display.show_tps = false;
+    cfg.apply_env_overrides();
+    assert!(cfg.display.show_tps);
+
+    restore_env_var("JCODE_SHOW_TPS", prev);
 }
 
 #[test]

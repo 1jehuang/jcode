@@ -25,6 +25,7 @@ include!("tests/remote_startup_input_02/part_01.rs");
 include!("tests/remote_startup_input_02/part_02.rs");
 include!("tests/remote_startup_input_03/part_01.rs");
 include!("tests/remote_startup_input_03/part_02.rs");
+include!("tests/show_tps_config.rs");
 include!("tests/remote_startup_input_04.rs");
 include!("tests/image_placeholder_commands.rs");
 include!("tests/interleave_images_guard.rs");

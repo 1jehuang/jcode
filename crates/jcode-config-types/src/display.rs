@@ -30,6 +30,10 @@ pub struct DisplayConfig {
     pub centered: bool,
     /// Show thinking/reasoning content by default (default: true)
     pub show_thinking: bool,
+    /// Show live streaming tokens/sec readout in the status line, info panel,
+    /// and turn footer (default: true).
+    #[serde(default = "default_true")]
+    pub show_tps: bool,
     /// Remove blank rows before thinking activity (default: false).
     /// Applies to retained, embedded assistant, and live-streaming reasoning.
     pub compact_thinking: bool,
@@ -220,6 +224,7 @@ impl Default for DisplayConfig {
             emoji: true,
             centered: false,
             show_thinking: true,
+            show_tps: true,
             compact_thinking: false,
             reasoning_display: Some(ReasoningDisplayMode::Full),
             diagram_mode: DiagramDisplayMode::default(),
@@ -386,6 +391,21 @@ mod tests {
         let missing: DisplayConfig = serde_json::from_str("{}").expect("display config");
         assert!(missing.show_thinking);
         assert_eq!(missing.reasoning_display(), ReasoningDisplayMode::Full);
+    }
+
+    #[test]
+    fn tps_is_shown_by_default_and_can_be_disabled() {
+        assert!(DisplayConfig::default().show_tps);
+
+        let missing: DisplayConfig = serde_json::from_str("{}").expect("display config");
+        assert!(missing.show_tps);
+
+        let disabled: DisplayConfig =
+            serde_json::from_str(r#"{"show_tps":false}"#).expect("display config");
+        assert!(!disabled.show_tps);
+        let roundtrip: DisplayConfig =
+            serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
+        assert!(!roundtrip.show_tps);
     }
 
     #[test]

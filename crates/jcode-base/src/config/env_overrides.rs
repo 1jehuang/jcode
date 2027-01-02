@@ -249,6 +249,11 @@ impl Config {
                 self.display.show_thinking = parsed;
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_SHOW_TPS") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.display.show_tps = parsed;
+            }
+        }
         if let Ok(v) = jcode_env::var("JCODE_REASONING_DISPLAY") {
             if let Some(mode) = crate::config::ReasoningDisplayMode::parse(&v) {
                 self.display.set_reasoning_display(mode);
