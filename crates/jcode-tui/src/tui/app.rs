@@ -1,3 +1,6 @@
+mod token_accounting;
+use token_accounting::TokenAccounting;
+
 #[path = "app_cache_prefix.rs"]
 mod cache_prefix;
 
@@ -802,32 +805,6 @@ struct CommandSuggestionsSignature {
     /// `Some(kind)` while an inline picker preview is open, which suppresses
     /// the textual suggestion list for the matching command.
     inline_preview_kind: Option<crate::tui::PickerKind>,
-}
-
-/// Session-wide token and cache accounting accumulated across all turns.
-///
-/// Grouped out of [`App`] to keep the cohesive token/cache totals together. The
-/// `total_*` fields accumulate over the whole session; the `last_*` fields hold
-/// the most recently reported per-turn values used for cache TTL display.
-#[derive(Clone, Debug, Default)]
-struct TokenAccounting {
-    // Total session token usage (accumulated across all turns)
-    total_input_tokens: u64,
-    total_output_tokens: u64,
-    // Total session KV cache usage for turns where the provider reported cache telemetry.
-    total_cache_reported_input_tokens: u64,
-    total_cache_prompt_tokens: u64,
-    /// The subtotal includes a lower bound, not a valid hit-rate denominator.
-    cache_prompt_incomplete: bool,
-    total_cache_read_tokens: u64,
-    total_cache_creation_tokens: u64,
-    total_cache_optimal_input_tokens: u64,
-    last_cache_reported_input_tokens: Option<u64>,
-    last_cache_prompt_tokens: Option<u64>,
-    last_cache_read_tokens: Option<u64>,
-    last_cache_creation_tokens: Option<u64>,
-    last_cache_optimal_input_tokens: Option<u64>,
-    cache_next_optimal_input_tokens: Option<u64>,
 }
 
 /// KV cache baseline tracking and per-turn cache-miss attribution.
