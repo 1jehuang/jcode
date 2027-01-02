@@ -43,6 +43,35 @@ fn test_scroll_render_scrolled_up() {
 }
 
 #[test]
+fn test_scroll_counters_end_two_cells_from_the_right_edge() {
+    let _render_lock = scroll_render_test_lock();
+    let (mut app, mut terminal) = create_scroll_test_app(40, 9, 0, 60);
+    app.chat_native_scrollbar = false;
+    // Without a user prompt, no sticky preview covers the top counter.
+    app.display_messages.remove(0);
+    app.bump_display_messages_version();
+    render_and_snap(&app, &mut terminal);
+    app.scroll_up(20);
+    let screen = render_and_snap(&app, &mut terminal);
+
+    let area = crate::tui::ui::last_layout_snapshot()
+        .unwrap()
+        .messages_area;
+    let scroll = crate::tui::ui::last_resolved_chat_scroll();
+    let below = crate::tui::ui::last_max_scroll() - scroll;
+    let right = area.right() - 2;
+    for (row, counter) in [
+        (area.y, format!("↑{scroll}")),
+        (area.bottom() - 1, format!("↓{below}")),
+    ] {
+        let left = right - unicode_width::UnicodeWidthStr::width(counter.as_str()) as u16;
+        let buffer = terminal.backend().buffer();
+        let shown: String = (left..right).map(|x| buffer[(x, row)].symbol()).collect();
+        assert_eq!(shown, counter, "{screen}");
+    }
+}
+
+#[test]
 fn test_prompt_preview_reserves_rows_without_overwriting_visible_history() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
