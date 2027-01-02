@@ -62,6 +62,19 @@ pub(crate) fn format_menubar_title(counts: SessionCounts) -> String {
     format!("{}/{}", counts.streaming, counts.total)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn update_title_if_changed(
+    previous: &std::cell::RefCell<Option<String>>,
+    title: String,
+    apply: impl FnOnce(&str),
+) {
+    if previous.borrow().as_deref() == Some(title.as_str()) {
+        return;
+    }
+    apply(&title);
+    *previous.borrow_mut() = Some(title);
+}
+
 /// Human-readable one-line summary used for `--once` and the menu header.
 pub(crate) fn format_menubar_summary(counts: SessionCounts) -> String {
     format!(
@@ -366,7 +379,7 @@ fn is_menubar_sandbox(
 mod macos {
     use super::{
         counts_for_presence, format_menubar_summary, format_menubar_title,
-        format_session_menu_item_title, load_user_root_session,
+        format_session_menu_item_title, load_user_root_session, update_title_if_changed,
     };
     use crate::session::{self, SessionPresence};
 
@@ -615,6 +628,9 @@ mod macos {
         status_item.setMenu(Some(&menu));
 
         let last_sessions: RefCell<Vec<SessionPresence>> = RefCell::new(Vec::new());
+        // Reapplying the same title still schedules AppKit status-item redraws.
+        let last_title = RefCell::new(None);
+        let last_summary = RefCell::new(None);
         // Streaming state the icon was last built for, so the image is only
         // swapped when it flips rather than on every refresh tick.
         let icon_streaming = std::cell::Cell::new(false);
@@ -657,7 +673,9 @@ mod macos {
             if let Some(button) = status_item.button(mtm) {
                 let title = format_menubar_title(counts);
                 // Let the status button choose contrast for its actual menu bar.
-                button.setTitle(&NSString::from_str(&title));
+                update_title_if_changed(&last_title, title, |title| {
+                    button.setTitle(&NSString::from_str(title));
+                });
                 let streaming = counts.streaming > 0;
                 if streaming != icon_streaming.get() {
                     if let Some(icon) = status_icon(streaming) {
@@ -666,7 +684,9 @@ mod macos {
                     icon_streaming.set(streaming);
                 }
             }
-            summary_item.setTitle(&NSString::from_str(&format_menubar_summary(counts)));
+            update_title_if_changed(&last_summary, format_menubar_summary(counts), |summary| {
+                summary_item.setTitle(&NSString::from_str(summary));
+            });
 
             // Only touch the menu structure when the session set changed, so
             // an open menu is not visually disturbed every second.
