@@ -978,7 +978,7 @@ pub fn extract_session_search_snippet(
 
         let start = text[..start]
             .rfind(char::is_whitespace)
-            .map(|p| p + 1)
+            .map(|p| ceil_char_boundary(text, p + 1))
             .unwrap_or(start);
         let end = text[end..]
             .find(char::is_whitespace)
@@ -1127,6 +1127,15 @@ mod session_search_tests {
         let text = "αβγ before needle after δεζ";
         let snippet = extract_session_search_snippet(text, text.find("needle"), &query, 12);
         assert!(snippet.contains("needle"));
+    }
+
+    #[test]
+    fn snippet_start_after_multibyte_whitespace() {
+        let query = SessionSearchQueryProfile::new("needle");
+        for text in ["一二\u{3000}三四五六needle", "一二\u{00a0}三四五六needle"] {
+            let snippet = extract_session_search_snippet(text, text.find("needle"), &query, 12);
+            assert_eq!(snippet, "...三四五六needle");
+        }
     }
 
     #[test]
