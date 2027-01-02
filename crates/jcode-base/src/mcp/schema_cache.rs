@@ -130,20 +130,54 @@ fn cache_path() -> Option<PathBuf> {
     crate::storage::jcode_dir().ok().map(|d| d.join(CACHE_FILE))
 }
 
-// Hold this only across a local read/merge/atomic rename. Discovery and tool
-// calls must never wait behind another server's subprocess handshake here.
-fn writer_lock() -> std::io::Result<std::fs::File> {
+const WRITER_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITER_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+fn writer_lock_path() -> std::io::Result<PathBuf> {
     let path = cache_path().ok_or_else(|| std::io::Error::other("no Jcode home"))?;
-    if let Some(parent) = path.parent() {
+    Ok(path.with_extension("lock"))
+}
+
+async fn acquire_writer_lock(
+    lock_path: &std::path::Path,
+    timeout: Duration,
+) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let file = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(path.with_extension("lock"))?;
-    file.lock()?;
-    Ok(file)
+        .open(lock_path)?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "timed out after {}s acquiring {}",
+                            timeout.as_secs_f64(),
+                            lock_path.display()
+                        ),
+                    ));
+                }
+                tokio::time::sleep(WRITER_LOCK_POLL_INTERVAL.min(deadline - now)).await;
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+}
+
+// Hold this only across a local read/merge/atomic rename. Discovery and tool
+// calls must never wait behind another server's subprocess handshake here.
+async fn writer_lock() -> std::io::Result<std::fs::File> {
+    let lock_path = writer_lock_path()?;
+    acquire_writer_lock(&lock_path, WRITER_LOCK_TIMEOUT).await
 }
 
 impl McpSchemaCache {
@@ -220,7 +254,7 @@ impl McpSchemaCache {
             .is_some_and(|age| age < REFRESH_AFTER)
     }
 
-    pub fn prune(configured: &[String]) {
+    pub async fn prune(configured: &[String]) {
         if Self::load()
             .servers
             .keys()
@@ -228,8 +262,12 @@ impl McpSchemaCache {
         {
             return;
         }
-        let Ok(_lock) = writer_lock() else {
-            return;
+        let _lock = match writer_lock().await {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::warn(&format!("MCP: skipping schema cache prune ({error})"));
+                return;
+            }
         };
         let mut cache = Self::load();
         if cache.retain_servers(configured) {
@@ -242,7 +280,7 @@ impl McpSchemaCache {
     /// shared server's connection, so without this a reload storm cloned,
     /// compared, and rewrote the whole cache hundreds of times (~30ms CPU each).
     /// Returns true when the file was written.
-    pub fn sync_server(server: &str, config: &McpServerConfig, tools: &[McpToolDef]) -> bool {
+    pub async fn sync_server(server: &str, config: &McpServerConfig, tools: &[McpToolDef]) -> bool {
         use std::hash::{Hash, Hasher};
         static SEEN: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, u64>>> =
             std::sync::LazyLock::new(Default::default);
@@ -274,9 +312,14 @@ impl McpSchemaCache {
         {
             return false;
         }
-        let Ok(_lock) = writer_lock() else {
-            crate::logging::warn("MCP: cannot acquire schema cache writer lock");
-            return false;
+        let _lock = match writer_lock().await {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "MCP: cannot acquire schema cache writer lock: {error}"
+                ));
+                return false;
+            }
         };
         let mut cache = Self::load();
         let written = cache.update(server, config, tools.to_vec());
@@ -514,5 +557,59 @@ mod shared_snapshot_tests {
         assert_eq!(other_path.tools_for("alpha", &config).unwrap().len(), 32);
         std::fs::write(cache_path().unwrap(), "{\"version\":999,\"servers\":{}}").unwrap();
         assert_eq!(McpSchemaCache::load().server_count(), 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn writer_lock_yields_to_tokio_runtime_while_contended() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("mcp-schema-cache.lock");
+        let held = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        held.lock().unwrap();
+
+        // On a current_thread runtime, a blocking lock or std::thread::sleep
+        // would starve this task and deadlock forever.
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            drop(held);
+        });
+
+        let acquired = acquire_writer_lock(&lock_path, Duration::from_secs(2))
+            .await
+            .expect("lock should be acquired once sibling task releases it");
+        releaser.await.unwrap();
+        drop(acquired);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn writer_lock_timeout_names_deadline_and_lock_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("mcp-schema-cache.lock");
+        let held = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        held.lock().unwrap();
+
+        let err = acquire_writer_lock(&lock_path, Duration::from_millis(50))
+            .await
+            .expect_err("contended lock must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&lock_path.display().to_string()),
+            "timeout error must include lock path, got: {msg}"
+        );
+        assert!(
+            msg.contains("0.05s"),
+            "timeout error must include deadline, got: {msg}"
+        );
+        drop(held);
     }
 }
