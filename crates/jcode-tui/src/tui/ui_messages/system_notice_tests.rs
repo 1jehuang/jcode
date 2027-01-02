@@ -58,3 +58,24 @@ fn assert_one_line_reminder(reminder: &str, expected: &str) {
         }
     }
 }
+
+#[test]
+fn scheduled_card_wraps_the_task_between_words() {
+    let task =
+        "Check the staging deployment carefully before notifying everybody about maintenance";
+    let msg = DisplayMessage::system(format!(
+        "[Scheduled task]\nA scheduled task for this session is now due.\n\nTask: {task}"
+    ));
+    let rows: Vec<_> = crate::tui::app::tests::with_temp_jcode_home(|| {
+        render_system_message(&msg, 30, crate::config::DiffDisplayMode::Off)
+    })
+    .iter()
+    .map(extract_line_text)
+    .collect();
+    for word in task.split(' ') {
+        assert!(
+            rows.iter().any(|row| row.contains(word)),
+            "{word}: {rows:?}"
+        );
+    }
+}
