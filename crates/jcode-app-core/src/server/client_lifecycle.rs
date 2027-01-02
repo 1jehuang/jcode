@@ -1980,7 +1980,7 @@ pub(super) async fn handle_client(
                 // A reattached client still owns a provisional fork. Refresh
                 // the selected session's transport, not that fork's default.
                 let attached = session_control.provider_handle();
-                handle_refresh_models(id, attached.as_ref().unwrap_or(&provider), &agent, &client_event_tx).await;
+                handle_refresh_models(id, &client_session_id, attached.as_ref().unwrap_or(&provider), &agent, &client_event_tx).await;
             }
 
             Request::SetPremiumMode { id, mode } => {

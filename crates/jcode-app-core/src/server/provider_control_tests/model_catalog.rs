@@ -1,6 +1,43 @@
 use super::*;
 
 #[tokio::test]
+async fn forced_refresh_after_first_picker_update_waits_for_final_login_selection() {
+    let _guard = EnvGuard::save(&[]);
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), Registry::empty())));
+    let session = agent.lock().await.session_id().to_owned();
+    let first = AuthRefresh::begin(&session);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    handle_refresh_models(8, &session, &provider, &agent, &tx).await;
+    assert!(matches!(rx.try_recv(), Ok(ServerEvent::Done { id: 8 })));
+    // Let the background refresh start while the login is still reconciling.
+    assert!(matches!(
+        rx.recv().await,
+        Some(ServerEvent::Notification { .. })
+    ));
+    let latest = AuthRefresh::begin(&session);
+    drop(first);
+    assert!(futures::poll!(Box::pin(AuthRefresh::wait_for_session("other-session"))).is_ready());
+    assert!(futures::poll!(Box::pin(AuthRefresh::wait_for_session(&session))).is_pending());
+    provider.on_auth_changed();
+    drop(latest);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match rx.recv().await.expect("client still connected") {
+                ServerEvent::AvailableModelsUpdated { provider_model, .. } => {
+                    assert_eq!(provider_model.as_deref(), Some("logged-in-model"));
+                    break;
+                }
+                ServerEvent::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("refresh resumed when the latest auth guard was dropped");
+}
+
+#[tokio::test]
 async fn failed_refresh_still_publishes_successful_partial_catalog() {
     struct PartialCatalogProvider(std::sync::atomic::AtomicBool);
     #[async_trait]
@@ -42,7 +79,7 @@ async fn failed_refresh_still_publishes_successful_partial_catalog() {
     ));
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), Registry::empty())));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    handle_refresh_models(81, &provider, &agent, &tx).await;
+    handle_refresh_models(81, "partial-catalog", &provider, &agent, &tx).await;
     let mut saw_catalog = false;
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while let Some(event) = rx.recv().await {
@@ -84,7 +121,7 @@ async fn refresh_models_emits_available_models_updated_after_prefetch() {
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
-    handle_refresh_models(7, &provider, &agent, &client_event_tx).await;
+    handle_refresh_models(7, "refresh-catalog", &provider, &agent, &client_event_tx).await;
 
     let mut saw_done = false;
     let mut saw_models = None;
