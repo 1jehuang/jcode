@@ -179,7 +179,8 @@ fn test_disconnected_key_handler_runs_model_picker_locally() {
         .as_ref()
         .expect("model picker should open");
     assert!(!picker.entries.is_empty());
-    let selected = &picker.entries[picker.selected];
+    // `selected` is a position in the filtered rows, not an entry index.
+    let selected = &picker.entries[picker.filtered[picker.selected]];
     assert_eq!(selected.name, "gpt-5.3-codex (high)");
     assert!(selected.is_current, "current model should be preselected");
 }

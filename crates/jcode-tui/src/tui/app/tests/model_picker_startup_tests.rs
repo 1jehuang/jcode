@@ -437,3 +437,5 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
     assert!(picker.entries.len() > 600);
     assert_eq!(picker.filtered.len(), 600);
 }
+
+include!("model_browser.rs");
