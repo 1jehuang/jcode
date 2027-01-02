@@ -329,9 +329,6 @@ fn harness_caused_kv_cache_miss_pushes_in_chat_alarm() {
     // grew, yet the cached prefix is invalidated. We must surface that loudly.
     let mut app = create_test_app();
     crate::provider::anthropic::set_cache_ttl_1h(true);
-    // No documented invalidation may explain this miss, or the alarm downgrades
-    // to the informational attribution notice.
-    crate::cache_invalidation::clear_for_tests();
 
     let messages = vec![
         Message::user("first prompt"),
@@ -351,7 +348,8 @@ fn harness_caused_kv_cache_miss_pushes_in_chat_alarm() {
         session_id,
         cache_generation: app.kv_cache.cache_generation,
         input_tokens: 50_000,
-        completed_at: Instant::now(),
+        // Ignore invalidations journaled by concurrent config reloads.
+        completed_at: Instant::now() + std::time::Duration::from_secs(3600),
         utc_day: 0,
         provider,
         model,

@@ -489,6 +489,12 @@ fn remote_kv_cache_miss_uses_wire_verdict_and_only_this_calls_socket() {
             &mut remote,
         );
         if call == 0 {
+            // Ignore invalidations journaled by concurrent config reloads.
+            app.kv_cache
+                .kv_cache_baseline
+                .as_mut()
+                .unwrap()
+                .completed_at += std::time::Duration::from_secs(3600);
             continue;
         }
         let count = app.display_messages.len();
