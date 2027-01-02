@@ -109,12 +109,12 @@ fn test_vcenter_fitted_image_centering_vertical() {
         height: 40,
     };
     let result = vcenter_fitted_image_with_font(area, 800, 100, TEST_FONT);
-    if result.height < area.height {
-        assert!(
-            result.y > area.y || result.height < area.height,
-            "should be vertically centered"
-        );
-    }
+    assert!(result.height < area.height);
+    assert_eq!(
+        result.y,
+        area.y + (area.height - result.height) / 2,
+        "should be vertically centered"
+    );
 }
 
 #[test]
