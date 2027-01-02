@@ -134,8 +134,15 @@ fn test_model_picker_offline_orders_efforts_by_numeric_generation() {
             .entries
             .iter()
             .map(|entry| {
-                assert!(entry.effort.is_some());
-                entry.name.split_once(" (").unwrap().0
+                assert!(entry.effort.is_none());
+                assert!(
+                    !super::inline_interactive::model_route_effort_levels(
+                        &entry.name,
+                        entry.active_option().unwrap()
+                    )
+                    .is_empty()
+                );
+                entry.name.as_str()
             })
             .collect();
         names.dedup();
@@ -190,7 +197,7 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
                 .count(),
             2
         );
-        assert!(rows.contains(&"gpt-6.3-astra (persistent)"));
+        assert!(rows.contains(&"gpt-6.3-astra"));
 
         app.inline_interactive_state = None;
         app.open_model_picker();
@@ -198,9 +205,15 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
         assert_eq!(picker.filtered.len(), 4, "keep OAuth and API key separate");
         let active = picker.selected_entry().unwrap();
         assert!(active.is_current);
-        assert_eq!(active.effort.as_deref(), Some("persistent"));
         assert_eq!(active.options[0].api_method, "openai-api-key");
-        assert!(picker.entries.len() > picker.filtered.len());
+        assert_eq!(picker.entries.len(), picker.filtered.len());
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let levels = app.inline_interactive_state.as_ref().unwrap();
+        assert!(levels.effort_step.is_some());
+        assert_eq!(
+            levels.selected_entry().unwrap().effort.as_deref(),
+            Some("persistent")
+        );
 
         // The model and effort are unchanged, but a new serving account
         // must get the active row instead of reusing the old cached pin.
@@ -213,8 +226,14 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
         let picker = app.inline_interactive_state.as_ref().unwrap();
         let active = picker.selected_entry().unwrap();
         assert!(active.is_current);
-        assert_eq!(active.effort.as_deref(), Some("persistent"));
         assert_eq!(active.options[0].api_method, "openai-oauth@work");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let levels = app.inline_interactive_state.as_ref().unwrap();
+        assert!(levels.effort_step.is_some());
+        assert_eq!(
+            levels.selected_entry().unwrap().effort.as_deref(),
+            Some("persistent")
+        );
     });
 }
 
@@ -237,7 +256,7 @@ fn test_model_picker_effort_query_selects_exact_route_and_level_after_refresh() 
         let picker = app.inline_interactive_state.as_ref().unwrap();
         assert!(picker.preview);
         assert_eq!(picker.filter, "gpt-7.2 api medium");
-        assert_eq!(picker.selected_entry().unwrap().name, "gpt-7.2 (med)");
+        assert_eq!(picker.selected_entry().unwrap().name, "gpt-7.2");
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         let route = app.pending_route_selection.as_ref().unwrap();
         assert_eq!(route.model, "gpt-7.2");
@@ -337,6 +356,15 @@ fn test_loading_model_picker_waits_for_a_real_model_before_accepting_enter() {
         assert_eq!(picker.filter, "gpt-5.4");
         rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
             .unwrap();
+        assert!(
+            app.inline_interactive_state
+                .as_ref()
+                .unwrap()
+                .effort_step
+                .is_some()
+        );
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .unwrap();
         let route = app.pending_route_selection.as_ref().expect("real route");
         assert_eq!(route.model, "gpt-5.4");
         assert!(app.pending_model_switch.is_some());
@@ -421,10 +449,14 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(
-        picker.entries.len() > 600,
-        "keep the underlying effort variants"
-    );
+    assert_eq!(picker.entries.len(), 600);
+    assert!(picker.entries.iter().all(|entry| {
+        !super::inline_interactive::model_route_effort_levels(
+            &entry.name,
+            entry.active_option().unwrap(),
+        )
+        .is_empty()
+    }));
     assert_eq!(picker.filtered.len(), 600);
 
     app.inline_interactive_state = None;
@@ -434,6 +466,10 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         "second open should hit the cache"
     );
     let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(picker.entries.len() > 600);
+    assert_eq!(picker.entries.len(), 600);
     assert_eq!(picker.filtered.len(), 600);
 }
+
+include!("model_browser.rs");
+
+include!("model_effort_step.rs");
