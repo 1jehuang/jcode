@@ -589,7 +589,7 @@ def main() -> int:
                 server_runs.append(r)
                 if r.get("ready_ms"):
                     ready.append(r["ready_ms"])
-            print(f"  run {i+1}: ready={r.get('ready_ms', 0):.1f}ms "
+            print(f"  run {i+1}: ready={r.get('ready_ms') or 0:.1f}ms "
                   f"peak_rss={mb(r.get('peak_rss_bytes')).strip()}MB "
                   f"threads={r.get('peak_threads')} fds={r.get('peak_fds')}")
         results["server"] = server_runs
@@ -620,7 +620,7 @@ def main() -> int:
             results.setdefault("client_full", []).append(r)
             print(f"  run {i+1}: startup_profile_total={sp['total_ms'] if sp else 0:.1f}ms "
                   f"client_peak_rss={mb(r['client'].get('peak_rss_bytes')).strip()}MB "
-                  f"server_ready={r.get('server_ready_ms', 0):.1f}ms")
+                  f"server_ready={r.get('server_ready_ms') or 0:.1f}ms")
         if totals:
             print(f"\n  Startup-profile total (in-process marks): "
                   f"min={min(totals):.1f} median={statistics.median(totals):.1f} "
