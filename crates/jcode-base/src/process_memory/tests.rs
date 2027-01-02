@@ -17,6 +17,17 @@ fn windows_memory_metrics_keep_private_commit_separate() {
     assert!(json["virtual_bytes"].is_null());
 }
 
+#[test]
+fn windows_memory_peak_includes_current_observation() {
+    for observed_peak in [2048, 4096] {
+        let snapshot = windows_memory_snapshot(4096, observed_peak, 16384);
+        assert_eq!(snapshot.rss_bytes, Some(4096));
+        assert_eq!(snapshot.peak_rss_bytes, Some(4096));
+        assert_eq!(snapshot.virtual_bytes, None);
+        assert_eq!(snapshot.os.unwrap().private_commit_bytes, Some(16384));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_native_snapshot_reports_working_set_and_records_history() {

@@ -1,5 +1,5 @@
 use crate::auth::claude as claude_auth;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -806,11 +806,7 @@ fn decode_claude_refresh_response(
         .map_err(|_| anyhow::anyhow!("Claude token refresh returned malformed JSON"))
 }
 
-async fn refresh_claude_tokens_inner(
-    token_url: &str,
-    refresh_token: &str,
-    label: Option<&str>,
-) -> Result<OAuthTokens> {
+async fn request_claude_token_refresh(token_url: &str, refresh_token: &str) -> Result<OAuthTokens> {
     let scoped_result =
         send_claude_refresh_request(token_url, refresh_token, Some(claude::REFRESH_SCOPES)).await;
     let tokens = match scoped_result {
@@ -844,40 +840,75 @@ async fn refresh_claude_tokens_inner(
         scopes,
     };
 
-    let save_label = label.map(ToString::to_string).unwrap_or_else(|| {
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label)
-    });
-    save_claude_tokens_for_account(&oauth_tokens, &save_label)?;
-
     Ok(oauth_tokens)
 }
 
-/// Refresh Claude OAuth tokens for the active (or primary) stored account.
+/// Refresh the currently selected Claude login without changing its credential source.
 pub async fn refresh_claude_tokens(refresh_token: &str) -> Result<OAuthTokens> {
-    let label =
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label);
-    refresh_claude_tokens_for_account(refresh_token, &label).await
+    crate::auth::claude_cli_completion::validation_refresh_label()?;
+    let refresh_token = refresh_token.to_owned();
+    tokio::spawn(
+        crate::auth::claude_cli_completion::inherit_validation_refreshes(async move {
+            claude_refresh_cas::refresh_selected_with(&refresh_token, |token| async move {
+                request_claude_token_refresh(claude::TOKEN_URL, &token).await
+            })
+            .await
+        }),
+    )
+    .await
+    .context("Claude refresh worker failed")?
 }
 
-/// Stored Claude tokens for `label`, expressed as [`OAuthTokens`].
-fn stored_claude_tokens(label: &str) -> Option<OAuthTokens> {
-    let accounts = match claude_auth::list_accounts() {
-        Ok(accounts) => accounts,
-        Err(error) => {
-            crate::logging::debug(&format!("Cannot reload stored Claude accounts: {error}"));
-            return None;
-        }
-    };
-    let account = accounts
-        .into_iter()
-        .find(|account| account.label == label)?;
-    Some(OAuthTokens {
-        access_token: account.access,
-        refresh_token: account.refresh,
-        expires_at: account.expires,
-        id_token: None,
-        scopes: account.scopes,
-    })
+/// Refresh only the saved account or approved external source captured at load time.
+pub async fn refresh_claude_tokens_from_source(
+    refresh_token: &str,
+    source: &claude_auth::ClaudeRefreshSource,
+) -> Result<OAuthTokens> {
+    refresh_claude_source_owned_with(
+        refresh_token.to_owned(),
+        source.clone(),
+        |token| async move { request_claude_token_refresh(claude::TOKEN_URL, &token).await },
+    )
+    .await
+}
+
+pub(crate) async fn refresh_claude_source_owned_with<F, Fut>(
+    refresh: String,
+    source: claude_auth::ClaudeRefreshSource,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<OAuthTokens>> + Send + 'static,
+{
+    let validation_label = crate::auth::claude_cli_completion::validation_refresh_label()?;
+    tokio::spawn(
+        crate::auth::claude_cli_completion::inherit_validation_refreshes(async move {
+            match source {
+                claude_auth::ClaudeRefreshSource::External(source) => {
+                    claude_refresh_cas::refresh_external_with(&refresh, &source, request).await
+                }
+                claude_auth::ClaudeRefreshSource::Saved(saved) => {
+                    if let Some(label) = validation_label {
+                        claude_refresh_cas::refresh_claude_tokens_for_account_with(
+                            &refresh, &label, request,
+                        )
+                        .await
+                    } else {
+                        claude_refresh_cas::refresh_saved_with(&refresh, saved, None, request).await
+                    }
+                }
+                claude_auth::ClaudeRefreshSource::Account(label) => {
+                    claude_refresh_cas::refresh_claude_tokens_for_account_with(
+                        &refresh, &label, request,
+                    )
+                    .await
+                }
+            }
+        }),
+    )
+    .await
+    .context("Claude refresh worker failed")?
 }
 
 /// Refresh Claude OAuth tokens for a specific account.
@@ -897,44 +928,22 @@ async fn refresh_claude_tokens_at(
     refresh_token: &str,
     label: &str,
 ) -> Result<OAuthTokens> {
-    let observed_refresh = refresh_token.to_string();
-    let label = label.to_string();
-    crate::auth::refresh_coordinator::single_flight(
-        format!("claude:{label}"),
-        {
-            let label = label.clone();
-            move || stored_claude_tokens(&label)
-        },
-        {
-            let observed = observed_refresh.clone();
-            move |stored: &OAuthTokens| {
-                stored.refresh_token != observed
-                    && crate::auth::refresh_coordinator::expiry_is_fresh(stored.expires_at)
-            }
-        },
-        move |stored: Option<OAuthTokens>| async move {
-            // Prefer the newest stored refresh token over the caller's
-            // possibly stale observation.
-            let token = stored
-                .map(|tokens| tokens.refresh_token)
-                .filter(|token| !token.is_empty())
-                .unwrap_or(observed_refresh);
-            // Check the newest stored token under the flight lock, not the
-            // caller's possibly superseded token. Usage polling used to bypass
-            // the terminal-rejection guard and retry invalid_grant forever.
-            crate::auth::refresh_state::ensure_refresh_allowed(
-                "claude",
-                &token,
-                "Run `/login claude` to sign in again.",
-            )?;
-            // Cache hits and guard failures are not exchanges. Record only the
-            // selected token, before the next waiter can acquire the lock.
-            let result = refresh_claude_tokens_inner(token_url, &token, Some(&label)).await;
-            crate::auth::refresh_state::record_refresh_outcome("claude", &token, &result);
-            result
-        },
+    let token_url = token_url.to_owned();
+    crate::auth::claude_cli_completion::validation_refresh_label()?;
+    let refresh_token = refresh_token.to_owned();
+    let label = label.to_owned();
+    tokio::spawn(
+        crate::auth::claude_cli_completion::inherit_validation_refreshes(async move {
+            claude_refresh_cas::refresh_claude_tokens_for_account_with(
+                &refresh_token,
+                &label,
+                |token| async move { request_claude_token_refresh(&token_url, &token).await },
+            )
+            .await
+        }),
     )
     .await
+    .context("Claude refresh worker failed")?
 }
 
 /// Save OpenAI tokens to auth file
@@ -1167,35 +1176,13 @@ async fn refresh_openai_tokens_inner(
     refresh_token: &str,
     label: Option<&str>,
 ) -> Result<OAuthTokens> {
-    // Guard both external and saved logins, after resolving any newer disk token.
     crate::auth::codex::ensure_refresh_allowed(refresh_token)?;
-    let result: Result<OAuthTokens> = async {
-        let oauth_tokens = request_openai_token_refresh(token_url, timeout, refresh_token).await?;
-
-        if let Some(label) = label {
-            crate::auth::codex::update_account_tokens(
-                label,
-                &oauth_tokens.access_token,
-                &oauth_tokens.refresh_token,
-                oauth_tokens.id_token.clone(),
-                None,
-                Some(oauth_tokens.expires_at),
-            )?;
-        } else {
-            crate::logging::info(
-                "Refreshed OpenAI/Codex tokens from an external source without storing them in jcode auth",
-            );
-        }
-        Ok(oauth_tokens)
-    }
-    .await;
-
-    // Route through the shared outcome recorder so a permanently invalidated
-    // OpenAI refresh token lands in the terminal `Rejected` state instead of
-    // being force-refreshed by every background catalog sweep forever.
-    crate::auth::refresh_state::record_refresh_outcome("openai", refresh_token, &result);
-
-    result
+    openai_refresh_cas::refresh_openai_tokens_with(
+        refresh_token,
+        label,
+        request_openai_token_refresh(token_url, timeout, refresh_token),
+    )
+    .await
 }
 
 /// Build a Claude token exchange request (extracted for testability).
@@ -1429,3 +1416,9 @@ mod device_request_tests {
 #[cfg(test)]
 #[path = "oauth_tests/mod.rs"]
 mod tests;
+
+#[path = "openai_refresh_cas.rs"]
+mod openai_refresh_cas;
+
+#[path = "claude_refresh_transaction.rs"]
+mod claude_refresh_cas;

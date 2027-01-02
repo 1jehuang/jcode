@@ -44,8 +44,8 @@ pub use anthropic::{
     anthropic_oauth_beta_headers, anthropic_reasoning_caps, anthropic_strip_1m_suffix,
 };
 pub use auth_mode::{
-    AuthMode, AuthRoute, DualAuthProvider, pinned_mode_for, runtime_env_auth_route,
-    runtime_env_pinned_mode,
+    AuthMode, AuthRoute, AuthRouteVerification, DualAuthProvider, pinned_mode_for,
+    runtime_env_auth_route, runtime_env_pinned_mode,
 };
 pub use catalog_refresh::{
     CatalogDefault, ModelCatalogRefreshSummary, summarize_model_catalog_refresh,
@@ -374,6 +374,15 @@ pub trait Provider: Send + Sync {
     /// by [`RouteSelection::runtime_key`] instead of reparsing a lossy model string.
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
+    }
+
+    /// Atomically select a route only when its OAuth grant matches the sign-in result.
+    fn set_route_selection_verified(
+        &self,
+        _selection: &RouteSelection,
+        _fingerprint: &str,
+    ) -> Result<()> {
+        anyhow::bail!("This provider cannot verify a completed OAuth sign-in")
     }
 
     /// A quality-first onboarding route is not a manual model choice.

@@ -29,7 +29,7 @@ mod tenant_native_tests;
 mod catalog;
 
 use jcode_base::auth;
-use jcode_base::auth::oauth;
+use jcode_base::auth::{claude_cli_completion::inherit_validation_refreshes, oauth};
 use jcode_provider_core::{EventStream, NativeToolResultSender, Provider};
 fn oauth_beta_headers(model: &str) -> &'static str {
     jcode_provider_core::anthropic_oauth_beta_headers(model)
@@ -477,6 +477,7 @@ struct CachedCredentials {
     access_token: String,
     refresh_token: String,
     expires_at: i64,
+    refresh_source: auth::claude::ClaudeRefreshSource,
 }
 
 /// Direct Anthropic API provider
@@ -1022,21 +1023,6 @@ impl AnthropicProvider {
         self.get_oauth_access_token().await
     }
 
-    fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
-        match self.oauth_account_label() {
-            Some(label) => auth::claude::load_credentials_for_account(&label),
-            None => auth::claude::load_credentials(),
-        }
-    }
-
-    fn oauth_refresh_label(&self) -> Option<String> {
-        if self.tenant.is_some() {
-            return None;
-        }
-        self.oauth_account_label()
-            .or_else(auth::claude::active_account_label)
-    }
-
     fn catalog_scope_for_route(&self, oauth: bool) -> String {
         if self.tenant.is_some() {
             return format!("tenant-session::{}", self.oauth_session_id);
@@ -1045,6 +1031,20 @@ impl AnthropicProvider {
     }
 
     async fn get_oauth_access_token(&self) -> Result<(String, bool)> {
+        self.get_oauth_access_token_with_refresh(|token, source| async move {
+            oauth::refresh_claude_tokens_from_source(&token, &source).await
+        })
+        .await
+    }
+
+    async fn get_oauth_access_token_with_refresh<F, Fut>(
+        &self,
+        refresh: F,
+    ) -> Result<(String, bool)>
+    where
+        F: FnOnce(String, auth::claude::ClaudeRefreshSource) -> Fut,
+        Fut: std::future::Future<Output = Result<oauth::OAuthTokens>>,
+    {
         if let Some(spec) = &self.tenant {
             anyhow::ensure!(spec.oauth, "tenant credential is API key, not OAuth");
             return Ok((spec.access_token.clone(), true));
@@ -1076,8 +1076,8 @@ impl AnthropicProvider {
         }
 
         // Load fresh credentials or refresh expired ones
-        let fresh_creds = self
-            .load_oauth_credentials()
+        let (fresh_creds, refresh_source) = self
+            .load_oauth_credentials_with_source()
             .context("Failed to load Claude credentials")?;
 
         if !fresh_creds.scopes.is_empty()
@@ -1114,14 +1114,8 @@ impl AnthropicProvider {
                 "OAuth token expired or expiring soon, attempting refresh...",
             );
 
-            let active_label = self.oauth_refresh_label();
-            let refreshed = match active_label.as_deref() {
-                Some(label) => {
-                    oauth::refresh_claude_tokens_for_account(&fresh_creds.refresh_token, label)
-                        .await
-                }
-                None => oauth::refresh_claude_tokens(&fresh_creds.refresh_token).await,
-            };
+            let refreshed =
+                refresh(fresh_creds.refresh_token.clone(), refresh_source.clone()).await;
             match refreshed {
                 Ok(refreshed) => {
                     jcode_base::logging::info("OAuth token refreshed successfully");
@@ -1132,6 +1126,7 @@ impl AnthropicProvider {
                         access_token: refreshed.access_token.clone(),
                         refresh_token: refreshed.refresh_token,
                         expires_at: refreshed.expires_at,
+                        refresh_source: refresh_source.clone(),
                     });
 
                     return Ok((refreshed.access_token, true));
@@ -1161,6 +1156,7 @@ impl AnthropicProvider {
             access_token: fresh_creds.access_token.clone(),
             refresh_token: fresh_creds.refresh_token,
             expires_at: fresh_creds.expires_at,
+            refresh_source,
         });
 
         Ok((fresh_creds.access_token, true))
@@ -1413,7 +1409,13 @@ impl Provider for AnthropicProvider {
         // Clone what we need for the async task
         let client = self.client.clone();
         let credentials = Arc::clone(&self.credentials);
-        let oauth_account_label = self.oauth_refresh_label();
+        let oauth_account_label = self
+            .credentials
+            .read()
+            .await
+            .as_ref()
+            .and_then(|cached| cached.refresh_source.account_label().map(str::to_string))
+            .or_else(|| self.oauth_account_label());
         let oauth_session_id = self.oauth_session_id.clone();
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
@@ -1421,7 +1423,7 @@ impl Provider for AnthropicProvider {
 
         // Spawn task to handle streaming with retry logic.
         // This includes forced OAuth refresh on auth failures.
-        tokio::spawn(async move {
+        let stream = async move {
             if tx
                 .send(Ok(StreamEvent::ConnectionType {
                     connection: "https/sse".to_string(),
@@ -1446,7 +1448,8 @@ impl Provider for AnthropicProvider {
                 retry_settings,
             )
             .await;
-        });
+        };
+        tokio::spawn(inherit_validation_refreshes(stream));
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
@@ -1486,6 +1489,14 @@ impl Provider for AnthropicProvider {
                 }
             }
         }
+    }
+
+    fn set_route_selection_verified(
+        &self,
+        selection: &jcode_provider_core::RouteSelection,
+        fingerprint: &str,
+    ) -> Result<()> {
+        self.select_verified_oauth_route(selection, fingerprint)
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
@@ -1928,14 +1939,20 @@ impl Provider for AnthropicProvider {
         // Clone what we need for the async task
         let client = self.client.clone();
         let credentials = Arc::clone(&self.credentials);
-        let oauth_account_label = self.oauth_refresh_label();
+        let oauth_account_label = self
+            .credentials
+            .read()
+            .await
+            .as_ref()
+            .and_then(|cached| cached.refresh_source.account_label().map(str::to_string))
+            .or_else(|| self.oauth_account_label());
         let oauth_session_id = self.oauth_session_id.clone();
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
         let retry_settings = reasoning_request::RetrySettings::from_provider(self);
 
         // Spawn task to handle streaming with retry logic
-        tokio::spawn(async move {
+        let stream = async move {
             if tx
                 .send(Ok(StreamEvent::ConnectionType {
                     connection: "https/sse".to_string(),
@@ -1960,7 +1977,8 @@ impl Provider for AnthropicProvider {
                 retry_settings,
             )
             .await;
-        });
+        };
+        tokio::spawn(inherit_validation_refreshes(stream));
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
@@ -1969,54 +1987,6 @@ impl Provider for AnthropicProvider {
 #[path = "lib_stream_retries.rs"]
 mod stream_retries;
 use stream_retries::*;
-async fn force_refresh_oauth_token(
-    credentials: Arc<RwLock<Option<CachedCredentials>>>,
-    account_label: &Option<String>,
-) -> Result<String> {
-    let refresh_from_cache = {
-        let cached = credentials.read().await;
-        cached
-            .as_ref()
-            .map(|c| c.refresh_token.clone())
-            .filter(|t| !t.is_empty())
-    };
-
-    let refresh_token = if let Some(token) = refresh_from_cache {
-        token
-    } else {
-        let loaded = match account_label.as_deref() {
-            Some(label) => auth::claude::load_credentials_for_account(label),
-            None => auth::claude::load_credentials(),
-        }
-        .context("Failed to load Claude credentials for forced refresh")?;
-        if loaded.refresh_token.is_empty() {
-            anyhow::bail!("No refresh token available in Claude credentials");
-        }
-        loaded.refresh_token
-    };
-
-    let result = match account_label.as_deref() {
-        Some(label) => oauth::refresh_claude_tokens_for_account(&refresh_token, label).await,
-        None => oauth::refresh_claude_tokens(&refresh_token).await,
-    };
-    let refreshed = match result {
-        Ok(refreshed) => refreshed,
-        Err(err) => {
-            anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
-        }
-    };
-
-    {
-        let mut cached = credentials.write().await;
-        *cached = Some(CachedCredentials {
-            access_token: refreshed.access_token.clone(),
-            refresh_token: refreshed.refresh_token,
-            expires_at: refreshed.expires_at,
-        });
-    }
-
-    Ok(refreshed.access_token)
-}
 
 /// Stream the response from Anthropic API
 #[expect(
@@ -2373,6 +2343,7 @@ mod context_window;
 mod native_web_search;
 #[cfg(test)]
 mod native_web_search_sse_tests;
+mod oauth_selection;
 
 #[cfg(test)]
 #[allow(clippy::await_holding_lock)]
