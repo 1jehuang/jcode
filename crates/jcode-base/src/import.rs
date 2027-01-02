@@ -959,12 +959,17 @@ fn finalize_imported_session(
     // transcript. This protection applies to every importer, not only Claude.
     if crate::session::session_exists(&session.id)
         && let Ok(mut existing) = Session::load(&session.id)
-        && existing.messages.len() > session.messages.len()
     {
-        if normalize_imported_history(&mut existing, false) {
-            existing.save()?;
+        // Imports are capped, so a longer transcript can still lack local turns.
+        if session.id.starts_with("imported_") {
+            return Ok(existing);
         }
-        return Ok(existing);
+        if existing.messages.len() > session.messages.len() {
+            if normalize_imported_history(&mut existing, false) {
+                existing.save()?;
+            }
+            return Ok(existing);
+        }
     }
 
     let original_messages = session.messages.len();
