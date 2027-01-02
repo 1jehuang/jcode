@@ -19,6 +19,9 @@ sys.path.insert(0, str(SCRIPTS))
 import test_cloud_acceptance as acceptance
 import fake_openai_server as provider
 
+linux_fixture = unittest.skipUnless(sys.platform.startswith("linux"),
+                                    "CloudTUI cleanup needs /proc and tmux in /usr/bin")
+
 
 class Reports(unittest.TestCase):
     def test_workflow_installs_nondefault_acceptance_prerequisites(self):
@@ -196,6 +199,7 @@ class Isolation(unittest.TestCase):
         fixture.send.assert_called_once_with("/cloud --session-only")
         fixture.await_cloud.assert_called_once_with(1)
 
+    @linux_fixture
     def test_long_artifact_paths_do_not_lengthen_runtime_sockets(self):
         with tempfile.TemporaryDirectory() as temp:
             fixture = acceptance.CloudTUI("/bin/true", Path(temp) / ("long-artifacts-" * 12))
@@ -204,6 +208,7 @@ class Isolation(unittest.TestCase):
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(fixture.sock)
 
+    @linux_fixture
     def test_cleanup_reaps_only_exact_workspace_marker(self):
         with tempfile.TemporaryDirectory() as temp:
             fixture = acceptance.CloudTUI("/bin/true", Path(temp) / "fixture")
@@ -219,6 +224,7 @@ class Isolation(unittest.TestCase):
                         process.terminate()
                     process.wait(timeout=5)
 
+    @linux_fixture
     def test_historical_prompt_does_not_count_as_fresh_turn(self):
         with tempfile.TemporaryDirectory() as temp:
             fixture = acceptance.CloudTUI("/bin/true", Path(temp) / "fixture")
@@ -237,6 +243,7 @@ class Isolation(unittest.TestCase):
                     ]}) + "\n")
                 self.assertIsNotNone(fixture.wait_request("acceptance back on laptop"))
 
+    @linux_fixture
     def test_only_agent_requests_count_as_continuation_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
             fixture = acceptance.CloudTUI("/bin/true", Path(temp) / "fixture")
