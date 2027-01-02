@@ -455,7 +455,9 @@ fn append_profile_section(
 
 fn upsert_provider_defaults(content: String, profile: &str, model: &str) -> String {
     let mut lines = split_lines_lossy(&content);
-    let provider_idx = lines.iter().position(|line| line.trim() == "[provider]");
+    let provider_idx = lines
+        .iter()
+        .position(|line| toml_header_path(line).is_some_and(|path| path == ["provider"]));
 
     let Some(idx) = provider_idx else {
         let mut prefix = String::from("[provider]\n");
@@ -471,7 +473,7 @@ fn upsert_provider_defaults(content: String, profile: &str, model: &str) -> Stri
         .iter()
         .enumerate()
         .skip(idx + 1)
-        .find(|(_, line)| is_toml_header(line))
+        .find(|(_, line)| toml_header_path(line).is_some())
         .map(|(line_idx, _)| line_idx)
         .unwrap_or(lines.len());
 
@@ -486,7 +488,7 @@ fn upsert_provider_defaults(content: String, profile: &str, model: &str) -> Stri
         .iter()
         .enumerate()
         .skip(idx + 1)
-        .find(|(_, line)| is_toml_header(line))
+        .find(|(_, line)| toml_header_path(line).is_some())
         .map(|(line_idx, _)| line_idx)
         .unwrap_or(lines.len());
     upsert_key_in_range(
@@ -516,8 +518,8 @@ fn remove_named_provider_sections(content: &str, name: &str) -> String {
     let mut skip = false;
 
     for line in lines {
-        if is_toml_header(&line) {
-            skip = is_named_provider_header(&line, name);
+        if let Some(path) = toml_header_path(&line) {
+            skip = matches!(path.as_slice(), [table, profile, ..] if table == "providers" && profile == name);
         }
         if !skip {
             kept.push(line);
@@ -527,30 +529,29 @@ fn remove_named_provider_sections(content: &str, name: &str) -> String {
     join_lines(kept)
 }
 
-fn is_named_provider_header(line: &str, name: &str) -> bool {
-    let trimmed = line.trim();
-    let inner = if trimmed.starts_with("[[") && trimmed.ends_with("]]") {
-        &trimmed[2..trimmed.len() - 2]
-    } else if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        return false;
+/// Key path of a table header line such as `[a."b"] # note`, or None for any other line.
+fn toml_header_path(line: &str) -> Option<Vec<String>> {
+    if !line.trim_start().starts_with('[') {
+        return None;
+    }
+    let Ok(table) = toml::from_str(line) else {
+        return None;
     };
-    let inner = inner.trim();
-    let plain = format!("providers.{name}");
-    let double_quoted = format!("providers.{}", toml_quote(name));
-    let single_quoted = format!("providers.'{name}'");
-    inner == plain
-        || inner == format!("{plain}.models")
-        || inner == double_quoted
-        || inner == format!("{double_quoted}.models")
-        || inner == single_quoted
-        || inner == format!("{single_quoted}.models")
-}
-
-fn is_toml_header(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.starts_with('[') && trimmed.ends_with(']')
+    let mut value = toml::Value::Table(table);
+    let mut path = Vec::new();
+    loop {
+        value = match value {
+            toml::Value::Array(mut tables) => tables.pop()?,
+            toml::Value::Table(table) => match table.into_iter().next() {
+                Some((key, nested)) => {
+                    path.push(key);
+                    nested
+                }
+                None => return Some(path),
+            },
+            _ => return None,
+        };
+    }
 }
 
 fn line_has_toml_key(line: &str, key: &str) -> bool {
@@ -741,5 +742,53 @@ mod tests {
         let config = std::fs::read_to_string(temp.path().join("config.toml")).expect("config");
         assert!(config.contains("auth = \"none\""));
         assert!(config.contains("requires_api_key = false"));
+    }
+
+    #[test]
+    fn provider_add_overwrite_handles_commented_headers_and_subtables() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let _key = EnvVarGuard::remove("JCODE_PROVIDER_MY_API_API_KEY");
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"[provider] # main
+default_model = "old-model"
+
+[providers.my-api] # old
+type = "openai-compatible"
+base_url = "https://old.example.com/v1"
+
+[providers.my-api.headers]
+X-Old = "1"
+
+[features] # keep
+auto_poke = false
+"#,
+        )
+        .expect("write config");
+
+        let mut options = base_options();
+        options.overwrite = true;
+        configure_provider_profile(options).expect("overwrite provider");
+
+        let config = std::fs::read_to_string(&config_path).expect("read config");
+        let parsed: Config = toml::from_str(&config).expect("valid config");
+        assert_eq!(parsed.provider.default_provider.as_deref(), Some("my-api"));
+        assert_eq!(parsed.provider.default_model.as_deref(), Some("model-a"));
+        let profile = parsed.providers.get("my-api").expect("profile");
+        assert_eq!(profile.base_url, "https://llm.example.com/v1");
+        assert!(profile.headers.is_empty(), "old headers must not survive");
+        assert!(!parsed.features.auto_poke, "[features] must survive");
+    }
+
+    #[test]
+    fn provider_add_overwrite_keeps_a_section_with_a_commented_header() {
+        let content = "[providers.my-api]\nbase_url = \"https://old.example.com/v1\"\n\n[features] # keep\nauto_poke = false\n";
+        assert_eq!(
+            remove_named_provider_sections(content, "my-api"),
+            "[features] # keep\nauto_poke = false\n"
+        );
     }
 }
