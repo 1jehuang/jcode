@@ -126,7 +126,7 @@ pub(in super::super) async fn process_remote_followups(
             app,
             remote,
             payload.content,
-            payload.images,
+            payload.images.clone(),
             payload.is_system,
             payload.system_reminder,
             payload.auto_retry,
@@ -150,6 +150,30 @@ pub(in super::super) async fn process_remote_followups(
             app.push_display_message(DisplayMessage::system(
                 "Retrying your message after switching routes. No need to send it again.",
             ));
+            // The terminal no-retry path restored the failed turn's images
+            // into the composer for a manual resend. Now that the fallback
+            // resend consumed them, clear the restored slots so they do not
+            // attach to whatever newer draft is in the box. Only clear the
+            // slots the restore actually produced: a newer draft can own an
+            // identical payload in a different slot, and clearing by value
+            // would empty the draft's attachment too (greptile
+            // PRRT_kwDOQz8JRs7J84jt). (4837685623, 4840445117)
+            app.clear_consumed_failover_slots(&payload.images);
+            // The same prompt may still sit in `hosted_drafts` from the
+            // auto-retry-disabled hold, which would let Ctrl+S restore a
+            // request this resend already sent (greptile PRRT 3229). Release
+            // it now that the payload actually went out.
+            app.release_held_input(&recovery_payload.content, &recovery_payload.images);
+            // No draft markers reference the cleared slots, so drop the
+            // emptied vector: composer emptiness checks (cloud/local
+            // handoff, startup submit) must not count consumed slots as
+            // attachments. Slots with data, or markers in the draft, keep
+            // the vector stable. (4841029524)
+            if !app.input.contains("[image ")
+                && app.pending_images.iter().all(|(_, data)| data.is_empty())
+            {
+                app.pending_images.clear();
+            }
         }
         return;
     }

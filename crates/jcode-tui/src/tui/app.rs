@@ -68,6 +68,7 @@ mod catchup;
 mod commands;
 mod commit_log;
 pub(crate) use commit_log::CommitLogOverlay;
+mod auto_retry_config;
 mod cloud_environment;
 mod commands_cloud;
 mod commands_colors;
@@ -1255,6 +1256,11 @@ pub struct App {
     pending_clipboard_pastes: Vec<String>,
     // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
+    // Composer slots filled by `restore_failover_payload` for the currently
+    // held failover payload. The fallback resend consumes exactly these slots;
+    // slots a newer draft owns independently must survive even when their
+    // payload bytes match a restored image.
+    restored_failover_slots: Vec<usize>,
     // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by
     // slot index, so restoring the marker (Ctrl+Z after Esc) reattaches them.
     detached_images: std::collections::HashMap<usize, (String, String)>,
@@ -1973,8 +1979,6 @@ mod inert_provider;
 use inert_provider::InertRuntimeProvider;
 
 impl App {
-    const AUTO_RETRY_BASE_DELAY_SECS: u64 = 2;
-    const AUTO_RETRY_MAX_ATTEMPTS: u8 = 3;
     /// Budget for completion-confidence gate nudges per auto-poke cycle.
     /// Observed live: a session that stopped updating its todos was re-nudged
     /// with the same hidden continuation every ~5 seconds indefinitely, one

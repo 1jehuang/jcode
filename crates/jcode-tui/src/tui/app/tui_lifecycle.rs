@@ -46,6 +46,8 @@ impl App {
         reason: &str,
         force: bool,
     ) -> bool {
+        let max_attempts = self.effective_auto_retry_max_attempts();
+        let base_delay_secs = self.effective_auto_retry_base_delay_secs();
         let Some(pending) = self.rate_limit_pending_message.as_mut() else {
             self.log_recovery_event(
                 crate::logging::LogLevel::Warn,
@@ -54,8 +56,15 @@ impl App {
             );
             return false;
         };
+        // Forced waits back off on the configured base delay; offline-probe
+        // re-waits made no provider attempt, so they keep the short fixed
+        // cadence regardless of how large the configured backoff is.
+        let delay_secs = if force { base_delay_secs } else { 5 };
         if force {
-            if pending.retry_attempts >= Self::AUTO_RETRY_MAX_ATTEMPTS {
+            // The configured budget caps the hard-coded baseline: a
+            // configured limit of one must not permit three connection
+            // retries here.
+            if pending.retry_attempts >= max_attempts {
                 self.log_recovery_event(
                     crate::logging::LogLevel::Warn,
                     "RECOVERY_NETWORK_WAIT_STOPPED",
@@ -79,8 +88,13 @@ impl App {
         }
 
         let plan = crate::network_retry::wait_plan();
-        let retry_at =
-            Instant::now() + Duration::from_secs(5 * u64::from(pending.retry_attempts.max(1)));
+        // Mirror the regular retry path's overflow guard: a huge configured
+        // base delay must saturate and cap instead of panicking on the
+        // `Instant` addition and closing the TUI.
+        let backoff_secs = delay_secs
+            .saturating_mul(u64::from(pending.retry_attempts.max(1)))
+            .min(jcode_config_types::MAX_AUTO_RETRY_BACKOFF_SECS);
+        let retry_at = Instant::now() + Duration::from_secs(backoff_secs);
         pending.retry_at = Some(retry_at);
         self.rate_limit_reset = Some(retry_at);
         self.status = ProcessingStatus::WaitingForNetwork {
@@ -398,6 +412,7 @@ impl App {
             pasted_contents: Vec::new(),
             pending_clipboard_pastes: Vec::new(),
             pending_images: Vec::new(),
+            restored_failover_slots: Vec::new(),
             detached_images: Default::default(),
             prompt_history_backfill: (None, 0),
             route_next_prompt_to_new_session: false,
@@ -947,6 +962,7 @@ impl App {
             pasted_contents: Vec::new(),
             pending_clipboard_pastes: Vec::new(),
             pending_images: Vec::new(),
+            restored_failover_slots: Vec::new(),
             detached_images: Default::default(),
             prompt_history_backfill: (None, 0),
             route_next_prompt_to_new_session: false,

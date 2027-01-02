@@ -1035,3 +1035,115 @@ fn disconnect_and_idle_history_do_not_replay_any_dispatched_shape() {
 
 #[path = "hosted_queue_tests.rs"]
 mod hosted_queue_tests;
+
+#[test]
+fn upload_timeout_with_auto_retry_disabled_keeps_newer_draft_separate_from_the_failed_turn() {
+    const UPLOAD: &str =
+        "Not sent. The upload timed out before work started. Retry when connected.";
+    isolated(async {
+        let mut app = fixture();
+        let mut remote = RemoteConnection::dummy();
+        handle_server_event(&mut app, history(), &mut remote);
+        // A failed user turn in flight and a newer draft the user typed meanwhile.
+        app.current_message_id = Some(7);
+        app.is_processing = true;
+        app.rate_limit_pending_message = Some(pending(false, true));
+        app.pending_images = image("newer");
+        app.last_submitted_input = Some("earlier [image 1]".into());
+        // Auto-retry disabled: the disabled-retry cleanup must not run before
+        // `stop_hosted_resend`, or it would restore the failed turn's image into
+        // the newer draft and leave the Ctrl+S stash empty (greptile
+        // PRRT_kwDOQz8JRs7J84jn).
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config dir")).expect("config dir");
+        std::fs::write(&config_path, "[provider]\nauto_retry_enabled = false\n")
+            .expect("write config");
+        crate::config::invalidate_config_cache();
+        assert!(!app.effective_auto_retry_enabled());
+
+        handle_server_event(&mut app, unknown_error(7, UPLOAD), &mut remote);
+
+        // The newer draft keeps its own attachment, untouched.
+        assert_eq!(app.input, "unsubmitted draft");
+        assert_eq!(app.pending_images, image("newer"));
+        // The failed turn is stashed separately for Ctrl+S review, not merged
+        // into the composer.
+        assert!(app.has_hosted_draft());
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        app.input.clear();
+        app.pending_images.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "earlier [image 1]");
+        assert_eq!(app.pending_images, image("earlier"));
+    });
+}
+
+#[test]
+fn failed_prompt_with_images_is_held_whole_when_a_draft_owns_the_composer() {
+    // Auto-retry disabled while a plain user prompt fails and the user is
+    // already typing a newer draft. Restoring the failed payload appended its
+    // image markers to that draft, so sending it carried images the draft
+    // never asked for.
+    isolated(async {
+        let mut app = fixture();
+        app.input = "not-yet-sent draft".into();
+        app.pending_images = image("newer");
+        app.rate_limit_pending_message = Some(pending(false, false));
+
+        assert!(crate::tui::app::auto_retry_config::drop_pending_remote_retry(&mut app));
+
+        // The newer draft keeps exactly its own text and attachment.
+        assert_eq!(app.input, "not-yet-sent draft");
+        assert_eq!(app.pending_images, image("newer"));
+        // The failed prompt and its image are held as one record, not merged.
+        assert!(app.has_hosted_draft());
+        assert!(app.rate_limit_pending_message.is_none());
+        app.input.clear();
+        app.pending_images.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "earlier [image 1]");
+        assert_eq!(app.pending_images, image("earlier"));
+    });
+}
+
+#[test]
+fn releasing_a_resent_prompt_drops_only_its_held_record() {
+    isolated(async {
+        let mut app = fixture();
+        app.input = "newer draft".into();
+        app.pending_images = image("newer");
+        app.rate_limit_pending_message = Some(pending(false, false));
+        assert!(crate::tui::app::auto_retry_config::drop_pending_remote_retry(&mut app));
+        assert!(app.has_hosted_draft());
+
+        // A different payload must not touch the held record.
+        app.release_held_input("another prompt", &image("other"));
+        assert!(app.has_hosted_draft());
+
+        app.release_held_input("earlier [image 1]", &image("earlier"));
+        assert!(!app.has_hosted_draft());
+        // The newer draft the composer already owned stays untouched.
+        assert_eq!(app.input, "newer draft");
+        assert_eq!(app.pending_images, image("newer"));
+    });
+}
+
+#[test]
+fn releasing_one_resent_prompt_keeps_an_identical_earlier_hold() {
+    isolated(async {
+        let mut app = fixture();
+        // Two separate holds with identical contents: only the newest one is
+        // the prompt the fallback resent, the earlier one is still recoverable.
+        app.hold_hosted_input("earlier [image 1]".into(), image("earlier"));
+        app.hold_hosted_input("earlier [image 1]".into(), image("earlier"));
+        assert_eq!(app.held_draft_texts_and_images().len(), 2);
+
+        app.release_held_input("earlier [image 1]", &image("earlier"));
+        assert_eq!(app.held_draft_texts_and_images().len(), 1);
+        assert!(app.has_hosted_draft());
+
+        app.release_held_input("earlier [image 1]", &image("earlier"));
+        assert!(!app.has_hosted_draft());
+    });
+}

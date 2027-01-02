@@ -75,11 +75,11 @@ impl Cache {
 
     pub(super) fn connected(&self, socket: Uuid, lease: DeviceLease, accepts_jobs: bool) {
         let mut state = lock_state(&self.0);
-        if let Some(old) = &mut state.current {
-            if !accepts_jobs || old.grace.as_ref().is_none_or(|g| Instant::now() >= g.until) {
-                old.accepts_jobs = false;
-                old.jobs.clear();
-            }
+        if let Some(old) = &mut state.current
+            && (!accepts_jobs || old.grace.as_ref().is_none_or(|g| Instant::now() >= g.until))
+        {
+            old.accepts_jobs = false;
+            old.jobs.clear();
         }
         state.previous = state.current.replace(Window {
             socket,
@@ -199,14 +199,13 @@ impl Cache {
         };
         let cache = self.clone();
         async move {
-            if let Some((job, lease)) = pending {
-                if lease.remaining().is_zero()
+            if let Some((job, lease)) = pending
+                && (lease.remaining().is_zero()
                     || !matches!(
                         tokio::time::timeout(lease.remaining(), job.task).await, Ok(Ok(done)) if done == id
-                    )
-                {
-                    return Frame::ReceiptMiss { id };
-                }
+                    ))
+            {
+                return Frame::ReceiptMiss { id };
             }
             cache
                 .take(id, &session)

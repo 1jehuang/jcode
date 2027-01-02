@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::await_holding_lock))]
+
 use super::*;
 use crate::bus::{BackgroundTaskProgressSource, BackgroundTaskStatus};
 use crate::tool::StdinInputRequest;
@@ -1012,6 +1014,7 @@ fn assert_home_deletion_refused(background: bool) {
     // process-wide overlay. Keep it stable until the dispatch decision.
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp home");
+    let _gate = super::destructive_gate::RiskGateEnvGuard::set("1");
     let home = temp.path().to_string_lossy().to_string();
     let _home = jcode_env::EnvVarGuard::set("HOME", &home);
 
@@ -1046,6 +1049,11 @@ fn bash_refuses_to_delete_the_home_directory() {
 
 #[tokio::test]
 async fn bash_holds_a_risky_delete_until_justified_then_runs_it() {
+    // The gate must fire for this test to mean anything, and the env-semantics
+    // tests can flip JCODE_RISK_GATE_ENABLED concurrently, so take the env lock
+    // and pin the gate on. Restored on drop.
+    let _lock = crate::storage::lock_test_env();
+    let _gate = super::destructive_gate::RiskGateEnvGuard::set("1");
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().join("work");
     let target = temp.path().join("outside");

@@ -1,10 +1,4 @@
-#[path = "server_events_reload_guard.rs"]
-mod reload_guard;
-pub(super) use reload_guard::record_auto_reload_attempt;
-use reload_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
-#[cfg(test)]
-use reload_guard::{auto_reload_loop_guard_tripped_at, format_next_auto_reload_loop_guard};
-
+use super::auto_reload_loop_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
@@ -992,11 +986,46 @@ fn handle_server_event_inner(
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
+            // Snapshot the failed turn's payload before the cleanup below (and
+            // the retry-budget bookkeeping) clears it, so a fallback offer
+            // armed at a terminal no-retry point can resend it after the user
+            // accepts a switch to a working route. The snapshot must also run
+            // before the auto-retry-disabled drop: that drop clears the pending
+            // message and restores the raw input to the box, so a snapshot
+            // taken after it would arm the fallback offer with an empty
+            // payload (images lost, text never resent).
+            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
+                app_mod::FallbackResendPayload {
+                    content: pending.content.clone(),
+                    images: pending.images.clone(),
+                    is_system: pending.is_system,
+                    auto_retry: pending.auto_retry,
+                    retry_attempts: pending.retry_attempts,
+                    system_reminder: pending.system_reminder.clone(),
+                    raw_input: app.last_submitted_input.clone(),
+                }
+            });
+            // Auto-retry disabled: do not arm a timed hold the client would
+            // only cancel when the deadline expires. Skip straight to the
+            // terminal error path so the failed prompt returns immediately.
+            // Hosted stop cases keep their existing cleanup path below
+            // (`stop_hosted_resend`): the disabled-retry drop here would clear
+            // the pending turn and restore its images into whatever newer
+            // draft is in the composer, while `stop_hosted_resend` stashes the
+            // failed upload for Ctrl+S review via `hold_hosted_sends`. Both
+            // paths cannot run: the stash would be empty and the newer draft
+            // polluted with the failed turn's attachments (greptile
+            // PRRT_kwDOQz8JRs7J84jn).
+            if !app.effective_auto_retry_enabled() && hosted_stop.is_none() && !missing_login {
+                crate::tui::app::auto_retry_config::drop_pending_remote_retry(app);
+            }
             let rate_limit_retry_exhausted = reset_duration.is_some()
                 && app
                     .rate_limit_pending_message
                     .as_ref()
-                    .is_some_and(|pending| pending.retry_attempts >= App::AUTO_RETRY_MAX_ATTEMPTS);
+                    .is_some_and(|pending| {
+                        pending.retry_attempts >= app.effective_auto_retry_max_attempts()
+                    });
             if let Some(reset_duration) = reset_duration
                 && !rate_limit_retry_exhausted
                 && let Some(is_system) = app.rate_limit_pending_message.as_mut().map(|pending| {
@@ -1033,21 +1062,8 @@ fn handle_server_event_inner(
             app.remote_resume_activity = None;
             app.batch_progress = None;
             app.streaming_tool_calls.clear();
-            // Snapshot the failed turn's payload before the cleanup below (and
-            // the retry-budget bookkeeping) clears it, so a fallback offer
-            // armed at a terminal no-retry point can resend it after the user
-            // accepts a switch to a working route.
-            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
-                app_mod::FallbackResendPayload {
-                    content: pending.content.clone(),
-                    images: pending.images.clone(),
-                    is_system: pending.is_system,
-                    auto_retry: pending.auto_retry,
-                    retry_attempts: pending.retry_attempts,
-                    system_reminder: pending.system_reminder.clone(),
-                    raw_input: app.last_submitted_input.clone(),
-                }
-            });
+            // Snapshot moved above: see the failed_fallback_payload capture
+            // before the auto-retry-disabled drop.
             let unknown_explained = matches!(
                 hosted_stop,
                 Some(crate::network_retry::HostedTurnStop::Unknown)
@@ -1190,7 +1206,7 @@ fn handle_server_event_inner(
                 app.pause_exhausted_auto_resume(
                     format!(
                         "Rate-limit retry limit reached after {} automatic resumes. The provider still reports a limit. Your message is back in the input box. Wait for the limit to reset, check the provider account, or switch with /model.",
-                        App::AUTO_RETRY_MAX_ATTEMPTS
+                        app.effective_auto_retry_max_attempts()
                     ),
                     "Paused: provider limit did not clear",
                 );
@@ -1242,7 +1258,7 @@ fn handle_server_event_inner(
                 app.pause_exhausted_auto_resume(
                     format!(
                         "Connection retry limit reached after {} automatic resumes. Your message is back in the input box. Check the provider endpoint or DNS, then re-send or switch with /model.",
-                        App::AUTO_RETRY_MAX_ATTEMPTS
+                        app.effective_auto_retry_max_attempts()
                     ),
                     "Paused: provider connection did not recover",
                 );
