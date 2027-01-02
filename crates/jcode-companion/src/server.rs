@@ -8,7 +8,7 @@ use jcode_base::companion_client::{
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 /// The server re-reports activity every few seconds while a turn runs. If the
 /// reports stop (server crashed or was killed), release the lid override
@@ -505,7 +505,11 @@ async fn serve(stream: jcode_transport::Stream, companion: &Companion) -> Result
     let mut line = String::new();
     loop {
         line.clear();
-        let read = reader.read_line(&mut line).await?;
+        // Stop one byte past the limit: a line may never end.
+        let read = (&mut reader)
+            .take(MAX_REQUEST_BYTES as u64 + 1)
+            .read_line(&mut line)
+            .await?;
         if read == 0 {
             return Ok(());
         }
@@ -679,6 +683,21 @@ mod tests {
         companion.set_power_active(true, start);
         companion.set_power_active(false, start);
         assert!(companion.lid.lock().unwrap().active_until.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_without_an_end_is_refused_at_the_size_limit() {
+        let (mut client, server) = jcode_transport::Stream::pair().unwrap();
+        let companion = companion();
+        // The client keeps its end open, so only the size check can finish this.
+        let (sent, served) = tokio::join!(
+            client.write_all(&[b'x'; MAX_REQUEST_BYTES + 1]),
+            tokio::time::timeout(Duration::from_secs(30), serve(server, &companion)),
+        );
+        sent.unwrap();
+        let error = served.expect("the size limit ends the connection");
+        assert_eq!(error.unwrap_err().to_string(), "request too large");
     }
 
     #[cfg(unix)]
