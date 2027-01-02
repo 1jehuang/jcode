@@ -6,6 +6,7 @@ if [[ ${1:-} != --isolated ]]; then
   SCRIPT=$(realpath -e "$0")
   W=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/cloud-replace-test.XXXXXX")
   mkdir -p "$W/home" "$W/runtime" "$W/tmp"
+  chmod 700 "$W/runtime"
   exec env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 HOME="$W/home" \
     TMPDIR="$W/tmp" XDG_RUNTIME_DIR="$W/runtime" JCODE_RUNTIME_DIR="$W/runtime" \
     JCODE_HOME="$W/home/.jcode" JCODE_NO_AUTO_UPDATE=1 JCODE_NO_TELEMETRY=1 \

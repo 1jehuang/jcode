@@ -103,8 +103,10 @@ def main() -> int:
     home = Path(root) / "home"
     run = Path(root) / "run"
     work = Path(root) / "work"
-    for d in (home, run, work):
+    for d in (home, work):
         d.mkdir()
+    run.mkdir(mode=0o700)
+    os.chmod(run, 0o700)
     real = Path.home() / ".jcode"
     for name in ("auth.json", "anthropic-auth.json", "openai-auth.json", "config.toml", "models"):
         if (real / name).exists():

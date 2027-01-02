@@ -79,7 +79,7 @@ impl TestEnvGuard {
         let prev_active_provider = jcode_env::var_os("JCODE_ACTIVE_PROVIDER");
         let prev_openrouter_cache_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
         let runtime_dir = temp_home.path().join("runtime");
-        std::fs::create_dir_all(&runtime_dir)?;
+        jcode::storage::ensure_private_runtime_dir(&runtime_dir)?;
 
         jcode::env::set_var("JCODE_HOME", temp_home.path());
         jcode::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);

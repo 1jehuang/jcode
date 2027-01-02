@@ -177,7 +177,8 @@ fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
             let jcode_home = home.join(".jcode");
             let runtime = home.join("runtime");
             std::fs::create_dir_all(&jcode_home).expect("create disposable JCODE_HOME");
-            std::fs::create_dir_all(&runtime).expect("create disposable runtime");
+            crate::storage::ensure_private_runtime_dir(&runtime)
+                .expect("create disposable runtime");
             let socket = runtime.join("connected.sock");
             let mut command = jcode_env::command(std::env::current_exe().unwrap());
             command

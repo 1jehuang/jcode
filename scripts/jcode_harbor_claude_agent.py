@@ -196,7 +196,8 @@ class JcodeClaudeHarborAgent(BaseAgent):
             (
                 "mkdir -p "
                 f"{IN_CONTAINER_HOME} {IN_CONTAINER_RUNTIME} {IN_CONTAINER_INPUT} {IN_CONTAINER_OUTPUT} "
-                f"{IN_CONTAINER_LIB_DIR} /usr/local/bin"
+                f"{IN_CONTAINER_LIB_DIR} /usr/local/bin && "
+                f"chmod 700 {IN_CONTAINER_RUNTIME}"
             ),
             timeout_sec=30,
         )

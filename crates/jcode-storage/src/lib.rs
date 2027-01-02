@@ -88,6 +88,14 @@ pub use active_pids::{
     unmark_streaming, unregister_active_pid, user_session_counts, user_session_presence,
 };
 
+mod runtime_dir;
+pub use runtime_dir::{
+    check_unix_socket_path_len, ensure_explicit_runtime_dir, ensure_private_runtime_dir,
+    ensure_runtime_or_custom_dir, ensure_runtime_or_custom_dir_for_root, ensure_runtime_subdir,
+    prepare_runtime_dir, resolve_runtime_dir, runtime_dir, validate_runtime_socket_path,
+    validate_runtime_socket_path_for_root,
+};
+
 mod session_lease;
 pub use session_lease::{
     SessionLease, SessionLeaseBlock, read_session_lease, remove_session_lease, session_lease_block,
@@ -99,66 +107,6 @@ pub use session_lease::{
 pub(crate) fn test_jcode_home_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Platform-aware runtime directory for sockets and ephemeral state.
-///
-/// - Linux: `$XDG_RUNTIME_DIR` (typically `/run/user/<uid>`)
-/// - macOS: `$TMPDIR` (per-user, e.g. `/var/folders/xx/.../T/`)
-/// - Fallback: `std::env::temp_dir()`
-///
-/// Can be overridden with `$JCODE_RUNTIME_DIR`.
-pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(dir) = jcode_env::var("TMPDIR") {
-            return PathBuf::from(dir);
-        }
-    }
-
-    let dir = fallback_runtime_dir();
-    ensure_private_runtime_dir(&dir);
-    dir
-}
-
-fn fallback_runtime_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("jcode-{}", runtime_user_discriminator()))
-}
-
-#[cfg(unix)]
-fn runtime_user_discriminator() -> String {
-    jcode_sys::geteuid().to_string()
-}
-
-#[cfg(not(unix))]
-fn runtime_user_discriminator() -> String {
-    let raw = jcode_env::var("USERNAME")
-        .or_else(|_| jcode_env::var("USER"))
-        .unwrap_or_else(|_| "user".to_string());
-    let sanitized: String = raw
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
-        .take(64)
-        .collect();
-    if sanitized.is_empty() {
-        "user".to_string()
-    } else {
-        sanitized
-    }
-}
-
-fn ensure_private_runtime_dir(path: &Path) {
-    let _ = std::fs::create_dir_all(path);
-    #[cfg(unix)]
-    {
-        let _ = jcode_core::fs::set_directory_permissions_owner_only(path);
-    }
 }
 
 pub fn jcode_dir() -> Result<PathBuf> {
@@ -204,8 +152,8 @@ pub fn logs_dir() -> Result<PathBuf> {
 /// When `JCODE_RUNTIME_DIR` is set (tests and sandboxed temp servers), it
 /// takes precedence so isolated runs never touch the real jcode home.
 pub fn durable_state_dir() -> PathBuf {
-    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("durable-state");
+    if let Some(dir) = runtime_dir::non_empty_env_path("JCODE_RUNTIME_DIR") {
+        return dir.join("durable-state");
     }
     match jcode_dir() {
         Ok(dir) => dir.join("state"),
@@ -330,7 +278,7 @@ fn harden_secret_file_permissions_windows(path: &Path) {
 }
 
 #[cfg(windows)]
-fn schedule_windows_path_hardening(path: &Path, directory: bool) {
+pub(crate) fn schedule_windows_path_hardening(path: &Path, directory: bool) {
     let should_spawn = {
         let Ok(mut state) = SECRET_HARDEN_STATE.lock() else {
             return;
@@ -652,6 +600,9 @@ fn write_atomic_inner(
 
 #[cfg(test)]
 mod atomic_write_tests;
+
+#[cfg(test)]
+mod runtime_dir_tests;
 
 pub enum StorageRecoveryEvent<'a> {
     CorruptPrimary {

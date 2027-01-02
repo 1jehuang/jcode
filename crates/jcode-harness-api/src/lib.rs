@@ -40,7 +40,13 @@ pub use jcode_side_panel_types::{
 };
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use requests::*;
-pub use sockets::{api_socket_path, legacy_socket_path, runtime_dir};
+pub use sockets::{
+    api_socket_path, check_unix_socket_path_len, ensure_explicit_runtime_dir,
+    ensure_private_runtime_dir, ensure_runtime_or_custom_dir,
+    ensure_runtime_or_custom_dir_for_root, ensure_runtime_subdir, legacy_socket_path,
+    prepare_runtime_dir, resolve_runtime_dir, runtime_dir, validate_runtime_socket_path,
+    validate_runtime_socket_path_for_root,
+};
 pub use swarm_metadata::{
     enrich_sessions_from_local_swarm_state, enrich_sessions_from_swarm_state,
 };

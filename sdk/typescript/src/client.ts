@@ -6,7 +6,7 @@ import net from "node:net";
 import { EventEmitter } from "node:events";
 import { NdjsonDecoder, encodeFrame } from "./framing.js";
 import { normalizeHistoryUsage, normalizeTokenUsage } from "./usage.js";
-import { apiSocketPath, transportEndpoint } from "./sockets.js";
+import { apiSocketPath, transportEndpoint, validateRuntimeSocketPath } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
 import { ToolCallbacks, prepareTools, type SessionToolsOptions, type ToolResult } from "./tools.js";
@@ -81,6 +81,17 @@ export interface Transport {
 
 export function unixSocketTransport(socketPath: string): Promise<Transport> {
   return new Promise((resolve, reject) => {
+    try {
+      validateRuntimeSocketPath(socketPath);
+    } catch (cause) {
+      const error = new HarnessError(
+        "connect_failed",
+        `unsafe runtime directory for ${socketPath}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      error.cause = cause;
+      reject(error);
+      return;
+    }
     // On Windows the bridge listens on a named pipe derived from this path,
     // not on the path itself.
     const socket = net.createConnection(transportEndpoint(socketPath));

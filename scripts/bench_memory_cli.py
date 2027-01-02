@@ -415,7 +415,8 @@ def run_tool(spec: ToolSpec, sessions: int, cwd: Path, timeout_s: float, settle_
             env["JCODE_TEMP_SERVER"] = "1"
             env["JCODE_SERVER_OWNER_PID"] = str(os.getpid())
             os.makedirs(env["JCODE_HOME"], exist_ok=True)
-            os.makedirs(env["JCODE_RUNTIME_DIR"], exist_ok=True)
+            os.makedirs(env["JCODE_RUNTIME_DIR"], mode=0o700, exist_ok=True)
+            os.chmod(env["JCODE_RUNTIME_DIR"], 0o700)
             for auth_name in (
                 "anthropic-auth.json",
                 "openai-auth.json",

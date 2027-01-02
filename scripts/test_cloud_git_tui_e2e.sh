@@ -9,6 +9,7 @@ SSH_PORT=${SSH_PORT:-22928}
 MODEL_PORT=${MODEL_PORT:-18928}
 TMUX_SOCK=$W/tmux.sock
 mkdir -p "$W"/{local-repo,remote-repo,local-home,remote-home,local-run,remote-run,ssh,bin}
+chmod 700 "$W/local-run" "$W/remote-run"
 cleanup() {
     tmux -S "$TMUX_SOCK" kill-server 2>/dev/null || true
     if [[ -f $W/ssh/pid ]]; then kill "$(cat "$W/ssh/pid")" 2>/dev/null || true; fi

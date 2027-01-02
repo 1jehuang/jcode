@@ -4,6 +4,83 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 
+/// Per-user Darwin temporary directory from `confstr(_CS_DARWIN_USER_TEMP_DIR)`.
+///
+/// Unlike `$TMPDIR`, this queries the system-assigned per-user directory
+/// directly and is unaffected by process-local environment overrides.
+pub fn darwin_user_temp_dir() -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut needed = confstr_len(libc::_CS_DARWIN_USER_TEMP_DIR)?;
+    for _ in 0..2 {
+        let mut buf = vec![0u8; needed];
+        clear_errno();
+        // SAFETY: `buf` is writable for `buf.len()` bytes; `confstr` writes at
+        // most `buf.len()` bytes and NUL-terminates when `buf.len() > 0`.
+        let written = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if written == 0 {
+            return Err(confstr_error());
+        }
+        if written > buf.len() {
+            needed = written;
+            continue;
+        }
+        let end = buf[..written]
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(written);
+        buf.truncate(end);
+        while buf.len() > 1 && buf.last() == Some(&b'/') {
+            buf.pop();
+        }
+        if buf.is_empty() || buf[0] != b'/' {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "confstr(_CS_DARWIN_USER_TEMP_DIR) returned an invalid path",
+            ));
+        }
+        return Ok(PathBuf::from(std::ffi::OsString::from_vec(buf)));
+    }
+
+    Err(io::Error::other(
+        "confstr(_CS_DARWIN_USER_TEMP_DIR) length changed repeatedly",
+    ))
+}
+
+fn clear_errno() {
+    // SAFETY: `libc::__error()` returns a valid non-null pointer to the
+    // calling thread's thread-local `errno` slot on macOS.
+    let errno_ptr = unsafe { libc::__error() };
+    // SAFETY: `errno_ptr` points to this thread's exclusive `errno` `c_int`.
+    unsafe { *errno_ptr = 0 };
+}
+
+fn confstr_len(name: libc::c_int) -> io::Result<usize> {
+    clear_errno();
+    // SAFETY: Passing NULL with length 0 queries the required buffer size
+    // without writing to any caller memory.
+    let len = unsafe { libc::confstr(name, std::ptr::null_mut(), 0) };
+    if len == 0 {
+        return Err(confstr_error());
+    }
+    Ok(len)
+}
+
+fn confstr_error() -> io::Error {
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(0) {
+        io::Error::new(io::ErrorKind::NotFound, "confstr value is not defined")
+    } else {
+        err
+    }
+}
+
 /// Read an integer `sysctlbyname` value such as `hw.memsize`.
 pub fn sysctl_u64(name: &std::ffi::CStr) -> io::Result<u64> {
     let mut value: u64 = 0;
@@ -143,6 +220,9 @@ mod tests {
     fn self_queries() {
         let pid = std::process::id() as i32;
         assert!(sysctl_u64(c"hw.memsize").unwrap() > 0);
+        let temp_dir = darwin_user_temp_dir().unwrap();
+        assert!(temp_dir.is_absolute());
+        assert!(!temp_dir.to_string_lossy().ends_with('/'));
         assert!(proc_pidpath(pid).unwrap().is_absolute());
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(peer_pid(&a).unwrap(), pid);

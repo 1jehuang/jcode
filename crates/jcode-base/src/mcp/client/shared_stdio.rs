@@ -8,9 +8,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
+use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,6 +64,78 @@ fn routing_is_not_inherited_but_explicit_and_tenant_settings_survive() {
     assert_eq!(env["JCODE_SERVERLESS_TENANT"], "test-tenant");
 }
 
+#[cfg(test)]
+mod shared_stdio_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn shared_stdio_socket_path_fits_macos_sun_path_and_rejects_symlink_subdir_or_overlong_dir() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&home).expect("create home");
+        let _home_guard = jcode_env::EnvVarGuard::set("JCODE_HOME", &home);
+
+        let config = McpServerConfig {
+            command: "echo".to_string(),
+            args: vec!["hi".to_string()],
+            env: HashMap::new(),
+            shared: true,
+            transport: None,
+            url: None,
+            headers: HashMap::new(),
+            enabled: None,
+            disabled: None,
+            timeout_secs: None,
+        };
+
+        // Simulate a realistic 55-byte macOS confstr(_CS_DARWIN_USER_TEMP_DIR) + /jcode
+        // runtime dir (total 61 bytes) and verify the resulting MCP socket stays well
+        // within macOS's 103-byte sun_path limit.
+        let base = temp.path();
+        let base_len = base.as_os_str().len();
+        let target_rt_len = 61usize.max(base_len + 8);
+        let pad = target_rt_len.saturating_sub(base_len + 1);
+        let macos_like_rt = base.join("r".repeat(pad));
+        {
+            let _rt = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &macos_like_rt);
+            let path = socket_path("test-mcp", &config, &HashMap::new()).expect("socket path");
+            assert!(
+                path.as_os_str().len() <= 103,
+                "MCP socket path {} ({} bytes) must fit macOS 103-byte sun_path limit",
+                path.display(),
+                path.as_os_str().len()
+            );
+        }
+
+        // Symlinked `mcp` subdirectory under runtime dir must fail closed.
+        let rt_with_link = temp.path().join("rt-link");
+        let outside = temp.path().join("outside");
+        crate::storage::ensure_private_runtime_dir(&rt_with_link).expect("create rt-link");
+        std::fs::create_dir(&outside).expect("create outside");
+        std::os::unix::fs::symlink(&outside, rt_with_link.join("mcp")).expect("symlink mcp");
+        {
+            let _rt = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &rt_with_link);
+            assert!(
+                socket_path("test-mcp", &config, &HashMap::new()).is_err(),
+                "symlinked mcp subdirectory must fail closed"
+            );
+        }
+
+        // Overlong JCODE_RUNTIME_DIR produces a clear actionable sun_path error.
+        let too_long_rt = temp.path().join("x".repeat(90));
+        {
+            let _rt = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &too_long_rt);
+            let err = socket_path("test-mcp", &config, &HashMap::new())
+                .expect_err("overlong socket path must fail pre-bind");
+            assert!(
+                err.to_string().contains("JCODE_RUNTIME_DIR"),
+                "error should guide user to JCODE_RUNTIME_DIR: {err}"
+            );
+        }
+    }
+}
+
 pub(super) enum Endpoint {
     Owner(Listener),
     Peer(UnixStream),
@@ -110,21 +182,13 @@ fn socket_path(
         config.timeout_secs,
         env,
     ))?);
-    let dir = crate::storage::runtime_dir().join("jcode-mcp-v1");
-    if let Err(error) = fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        && error.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(error.into());
-    }
-    let meta = fs::symlink_metadata(&dir)?;
-    ensure!(
-        meta.is_dir() && meta.uid() == jcode_sys::geteuid() && meta.mode() & 0o077 == 0,
-        "MCP runtime directory is not private"
-    );
-    Ok(dir.join(format!("{}.sock", hex::encode(&digest[..16]))))
+    let dir = crate::storage::resolve_runtime_dir().join("mcp");
+    crate::storage::ensure_runtime_subdir(&dir).context("prepare private MCP runtime directory")?;
+    // Keep the socket path short enough for macOS's 103-byte sun_path limit
+    // under confstr(_CS_DARWIN_USER_TEMP_DIR)/jcode/mcp/<20-hex>.sock.
+    let path = dir.join(format!("{}.sock", hex::encode(&digest[..10])));
+    crate::storage::check_unix_socket_path_len(&path)?;
+    Ok(path)
 }
 
 fn same_user(stream: &UnixStream) -> bool {
@@ -141,7 +205,8 @@ pub(super) async fn elect(
     let path = socket_path(name, config, env)?;
     // Serialize only bind/probe, not initialization or tool calls. Binding
     // before spawn lets concurrent starters queue on the same listener.
-    let dir = File::open(path.parent().context("missing MCP runtime directory")?)?;
+    let dir =
+        jcode_sys::open_dir_nofollow(path.parent().context("missing MCP runtime directory")?)?;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match dir.try_lock() {

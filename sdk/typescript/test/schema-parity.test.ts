@@ -77,13 +77,40 @@ test("protocol minor version matches the Rust constant", () => {
 });
 
 test("socket path rules match the Rust resolver", async () => {
-  const source = fs.readFileSync(path.join(rustCrate, "sockets.rs"), "utf8");
-  for (const key of ["JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "JCODE_API_SOCKET", "JCODE_SOCKET"]) {
-    assert.ok(source.includes(key), `${key} missing from Rust resolver`);
+  const storageLib = fs.readFileSync(
+    path.resolve(here, "../../../crates/jcode-storage/src/lib.rs"),
+    "utf8",
+  );
+  const storageRuntime = fs.readFileSync(
+    path.resolve(here, "../../../crates/jcode-storage/src/runtime_dir.rs"),
+    "utf8",
+  );
+  for (const key of ["JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "darwin_user_temp_dir"]) {
+    assert.ok(storageRuntime.includes(key), `${key} missing from jcode-storage runtime resolver`);
   }
+  for (const text of [storageLib, storageRuntime]) {
+    assert.ok(!text.includes('var("TMPDIR")'), "jcode-storage must not read TMPDIR");
+    assert.ok(!text.includes('var_os("TMPDIR")'), "jcode-storage must not read TMPDIR");
+  }
+
+  const source = fs.readFileSync(path.join(rustCrate, "sockets.rs"), "utf8");
+  for (const key of ["jcode_storage", "JCODE_API_SOCKET", "JCODE_SOCKET"]) {
+    assert.ok(source.includes(key), `${key} missing from jcode-harness-api sockets.rs`);
+  }
+  assert.ok(!source.includes('var("TMPDIR")'), "jcode-harness-api must not read TMPDIR");
+  assert.ok(!source.includes('var_os("TMPDIR")'), "jcode-harness-api must not read TMPDIR");
+
   const sdk = fs.readFileSync(path.resolve(here, "../src/sockets.ts"), "utf8");
-  for (const key of ["JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "JCODE_API_SOCKET", "JCODE_SOCKET"]) {
+  for (const key of [
+    "JCODE_RUNTIME_DIR",
+    "XDG_RUNTIME_DIR",
+    "DARWIN_USER_TEMP_DIR",
+    "JCODE_API_SOCKET",
+    "JCODE_SOCKET",
+  ]) {
     assert.ok(sdk.includes(key), `${key} missing from SDK resolver`);
   }
+  assert.ok(!sdk.includes("process.env.TMPDIR"), "SDK resolver must not read process.env.TMPDIR");
+  assert.ok(!sdk.includes("env.TMPDIR"), "SDK resolver must not read env.TMPDIR");
   assert.ok(source.includes("jcode-api.sock") && sdk.includes("jcode-api.sock"));
 });

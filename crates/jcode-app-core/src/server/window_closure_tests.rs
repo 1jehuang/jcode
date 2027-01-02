@@ -8,6 +8,7 @@ struct Runtime {
 impl Runtime {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        crate::storage::ensure_private_runtime_dir(dir.path()).unwrap();
         let previous = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());
         Self {

@@ -444,7 +444,8 @@ def main() -> int:
     home = root / "home"
     run = root / "run"
     home.mkdir(parents=True, exist_ok=True)
-    run.mkdir(parents=True, exist_ok=True)
+    run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(run, 0o700)
 
     env = os.environ.copy()
     env["JCODE_HOME"] = str(home)

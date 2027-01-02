@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { HarnessError } from "./errors.js";
 import { bundledJcodeBinary, platformBinaryPackage } from "./binary.js";
+import { ensurePrivateRuntimeDir } from "./sockets.js";
 
 /**
  * Files inherited from the user's jcode home when logins are inherited.
@@ -532,7 +533,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
   // there rather than in the shared $XDG_RUNTIME_DIR, so a launched instance
   // and the user's own jcode cannot collide or find each other.
   const runtimeDir = path.join(jcodeHome, "run");
-  fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  ensurePrivateRuntimeDir(runtimeDir);
   const socketPath = path.join(runtimeDir, "jcode-api.sock");
 
   // A reused `jcodeHome` still holds the previous run's socket files. The

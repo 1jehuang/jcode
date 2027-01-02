@@ -144,6 +144,7 @@ struct ReloadTestEnv {
 impl ReloadTestEnv {
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
+        crate::storage::ensure_private_runtime_dir(temp.path()).expect("private runtime dir");
         let socket_path = temp.path().join("jcode.sock");
         let prev_socket = jcode_env::var_os("JCODE_SOCKET");
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
@@ -183,6 +184,7 @@ fn per_run_replacement_keeps_ownership_after_local_fallback() {
     let _socket = jcode_env::EnvVarGuard::capture("JCODE_SOCKET");
     let _runtime = jcode_env::EnvVarGuard::remove("JCODE_SERVERLESS_RUNTIME");
     let temp = tempfile::tempdir().unwrap();
+    crate::storage::ensure_private_runtime_dir(temp.path()).unwrap();
     let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
     let private = server::use_per_run_socket();
     let replacement = ServerLifetime::Shared.on_socket(&server::socket_path());
@@ -499,6 +501,106 @@ fn spawn_lock_creates_missing_runtime_directory() {
     drop(guard);
     assert!(!path.exists());
     assert!(path.parent().unwrap().is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_lock_fails_closed_on_symlink_runtime_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().expect("tempdir");
+    let real = root.path().join("real-runtime");
+    std::fs::create_dir(&real).expect("create real dir");
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755))
+        .expect("set permissive mode");
+    let link = root.path().join("symlink-runtime");
+    std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &link);
+        let lock_path = link.join("jcode.sock.spawning");
+        assert!(
+            try_acquire_spawn_lock(&lock_path).is_err(),
+            "spawn lock must fail closed when runtime dir is a symlink"
+        );
+        assert!(
+            !real.join("jcode.sock.spawning").exists(),
+            "spawn lock must not write through a symlinked runtime dir"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&real)
+                .expect("real metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "symlink target permissions must not be mutated"
+        );
+    }
+
+    // Existing group/world-writable explicit JCODE_RUNTIME_DIR (0775) is refused
+    // without mutating its mode.
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o775)).expect("set 0775");
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &real);
+        let lock_path = real.join("jcode.sock.spawning");
+        assert!(
+            try_acquire_spawn_lock(&lock_path).is_err(),
+            "spawn lock must refuse group-writable explicit runtime dir without silent chmod"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&real)
+                .expect("real metadata after refusal")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o775,
+            "group-writable explicit runtime dir must not be silently chmodded"
+        );
+    }
+
+    // Existing group/other-accessible explicit JCODE_RUNTIME_DIR (0755) is also
+    // refused without mutating its mode.
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).expect("set 0755");
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &real);
+        let lock_path = real.join("jcode.sock.spawning");
+        assert!(
+            try_acquire_spawn_lock(&lock_path).is_err(),
+            "spawn lock must refuse 0755 explicit runtime dir without silent chmod"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&real)
+                .expect("real metadata after 0755 refusal")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "owned 0755 explicit runtime dir must not be silently chmodded"
+        );
+    }
+
+    // Valid owned 0700 explicit runtime dir succeeds, while a symlinked subdir
+    // inside it fails closed.
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).expect("set 0700");
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &real);
+        let lock_path = real.join("jcode.sock.spawning");
+        let guard = try_acquire_spawn_lock(&lock_path)
+            .expect("owned 0700 explicit runtime dir should succeed")
+            .expect("first lock should succeed");
+        drop(guard);
+
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).expect("create outside");
+        let sub_link = real.join("sub-link");
+        std::os::unix::fs::symlink(&outside, &sub_link).expect("symlink subdir");
+        assert!(
+            try_acquire_spawn_lock(&sub_link.join("named.sock.spawning")).is_err(),
+            "spawn lock must fail closed on symlinked subdirectory under runtime dir"
+        );
+    }
 }
 
 #[test]

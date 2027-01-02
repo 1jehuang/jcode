@@ -32,15 +32,17 @@ fn directory() -> PathBuf {
 pub fn record_window_closed(session_id: &str) {
     let dir = directory();
     if let Some(path) = marker_path(&dir, session_id) {
-        let result = crate::storage::ensure_dir(&dir).and_then(|()| {
-            crate::storage::write_json_fast(
-                &path,
-                &Closure {
-                    session_id: session_id.to_owned(),
-                    closed_at: Utc::now(),
-                },
-            )
-        });
+        let result = crate::storage::ensure_runtime_subdir(&dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| {
+                crate::storage::write_json_fast(
+                    &path,
+                    &Closure {
+                        session_id: session_id.to_owned(),
+                        closed_at: Utc::now(),
+                    },
+                )
+            });
         if let Err(error) = result {
             crate::logging::debug(&format!("Could not record window closure: {error}"));
         }

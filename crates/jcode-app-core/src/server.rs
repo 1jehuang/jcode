@@ -2014,10 +2014,8 @@ impl Server {
         if let Some(binary) = self::util::running_server_binary() {
             crate::logging::info(&format!("Server binary: {}", binary.display()));
         }
-        // Ensure socket directory exists (for named sockets like /run/user/1000/jcode/)
-        if let Some(parent) = self.socket_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        // Ensure socket directory exists (and enforce 0700 owner checks on runtime dir)
+        self::socket::ensure_socket_parent_dir(&self.socket_path)?;
 
         #[cfg(unix)]
         let _daemon_lock = acquire_daemon_lock_for(&self.socket_path)?;

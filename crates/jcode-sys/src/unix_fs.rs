@@ -41,6 +41,109 @@ pub fn open(path: &CStr, flags: i32, mode: u32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+/// Open an existing directory without following a final symlink
+/// (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`).
+///
+/// Strips trailing `/` bytes (except for `"/"` itself) so POSIX path
+/// resolution cannot follow a symlink named with a trailing slash.
+pub fn open_dir_nofollow(path: &std::path::Path) -> io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory path must not be empty",
+        ));
+    }
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    let c_path = std::ffi::CString::new(&bytes[..end]).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory path contains interior NUL byte",
+        )
+    })?;
+    open(
+        &c_path,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+}
+
+/// Open an existing single-component subdirectory relative to `dir` without
+/// following symlinks (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`).
+pub fn open_subdir_nofollow(dir: impl AsFd, name: &std::ffi::OsStr) -> io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.contains(&b'/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "subdirectory component must be a single non-empty path segment",
+        ));
+    }
+    let c_name = std::ffi::CString::new(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "subdirectory component contains interior NUL byte",
+        )
+    })?;
+    openat(
+        dir,
+        &c_name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+}
+
+/// Create a single-component subdirectory relative to `dir` with `mode`.
+pub fn mkdir_subdir(dir: impl AsFd, name: &std::ffi::OsStr, mode: u32) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.contains(&b'/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "subdirectory component must be a single non-empty path segment",
+        ));
+    }
+    let c_name = std::ffi::CString::new(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "subdirectory component contains interior NUL byte",
+        )
+    })?;
+    mkdirat(dir, &c_name, mode)
+}
+
+/// Maximum usable byte length (excluding the trailing NUL terminator) for a
+/// Unix domain socket path in `sockaddr_un.sun_path` on this platform.
+#[inline]
+pub const fn max_unix_socket_path_len() -> usize {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        103
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        107
+    }
+}
+
 /// `openat(2)` relative to `dir`, returning an owned file.
 pub fn openat(dir: impl AsFd, name: &CStr, flags: i32, mode: u32) -> io::Result<File> {
     // SAFETY: `dir` is a live descriptor and `name` is NUL-terminated.
@@ -297,6 +400,41 @@ mod tests {
         let mut buf = [0; 2];
         File::from(copy).read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"ok");
+    }
+
+    #[test]
+    fn open_dir_nofollow_rejects_symlinks_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        assert!(open_dir_nofollow(&real).is_ok());
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(open_dir_nofollow(&file).is_err());
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_dir_nofollow(&link).is_err());
+
+        // Trailing slash must not bypass O_NOFOLLOW.
+        let link_with_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+        assert!(open_dir_nofollow(&link_with_slash).is_err());
+
+        // Directory-relative subdir creation and nofollow open.
+        let parent_fd = open_dir_nofollow(dir.path()).unwrap();
+        mkdir_subdir(&parent_fd, std::ffi::OsStr::new("child"), 0o700).unwrap();
+        assert!(open_subdir_nofollow(&parent_fd, std::ffi::OsStr::new("child")).is_ok());
+        assert!(open_subdir_nofollow(&parent_fd, std::ffi::OsStr::new("link")).is_err());
+        assert!(open_subdir_nofollow(&parent_fd, std::ffi::OsStr::new("file")).is_err());
+        assert!(open_subdir_nofollow(&parent_fd, std::ffi::OsStr::new("a/b")).is_err());
+
+        // SAFETY: `libc::sockaddr_un` is a plain-old-data C struct valid when zeroed.
+        let addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            max_unix_socket_path_len() + 1,
+            std::mem::size_of_val(&addr.sun_path)
+        );
     }
 
     #[test]

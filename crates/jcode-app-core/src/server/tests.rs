@@ -289,7 +289,7 @@ fn configure_test_env(root: &tempfile::TempDir) -> EnvGuard {
     let home_dir = root.path().join("home");
     let runtime_dir = root.path().join("runtime");
     std::fs::create_dir_all(&home_dir).expect("create home dir");
-    std::fs::create_dir_all(&runtime_dir).expect("create runtime dir");
+    crate::storage::ensure_private_runtime_dir(&runtime_dir).expect("create runtime dir");
     crate::env::set_var("JCODE_HOME", &home_dir);
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
     crate::env::remove_var("JCODE_SOCKET");

@@ -96,6 +96,15 @@ pub struct UnixTransport(PlatformUnixStream);
 
 impl UnixTransport {
     pub fn connect(path: &std::path::Path) -> Result<Self> {
+        jcode_harness_api::validate_runtime_socket_path(path).map_err(|cause| {
+            Error::new(
+                ErrorKind::ConnectFailed,
+                format!(
+                    "untrusted runtime directory for {}: {cause}",
+                    path.display()
+                ),
+            )
+        })?;
         // A bare `No such file or directory` names the syscall and hides the
         // cause: the bridge is not running. Connecting is the first thing
         // anyone does with this SDK, so say what to do about it.

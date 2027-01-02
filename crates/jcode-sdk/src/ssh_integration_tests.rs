@@ -54,7 +54,7 @@ fn localhost_native_harness() {
     let home = root.join("home");
     let runtime = root.join("runtime");
     std::fs::create_dir(&home).unwrap();
-    std::fs::create_dir(&runtime).unwrap();
+    jcode_harness_api::ensure_private_runtime_dir(&runtime).unwrap();
     let help = jcode_env::command(&binary)
         .env_clear()
         .env("HOME", &home)

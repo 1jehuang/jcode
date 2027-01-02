@@ -4133,6 +4133,7 @@ dependencies = [
  "jcode-env",
  "jcode-session-types",
  "jcode-side-panel-types",
+ "jcode-storage",
  "jcode-todo-policy",
  "jcode-usage-types",
  "serde",

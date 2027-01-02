@@ -117,7 +117,8 @@ def profile_single_spawn(binary: str, cwd: str, timeout_s: float) -> dict:
     socket_path = runtime_dir / "jcode.sock"
     debug_socket_path = runtime_dir / "jcode-debug.sock"
     home.mkdir(parents=True, exist_ok=True)
-    runtime_dir.mkdir(parents=True, exist_ok=True)
+    runtime_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(runtime_dir, 0o700)
     env = os.environ.copy()
     env.update(
         {

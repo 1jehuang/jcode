@@ -20,7 +20,7 @@ fn exercise_stdio(close_daemon_first: bool, cleanup_case: Option<(bool, bool)>) 
     let home = root.path().join("home");
     let runtime = root.path().join("run");
     std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&runtime).unwrap();
+    jcode_harness_api::ensure_private_runtime_dir(&runtime).unwrap();
     let socket = runtime.join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();

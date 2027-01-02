@@ -89,7 +89,8 @@ def run_jcode(sessions: int, turns: int, cwd: str, model: str, memory: bool) -> 
     home = Path(temp_root) / "home"
     run = Path(temp_root) / "run"
     home.mkdir()
-    run.mkdir()
+    run.mkdir(mode=0o700)
+    os.chmod(run, 0o700)
     real = Path.home() / ".jcode"
     for name in ("auth.json", "anthropic-auth.json", "openai-auth.json", "config.toml", "models"):
         if (real / name).exists():

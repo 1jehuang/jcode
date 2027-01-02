@@ -22,6 +22,8 @@ pub mod timing;
 pub mod translate;
 
 #[cfg(all(test, unix))]
+mod runtime_dir_tests;
+#[cfg(all(test, unix))]
 mod session_presence_tests;
 #[cfg(all(test, unix))]
 mod stdio_tests;
@@ -61,6 +63,9 @@ fn release_large_frame(buffer: &mut Vec<u8>) {
 /// connections receiving unknown requests. Never probe on the session stream.
 async fn daemon_capabilities(socket: &std::path::Path) -> Option<Vec<String>> {
     let probe = async {
+        if jcode_harness_api::validate_runtime_socket_path(socket).is_err() {
+            return None;
+        }
         let mut stream = Stream::connect(socket).await.ok()?;
         write_json_line(&mut stream, &serde_json::json!({"type":"ping", "id":0}))
             .await
@@ -99,6 +104,8 @@ struct DaemonUserConnections {
 /// resumes, or creates a session. Failed snapshots clear connection presence.
 async fn daemon_user_connections(socket: &std::path::Path) -> DaemonUserConnections {
     let probe = async {
+        jcode_harness_api::validate_runtime_socket_path(socket)
+            .context("validate daemon runtime directory")?;
         let mut stream = Stream::connect(socket)
             .await
             .context("connect presence probe")?;
@@ -218,16 +225,37 @@ impl Drop for InstanceLock {
     }
 }
 
+/// Prepare the parent directory for a bridge socket or lock file.
+/// When the path sits inside the resolved runtime directory (directly or in a
+/// subdirectory), enforce `0700` owner-checked directory invariants fail-closed.
+fn ensure_socket_parent_dir(path: &std::path::Path, label: &str) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    jcode_harness_api::ensure_runtime_or_custom_dir(parent)
+        .with_context(|| format!("prepare {label} directory {}", parent.display()))
+}
+
+#[cfg(all(test, unix))]
+fn ensure_socket_parent_dir_with_runtime(
+    path: &std::path::Path,
+    runtime_dir: &std::path::Path,
+    label: &str,
+) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    jcode_harness_api::ensure_runtime_or_custom_dir_for_root(parent, runtime_dir, false)
+        .with_context(|| format!("prepare {label} directory {}", parent.display()))
+}
+
 /// Take the exclusive bridge lock beside the API socket, or report that a live
 /// bridge already holds it. `flock` is released by the kernel when the holder
 /// dies, so a crashed bridge never wedges the next one out.
 #[cfg(unix)]
 pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Option<InstanceLock>> {
     let path = api_socket.with_extension("lock");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create bridge lock directory {}", parent.display()))?;
-    }
+    ensure_socket_parent_dir(&path, "bridge lock")?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -269,10 +297,9 @@ pub async fn run_bridge(api_socket: PathBuf, legacy_socket: PathBuf) -> Result<(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("remove stale API socket"),
     }
-    if let Some(parent) = api_socket.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create API socket directory {}", parent.display()))?;
-    }
+    ensure_socket_parent_dir(&api_socket, "API socket")?;
+    jcode_harness_api::check_unix_socket_path_len(&api_socket)
+        .with_context(|| format!("validate API socket path {}", api_socket.display()))?;
     // `mut` only on Windows: the named-pipe listener republishes a pipe
     // instance on every accept, so accepting takes `&mut self`. Unix's
     // UnixListener::accept takes `&self`, and an unconditional `mut` there is
@@ -449,6 +476,12 @@ where
     }
     let hello_at = std::time::Instant::now();
     // Do not claim a usable connection before the native daemon is reachable.
+    jcode_harness_api::validate_runtime_socket_path(&legacy_socket).with_context(|| {
+        format!(
+            "validate legacy socket runtime dir {}",
+            legacy_socket.display()
+        )
+    })?;
     let legacy = Stream::connect(&legacy_socket)
         .await
         .with_context(|| format!("connect legacy socket {}", legacy_socket.display()))?;

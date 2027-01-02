@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 
 fn isolated_home() -> (tempfile::TempDir, EnvVarGuard, EnvVarGuard) {
     let home = tempfile::tempdir().unwrap();
+    crate::storage::ensure_private_runtime_dir(home.path()).unwrap();
     let root = EnvVarGuard::set("JCODE_HOME", home.path());
     let runtime = EnvVarGuard::set("JCODE_RUNTIME_DIR", home.path());
     for dir in [

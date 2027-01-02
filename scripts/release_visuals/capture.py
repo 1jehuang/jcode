@@ -185,6 +185,7 @@ def capture(kitty_root, binary, scene, side, dest):
     work = Path.cwd()
     for name in ('home', 'data', 'tmp', 'runtime', 'project'):
         (work / name).mkdir(mode=0o700, exist_ok=True)
+    os.chmod(work / 'runtime', 0o700)
     (work / 'data/setup_hints.json').write_text(json.dumps({'launch_count': 10, 'onboarding_start_choice_shown': True}))
     (work / 'data/no_telemetry').touch()
     display = ['[display]', 'prompt_entry_animation = false', 'keybinding_hints = false', 'auto_server_reload = false']
