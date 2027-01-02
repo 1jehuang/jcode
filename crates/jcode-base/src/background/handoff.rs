@@ -250,14 +250,14 @@ impl BackgroundTaskManager {
         let kept = commands.len();
         for (task_id, command) in commands {
             {
-                let _guard = self.progress_updates.lock().await;
+                let guard = Arc::new(self.progress_updates.clone().lock_owned().await);
                 let path = self.status_path_for(&task_id);
                 if let Some(mut status) = self.read_status_file(&path).await {
                     // A PID on a non-detached task marks it as in transit, so
                     // no server reports it as orphaned before the new image
                     // takes it over.
                     status.pid = Some(command.pid);
-                    Self::write_status_file(&path, &status).await;
+                    Self::write_status_file(&path, &status, Some(guard)).await;
                 }
             }
             for pipe in [command.stdout, command.stderr].into_iter().flatten() {
@@ -326,7 +326,7 @@ impl BackgroundTaskManager {
                         saved.task_id
                     ));
                     status.pid = None;
-                    Self::write_status_file(&status_path, &status).await;
+                    Self::write_status_file(&status_path, &status, None).await;
                     self.finalize_orphaned_status_if_needed(status, &status_path)
                         .await;
                     continue;

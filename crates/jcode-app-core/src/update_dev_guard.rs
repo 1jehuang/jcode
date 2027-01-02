@@ -4,6 +4,12 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
 
+pub(super) fn is_inside_git_repo(path: &std::path::Path) -> bool {
+    path.ancestors()
+        .skip(usize::from(!path.is_dir()))
+        .any(|dir| dir.join(".git").exists())
+}
+
 /// The caller has already established that this is a development build and that
 /// the release's semver is newer than the build's base version. Semver alone does
 /// not establish that installing it would move the running binary forward.

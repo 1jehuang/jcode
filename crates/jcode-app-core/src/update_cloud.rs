@@ -1,6 +1,7 @@
 //! Cloud may tell us a *protocol number*, never an update source. Prove both
 //! the running installation and its replacement against published release bytes.
 //! A release flag, commit hash or a clean Git tree alone isn't provenance.
+use super::update_dev_guard::is_inside_git_repo;
 use super::*;
 use crate::config::{Config, UpdateChannel};
 use anyhow::ensure;

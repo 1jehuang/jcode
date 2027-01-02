@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::fs::{self, File};
-use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
@@ -30,6 +29,7 @@ mod progress;
 mod scoped;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
+mod status_writer;
 mod wait;
 
 pub use handoff::{CommandHandoff, HandoffOffer, PipeHandoff, ReloadedCommand, ReloadedTasks};
@@ -70,7 +70,13 @@ impl TaskStatusFile {
     // Publish the same snapshot we persisted, including any decision to
     // suppress a wake when the gateway lost the command receipt.
     fn publish_completion(&self, output_file: PathBuf, output_preview: String) {
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+        Bus::global().publish(BusEvent::BackgroundTaskCompleted(
+            self.completion(output_file, output_preview),
+        ));
+    }
+
+    fn completion(&self, output_file: PathBuf, output_preview: String) -> BackgroundTaskCompleted {
+        BackgroundTaskCompleted {
             task_id: self.task_id.clone(),
             tool_name: self.tool_name.clone(),
             display_name: self.display_name.clone(),
@@ -83,7 +89,7 @@ impl TaskStatusFile {
             duration_secs: self.duration_secs.unwrap_or(0.0),
             notify: self.notify,
             wake: self.wake,
-        }));
+        }
     }
 }
 
@@ -207,41 +213,11 @@ impl BackgroundTaskManager {
         serde_json::from_str(&content).ok()
     }
 
-    async fn write_status_file(path: &std::path::Path, status: &TaskStatusFile) {
-        if let Err(error) = Self::replace_status_file(path, status).await {
-            crate::logging::warn(&format!("Cannot update {}: {error}", path.display()));
-        }
-    }
-
-    // Readers (including other processes) must see either complete snapshot.
-    // A truncate-and-write lets wait() mistake an empty file for a missing task.
-    async fn replace_status_file(path: &std::path::Path, status: &TaskStatusFile) -> Result<()> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("missing status directory"))?
-            .to_owned();
-        let json = serde_json::to_vec_pretty(status)?;
-        let mut staged = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-            use std::io::Write;
-            // Use a regular file, not Windows' FILE_ATTRIBUTE_TEMPORARY.
-            let mut tmp =
-                tempfile::Builder::new().make_in(dir, |p| std::fs::File::create_new(p))?;
-            tmp.write_all(&json)?;
-            Ok(tmp.into_temp_path())
-        })
-        .await??;
-        // Commit under the caller's update lock, not in an uncancellable worker
-        // that could overwrite a later cancellation. std supports open readers
-        // on modern Windows via FileRenameInfoEx.
-        std::fs::rename(&staged, path)?;
-        staged.disable_cleanup(true);
-        Ok(())
-    }
-
     async fn finalize_detached_status_if_needed(
         &self,
         mut status: TaskStatusFile,
         status_path: &std::path::Path,
+        status_guard: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
     ) -> TaskStatusFile {
         if status.status != BackgroundTaskStatus::Running || !status.detached {
             return status;
@@ -259,7 +235,7 @@ impl BackgroundTaskManager {
         }) {
             return status;
         }
-        let _exit = self.detached_exit.lock().await;
+        let exit_guard = self.detached_exit.clone().lock_owned().await;
         match self.read_status_file(status_path).await {
             Some(current) if current.status == BackgroundTaskStatus::Running => status = current,
             Some(current) => return current,
@@ -302,10 +278,16 @@ impl BackgroundTaskManager {
             terminal_event_record(final_status, exit_code, final_error.as_deref()),
         );
 
-        Self::write_status_file(status_path, &status).await;
+        let completion = status.completion(output_path, status.completion_preview(output));
+        // Once the writer owns completion, cancellation must not leave a reload handoff.
         self.track_detached(&status.task_id, false);
-
-        status.publish_completion(output_path, status.completion_preview(output));
+        Self::write_status_file_with_completion(
+            status_path,
+            &status,
+            (status_guard, exit_guard),
+            Some(completion),
+        )
+        .await;
 
         status
     }
@@ -388,7 +370,7 @@ impl BackgroundTaskManager {
             &mut status,
             terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
         );
-        Self::write_status_file(status_path, &status).await;
+        Self::write_status_file(status_path, &status, None).await;
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
@@ -483,7 +465,7 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        Self::write_status_file(&info.status_file, &status).await;
+        Self::write_status_file(&info.status_file, &status, None).await;
         self.track_detached(&info.task_id, true);
         self.arm_elapsed_review(tool_name, &info.task_id);
         Self::publish_task_started_activity(
@@ -622,32 +604,17 @@ impl BackgroundTaskManager {
         let output_path = self.output_dir.join(format!("{}.output", task_id));
         let status_path = self.output_dir.join(format!("{}.status.json", task_id));
         let started_at_rfc3339 = initial_status.started_at.clone();
-        Self::write_status_file(&status_path, &initial_status).await;
-        let TaskStatusFile {
-            tool_name,
-            display_name,
-            session_id,
-            notify,
-            wake,
-            ..
-        } = initial_status;
-        let (tool_name, session_id) = (tool_name.as_str(), session_id.as_str());
-        if !resumed {
-            Self::publish_task_started_activity(
-                &task_id,
-                tool_name,
-                display_name.as_deref(),
-                session_id,
-                notify,
-            );
-        }
+        let tool_name = initial_status.tool_name.clone();
+        let display_name = initial_status.display_name.clone();
+        let session_id = initial_status.session_id.clone();
+        let (notify, wake) = (initial_status.notify, initial_status.wake);
 
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
         let task_id_clone = task_id.clone();
-        let tool_name_owned = tool_name.to_string();
+        let tool_name_owned = tool_name.clone();
         let display_name_owned = display_name.clone();
-        let session_id_owned = session_id.to_string();
+        let session_id_owned = session_id.clone();
         let started_at = Self::status_duration_secs(&started_at_rfc3339, Utc::now())
             .filter(|_| resumed)
             .and_then(|elapsed| Instant::now().checked_sub(Duration::from_secs_f64(elapsed)))
@@ -656,12 +623,33 @@ impl BackgroundTaskManager {
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let status_updates = Arc::clone(&self.progress_updates);
         let tasks_for_prune = Arc::clone(&self.tasks);
-        let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (initialized_tx, initialized_rx) = tokio::sync::oneshot::channel::<()>();
+        let initial_guard = Arc::new(status_updates.clone().lock_owned().await);
+        let mut tasks = self.tasks.write().await;
 
         // Spawn the background task
         let terminal = model::TerminalClaim::default();
         let completion = terminal.clone();
         let handle = tokio::spawn(runtime_activity.scope(async move {
+            // Registration is already owned before its first cancellable write.
+            Self::write_status_file(
+                &status_path_clone,
+                &initial_status,
+                Some(Arc::clone(&initial_guard)),
+            )
+            .await;
+            drop(initial_guard);
+            if !resumed {
+                Self::publish_task_started_activity(
+                    &task_id_clone,
+                    &tool_name_owned,
+                    display_name_owned.as_deref(),
+                    &session_id_owned,
+                    notify,
+                );
+            }
+            let _ = initialized_tx.send(());
+
             let result = execute_fn(output_path_clone.clone()).await;
             if !completion.take() {
                 return result; // Cancellation owns terminal delivery.
@@ -682,7 +670,7 @@ impl BackgroundTaskManager {
                 Err(e) => (BackgroundTaskStatus::Failed, None, Some(e.to_string())),
             };
 
-            let status_guard = status_updates.lock().await;
+            let status_guard = Arc::new(status_updates.clone().lock_owned().await);
             let (notify_flag, wake_flag) = *delivery_flags_rx.borrow();
             let prior_status = tokio::fs::read_to_string(&status_path_clone)
                 .await
@@ -721,30 +709,27 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(status, exit_code, error.as_deref()),
             );
-            Self::write_status_file(&status_path_clone, &final_status).await;
+            Self::write_status_file(
+                &status_path_clone,
+                &final_status,
+                Some(Arc::clone(&status_guard)),
+            )
+            .await;
 
-            // Drop this task from the live map now that its terminal status is
-            // persisted. Order matters: pruning only after the status-file
-            // write keeps "in the live map while the status file says Running"
-            // equivalent to "a task future is actually executing", which the
-            // run_plan duplicate-driver guard and self-dev build reconciliation
-            // rely on. Awaiting registration first means a task that finishes
-            // instantly cannot race the insert below and leave a permanent
-            // phantom entry in the map.
             drop(status_guard);
-            if let Err(error) = registered_rx.await {
-                crate::logging::debug(&format!(
-                    "Background task registration ended before completion: {error}"
-                ));
-            }
-            tasks_for_prune.write().await.remove(&task_id_clone);
 
             // Read output preview for notification
             let output = tokio::fs::read_to_string(&output_path_clone)
                 .await
                 .unwrap_or_default();
-            final_status
-                .publish_completion(output_path_clone, final_status.completion_preview(output));
+
+            // Keep the live-map claim through synchronous completion delivery.
+            // Reload takes the entry when it owns the delivery instead.
+            let mut tasks = tasks_for_prune.write().await;
+            if tasks.remove(&task_id_clone).is_some() {
+                final_status
+                    .publish_completion(output_path_clone, final_status.completion_preview(output));
+            }
 
             result
         }));
@@ -753,9 +738,9 @@ impl BackgroundTaskManager {
         let running_task = RunningTask {
             terminal,
             task_id: task_id.clone(),
-            tool_name: tool_name.to_string(),
+            tool_name: tool_name.clone(),
             display_name,
-            session_id: session_id.to_string(),
+            session_id,
             status_path: status_path.clone(),
             started_at,
             started_at_rfc3339,
@@ -764,12 +749,14 @@ impl BackgroundTaskManager {
             handoff,
         };
 
-        self.tasks
-            .write()
-            .await
-            .insert(task_id.clone(), running_task);
-        let _ = registered_tx.send(());
-        self.arm_elapsed_review(tool_name, &task_id);
+        tasks.insert(task_id.clone(), running_task);
+        drop(tasks);
+        self.arm_elapsed_review(&tool_name, &task_id);
+        if let Err(error) = initialized_rx.await {
+            crate::logging::debug(&format!(
+                "Background task stopped during initialization: {error}"
+            ));
+        }
 
         BackgroundTaskInfo {
             task_id,
@@ -819,7 +806,12 @@ impl BackgroundTaskManager {
         // returning its ID. Adopted work buffers its output until completion,
         // when the wrapper below replaces this initially empty file. Create it
         // before spawning that wrapper so a fast completion cannot be truncated.
-        let _ = std::fs::write(&output_path, "");
+        if let Err(error) = std::fs::write(&output_path, "") {
+            crate::logging::warn(&format!(
+                "Cannot create adopted task output {}: {error}",
+                output_path.display()
+            ));
+        }
 
         let initial_status = TaskStatusFile {
             task_id: task_id.clone(),
@@ -842,14 +834,6 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        Self::write_status_file(&status_path, &initial_status).await;
-        Self::publish_task_started_activity(
-            &task_id,
-            tool_name,
-            display_name.as_deref(),
-            session_id,
-            notify,
-        );
 
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
@@ -858,14 +842,34 @@ impl BackgroundTaskManager {
         let session_id_owned = session_id.to_string();
         let started_at = Instant::now();
         let started_at_rfc3339 = initial_status.started_at.clone();
+        let started_at_rfc3339_for_task = started_at_rfc3339.clone();
         let display_name_owned = initial_status.display_name.clone();
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let status_updates = Arc::clone(&self.progress_updates);
         let tasks_for_prune = Arc::clone(&self.tasks);
-        let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (initialized_tx, initialized_rx) = tokio::sync::oneshot::channel::<()>();
+        let initial_guard = Arc::new(status_updates.clone().lock_owned().await);
+        let mut tasks = self.tasks.write().await;
         let terminal = model::TerminalClaim::default();
         let completion = terminal.clone();
         let wrapper_handle = tokio::spawn(runtime_activity.scope(async move {
+            // Registration is already owned before its first cancellable write.
+            Self::write_status_file(
+                &status_path_clone,
+                &initial_status,
+                Some(Arc::clone(&initial_guard)),
+            )
+            .await;
+            drop(initial_guard);
+            Self::publish_task_started_activity(
+                &task_id_clone,
+                &tool_name_owned,
+                display_name_owned.as_deref(),
+                &session_id_owned,
+                notify,
+            );
+            let _ = initialized_tx.send(());
+
             let tool_result = (&mut handle.0).await.unwrap_or_else(|_| {
                 Err(jcode_tool_types::UnknownToolOutcome::new(
                     "Background task stopped before returning a result.",
@@ -904,16 +908,16 @@ impl BackgroundTaskManager {
                 }
             };
 
-            let write_output = async {
-                let mut file = File::create(&output_path_clone).await?;
-                file.write_all(output_text.as_bytes()).await?;
-                file.flush().await
-            };
-            if let Err(error) = write_output.await {
-                crate::logging::warn(&format!("Cannot persist adopted task output: {error}"));
+            // tokio::fs::write returns only after the bytes reach the OS, so the
+            // completion below never races buffered output.
+            if let Err(error) = fs::write(&output_path_clone, &output_text).await {
+                crate::logging::warn(&format!(
+                    "Cannot save adopted task output {}: {error}",
+                    output_path_clone.display()
+                ));
             }
 
-            let status_guard = status_updates.lock().await;
+            let status_guard = Arc::new(status_updates.clone().lock_owned().await);
             let (notify_flag, wake_flag) = *delivery_flags_rx.borrow();
             let prior_status = tokio::fs::read_to_string(&status_path_clone)
                 .await
@@ -934,7 +938,7 @@ impl BackgroundTaskManager {
                 status: status.clone(),
                 exit_code,
                 error: error.clone(),
-                started_at: started_at_rfc3339,
+                started_at: started_at_rfc3339_for_task,
                 completed_at: Some(chrono::Utc::now().to_rfc3339()),
                 duration_secs: Some(duration_secs),
                 pid: None,
@@ -956,23 +960,24 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
-            Self::write_status_file(&status_path_clone, &final_status).await;
+            Self::write_status_file(
+                &status_path_clone,
+                &final_status,
+                Some(Arc::clone(&status_guard)),
+            )
+            .await;
 
-            // Prune the live-map entry only after the terminal status file is
-            // persisted (and after registration below, so instant completions
-            // cannot race the insert and leave a phantom entry).
             drop(status_guard);
-            if let Err(error) = registered_rx.await {
-                crate::logging::debug(&format!(
-                    "Background task registration ended before completion: {error}"
-                ));
-            }
-            tasks_for_prune.write().await.remove(&task_id_clone);
 
-            final_status.publish_completion(
-                output_path_clone,
-                final_status.completion_preview(output_text),
-            );
+            // Keep the live-map claim through synchronous completion delivery.
+            // Reload takes the entry when it owns the delivery instead.
+            let mut tasks = tasks_for_prune.write().await;
+            if tasks.remove(&task_id_clone).is_some() {
+                final_status.publish_completion(
+                    output_path_clone,
+                    final_status.completion_preview(output_text),
+                );
+            }
 
             Ok(TaskResult {
                 exit_code,
@@ -989,18 +994,20 @@ impl BackgroundTaskManager {
             session_id: session_id.to_string(),
             status_path: status_path.clone(),
             started_at,
-            started_at_rfc3339: initial_status.started_at.clone(),
+            started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
             handle: wrapper_handle,
             handoff: None,
         };
 
-        self.tasks
-            .write()
-            .await
-            .insert(task_id.clone(), running_task);
-        let _ = registered_tx.send(());
+        tasks.insert(task_id.clone(), running_task);
+        drop(tasks);
         self.arm_elapsed_review(tool_name, &task_id);
+        if let Err(error) = initialized_rx.await {
+            crate::logging::debug(&format!(
+                "Background task stopped during initialization: {error}"
+            ));
+        }
 
         BackgroundTaskInfo {
             task_id,
@@ -1058,7 +1065,9 @@ impl BackgroundTaskManager {
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
-            let status = self.finalize_detached_status_if_needed(status, &path).await;
+            let status = self
+                .finalize_detached_status_if_needed(status, &path, None)
+                .await;
             let status = self.finalize_orphaned_status_if_needed(status, &path).await;
             if status.status != BackgroundTaskStatus::Running {
                 self.settled.lock().await.insert(path);
@@ -1066,12 +1075,6 @@ impl BackgroundTaskManager {
         }
 
         paths.len()
-    }
-
-    /// Automatic upgrades wait for every relay's in-process tasks. This is
-    /// deliberately independent of persisted tasks owned by another process.
-    pub async fn has_live_tasks(&self) -> bool {
-        !self.tasks.read().await.is_empty()
     }
 
     /// Runtime-owned futures cannot cross a serverless generation boundary.
@@ -1106,7 +1109,9 @@ impl BackgroundTaskManager {
                 if path.extension().map(|e| e == "json").unwrap_or(false)
                     && let Some(status) = self.read_status_file(&path).await
                 {
-                    let reconciled = self.finalize_detached_status_if_needed(status, &path).await;
+                    let reconciled = self
+                        .finalize_detached_status_if_needed(status, &path, None)
+                        .await;
                     let reconciled = self
                         .finalize_orphaned_status_if_needed(reconciled, &path)
                         .await;
@@ -1124,7 +1129,7 @@ impl BackgroundTaskManager {
         let status_path = self.status_path_for(task_id);
         let status = self.read_status_file(&status_path).await?;
         let status = self
-            .finalize_detached_status_if_needed(status, &status_path)
+            .finalize_detached_status_if_needed(status, &status_path, None)
             .await;
         Some(
             self.finalize_orphaned_status_if_needed(status, &status_path)
@@ -1171,7 +1176,7 @@ impl BackgroundTaskManager {
         notify: bool,
         wake: bool,
     ) -> Result<Option<TaskStatusFile>> {
-        let _status_guard = self.progress_updates.lock().await;
+        let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
         let (notify, wake) = normalize_delivery(notify, wake);
         let status_path = self.status_path_for(task_id);
         let Some(mut status) = self.read_status_file(&status_path).await else {
@@ -1194,11 +1199,11 @@ impl BackgroundTaskManager {
                 progress: event_progress,
             },
         );
-        Self::write_status_file(&status_path, &status).await;
-
         if let Some(task) = self.tasks.read().await.get(task_id) {
             let _ = task.delivery_flags.send((notify, wake));
         }
+
+        Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
 
         Ok(Some(status))
     }
@@ -1245,7 +1250,7 @@ impl BackgroundTaskManager {
         if let Some(mut task) = task {
             task.handle.abort();
             let _ = (&mut task.handle).await;
-            let _status_guard = self.progress_updates.lock().await;
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
 
             // Hosted Bash owns a receipt, not the shell. Cancel is best effort
             // without a worker acknowledgement. After a device handoff only
@@ -1286,9 +1291,15 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            Self::write_status_file(&task.status_path, &final_status).await;
             let output_path = self.output_path_for(&final_status.task_id);
-            final_status.publish_completion(output_path, message);
+            let completion = final_status.completion(output_path, message);
+            Self::write_status_file_with_completion(
+                &task.status_path,
+                &final_status,
+                Some(Arc::clone(&_status_guard)),
+                Some(completion),
+            )
+            .await;
 
             Ok(if remote_bash {
                 CancelOutcome::StoppedWaiting
@@ -1296,14 +1307,18 @@ impl BackgroundTaskManager {
                 CancelOutcome::Cancelled
             })
         } else {
-            let _status_guard = self.progress_updates.lock().await;
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
 
             let status_path = self.status_path_for(task_id);
             let Some(mut status) = self.read_status_file(&status_path).await else {
                 return Ok(CancelOutcome::NotRunning);
             };
             status = self
-                .finalize_detached_status_if_needed(status, &status_path)
+                .finalize_detached_status_if_needed(
+                    status,
+                    &status_path,
+                    Some(Arc::clone(&_status_guard)),
+                )
                 .await;
             if status.status != BackgroundTaskStatus::Running || !status.detached {
                 return Ok(CancelOutcome::NotRunning);
@@ -1314,16 +1329,31 @@ impl BackgroundTaskManager {
             };
 
             #[cfg(unix)]
-            {
-                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
-                tokio::time::sleep(_graceful_timeout).await;
-                if crate::platform::is_process_running(pid) {
-                    let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
-                }
-            }
+            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
             #[cfg(windows)]
+            let _ = crate::platform::signal_detached_process_group(pid, 0);
+            drop(_status_guard);
+            #[cfg(unix)]
+            tokio::time::sleep(_graceful_timeout).await;
+
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+            let Some(latest) = self.read_status_file(&status_path).await else {
+                return Ok(CancelOutcome::NotRunning);
+            };
+            if latest.status != BackgroundTaskStatus::Running
+                || !latest.detached
+                || latest.task_id != status.task_id
+                || latest.pid != Some(pid)
+                || latest.started_at != status.started_at
+                || latest.owner_pid != status.owner_pid
+                || latest.owner_instance != status.owner_instance
             {
-                let _ = crate::platform::signal_detached_process_group(pid, 0);
+                return Ok(CancelOutcome::NotRunning);
+            }
+            status = latest;
+            #[cfg(unix)]
+            if crate::platform::is_process_running(pid) {
+                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
             }
 
             let completed_at = Utc::now();
@@ -1339,9 +1369,15 @@ impl BackgroundTaskManager {
                 &mut status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            Self::write_status_file(&status_path, &status).await;
             let output_path = self.output_path_for(&status.task_id);
-            status.publish_completion(output_path, "Cancelled by user".to_string());
+            let completion = status.completion(output_path, "Cancelled by user".to_string());
+            Self::write_status_file_with_completion(
+                &status_path,
+                &status,
+                Some(Arc::clone(&_status_guard)),
+                Some(completion),
+            )
+            .await;
             Ok(CancelOutcome::Cancelled)
         }
     }

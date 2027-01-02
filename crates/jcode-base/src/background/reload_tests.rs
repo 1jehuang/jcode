@@ -260,14 +260,14 @@ async fn detached_exit_is_left_to_the_server_that_started_it() -> Result<()> {
     assert_eq!(status.owner_pid, Some(std::process::id()));
     // PID 1 stands in for another live server.
     status.owner_pid = Some(1);
-    BackgroundTaskManager::write_status_file(&path, &status).await;
+    BackgroundTaskManager::write_status_file(&path, &status, None).await;
     manager.sweep().await;
     let seen = manager.status(&info.task_id).await.unwrap();
     assert_eq!(seen.status, BackgroundTaskStatus::Running);
 
     // Once that server is gone, anyone may report it.
     status.owner_pid = Some(u32::MAX >> 1);
-    BackgroundTaskManager::write_status_file(&path, &status).await;
+    BackgroundTaskManager::write_status_file(&path, &status, None).await;
     let seen = manager.status(&info.task_id).await.unwrap();
     assert_eq!(seen.status, BackgroundTaskStatus::Failed);
     Ok(())

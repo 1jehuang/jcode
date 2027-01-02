@@ -171,7 +171,7 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
 
-    crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+    let assigned = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
         label: "claude-1".to_string(),
         access: "old_access".to_string(),
         refresh: "old_refresh".to_string(),
@@ -181,6 +181,16 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
         scopes: vec!["user:inference".to_string()],
     })?;
 
+    let mut renamed = crate::auth::claude::load_auth_file()?;
+    renamed
+        .anthropic_accounts
+        .iter_mut()
+        .find(|account| account.label == assigned)
+        .unwrap()
+        .label = "claude-otter".into();
+    renamed.active_anthropic_account = Some("claude-otter".into());
+    crate::auth::claude::save_auth_file(&renamed)?;
+
     let refreshed = OAuthTokens {
         access_token: "new_access".to_string(),
         refresh_token: "new_refresh".to_string(),
@@ -188,11 +198,11 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
         id_token: None,
         scopes: Vec::new(),
     };
-    save_claude_tokens_for_account(&refreshed, "claude-1")?;
+    save_claude_tokens_for_account(&refreshed, "claude-otter")?;
 
     let account = crate::auth::claude::list_accounts()?
         .into_iter()
-        .find(|account| account.label == "claude-1")
+        .find(|account| account.label == "claude-otter")
         .expect("claude account should exist");
     assert_eq!(account.access, "new_access");
     assert_eq!(account.refresh, "new_refresh");
@@ -223,7 +233,24 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
                 subscription_type: Some("pro".to_string()),
                 scopes: vec!["user:inference".to_string()],
             })?;
-        assert_eq!(assigned, label);
+        let mut renamed = crate::auth::claude::load_auth_file()?;
+        renamed
+            .anthropic_accounts
+            .iter_mut()
+            .find(|account| account.label == assigned)
+            .unwrap()
+            .label = label.into();
+        if renamed.active_anthropic_account.as_deref() == Some(&assigned) {
+            renamed.active_anthropic_account = Some(label.into());
+        }
+        crate::auth::claude::save_auth_file(&renamed)?;
+        let stored = crate::auth::claude::load_auth_file()?;
+        let renamed = stored
+            .anthropic_accounts
+            .iter()
+            .find(|account| account.access == format!("synthetic-old-access-{label}"))
+            .unwrap();
+        assert_eq!(renamed.label, label);
     }
     let mut initial = crate::auth::claude::load_auth_file()?;
     initial.active_anthropic_account = Some(fox_label.to_string());
