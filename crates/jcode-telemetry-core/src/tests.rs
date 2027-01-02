@@ -15,11 +15,13 @@ pub(super) static TEST_DELIVERY_MODES: Mutex<Vec<DeliveryMode>> = Mutex::new(Vec
 // as `None`; the session test's `expect(...)` panicked while holding the
 // `SESSION_STATE` lock and poisoned it, cascading into `PoisonError` failures
 // in every other session test.
-struct TestEnvironment {
+pub(super) struct TestEnvironment {
     _home: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_no_telemetry: Option<OsString>,
     previous_do_not_track: Option<OsString>,
+    previous_otel_endpoint: Option<OsString>,
+    previous_otel_traces_endpoint: Option<OsString>,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -28,6 +30,14 @@ impl Drop for TestEnvironment {
         restore_env_var("JCODE_HOME", self.previous_home.take());
         restore_env_var("JCODE_NO_TELEMETRY", self.previous_no_telemetry.take());
         restore_env_var("DO_NOT_TRACK", self.previous_do_not_track.take());
+        restore_env_var(
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            self.previous_otel_endpoint.take(),
+        );
+        restore_env_var(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            self.previous_otel_traces_endpoint.take(),
+        );
     }
 }
 
@@ -49,15 +59,21 @@ fn global_test_lock() -> TestEnvironment {
     let previous_home = jcode_env::var_os("JCODE_HOME");
     let previous_no_telemetry = jcode_env::var_os("JCODE_NO_TELEMETRY");
     let previous_do_not_track = jcode_env::var_os("DO_NOT_TRACK");
+    let previous_otel_endpoint = jcode_env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT");
+    let previous_otel_traces_endpoint = jcode_env::var_os("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
     jcode_core::env::set_var("JCODE_HOME", home.path());
     jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
     jcode_core::env::remove_var("DO_NOT_TRACK");
+    jcode_core::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT");
+    jcode_core::env::remove_var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
 
     TestEnvironment {
         _home: home,
         previous_home,
         previous_no_telemetry,
         previous_do_not_track,
+        previous_otel_endpoint,
+        previous_otel_traces_endpoint,
         _lock: lock,
     }
 }
@@ -66,7 +82,7 @@ fn lock_test_env() -> TestEnvironment {
     global_test_lock()
 }
 
-fn lock_telemetry_test_state() -> TestEnvironment {
+pub(super) fn lock_telemetry_test_state() -> TestEnvironment {
     global_test_lock()
 }
 
@@ -145,7 +161,9 @@ fn relay_turn_respects_opt_out() {
     begin_session("serverless", "gpt-test");
     record_relay_turn();
     assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
-    assert!(SESSION_STATE.lock().unwrap().is_none());
+    // SESSION_STATE is kept in memory for independent OTEL span export even
+    // when anonymous telemetry is opted out, but no identity is persisted.
+    assert!(SESSION_STATE.lock().unwrap().is_some());
     assert!(read_existing_id().is_none());
 }
 
