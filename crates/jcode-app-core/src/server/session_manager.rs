@@ -20,6 +20,8 @@ struct SessionObservers {
     turn: TurnObserver,
     provider: Weak<dyn Provider>,
     receipts: MobileReceipts,
+    registry: crate::tool::WeakRegistry,
+    capability_changed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SessionObservers {
@@ -28,6 +30,8 @@ impl SessionObservers {
             turn: agent.server_turn_observer(),
             provider: Arc::downgrade(&agent.provider_handle()),
             receipts: agent.mobile_receipts(),
+            registry: agent.registry_weak(),
+            capability_changed: agent.response_capability_invalidator(),
         }
     }
 }
@@ -143,6 +147,30 @@ impl SessionManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let observer = observers.get(session_id)?;
         Some((observer.provider.upgrade()?, observer.receipts.clone()))
+    }
+
+    pub(super) fn tool_registry(&self, session_id: &str) -> Option<crate::tool::Registry> {
+        self.observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .and_then(|observer| observer.registry.upgrade())
+    }
+
+    pub(super) fn response_capability_registry(
+        &self,
+        session_id: &str,
+    ) -> Option<(crate::tool::Registry, Arc<std::sync::atomic::AtomicBool>)> {
+        self.observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .and_then(|observer| {
+                Some((
+                    observer.registry.upgrade()?,
+                    Arc::clone(&observer.capability_changed),
+                ))
+            })
     }
 
     pub(super) async fn read(&self) -> RwLockReadGuard<'_, AgentMap> {
@@ -407,7 +435,7 @@ impl SessionReservation<'_> {
     }
 
     async fn publish_rekeyed(&self, old_id: Option<&str>, agent: AgentHandle) -> Result<()> {
-        let observer = {
+        let observers = {
             let owner = agent
                 .try_lock()
                 .map_err(|_| anyhow::anyhow!("Cannot publish a busy runtime"))?;
@@ -462,7 +490,7 @@ impl SessionReservation<'_> {
             .observers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(self.session_id.clone(), observer);
+            .insert(self.session_id.clone(), observers);
         owners.insert(self.session_id.clone(), Arc::downgrade(&agent));
         agents.insert(self.session_id.clone(), agent);
         Ok(())

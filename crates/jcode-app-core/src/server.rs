@@ -1500,7 +1500,7 @@ impl Server {
     /// handling. Windows still honors explicit lid/power-button actions from the
     /// active power plan. The display can turn off. When no session is running,
     /// the guard is released so normal power management resumes immediately.
-    fn spawn_power_inhibitor(swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>) {
+    fn spawn_power_inhibitor(members: Arc<RwLock<HashMap<String, SwarmMember>>>) {
         // Reconcile interval. Short enough that the inhibitor engages promptly
         // when a turn starts and releases promptly when work finishes, but cheap
         // (a read lock + a scan) so it adds no meaningful load.
@@ -1538,7 +1538,7 @@ impl Server {
                 let enabled = power.prevent_sleep_while_streaming;
                 let block_lid = enabled && power.block_lid_close;
 
-                let active = enabled && Self::any_session_streaming(&swarm_members).await;
+                let active = enabled && background_tasks::any_session_streaming(&members).await;
                 if last_active != Some(active) {
                     crate::logging::info(&format!(
                         "power_inhibit: {} (streaming sessions {})",
@@ -1578,21 +1578,11 @@ impl Server {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                if Self::any_session_streaming(&swarm_members).await {
+                if background_tasks::any_session_streaming(&swarm_members).await {
                     crate::mobile_runner::touch_cloud_activity_marker();
                 }
             }
         });
-    }
-
-    /// Whether at least one session is currently in the "running" state, i.e.
-    /// actively streaming/processing a turn. This is the same signal that drives
-    /// the Waybar "N streaming" indicator.
-    async fn any_session_streaming(
-        swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    ) -> bool {
-        let members = swarm_members.read().await;
-        members.values().any(|member| member.status == "running")
     }
 
     /// Monitor the global Bus for FileTouch events and detect conflicts
@@ -1614,6 +1604,13 @@ impl Server {
         event_counter: Arc<std::sync::atomic::AtomicU64>,
         swarm_event_tx: broadcast::Sender<SwarmEvent>,
     ) {
+        let peer_swarm = live_turn::LiveTurnSwarmContext::new(
+            &swarm_members,
+            &swarms_by_id,
+            &event_history,
+            &event_counter,
+            &swarm_event_tx,
+        );
         let mut last_cleanup = Instant::now();
         // Per-recipient notice still waiting for injection, so bursts of peer
         // edits fold into one model-facing message.
@@ -1891,6 +1888,15 @@ impl Server {
                             edit.worker, edit.lane
                         ));
                     }
+                }
+                BusEvent::PeerMessageReceived(event) => {
+                    background_tasks::dispatch_peer_message(
+                        &event,
+                        &sessions,
+                        &soft_interrupt_queues,
+                        peer_swarm.clone(),
+                    )
+                    .await;
                 }
                 BusEvent::BackgroundTaskCompleted(task) => {
                     dispatch_background_task_completion(
