@@ -10,14 +10,16 @@ pub(crate) struct TenantHttp<'a> {
 }
 
 pub(crate) async fn stream_response(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
+    credentials: Arc<RwLock<CachedCredentials>>,
     account_label: Option<String>,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<(), OpenAIStreamFailure> {
     stream_response_explicit(
+        credential_mode,
         client,
         credentials,
         account_label,
@@ -38,8 +40,9 @@ pub(crate) async fn stream_response(
     reason = "explicit tenant and turn-local media binding"
 )]
 pub(crate) async fn stream_response_explicit(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
+    credentials: Arc<RwLock<CachedCredentials>>,
     account_label: Option<String>,
     request: &Value,
     initial_status_detail: String,
@@ -71,6 +74,7 @@ pub(crate) async fn stream_response_explicit(
     }
     loop {
         let mut round = Round {
+            credential_mode,
             tenant,
             // Local requests have their own retry owner. Video previews and
             // continuations can do work invisible to the agent's event loop.
@@ -141,6 +145,7 @@ pub(crate) async fn stream_response_explicit(
 }
 
 struct Round<'a> {
+    credential_mode: OpenAICredentialMode,
     tenant: Option<TenantHttp<'a>>,
     allow_draft_eof: bool,
     repaired_persistent: bool,
@@ -151,13 +156,14 @@ struct Round<'a> {
 
 async fn stream_one(
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
+    credentials: Arc<RwLock<CachedCredentials>>,
     account_label: Option<String>,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
     round: &mut Round<'_>,
 ) -> Result<(), OpenAIStreamFailure> {
+    let credential_mode = round.credential_mode;
     let tenant_endpoint = round.tenant.map(|http| http.endpoint);
     let tenant = tenant_endpoint.is_some();
     use jcode_message_types::ConnectionPhase;
@@ -191,7 +197,7 @@ async fn stream_one(
     let access_token = if tenant {
         credentials.read().await.access_token.clone()
     } else {
-        openai_access_token(account_label.clone(), &credentials).await?
+        openai_access_token(credential_mode, account_label.clone(), &credentials).await?
     };
     if tx.is_closed() {
         return Ok(());
@@ -385,8 +391,13 @@ async fn stream_one(
                 )));
             }
 
-            match force_refresh_openai_token(&credentials, &refresh_token, account_label.clone())
-                .await
+            match force_refresh_openai_token(
+                credential_mode,
+                &credentials,
+                &refresh_token,
+                account_label.clone(),
+            )
+            .await
             {
                 Ok(_) => {
                     jcode_base::logging::info(

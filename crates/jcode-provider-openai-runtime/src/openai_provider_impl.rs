@@ -53,7 +53,7 @@ impl Provider for OpenAIProvider {
             .write()
             .unwrap_or_else(|p| p.into_inner()) = label.map(str::to_owned);
         if let Some(selected) = selected {
-            *credentials = selected;
+            openai_credentials::adopt_stored(&mut credentials, selected);
             self.browser_only.store(false, AtomicOrdering::Release);
         }
         drop(credentials);
@@ -148,9 +148,7 @@ impl Provider for OpenAIProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        if let Some(label) = self.oauth_account_label() {
-            jcode_base::auth::codex::load_credentials_for_account(&label)?;
-        }
+        self.sync_credentials().await?;
         self.finalize_catalog_default(messages, resume_session_id)
             .await;
         let selected_model = self.model();
@@ -324,6 +322,7 @@ impl Provider for OpenAIProvider {
 
         let credentials = Arc::clone(&self.credentials);
         let account_label = self.refresh_account_label();
+        let credential_mode = self.credential_mode_snapshot();
         let transport_mode = transport_mode_snapshot;
         let websocket_cooldowns = Arc::clone(&self.websocket_cooldowns);
         let websocket_failure_streaks = Arc::clone(&self.websocket_failure_streaks);
@@ -398,6 +397,7 @@ impl Provider for OpenAIProvider {
                         PersistentWsResult::OpaqueWsRejection => {
                             note_socket_reset(&tx, WebSocketReset::ReuseFailed).await;
                             recover_opaque_ws_rejection(
+                                credential_mode,
                                 Arc::clone(&credentials),
                                 account_label.clone(),
                                 &request,
@@ -579,6 +579,7 @@ impl Provider for OpenAIProvider {
                         jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
                     let result = if use_websocket {
                         stream_response_websocket_persistent(
+                            credential_mode,
                             Arc::clone(&credentials),
                             account_label.clone(),
                             &request,
@@ -602,6 +603,7 @@ impl Provider for OpenAIProvider {
                             jcode_provider_core::fresh_transport_client()
                         };
                         stream_response_explicit(
+                            credential_mode,
                             attempt_client,
                             Arc::clone(&credentials),
                             account_label.clone(),
@@ -641,6 +643,7 @@ impl Provider for OpenAIProvider {
                     match result {
                         Err(OpenAIStreamFailure::OpaqueWsRejection) => {
                             recover_opaque_ws_rejection(
+                                credential_mode,
                                 Arc::clone(&credentials),
                                 account_label.clone(),
                                 &request,
@@ -1173,31 +1176,12 @@ impl Provider for OpenAIProvider {
 
         let model = self.model();
         let mode = self.credential_mode_snapshot();
-        let credentials = match self.credentials.try_read() {
-            Ok(credentials) => Some(credentials.clone()),
-            Err(error) => {
-                jcode_base::logging::debug(&format!("OpenAI fork loading credentials from account storage: {error}"));
-                match self.load_selected_credentials(mode) {
-                    Ok(credentials) => Some(credentials),
-                    Err(error) => {
-                        jcode_base::logging::warn(&format!("OpenAI fork cannot load credentials, authentication will be required: {error:#}"));
-                        None
-                    }
-                }
-            }
-        }
-            .unwrap_or_else(|| CodexCredentials {
-                access_token: String::new(),
-                refresh_token: String::new(),
-                id_token: None,
-                account_id: None,
-                expires_at: None,
-            });
+        let credentials = self.fork_credentials(mode);
         Arc::new(OpenAIProvider {
             client: self.client.clone(),
             credentials: Arc::new(RwLock::new(credentials)),
             credential_mode: Arc::new(RwLock::new(mode)),
-            oauth_account: StdRwLock::new(self.oauth_account_label()),
+            oauth_account: Arc::new(StdRwLock::new(self.oauth_account_label())),
             model: Arc::new(RwLock::new(model)),
             catalog_default: self.catalog_default.clone(),
             prompt_cache_key: self.prompt_cache_key.clone(),
@@ -1228,7 +1212,7 @@ impl Provider for OpenAIProvider {
         let mode = *self.credential_mode.read().await;
         if let Ok(credentials) = self.load_selected_credentials(mode) {
             let mut guard = self.credentials.write().await;
-            *guard = credentials;
+            openai_credentials::adopt_stored(&mut guard, credentials);
             self.browser_only.store(false, AtomicOrdering::Release);
             drop(guard);
             self.reload_cached_reasoning_efforts();
