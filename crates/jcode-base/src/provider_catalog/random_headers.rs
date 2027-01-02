@@ -360,6 +360,12 @@ pub fn http_header_overrides_fingerprint(
 /// resolved from config the same way the runtime resolves its transport
 /// headers. Shared catalog readers compare the saved fingerprint against this
 /// so a changed header set cannot reuse the previous account's model list.
+///
+/// Unparseable config falls back exactly as the refresh path does: empty
+/// overrides, and a failed candidate resolution also disables rotation
+/// (`every = 0`). Keeping the configured window while dropping the candidates
+/// would fingerprint a catalog the fetcher never writes, so a successful
+/// refresh would stay hidden from every reader.
 pub fn catalog_headers_fingerprint(
     global: &crate::config::ProviderConfig,
     profile: Option<&crate::config::NamedProviderConfig>,
@@ -368,10 +374,13 @@ pub fn catalog_headers_fingerprint(
     let overrides =
         crate::provider_catalog::resolved_provider_http_header_overrides(global, profile, source_label)
             .unwrap_or_default();
-    let candidates = resolved_provider_random_header_candidates(global, profile, source_label)
-        .unwrap_or_default();
-    let every = effective_random_headers_rotation_requests(global, profile);
-    http_header_overrides_fingerprint(&overrides, &candidates, every)
+    match resolved_provider_random_header_candidates(global, profile, source_label) {
+        Ok(candidates) => {
+            let every = effective_random_headers_rotation_requests(global, profile);
+            http_header_overrides_fingerprint(&overrides, &candidates, every)
+        }
+        Err(_) => http_header_overrides_fingerprint(&overrides, &BTreeMap::new(), 0),
+    }
 }
 
 /// True when a saved catalog may be reused: no fingerprint was recorded (a
