@@ -165,6 +165,7 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
                 &swarm_event_tx,
                 false,
                 false,
+                false,
             )
             .await
         }

@@ -68,6 +68,7 @@ mod runtime_ssh_loops;
 pub use runtime_ssh_loops::initialize_split_session;
 mod runtime_ssh_sessions;
 mod runtime_upgrade;
+mod session_identity;
 mod socket;
 mod swarm;
 mod swarm_channels;

@@ -420,6 +420,7 @@ async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() 
             super::HistoryPayloadMode::Full,
             false,
             true,
+            false,
             None,
         )
     };
@@ -523,6 +524,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
             "test",
             None,
             super::HistoryPayloadMode::Full,
+            false,
             false,
             false,
             None,
@@ -738,6 +740,7 @@ async fn assert_history_service_tier_and_pdf_capability(
             true,
             supports_pdf_panels,
             false,
+            false,
             None,
         );
         tokio::pin!(history);
@@ -770,6 +773,7 @@ async fn assert_history_service_tier_and_pdf_capability(
                 None,
                 super::HistoryPayloadMode::Full,
                 supports_pdf_panels,
+                false,
                 false,
                 None,
             ),

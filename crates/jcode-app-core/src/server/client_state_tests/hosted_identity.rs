@@ -134,6 +134,7 @@ async fn busy_snapshot(request: Snapshot) -> Result<(TurnIdentity, Vec<ServerEve
                     super::super::HistoryPayloadMode::Full,
                     false,
                     true,
+                    false,
                     None,
                 )
                 .await

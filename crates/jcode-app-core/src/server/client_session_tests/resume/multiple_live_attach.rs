@@ -126,6 +126,7 @@ async fn handle_resume_session_allows_multiple_live_tui_attach() -> Result<()> {
         &swarm_event_tx,
         false,
         false,
+        false,
     )
     .await?;
 

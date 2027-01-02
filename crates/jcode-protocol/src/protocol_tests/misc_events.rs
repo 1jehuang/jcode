@@ -424,6 +424,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         supports_user_response: true,
         supports_server_failover: false,
         supports_turn_identity: false,
+        supports_session_identity: true,
         id: 89,
         working_dir: Some("/tmp/project".to_string()),
         selfdev: Some(true),
@@ -450,6 +451,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         supports_user_response,
         supports_server_failover: _,
         supports_turn_identity: _,
+        supports_session_identity,
         id,
         working_dir,
         selfdev,
@@ -471,6 +473,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     assert_eq!(id, 89);
     assert!(supports_pdf_panels);
     assert!(supports_user_response);
+    assert!(supports_session_identity);
     assert_eq!(working_dir.as_deref(), Some("/tmp/project"));
     assert_eq!(selfdev, Some(true));
     assert_eq!(target_session_id.as_deref(), Some("sess_target"));
@@ -500,6 +503,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
         supports_user_response,
         supports_server_failover: _,
         supports_turn_identity: _,
+        supports_session_identity,
         id,
         working_dir,
         selfdev,
@@ -521,6 +525,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     assert_eq!(id, 91);
     assert!(!supports_pdf_panels);
     assert!(!supports_user_response);
+    assert!(!supports_session_identity);
     assert_eq!(working_dir, None);
     assert_eq!(selfdev, None);
     assert_eq!(target_session_id, None);
