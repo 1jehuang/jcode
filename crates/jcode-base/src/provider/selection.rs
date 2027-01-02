@@ -83,7 +83,31 @@ impl MultiProvider {
             .active
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = provider;
+        // Clear any external runtime that was active; the built-in enum
+        // variant now owns completion dispatch.
+        *self
+            .active_external
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.invalidate_routes_memo();
+    }
+
+    /// Mark an external runtime (not in the `ActiveProvider` enum) as the
+    /// active completion target. Currently only `"cursor-acp"` is supported.
+    pub(super) fn set_active_provider_external(&self, key: &str) {
+        *self
+            .active_external
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key.to_string());
+        self.invalidate_routes_memo();
+    }
+
+    /// Returns the active external runtime key, if any.
+    pub(super) fn active_external_provider(&self) -> Option<String> {
+        self.active_external
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn config_default_provider_for_login_provider(
@@ -154,6 +178,10 @@ impl MultiProvider {
                 format!("claude-api:{}", bare_name)
             }
             ModelRouteApiMethod::Cursor => format!("cursor:{}", bare_name),
+            // The ACP runtime consumes bare advertised ids (e.g.
+            // "gpt-5.3-codex[]"), so no prefix goes into the saved spec; the
+            // provider key below is what restores the runtime on startup.
+            ModelRouteApiMethod::CursorAcp => bare_name.to_string(),
             ModelRouteApiMethod::Bedrock => format!("bedrock:{}", bare_name),
             ModelRouteApiMethod::OpenAIApiKey => format!("openai-api:{}", bare_name),
             ModelRouteApiMethod::OpenAIOAuth => format!("openai-oauth:{}", bare_name),
@@ -190,6 +218,7 @@ impl MultiProvider {
             ModelRouteApiMethod::OpenAIOAuth => Some("openai-oauth".to_string()),
             ModelRouteApiMethod::Copilot => Some("copilot".to_string()),
             ModelRouteApiMethod::Cursor => Some("cursor".to_string()),
+            ModelRouteApiMethod::CursorAcp => Some("cursor-acp".to_string()),
             ModelRouteApiMethod::Bedrock => Some("bedrock".to_string()),
             ModelRouteApiMethod::Antigravity => Some("antigravity".to_string()),
             ModelRouteApiMethod::OpenRouter => Some("openrouter".to_string()),
@@ -250,7 +279,8 @@ impl MultiProvider {
                     return Some(route.session_provider_key().to_string());
                 }
                 match prefix {
-                    "copilot" | "antigravity" | "gemini" | "cursor" | "bedrock" | "openrouter" => {
+                    "copilot" | "antigravity" | "gemini" | "cursor" | "cursor-acp" | "bedrock"
+                    | "openrouter" => {
                         return Some(prefix.to_string());
                     }
                     _ => {
@@ -323,6 +353,7 @@ impl MultiProvider {
             "github copilot" | "copilot" => "copilot",
             "openrouter" => "openrouter",
             "cursor" => "cursor",
+            "cursor acp" | "cursor-acp" => "cursor-acp",
             "gemini" | "google" => "gemini",
             "antigravity" => "antigravity",
             "bedrock" | "aws bedrock" => "bedrock",
@@ -374,7 +405,9 @@ impl MultiProvider {
             return String::new();
         }
 
-        if crate::provider::explicit_model_provider_prefix(model).is_some() {
+        if model.starts_with("cursor-acp:")
+            || crate::provider::explicit_model_provider_prefix(model).is_some()
+        {
             return model.to_string();
         }
         if model
@@ -448,7 +481,8 @@ impl MultiProvider {
         let provider_key = Self::canonical_session_provider_key(provider_key);
 
         match provider_key {
-            "copilot" | "antigravity" | "gemini" | "cursor" | "bedrock" | "openrouter" => {
+            "copilot" | "antigravity" | "gemini" | "cursor" | "cursor-acp" | "bedrock"
+            | "openrouter" => {
                 format!("{provider_key}:{model}")
             }
             _ => {
@@ -466,6 +500,85 @@ impl MultiProvider {
         }
     }
 
+    /// Spec a daemon template replays on `fork_for_new_session` to keep the
+    /// initial `--model` route. Unlike the session-restore helpers above, this
+    /// rebuilds from live template state, so an external runtime (cursor-acp)
+    /// must win over `active`, the built-in slot it replaced (greptile J9Emm).
+    pub(super) fn fork_model_switch_request(
+        &self,
+        active: ActiveProvider,
+        current_model: &str,
+    ) -> String {
+        if let Some(external) = self.active_external_provider() {
+            return format!("{external}:{current_model}");
+        }
+        if let Some(label) = self.selected_account_for_provider(active) {
+            let method = if active == ActiveProvider::Claude {
+                "claude-oauth"
+            } else {
+                "openai-oauth"
+            };
+            return format!("{method}@{label}:{current_model}");
+        }
+        let prefix = match active {
+            ActiveProvider::Claude => {
+                if let Some(anthropic) = self.anthropic_provider() {
+                    // OAuth/ApiKey emit their canonical model prefix; Auto keeps
+                    // the bare provider key (route without pinning a credential).
+                    anthropic
+                        .credential_mode()
+                        .auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
+                        .map(|route| route.model_prefix())
+                        .unwrap_or("claude")
+                } else {
+                    "claude"
+                }
+            }
+            ActiveProvider::OpenAI => {
+                if let Some(openai) = self.openai_provider() {
+                    openai
+                        .credential_mode()
+                        .auth_route(jcode_provider_core::DualAuthProvider::OpenAI)
+                        .map(|route| route.model_prefix())
+                        .unwrap_or("openai")
+                } else {
+                    "openai"
+                }
+            }
+            ActiveProvider::Copilot => "copilot",
+            ActiveProvider::Antigravity => "antigravity",
+            ActiveProvider::Gemini => "gemini",
+            ActiveProvider::Cursor => "cursor",
+            ActiveProvider::Bedrock => "bedrock",
+            ActiveProvider::OpenRouter => {
+                if registry::ProviderRegistry::new(self)
+                    .active_compatible_profile_id()
+                    .as_deref()
+                    == Some(crate::provider::GROK_BUILD_PROFILE_ID)
+                {
+                    return crate::provider::grok_build_model_spec(current_model);
+                }
+                if let Some(openrouter) = self.active_openrouter_execution_provider()
+                    && let Some((_provider, api_method, _detail)) =
+                        openrouter.direct_openai_compatible_route_parts()
+                    && let Some(profile_id) = api_method
+                        .strip_prefix("openai-compatible:")
+                        .map(str::trim)
+                        .filter(|profile_id| !profile_id.is_empty())
+                {
+                    return format!("{profile_id}:{current_model}");
+                }
+                if let Some(openrouter) = self.openrouter_provider()
+                    && let Some(provider_pin) = openrouter.explicit_provider_pin_for_current_model()
+                {
+                    return format!("openrouter:{current_model}@{provider_pin}");
+                }
+                "openrouter"
+            }
+        };
+        format!("{prefix}:{current_model}")
+    }
+
     pub fn model_switch_request_for_session_route(
         model: &str,
         provider_key: Option<&str>,
@@ -477,7 +590,8 @@ impl MultiProvider {
         }
         // A worker model override can carry its own transport while the child
         // still has its parent's saved route. Honor the explicit model first.
-        if crate::provider::explicit_model_provider_prefix(model).is_some()
+        if model.starts_with("cursor-acp:")
+            || crate::provider::explicit_model_provider_prefix(model).is_some()
             || model.split_once(':').is_some_and(|(method, _)| {
                 jcode_provider_core::oauth_account_label(method).is_some()
             })
@@ -525,6 +639,7 @@ impl MultiProvider {
                 } => return format!("{profile_id}:{model}"),
                 ModelRouteApiMethod::Copilot => return format!("copilot:{model}"),
                 ModelRouteApiMethod::Cursor => return format!("cursor:{model}"),
+                ModelRouteApiMethod::CursorAcp => return format!("cursor-acp:{model}"),
                 ModelRouteApiMethod::Bedrock => return format!("bedrock:{model}"),
                 ModelRouteApiMethod::Antigravity => return format!("antigravity:{model}"),
                 ModelRouteApiMethod::CodeAssistOAuth => return format!("gemini:{model}"),
@@ -1022,5 +1137,47 @@ mod tests {
             Some(ActiveProvider::OpenRouter)
         );
         assert!(MultiProvider::resolve_config_provider_selection("unknown", &cfg).is_none());
+    }
+
+    #[test]
+    fn session_provider_key_maps_cursor_acp_name() {
+        assert_eq!(
+            MultiProvider::session_provider_key_from_provider_name("Cursor ACP"),
+            Some("cursor-acp".to_string())
+        );
+        assert_eq!(
+            MultiProvider::session_provider_key_from_provider_name("cursor-acp"),
+            Some("cursor-acp".to_string())
+        );
+        assert_eq!(
+            MultiProvider::session_provider_key_from_provider_name("cursor"),
+            Some("cursor".to_string())
+        );
+    }
+
+    #[test]
+    fn explicit_session_provider_key_recognizes_cursor_acp_prefix() {
+        assert_eq!(
+            MultiProvider::explicit_session_provider_key_for_model_request("cursor-acp:luna"),
+            Some("cursor-acp".to_string())
+        );
+        // Ensure cursor: still maps to cursor, not cursor-acp
+        assert_eq!(
+            MultiProvider::explicit_session_provider_key_for_model_request("cursor:composer-2.5"),
+            Some("cursor".to_string())
+        );
+    }
+
+    #[test]
+    fn model_switch_request_for_session_model_emits_cursor_acp_prefix() {
+        assert_eq!(
+            MultiProvider::model_switch_request_for_session_model("luna", Some("cursor-acp")),
+            "cursor-acp:luna"
+        );
+        // Bare cursor-acp model without provider_key still works (returns just model)
+        assert_eq!(
+            MultiProvider::model_switch_request_for_session_model("gpt-5.6-luna", None),
+            "gpt-5.6-luna"
+        );
     }
 }

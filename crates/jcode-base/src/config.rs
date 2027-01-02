@@ -8,10 +8,11 @@ pub use jcode_config_types::{
     CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
     DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, DisplayConfig, FeatureConfig,
     GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
-    LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, NamedProviderAuth,
-    NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
-    NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
-    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
+    LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, ModelCostConfig,
+    NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
+    NativeScrollbarConfig, NotificationsConfig, PowerConfig, ProviderCompactionConfig,
+    ProviderConfig, REASONING_EFFORT_MAP_KEYS, ReasoningDisplayMode, ReasoningEffortMapConfig,
+    ReasoningEffortRungConfig, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
     SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig,
     WebSearchEngine,
 };
@@ -44,7 +45,9 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_SWARM_STALL_AFTER_SECS",
     "JCODE_SWARM_STALL_NUDGE",
     "JCODE_ACP_PROFILE",
+    "JCODE_ACP_PERMISSION",
     "JCODE_ACP_TOOL_PROFILE",
+    "JCODE_CURSOR_ACP_PERMISSION",
     "JCODE_ACTIVE_SESSIONS_MANAGER",
     "JCODE_EXTERNAL_SESSIONS",
     "JCODE_AMBIENT_ENABLED",
@@ -715,6 +718,14 @@ pub struct AcpConfig {
     pub profile: String,
     /// Tool profile to request when `jcode acp` starts a daemon itself.
     pub tool_profile: String,
+    /// Permission mode for the Cursor ACP subprocess when jcode acts as the ACP
+    /// client. `jcode` (default) applies jcode's safety classification
+    /// (auto-allow read-only/search, cancel destructive). `yolo`/`allow_all`
+    /// auto-approves all permission requests and must be explicitly opted into —
+    /// it bypasses jcode's safety classification. A specific option ID (e.g.
+    /// `allow-always`, `reject-once`) matches only that option. Overridable by
+    /// `JCODE_CURSOR_ACP_PERMISSION`.
+    pub permission_mode: String,
 }
 
 impl Default for AcpConfig {
@@ -722,6 +733,7 @@ impl Default for AcpConfig {
         Self {
             profile: "standard".to_string(),
             tool_profile: "full".to_string(),
+            permission_mode: "jcode".to_string(),
         }
     }
 }

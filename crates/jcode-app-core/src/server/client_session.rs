@@ -1693,6 +1693,7 @@ pub(super) async fn handle_resume_session(
                         id,
                         model: guard.provider_model(),
                         provider_name: Some(guard.provider_name()),
+                        provider_route_key: guard.provider_route_key(),
                         context_window: Some(guard.provider_context_window() as u64),
                         error: None,
                         resolved_credential: guard.active_resolved_credential(),

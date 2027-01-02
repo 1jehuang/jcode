@@ -230,6 +230,7 @@ impl Agent {
                         id: 0,
                         model,
                         provider_name: Some(provider.display_name()),
+                        provider_route_key: provider.active_route_api_method(),
                         context_window: Some(provider.context_window() as u64),
                         error: None,
                         resolved_credential,

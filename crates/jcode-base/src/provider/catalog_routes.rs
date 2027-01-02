@@ -1,5 +1,9 @@
 use crate::auth::{AuthState, AuthStatus};
 
+/// Sentinel in a route detail line marking the raw model id of a named
+/// provider profile route whose `model` field carries a display-name alias.
+pub(super) const NAMED_PROFILE_RAW_ID_MARKER: &str = "raw id: ";
+
 use super::pricing::cheapness_for_route;
 use super::{
     ALL_OPENAI_MODELS, AccountModelAvailabilityState, CHATGPT_WEB_MODEL, GROK_BUILD_PROFILE_ID,
@@ -15,17 +19,99 @@ use super::{
     standard_openrouter_profile_configured,
 };
 
+/// Convert a user-configured `ModelCostConfig` (USD per million tokens) into a
+/// `RouteCheapnessEstimate` so the picker cost overlay can show it for custom
+/// OpenAI-compatible providers that models.dev does not cover.
+fn cost_to_route_cheapness(
+    cost: &crate::config::ModelCostConfig,
+) -> Option<jcode_provider_core::RouteCheapnessEstimate> {
+    use jcode_provider_core::{RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource};
+
+    let input = cost.input?;
+    let output = cost.output?;
+    let input_micros = (input * 1_000_000.0).round() as u64;
+    let output_micros = (output * 1_000_000.0).round() as u64;
+    let cache_read_micros = cost.cache_read.map(|v| (v * 1_000_000.0).round() as u64);
+    let cache_write_micros = cost.cache_write.map(|v| (v * 1_000_000.0).round() as u64);
+
+    Some(
+        RouteCheapnessEstimate::metered(
+            RouteCostSource::RuntimePlan,
+            RouteCostConfidence::Exact,
+            input_micros,
+            output_micros,
+            cache_read_micros,
+            Some("user-configured per-model cost".to_string()),
+        )
+        .with_cache_write_price_per_mtok_micros(cache_write_micros),
+    )
+}
+
 /// Build the fast local route snapshot used by the TUI model picker while the
 /// full provider catalog is hydrating.
 ///
 /// This intentionally lives in the provider layer rather than the TUI so auth,
 /// provider, and catalog policy have one source of truth. The TUI should only
 /// group, sort, and render the returned routes.
+pub fn simplified_model_routes_for_provider(
+    provider: &dyn Provider,
+    current_model: &str,
+) -> Vec<ModelRoute> {
+    let models = if provider.name().eq_ignore_ascii_case("Cursor ACP")
+        || provider.name().eq_ignore_ascii_case("cursor-acp")
+    {
+        provider.available_models_for_switching()
+    } else {
+        provider.available_models_display()
+    };
+    simplified_model_routes_for_picker(provider.name(), current_model, models)
+}
+
 pub fn simplified_model_routes_for_picker(
     current_provider_name: &str,
     current_model: &str,
     display_models: impl IntoIterator<Item = String>,
 ) -> Vec<ModelRoute> {
+    // Cursor ACP advertises foundation models from multiple vendors
+    // (`claude-*`, `gpt-*`, `gemini-*`, ...) under one provider. The prefix
+    // heuristics below would split them into Anthropic/OpenAI/Gemini routes
+    // and synthesize local credential rows, hiding the real ACP route. When
+    // the active provider is Cursor ACP, label every advertised model as a
+    // Cursor ACP route so the picker matches `jcode model list -p cursor-acp`.
+    //
+    // Match both the runtime key ("cursor-acp") and the display name
+    // ("Cursor ACP") because the caller may pass either form depending on
+    // whether the value came from `Provider::name()` or `display_name()`.
+    if current_provider_name.eq_ignore_ascii_case(super::external::CURSOR_ACP_RUNTIME)
+        || current_provider_name.eq_ignore_ascii_case("Cursor ACP")
+    {
+        let routes: Vec<ModelRoute> = display_models
+            .into_iter()
+            .filter(|model| is_listable_model_name(model))
+            .map(|model| ModelRoute {
+                model,
+                provider: "Cursor ACP".to_string(),
+                api_method: super::external::CURSOR_ACP_RUNTIME.to_string(),
+                available: true,
+                detail: "Advertised by Cursor CLI ACP".to_string(),
+                cheapness: None,
+                usage: None,
+            })
+            .collect();
+        if routes.is_empty() && !current_model.is_empty() && current_model != "unknown" {
+            return vec![ModelRoute {
+                model: current_model.to_string(),
+                provider: "Cursor ACP".to_string(),
+                api_method: super::external::CURSOR_ACP_RUNTIME.to_string(),
+                available: true,
+                detail: "simplified catalog".to_string(),
+                cheapness: None,
+                usage: None,
+            }];
+        }
+        return routes;
+    }
+
     let auth = AuthStatus::check_fast();
     let mut routes = Vec::new();
 
@@ -121,7 +207,7 @@ pub fn simplified_model_routes_for_picker(
                         String::new(),
                     ),
                     Some("cursor") => (
-                        "Cursor".to_string(),
+                        "Cursor (API)".to_string(),
                         "cursor".to_string(),
                         auth.cursor != AuthState::NotConfigured,
                         String::new(),
@@ -390,6 +476,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
     append_gemini_routes(provider, &mut routes);
     append_antigravity_routes(provider, &mut routes);
     append_cursor_routes(provider, &mut routes);
+    append_cursor_acp_routes(provider, &mut routes);
     append_bedrock_routes(provider, &mut routes);
 
     let has_openrouter_transport = provider.openrouter_provider().is_some();
@@ -436,7 +523,14 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
     // some providers (Bedrock, OpenAI-compatible profiles like NVIDIA NIM / FPT
     // / Chutes) dump wholesale into their catalogs. Without this the picker is
     // flooded with hundreds of unusable entries.
-    routes.retain(|route| is_listable_model_name(&route.model));
+    //
+    // Routes whose `model` field carries a user-configured display name must
+    // keep passing: `named_provider_profile_routes` already validated the raw
+    // id, and filtering the label instead would drop valid models whose alias
+    // contains a marker token like "vision" (greptile F10, PR 1879).
+    routes.retain(|route| {
+        route.detail.contains(NAMED_PROFILE_RAW_ID_MARKER) || is_listable_model_name(&route.model)
+    });
 
     let mut routes = dedupe_model_routes(routes);
 
@@ -660,12 +754,12 @@ fn append_openai_compatible_profile_routes(
     // back to that profile, even when the profile is not the active provider
     // (issue #444).
     for (profile_name, profile_config) in &crate::config::config().providers {
-        let api_method = format!("openai-compatible:{}", profile_name);
-        // The active runtime already contributes this profile's models (with
-        // live-catalog freshness) via the OpenRouter slot path.
-        if active_direct_openai_compatible_api_method.as_deref() == Some(api_method.as_str()) {
-            continue;
-        }
+        // Always emit the named profile's routes. When the profile is active,
+        // the runtime slot also contributes its models with live-catalog
+        // freshness, but those generic routes carry no configured `cost`;
+        // `dedupe_model_routes` prefers this profile-scoped route, so the
+        // picker keeps the cheapness and display names without duplicate
+        // entries (greptile: "startup provider prices disappear").
         let named_routes = named_provider_profile_routes(profile_name, profile_config);
         added_any |= !named_routes.is_empty();
         routes.extend(named_routes);
@@ -677,17 +771,30 @@ fn append_openai_compatible_profile_routes(
 ///
 /// Text-capable static models plus the profile's `default_model` are offered;
 /// models declared image-only via `input = ["image"]` are excluded.
+///
+/// The provider's `display_name` (opencode `name`) overrides the raw profile
+/// key in the route's `provider` field, and each model's `display_name` and
+/// `cost` are carried through so the picker and cost overlay reflect the
+/// user-configured values.
 fn named_provider_profile_routes(
     profile_name: &str,
     profile_config: &crate::config::NamedProviderConfig,
 ) -> Vec<ModelRoute> {
-    let mut models: Vec<String> = profile_config
-        .models
-        .iter()
-        .filter(|model| {
-            // `input` empty means unspecified (assume text-capable).
-            model.input.is_empty() || model.input.iter().any(|input| input == "text")
-        })
+    let provider_label = profile_config
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| profile_name.to_string());
+
+    let text_capable_models = profile_config.models.iter().filter(|model| {
+        // `input` empty means unspecified (assume text-capable).
+        model.input.is_empty() || model.input.iter().any(|input| input == "text")
+    });
+
+    let mut models: Vec<String> = text_capable_models
+        .clone()
         .map(|model| model.id.trim().to_string())
         .filter(|id| !id.is_empty())
         .collect();
@@ -708,19 +815,61 @@ fn named_provider_profile_routes(
         profile_config.base_url.trim().to_string()
     };
 
+    // Build a lookup so model display-name/cheapness can be attached even for
+    // the `default_model` fallback when it matches a configured model id.
+    let model_meta: std::collections::HashMap<
+        String,
+        (
+            Option<String>,
+            Option<jcode_provider_core::RouteCheapnessEstimate>,
+        ),
+    > = text_capable_models
+        .map(|model| {
+            let id = model.id.trim().to_string();
+            if id.is_empty() {
+                return (String::new(), (None, None));
+            }
+            let display = model
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string);
+            let cheapness = model.cost.as_ref().and_then(cost_to_route_cheapness);
+            (id.to_ascii_lowercase(), (display, cheapness))
+        })
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+
     let mut routes: Vec<ModelRoute> = Vec::new();
     for model in models {
+        // The non-chat filter must run on the raw model id: a valid id like
+        // `custom-chat` labelled "Qwen Vision" would otherwise be dropped
+        // because the label contains the vision marker (greptile F10).
         if !is_listable_model_name(&model) || routes.iter().any(|route| route.model == model) {
             continue;
         }
+        let (model_display, cheapness) = model_meta
+            .get(&model.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or((None, None));
+        // The raw id must stay in `route.model`: it is the selection identity
+        // sent back through `set_model`, and a display name that collides with
+        // another raw id would otherwise be deduped against or resolved to the
+        // wrong upstream model (greptile F13). The alias rides in `detail` so
+        // the picker still shows it next to the raw id for disambiguation.
+        let route_detail = match model_display.as_deref() {
+            Some(display) => format!("{detail} · {display} ({NAMED_PROFILE_RAW_ID_MARKER}{model})"),
+            None => detail.clone(),
+        };
         routes.push(ModelRoute {
-            model,
-            provider: profile_name.to_string(),
+            model: model.clone(),
+            provider: provider_label.clone(),
             api_method: api_method.clone(),
             available: true,
-            detail: detail.clone(),
+            detail: route_detail,
             usage: None,
-            cheapness: None,
+            cheapness,
         });
     }
     routes
@@ -775,7 +924,10 @@ fn append_cursor_routes(provider: &MultiProvider, routes: &mut Vec<ModelRoute>) 
         for model in cursor.available_models_display() {
             routes.push(ModelRoute {
                 model,
-                provider: "Cursor".to_string(),
+                // Distinguish the direct Cursor HTTPS API transport from the
+                // Cursor CLI ACP provider, which advertises its own routes as
+                // "Cursor ACP" via the external runtime registry.
+                provider: "Cursor (API)".to_string(),
                 api_method: "cursor".to_string(),
                 available: true,
                 detail: String::new(),
@@ -783,6 +935,16 @@ fn append_cursor_routes(provider: &MultiProvider, routes: &mut Vec<ModelRoute>) 
                 cheapness: None,
             });
         }
+    }
+}
+
+/// Cursor CLI ACP models. Cursor ACP is an external standalone provider that
+/// advertises foundation models from multiple vendors under one "Cursor ACP"
+/// label. Unlike the direct Cursor HTTPS API, it is not tied to jcode-managed
+/// auth and is instantiated through the external runtime registry.
+pub(super) fn append_cursor_acp_routes(provider: &MultiProvider, routes: &mut Vec<ModelRoute>) {
+    if let Some(cursor_acp) = provider.cursor_acp_provider() {
+        routes.extend(cursor_acp.model_routes());
     }
 }
 

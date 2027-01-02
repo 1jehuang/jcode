@@ -66,6 +66,7 @@ fn initial_model_reply(id: u64, error: Option<&str>) -> ServerEvent {
         provider_oauth_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
+        provider_route_key: None,
     }
 }
 

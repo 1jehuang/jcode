@@ -273,6 +273,7 @@ fn ssh_remote_history_is_authoritative_even_when_empty_or_server_version_differs
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),
+        provider_route_key: None,
         };
         app.handle_server_event(event, &mut remote);
         assert!(remote.has_loaded_history());
@@ -354,7 +355,10 @@ fn antigravity_remote_effort_helpers_and_event_sync_sibling_model() {
 
         assert_eq!(
             app.remote_available_efforts(),
-            vec!["low", "medium", "high", "xhigh", "swarm"]
+            ["low", "medium", "high", "xhigh", "swarm"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
         );
         assert_eq!(app.remote_reasoning_effort_hint().as_deref(), Some("low"));
 

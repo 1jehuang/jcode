@@ -111,6 +111,32 @@ pub(in crate::tui) fn poll_openai_key_budget(app: &dyn TuiState) -> bool {
 #[cfg(test)]
 static TEST_INVENTORY: Mutex<Option<Arc<Inventory>>> = Mutex::new(None);
 
+/// Pin the header account inventory empty (no account rows) until the
+/// returned guard drops. Render tests that compare frames against each
+/// other use this so the background inventory refresh (which reads whatever
+/// `JCODE_HOME` is ambient) cannot flip account rows between frames.
+/// Callers must hold the shared render-state test lock before creating the
+/// guard.
+#[cfg(test)]
+pub(crate) fn scoped_empty_inventory_for_tests() -> InventoryOverrideGuard {
+    *TEST_INVENTORY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(Inventory::default()));
+    InventoryOverrideGuard
+}
+
+#[cfg(test)]
+pub(crate) struct InventoryOverrideGuard;
+
+#[cfg(test)]
+impl Drop for InventoryOverrideGuard {
+    fn drop(&mut self) {
+        *TEST_INVENTORY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+}
+
 fn cached_inventory() -> Arc<Inventory> {
     #[cfg(test)]
     if let Some(inventory) = TEST_INVENTORY.lock().unwrap().clone() {

@@ -27,7 +27,7 @@ pub fn model_route_provider_labels_match(route_provider: &str, current_provider:
                 "copilot" | "copilotcode" | "githubcopilot",
                 "copilot" | "githubcopilot"
             )
-            | ("cursor", "cursor")
+            | ("cursor" | "cursor(api)", "cursor" | "cursor(api)")
             | ("bedrock" | "awsbedrock", "bedrock" | "awsbedrock")
             | ("openrouter", "openrouter" | "auto")
     )

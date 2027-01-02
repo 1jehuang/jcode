@@ -218,7 +218,7 @@ async fn build_model_catalog(
                     .map(str::to_string)
                     .collect(),
             ),
-            provider.reasoning_effort(),
+            provider.effective_reasoning_effort(),
             provider_oauth_email(provider.as_ref()),
             provider.serving_oauth_account_label(),
         )
@@ -288,7 +288,7 @@ async fn build_model_catalog(
                                 .map(str::to_string)
                                 .collect(),
                         ),
-                        provider.reasoning_effort(),
+                        provider.effective_reasoning_effort(),
                         "fallback",
                         provider_oauth_email(provider.as_ref()),
                         provider.serving_oauth_account_label(),
@@ -308,6 +308,7 @@ async fn build_model_catalog(
         images_unchanged: false,
         images: Vec::new(),
         provider_name,
+        provider_route_key: None,
         provider_model,
         available_models,
         available_model_routes,
@@ -772,6 +773,13 @@ async fn send_history_from_persisted_session(
     // serialized wire bytes simultaneously.
     let provider = busy_provider(session_id, provider);
     let provider_name = history_provider_name(&session, provider.as_ref());
+    // Prefer the persisted route identity (e.g. `openai-compatible:deepseek`)
+    // over the display label: two profiles can share one label, and only the
+    // route key tells the client which profile's effort ladder applies.
+    let provider_route_key = session
+        .route_api_method
+        .clone()
+        .or_else(|| session.provider_key.clone());
     let provider_model = Some(snapshot_model(provider.as_ref(), session.model.clone()));
     let subagent_model = session.subagent_model.clone();
     let autoreview_enabled = session.autoreview_enabled;
@@ -780,7 +788,7 @@ async fn send_history_from_persisted_session(
     let reasoning_effort = session
         .reasoning_effort
         .clone()
-        .or_else(|| provider.reasoning_effort());
+        .or_else(|| provider.effective_reasoning_effort());
     let agent_model_overrides = session.agent_model_overrides.clone();
     // A local streaming marker (or even a stale reload directive) says
     // nothing about a hosted executor. History must never ask the TUI to
@@ -824,6 +832,7 @@ async fn send_history_from_persisted_session(
         images_unchanged,
         images,
         provider_name,
+        provider_route_key,
         provider_model,
         subagent_model,
         agent_model_overrides,
@@ -949,6 +958,7 @@ async fn send_history_with_guard(
         images,
         is_canary,
         provider_name,
+        provider_route_key,
         provider_model,
         subagent_model,
         autoreview_enabled,
@@ -1004,7 +1014,7 @@ async fn send_history_with_guard(
         let skills_ms = skills_start.elapsed().as_millis();
 
         let provider_meta_start = Instant::now();
-        let reasoning_effort = provider.reasoning_effort();
+        let reasoning_effort = provider.effective_reasoning_effort();
         let service_tier = provider.service_tier();
         let provider_meta_ms = provider_meta_start.elapsed().as_millis();
 
@@ -1017,6 +1027,7 @@ async fn send_history_with_guard(
             images,
             agent_guard.is_canary(),
             agent_guard.provider_name(),
+            agent_guard.provider_route_key(),
             agent_guard.provider_model(),
             agent_guard.subagent_model(),
             agent_guard.autoreview_enabled(),
@@ -1170,6 +1181,7 @@ async fn send_history_with_guard(
         images_unchanged,
         images,
         provider_name: Some(provider_name),
+        provider_route_key,
         provider_model: Some(provider_model),
         subagent_model,
         agent_model_overrides,

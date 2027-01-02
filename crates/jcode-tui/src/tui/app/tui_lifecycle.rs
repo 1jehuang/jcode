@@ -427,6 +427,7 @@ impl App {
             debug_tx: None,
             remote_client_instance_id: crate::id::new_id("client"),
             remote_provider_name: None,
+            remote_provider_route_key: None,
             remote_provider_model: None,
             replay_facts: None,
             remote_model_catalog_generation: 0,
@@ -776,6 +777,12 @@ impl App {
             let provider_clone = Arc::clone(&provider);
             handle.spawn(async move {
                 let _ = provider_clone.prefetch_models().await;
+                // Standalone providers (e.g. Cursor ACP) discover their model
+                // catalog asynchronously via prefetch. The `/model` picker
+                // opened before prefetch completes shows a placeholder; publish
+                // ModelsUpdated so the picker cache invalidates and the next
+                // `/model` open reads the populated catalog.
+                crate::bus::Bus::global().publish_models_updated();
             });
         }
 
@@ -976,6 +983,7 @@ impl App {
             debug_tx: None,
             remote_client_instance_id: crate::id::new_id("client"),
             remote_provider_name: None,
+            remote_provider_route_key: None,
             remote_provider_model: None,
             replay_facts: None,
             remote_model_catalog_generation: 0,

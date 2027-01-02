@@ -25,6 +25,7 @@ impl MultiProvider {
         let antigravity = self.antigravity_provider();
         let gemini = self.gemini_provider();
         let cursor = self.cursor_provider();
+        let cursor_acp = self.cursor_acp_provider();
         let bedrock = self.bedrock_provider();
         // Compatible profiles (including Grok Build) have independent catalogs
         // and do not occupy the OpenRouter slot.
@@ -44,6 +45,7 @@ impl MultiProvider {
             antigravity_result,
             gemini_result,
             cursor_result,
+            cursor_acp_result,
             bedrock_result,
             compatible_results,
         ) = tokio::join!(
@@ -90,6 +92,12 @@ impl MultiProvider {
                 }
             },
             async {
+                match cursor_acp {
+                    Some(provider) => refresh_child_catalog(provider.as_ref(), force).await,
+                    None => Ok(()),
+                }
+            },
+            async {
                 match bedrock {
                     Some(provider) => refresh_child_catalog(provider.as_ref(), force).await,
                     None => Ok(()),
@@ -115,12 +123,22 @@ impl MultiProvider {
                 ProviderRegistry::new(self).active_compatible_profile_id(),
             ),
         };
+        // Cursor ACP is selected through the external active-provider slot,
+        // not the `ActiveProvider` enum, so the match below would misclassify
+        // its refresh failure as an optional-provider error and a forced
+        // refresh would report success while the active catalog never updated.
+        let cursor_acp_is_active =
+            self.active_external_provider().as_deref() == Some(external::CURSOR_ACP_RUNTIME);
         let mut errors = Vec::new();
         let mut optional_errors = Vec::new();
         for (id, result) in compatible_results {
             if let Err(err) = result {
                 let message = format!("{id}: {err}");
-                if active_profile.as_deref() == Some(id.as_str()) {
+                // Switching to Cursor ACP leaves a previously selected
+                // compatible profile marked active in the profile slot. Its
+                // offline endpoint or expired key must not fail the refresh of
+                // the actually selected ACP runtime.
+                if active_profile.as_deref() == Some(id.as_str()) && !cursor_acp_is_active {
                     errors.push(message);
                 } else {
                     optional_errors.push(message);
@@ -135,21 +153,31 @@ impl MultiProvider {
             ("antigravity", antigravity_result),
             ("gemini", gemini_result),
             ("cursor", cursor_result),
+            ("cursor-acp", cursor_acp_result),
             ("bedrock", bedrock_result),
         ] {
             if let Err(err) = result {
-                let is_active = (provider_name != "openrouter" || active_profile.is_none())
-                    && matches!(
-                        (active_provider, provider_name),
-                        (ActiveProvider::Claude, "anthropic" | "claude")
-                            | (ActiveProvider::OpenAI, "openai")
-                            | (ActiveProvider::OpenRouter, "openrouter")
-                            | (ActiveProvider::Copilot, "copilot")
-                            | (ActiveProvider::Antigravity, "antigravity")
-                            | (ActiveProvider::Gemini, "gemini")
-                            | (ActiveProvider::Cursor, "cursor")
-                            | (ActiveProvider::Bedrock, "bedrock")
-                    );
+                // Cursor ACP lives in the external slot; the enum still names
+                // the previously-selected built-in provider. While cursor-acp
+                // is active, that stale enum value must not turn the previous
+                // provider's expired-credential refresh failure into a fatal
+                // error while the actual active catalog refreshed fine.
+                let is_active = if cursor_acp_is_active {
+                    provider_name == "cursor-acp"
+                } else {
+                    (provider_name != "openrouter" || active_profile.is_none())
+                        && matches!(
+                            (active_provider, provider_name),
+                            (ActiveProvider::Claude, "anthropic" | "claude")
+                                | (ActiveProvider::OpenAI, "openai")
+                                | (ActiveProvider::OpenRouter, "openrouter")
+                                | (ActiveProvider::Copilot, "copilot")
+                                | (ActiveProvider::Antigravity, "antigravity")
+                                | (ActiveProvider::Gemini, "gemini")
+                                | (ActiveProvider::Cursor, "cursor")
+                                | (ActiveProvider::Bedrock, "bedrock")
+                        )
+                };
                 if !is_active || matches!(provider_name, "bedrock") {
                     optional_errors.push(format!("{provider_name}: {err}"));
                 } else {

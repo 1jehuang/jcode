@@ -954,6 +954,7 @@ mod tests {
                     resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                     reasoning_effort: None,
                     context_window: None,
+                    provider_route_key: None,
                 },
                 &mut remote,
             );

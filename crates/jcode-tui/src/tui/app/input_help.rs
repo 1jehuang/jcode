@@ -264,3 +264,21 @@ impl App {
         Some(help)
     }
 }
+
+/// Suggestion help must be `'static`. Each known level is passed as its own
+/// literal so the borrow off `effort_display_label` is static; configured
+/// custom levels fall back to a generic description.
+pub(super) fn effort_help_label(effort: &str) -> &'static str {
+    match effort {
+        "swarm" => effort_display_label("swarm"),
+        "max" => effort_display_label("max"),
+        "persistent" => effort_display_label("persistent"),
+        "xhigh" => effort_display_label("xhigh"),
+        "high" => effort_display_label("high"),
+        "medium" => effort_display_label("medium"),
+        "low" => effort_display_label("low"),
+        "none" => effort_display_label("none"),
+        "minimal" => effort_display_label("minimal"),
+        _ => "Set reasoning effort",
+    }
+}

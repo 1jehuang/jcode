@@ -63,6 +63,7 @@ fn test_model_changed_roundtrip_carries_context_window() -> Result<()> {
         provider_oauth_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
+    provider_route_key: None,
     };
     let json = encode_event(&event);
     assert!(
@@ -92,6 +93,7 @@ fn test_model_changed_without_context_window_stays_absent() -> Result<()> {
         provider_oauth_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
+    provider_route_key: None,
     };
     let json = encode_event(&event);
     assert!(!json.contains("provider_oauth_email"));
@@ -838,6 +840,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
                 updated_at_ms: 42,
             }],
         },
+    provider_route_key: None,
     };
     let json = encode_event(&event);
     let decoded = parse_event_json(json.trim())?;

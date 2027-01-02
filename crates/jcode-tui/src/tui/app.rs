@@ -1344,6 +1344,10 @@ pub struct App {
     // Remote provider info (set when running in remote mode)
     remote_client_instance_id: String,
     remote_provider_name: Option<String>,
+    /// Stable route identity from the server (e.g. `openai-compatible:deepseek`).
+    /// Two profiles can share one display label; this key disambiguates them
+    /// for per-profile effort ladders. `None` on older servers.
+    remote_provider_route_key: Option<String>,
     remote_provider_model: Option<String>,
     /// Saved-session facts supplied alongside an offline replay file.
     replay_facts: Option<replay::ReplayFacts>,

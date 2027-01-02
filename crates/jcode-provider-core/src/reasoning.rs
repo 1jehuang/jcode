@@ -4,7 +4,15 @@
 //! same ordered values. `swarm` is a Jcode UI sentinel rather than a
 //! wire-level provider value, but it belongs in the selectable ladder.
 
-/// OpenAI Responses API effort levels, followed by Jcode's swarm mode.
+/// Jcode UI swarm-mode sentinel, shared by every effort ladder. It is
+/// resolved to the configured root effort before any provider map lookup.
+/// The retired `swarm-deep` mode is intentionally absent: nothing behind it
+/// was ever wired (the shared swarm code recognizes only `swarm`), so
+/// advertising it would let users select a mode that silently behaves like
+/// an ordinary request without the swarm prompt reminder.
+pub const SWARM_EFFORTS: &[&str] = &["swarm"];
+
+/// OpenAI Responses API effort levels, followed by Jcode's swarm modes.
 pub const OPENAI_SELECTABLE_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
 ];
@@ -234,6 +242,22 @@ fn inferred_antigravity_efforts(model: &str) -> Vec<&'static str> {
     vec!["low", "medium", "high", "swarm"]
 }
 
+/// Cursor ACP effort levels, matched to the Cursor ACP runtime's
+/// `ACP_REASONING_EFFORTS`. Unlike OpenAI/OpenRouter, Cursor ACP does not
+/// support `minimal`, `xhigh`, or the Jcode swarm sentinels.
+pub const CURSOR_ACP_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max"];
+
+/// Effort ladder for a Cursor ACP model when the live catalog is not yet
+/// available (remote clients). The `[effort=...]` bracket in the current
+/// model string describes the selected variant, not the capability ceiling:
+/// the catalog may also advertise higher-effort variants of the same base
+/// model, and the runtime rejects unknown variants on its own. Capping the
+/// ladder at the current value would make the remote UI reject `/effort
+/// high` before the server ever sees it.
+fn cursor_acp_efforts_for_model(_model: &str) -> Vec<&'static str> {
+    CURSOR_ACP_SELECTABLE_EFFORTS.to_vec()
+}
+
 /// Convert a provider-advertised OpenAI/OpenRouter effort into the canonical
 /// static value used by the provider trait.
 pub fn canonical_reasoning_effort(value: &str) -> Option<&'static str> {
@@ -257,6 +281,10 @@ pub fn inferred_reasoning_efforts(
 ) -> Vec<&'static str> {
     let provider = provider_name.unwrap_or_default().to_ascii_lowercase();
     let model = model_name.unwrap_or_default().to_ascii_lowercase();
+
+    if provider.contains("cursor acp") || provider.contains("cursor-acp") {
+        return cursor_acp_efforts_for_model(&model);
+    }
 
     if provider.contains("antigravity") {
         return inferred_antigravity_efforts(&model);
@@ -360,6 +388,25 @@ mod tests {
     }
 
     #[test]
+    fn cursor_acp_ladder_not_capped_by_current_variant() {
+        // The bracket marks the selected variant, not the ceiling: the catalog
+        // can advertise higher-effort variants of the same base model, and the
+        // runtime validates the final choice itself.
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future[effort=high]")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future-a-2099[]")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+    }
+
+    #[test]
     fn zai_and_glm_identities_expose_openai_efforts() {
         assert_eq!(
             inferred_reasoning_efforts(Some("Z.AI"), Some("glm-5.3")),
@@ -458,6 +505,26 @@ mod tests {
             inferred_reasoning_efforts(Some("antigravity"), Some("gpt-oss-120b-medium")).is_empty()
         );
         assert!(inferred_reasoning_efforts(Some("antigravity"), Some("gemini-3-flash")).is_empty());
+    }
+
+    #[test]
+    fn cursor_acp_ladder_matches_runtime_levels() {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("Cursor ACP"), Some("luna")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("gpt-5.6-luna")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+        assert!(CURSOR_ACP_SELECTABLE_EFFORTS.contains(&"max"));
+        assert!(!CURSOR_ACP_SELECTABLE_EFFORTS.contains(&"minimal"));
+        assert!(
+            !CURSOR_ACP_SELECTABLE_EFFORTS
+                .iter()
+                .any(|e| e.starts_with("swarm")),
+            "swarm sentinels are TUI-only and must not leak into the cursor ACP ladder"
+        );
     }
 }
 

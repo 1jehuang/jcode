@@ -135,6 +135,11 @@ impl RouteCheapnessEstimate {
             note: note.into(),
         }
     }
+
+    pub fn with_cache_write_price_per_mtok_micros(mut self, value: Option<u64>) -> Self {
+        self.cache_write_price_per_mtok_micros = value;
+        self
+    }
 }
 
 fn reference_request_cost_micros(

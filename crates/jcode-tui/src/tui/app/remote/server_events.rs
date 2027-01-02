@@ -1439,6 +1439,7 @@ fn handle_server_event_inner(
             mut images,
             session_id,
             provider_name,
+            provider_route_key,
             provider_model,
             subagent_model,
             agent_model_overrides,
@@ -1794,6 +1795,7 @@ fn handle_server_event_inner(
                 app.remote_session_facts_provisional = false;
                 app.remote_provider_model = None;
                 app.remote_provider_name = None;
+                app.remote_provider_route_key = None;
             }
             let model_catalog_snapshot = jcode_provider_core::ModelCatalogSnapshot::new(
                 provider_name,
@@ -1842,6 +1844,13 @@ fn handle_server_event_inner(
             }
             if session_changed || reasoning_effort.is_some() {
                 app.remote_reasoning_effort = reasoning_effort;
+            }
+            // History carries the stable route key alongside the display
+            // label: keep both in sync so effort lookups disambiguate
+            // profiles that share a label. A switch between such profiles
+            // changes the key without changing the label.
+            if session_changed || provider_route_key.is_some() {
+                app.remote_provider_route_key = provider_route_key;
             }
             app.remote_service_tier = service_tier;
             app.remote_compaction_mode = Some(compaction_mode);
@@ -2465,6 +2474,7 @@ fn handle_server_event_inner(
             id,
             model,
             provider_name,
+            provider_route_key,
             error,
             resolved_credential,
             provider_oauth_email,
@@ -2583,6 +2593,11 @@ fn handle_server_event_inner(
                 app.clear_remote_startup_phase();
                 if let Some(ref pname) = provider_name {
                     app.remote_provider_name = Some(pname.clone());
+                }
+                // The route key is the identity effort lookups use when two
+                // profiles share the switched-to display label.
+                if let Some(ref key) = provider_route_key {
+                    app.remote_provider_route_key = Some(key.clone());
                 }
                 let automatic_failover = automatic_route.is_some();
                 if let Some(selection) = automatic_route {

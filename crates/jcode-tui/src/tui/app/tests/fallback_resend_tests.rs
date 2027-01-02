@@ -212,6 +212,7 @@ fn pinned_quota_offers_only_an_approved_login_and_requires_explicit_acceptance()
                     reasoning_effort: None,
                     context_window: None,
                     error: None,
+                provider_route_key: None,
                 },
                 &mut connection,
             );
@@ -285,6 +286,7 @@ fn serverless_quota_failover_resends_once_only_on_exact_relay_confirmation() {
                 reasoning_effort: None,
                 context_window: None,
                 error: None,
+            provider_route_key: None,
             };
             // An unsolicited identity update cannot release a held resend.
             app.handle_server_event(ack(0), &mut connection);
@@ -454,6 +456,7 @@ fn serverless_quota_never_cycles_back_to_the_first_login() {
                     reasoning_effort: None,
                     context_window: None,
                     error: None,
+                provider_route_key: None,
                 },
                 &mut connection,
             );
@@ -538,6 +541,7 @@ fn serverless_quota_manual_offer_keeps_its_normal_resend_notice() {
                 reasoning_effort: None,
                 context_window: None,
                 error: None,
+            provider_route_key: None,
             },
             &mut connection,
         );
@@ -667,6 +671,7 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );
@@ -726,6 +731,7 @@ fn test_remote_fallback_resend_dropped_when_switch_fails() {
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
+        provider_route_key: None,
         },
         &mut remote,
     );

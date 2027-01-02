@@ -223,9 +223,21 @@ impl Agent {
         self.provider.display_name()
     }
 
+    /// Stable identity of the route serving this session (e.g.
+    /// `openai-compatible:deepseek`), independent of display labels two
+    /// profiles may share. Sent to clients so effort lookups resolve the
+    /// profile actually selected, not the first label match.
+    pub fn provider_route_key(&self) -> Option<String> {
+        self.session_route_api_method()
+            .or_else(|| self.session_provider_key())
+    }
+
     /// Reasoning effort the active provider is running with, if any.
+    /// Includes display-only fallbacks such as effort injected via
+    /// OpenAI-compatible `extra_body`; `/effort` switching keeps using the
+    /// switchable state on the provider itself.
     pub fn provider_reasoning_effort(&self) -> Option<String> {
-        self.provider.reasoning_effort()
+        self.provider.effective_reasoning_effort()
     }
 
     pub fn provider_model(&self) -> String {
