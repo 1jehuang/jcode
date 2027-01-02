@@ -7,8 +7,18 @@ use catalog_validation::remote_model_catalog_snapshot_is_safe;
 #[path = "inline_interactive/cache_signature.rs"]
 mod cache_signature;
 use super::*;
+#[path = "inline_interactive/model_browser.rs"]
+mod model_browser;
 #[path = "inline_interactive_model_picker.rs"]
 mod model_picker;
+use model_browser::{
+    key_char_eq_ignore_ascii_case, model_picker_provider_hint_from_model_spec, model_picker_scopes,
+    model_route_matches_scopes, restore_model_browser_after_refresh, step_scoped_route,
+};
+pub(crate) use model_browser::{model_picker_active_provider, split_model_picker_filter};
+pub(super) use model_browser::{
+    model_picker_initial_selection, picker_enter_should_focus_model_browser,
+};
 
 use crate::tui::session_picker::{self, OverlayAction, PickerResult, ResumeTarget, SessionPicker};
 use crate::tui::{
@@ -370,10 +380,6 @@ pub(crate) fn agent_models_picker_view(
     })
 }
 
-fn key_char_eq_ignore_ascii_case(code: KeyCode, expected: char) -> bool {
-    matches!(code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&expected))
-}
-
 fn remote_model_catalog_cache_path() -> Option<std::path::PathBuf> {
     if crate::tui::is_ssh_remote() {
         return None;
@@ -460,34 +466,6 @@ fn model_picker_route_is_recommended(model_name: &str, route: &PickerOption) -> 
             &route.api_method,
             route.available,
         )
-}
-
-fn model_picker_provider_hint_from_model_spec(model_spec: &str) -> Option<(&str, &str)> {
-    let (provider_hint, bare_model) = model_spec.split_once(':')?;
-    let provider_hint = provider_hint.trim();
-    let bare_model = bare_model.trim();
-    if provider_hint.is_empty() || bare_model.is_empty() {
-        return None;
-    }
-
-    let normalized = provider_hint.to_ascii_lowercase();
-    if matches!(
-        normalized.as_str(),
-        "claude"
-            | "anthropic"
-            | "openai"
-            | "copilot"
-            | "cursor"
-            | "antigravity"
-            | "bedrock"
-            | "openrouter"
-            | "gemini"
-    ) || crate::provider_catalog::openai_compatible_profile_by_id(provider_hint).is_some()
-    {
-        Some((provider_hint, bare_model))
-    } else {
-        None
-    }
 }
 
 /// Whether an effort-qualified picker entry matches the persisted reasoning
@@ -1833,11 +1811,13 @@ impl App {
     // Cache the full catalog, not a particular query's visible effort choices.
     fn install_model_picker_entries(&mut self, entries: Vec<PickerEntry>, preserve_input: bool) {
         self.inline_view_state = None;
+        let initial = model_picker_initial_selection(&entries);
         let mut picker = InlineInteractiveState {
+            scoped_route_restore: Vec::new(),
             kind: PickerKind::Model,
             filtered: Vec::new(),
-            entries,
             selected: 0,
+            entries,
             column: 0,
             filter: String::new(),
             preview: false,
@@ -1857,11 +1837,22 @@ impl App {
                 );
             }
             picker.preview = previous.preview;
-            picker.filter = previous.filter;
+            picker.filter = previous.filter.clone();
             picker.selected = previous.selected;
             picker.column = previous.column.min(picker.max_navigable_column());
+            if picker_is_runtime_model_picker(&previous) {
+                // Keep the user's route choices and selected row across a refresh.
+                restore_model_browser_after_refresh(&mut picker, &previous);
+            } else {
+                Self::apply_inline_interactive_filter(&mut picker);
+            }
+        } else {
+            Self::apply_inline_interactive_filter(&mut picker);
+            // Open on the current (or default) model's row, not the first one.
+            if let Some(position) = picker.filtered.iter().position(|&index| index == initial) {
+                picker.selected = position;
+            }
         }
-        Self::apply_inline_interactive_filter(&mut picker);
         self.inline_interactive_state = Some(picker);
 
         if !preserve_input {
@@ -2050,36 +2041,6 @@ impl App {
         )
     }
 
-    /// When a runtime model-picker preview is visible, route its favorite/default
-    /// hotkeys to the focused picker handler. Returns true if the key was consumed.
-    pub(super) fn model_picker_preview_hotkey(
-        &mut self,
-        code: KeyCode,
-        modifiers: KeyModifiers,
-    ) -> Result<bool> {
-        let active = self
-            .inline_interactive_state
-            .as_ref()
-            .map(|picker| picker.preview && picker_is_runtime_model_picker(picker))
-            .unwrap_or(false);
-        if !active {
-            return Ok(false);
-        }
-        // Use Ctrl+O (set default) and Ctrl+N (toggle favorite) so the picker
-        // preview no longer steals Ctrl+B / Ctrl+F / Alt+F, which are the tmux
-        // prefix and readline word-navigation keys users rely on while editing
-        // the `/model` command line. Cycling favorites stays on Shift+Tab.
-        let is_default =
-            modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'o');
-        let is_favorite =
-            modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'n');
-        if is_default || is_favorite {
-            self.handle_inline_interactive_key(code, modifiers)?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     pub(super) fn handle_inline_interactive_preview_key(
         &mut self,
         code: &KeyCode,
@@ -2139,6 +2100,9 @@ impl App {
                         if picker.is_loading_model_picker() {
                             // Focus the picker so the catalog can replace it in place.
                             picker.preview = false;
+                        } else if picker.kind == PickerKind::Model {
+                            // A model search with no match keeps the picker and its query.
+                            return Ok(true);
                         } else {
                             self.inline_interactive_state = None;
                         }
@@ -2154,6 +2118,13 @@ impl App {
                         && picker.filter.is_empty()
                         && picker.selected == 0
                     {
+                        picker.preview = false;
+                        picker.column = 0;
+                        self.input.clear();
+                        self.cursor_pos = 0;
+                        return Ok(true);
+                    }
+                    if picker_enter_should_focus_model_browser(picker) {
                         picker.preview = false;
                         picker.column = 0;
                         self.input.clear();
@@ -3214,6 +3185,9 @@ impl App {
             });
             return Ok(());
         }
+        if self.handle_model_browser_key(code, modifiers) {
+            return Ok(());
+        }
         match code {
             KeyCode::Esc => {
                 if let Some(ref mut picker) = self.inline_interactive_state
@@ -3245,8 +3219,12 @@ impl App {
                     if picker.column == 0 {
                         picker.selected = picker.selected.saturating_sub(1);
                     } else if let Some(&idx) = picker.filtered.get(picker.selected) {
-                        let entry = &mut picker.entries[idx];
-                        entry.selected_option = entry.selected_option.saturating_sub(1);
+                        let next = step_scoped_route(
+                            &picker.entries[idx],
+                            &model_picker_scopes(picker),
+                            false,
+                        );
+                        picker.choose_route(idx, next);
                     }
                 }
             }
@@ -3271,9 +3249,12 @@ impl App {
                         let max = picker.filtered.len().saturating_sub(1);
                         picker.selected = (picker.selected + 1).min(max);
                     } else if let Some(&idx) = picker.filtered.get(picker.selected) {
-                        let entry = &mut picker.entries[idx];
-                        let max = entry.options.len().saturating_sub(1);
-                        entry.selected_option = (entry.selected_option + 1).min(max);
+                        let next = step_scoped_route(
+                            &picker.entries[idx],
+                            &model_picker_scopes(picker),
+                            true,
+                        );
+                        picker.choose_route(idx, next);
                     }
                 }
             }
@@ -3324,7 +3305,10 @@ impl App {
                     if picker.uses_compact_navigation() {
                         return Ok(());
                     }
-                    if picker.column == 0 && !picker.filter.is_empty() {
+                    if picker.column == 0
+                        && !picker.filter.is_empty()
+                        && model_picker_scopes(picker).is_empty()
+                    {
                         Self::tab_complete_inline_interactive_filter(picker);
                     } else if picker.column < picker.max_navigable_column()
                         && let Some(&idx) = picker.filtered.get(picker.selected)
@@ -3480,8 +3464,12 @@ impl App {
                     } else {
                         route.detail.clone()
                     };
-                    self.inline_interactive_state = None;
-                    self.set_status_notice(format!("{} - {}", entry.name, detail));
+                    if matches!(entry.action, PickerAction::Model) {
+                        self.set_status_notice(format!("{} unavailable - {}", entry.name, detail));
+                    } else {
+                        self.inline_interactive_state = None;
+                        self.set_status_notice(format!("{} - {}", entry.name, detail));
+                    }
                     return Ok(());
                 }
 

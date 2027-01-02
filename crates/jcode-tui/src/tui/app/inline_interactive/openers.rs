@@ -48,6 +48,7 @@ impl App {
         }
         self.inline_view_state = None;
         self.inline_interactive_state = Some(InlineInteractiveState {
+            scoped_route_restore: Vec::new(),
             kind: PickerKind::Model,
             filtered: (0..entries.len()).collect(),
             entries,
@@ -126,6 +127,7 @@ impl App {
 
         self.inline_view_state = None;
         self.inline_interactive_state = Some(InlineInteractiveState {
+            scoped_route_restore: Vec::new(),
             kind: PickerKind::Model,
             filtered: (0..5).collect(),
             entries: models,
@@ -369,6 +371,7 @@ impl App {
 
         self.inline_view_state = None;
         let mut picker = InlineInteractiveState {
+            scoped_route_restore: Vec::new(),
             kind: PickerKind::Login,
             filtered: (0..models.len()).collect(),
             entries: models,
