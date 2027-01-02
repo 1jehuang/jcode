@@ -234,6 +234,65 @@ fn test_parse_heredoc_wrapper() {
 }
 
 #[test]
+fn markers_without_content_stay_valid() {
+    let patch = "*** Begin Patch\n*** Add File: a\n+one\n\\ No newline at end of file\n\n\n*** Update File: b\n@@\n-old\n\\ No newline at end of file\n+new\n*** End of File\n\n*** Delete File: c\n*** End Patch\n```";
+    let hunks = parse_apply_patch(patch).unwrap();
+    assert_eq!(hunks.len(), 3);
+    let PatchHunk::UpdateFile { chunks, .. } = &hunks[1] else {
+        panic!("Expected UpdateFile");
+    };
+    assert_eq!(chunks[0].old_lines, ["old"]);
+    assert_eq!(chunks[0].new_lines, ["new"]);
+    assert!(chunks[0].is_end_of_file);
+}
+
+#[test]
+fn incomplete_or_malformed_patch_is_rejected() {
+    let no_end = "Patch must end with *** End Patch";
+    // Each tail starts at line 4 of the patch.
+    for (tail, expected) in [
+        ("*** Delete File: file", no_end),
+        ("*** Add File: file\n+partial", no_end),
+        ("*** Update File: file\n@@\n-one\n+ONE", no_end),
+        // Lines that used to be dropped, together with what follows them.
+        (
+            "*** Add File: file\n+first\nno plus\n+last\n*** End Patch",
+            "Unexpected line 6 in patch: \"no plus\". Every line of a new file needs a + prefix",
+        ),
+        (
+            "*** Add File: file\n+first\n\n+last\n*** End Patch",
+            "Line 6 of the patch is blank. Every line of a new file needs a + prefix, even an empty one",
+        ),
+        (
+            "*** Add File: file\n\n\n+last\n*** End Patch",
+            "Line 5 of the patch is blank. Every line of a new file needs a + prefix, even an empty one",
+        ),
+        (
+            "*** Update File: file\n@@\n-one\n+ONE\nno prefix\n-two\n+TWO\n*** End Patch",
+            "Unexpected line 8 in patch: \"no prefix\"",
+        ),
+        (
+            "*** Update File: file\nno prefix\n@@\n-one\n+ONE\n*** End Patch",
+            "Unexpected line 5 in patch: \"no prefix\"",
+        ),
+        (
+            "*** Remove File: file\n*** End Patch",
+            "Unexpected line 4 in patch: \"*** Remove File: file\"",
+        ),
+        (
+            "*** End Patch\n*** Begin Patch\n*** Delete File: file\n*** End Patch",
+            "Line 5 follows *** End Patch. Put all changes in one patch",
+        ),
+    ] {
+        let patch = format!("*** Begin Patch\n*** Add File: earlier\n+text\n{tail}");
+        match parse_apply_patch(&patch) {
+            Ok(hunks) => panic!("{tail:?} was accepted as {hunks:?}"),
+            Err(error) => assert_eq!(error.to_string(), expected, "{tail:?}"),
+        }
+    }
+}
+
+#[test]
 fn test_parse_update_without_explicit_at() {
     let patch = "*** Begin Patch\n*** Update File: file.py\n import foo\n+bar\n*** End Patch";
     let hunks = parse_apply_patch(patch).unwrap();

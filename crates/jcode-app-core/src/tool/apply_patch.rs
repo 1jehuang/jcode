@@ -667,6 +667,17 @@ fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) 
     None
 }
 
+/// Diff tools add this after a last line without a newline. It is not content.
+const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
+
+fn unexpected_patch_line(index: usize, line: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Unexpected line {} in patch: {:?}",
+        index + 1,
+        crate::util::truncate_str(line, 120)
+    )
+}
+
 fn parse_apply_patch(input: &str) -> Result<Vec<PatchHunk>> {
     let lines: Vec<&str> = input.lines().collect();
 
@@ -690,14 +701,34 @@ fn parse_apply_patch(input: &str) -> Result<Vec<PatchHunk>> {
             let mut contents = String::new();
             while i < lines.len() {
                 let current = lines[i];
-                if current.starts_with("*** ") {
+                let Some(added) = current.strip_prefix('+') else {
                     break;
-                }
-                if let Some(added) = current.strip_prefix('+') {
-                    contents.push_str(added);
-                    contents.push('\n');
-                }
+                };
+                contents.push_str(added);
+                contents.push('\n');
                 i += 1;
+            }
+            // Blank lines may separate sections. If anything but a `***` line comes
+            // next, the first line without a `+` was meant for the file.
+            let is_marker = |line: &str| line.trim_end() == NO_NEWLINE_MARKER;
+            let rest = &lines[i..];
+            if let Some(next) = rest
+                .iter()
+                .find(|line| !line.trim().is_empty() && !is_marker(line))
+                && !next.trim_start().starts_with("*** ")
+            {
+                let offset = rest.iter().position(|line| !is_marker(line)).unwrap_or(0);
+                let line = rest[offset];
+                if line.trim().is_empty() {
+                    anyhow::bail!(
+                        "Line {} of the patch is blank. Every line of a new file needs a + prefix, even an empty one",
+                        i + offset + 1
+                    );
+                }
+                anyhow::bail!(
+                    "{}. Every line of a new file needs a + prefix",
+                    unexpected_patch_line(i + offset, line)
+                );
             }
             hunks.push(PatchHunk::AddFile { path, contents });
             continue;
@@ -787,12 +818,8 @@ fn parse_apply_patch(input: &str) -> Result<Vec<PatchHunk>> {
                         old_lines.push(String::new());
                         new_lines.push(String::new());
                         had_diff_lines = true;
-                    } else {
-                        if had_diff_lines {
-                            break;
-                        }
-                        i += 1;
-                        continue;
+                    } else if cl.trim_end() != NO_NEWLINE_MARKER {
+                        return Err(unexpected_patch_line(i, cl));
                     }
 
                     i += 1;
@@ -822,7 +849,21 @@ fn parse_apply_patch(input: &str) -> Result<Vec<PatchHunk>> {
             continue;
         }
 
+        if !line.is_empty() && line != "*** End of File" && line != NO_NEWLINE_MARKER {
+            return Err(unexpected_patch_line(i, line));
+        }
         i += 1;
+    }
+
+    anyhow::ensure!(i < lines.len(), "Patch must end with *** End Patch");
+    if let Some(offset) = lines[i + 1..]
+        .iter()
+        .position(|line| line.starts_with("*** ") && line.trim_end() != "*** End Patch")
+    {
+        anyhow::bail!(
+            "Line {} follows *** End Patch. Put all changes in one patch",
+            i + offset + 2
+        );
     }
 
     if hunks.is_empty() {
