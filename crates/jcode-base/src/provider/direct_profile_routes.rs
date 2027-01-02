@@ -24,6 +24,15 @@ pub(crate) fn cached_live_models_for_openai_compatible_profile(
     if source_api_base != expected_api_base {
         return None;
     }
+    // The same endpoint serves different models per Authorization or routing
+    // header, so a catalog saved under another header set is not ours either.
+    // Headers come from the same source the refresh uses: a same-named
+    // `[providers.<id>]` block that redirected the endpoint supplies them,
+    // otherwise only the global `[provider]` overrides apply.
+    if !saved_catalog_headers_match_profile(&resolved, cache.source_headers_fingerprint.as_deref())
+    {
+        return None;
+    }
 
     let models = cache
         .models
@@ -122,6 +131,17 @@ pub(super) fn configured_standard_openrouter_profile_routes() -> Vec<ModelRoute>
     if !source_matches_openrouter {
         return Vec::new();
     }
+    // The standard catalog is fetched with the global `[provider]` header set,
+    // so a cache saved under different headers is another route's catalog.
+    let cfg = crate::config::config();
+    let expected =
+        crate::provider_catalog::catalog_headers_fingerprint(&cfg.provider, None, "[provider]");
+    if !crate::provider_catalog::saved_catalog_headers_match(
+        cache.source_headers_fingerprint.as_deref(),
+        &expected,
+    ) {
+        return Vec::new();
+    }
 
     let available = standard_openrouter_profile_configured();
     cache
@@ -131,4 +151,27 @@ pub(super) fn configured_standard_openrouter_profile_routes() -> Vec<ModelRoute>
         .filter(|model| is_listable_model_name(model))
         .map(|model| build_openrouter_auto_route(&model, available, String::new()))
         .collect()
+}
+
+/// True when a profile's saved catalog was fetched under the header set this
+/// profile configures today. A saved catalog without a fingerprint predates
+/// the field and stays usable, and an unparseable header config keeps the
+/// saved catalog instead of dropping it on a config error.
+pub(super) fn saved_catalog_headers_match_profile(
+    resolved: &crate::provider_catalog::ResolvedOpenAiCompatibleProfile,
+    stored_fingerprint: Option<&str>,
+) -> bool {
+    let cfg = crate::config::config();
+    let builtin_endpoint =
+        crate::provider_catalog::openai_compatible_profile_by_id(&resolved.id)
+            .and_then(|builtin| crate::provider_catalog::normalize_api_base(builtin.api_base))
+            .is_some_and(|builtin| builtin == resolved.api_base);
+    let (profile, source_label) = if builtin_endpoint {
+        (None, "[provider]")
+    } else {
+        (cfg.providers.get(&resolved.id), resolved.id.as_str())
+    };
+    let expected =
+        crate::provider_catalog::catalog_headers_fingerprint(&cfg.provider, profile, source_label);
+    crate::provider_catalog::saved_catalog_headers_match(stored_fingerprint, &expected)
 }

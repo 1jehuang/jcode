@@ -695,6 +695,56 @@ fn configured_openai_compatible_profile_routes_use_live_cache_when_not_active_pr
     });
 }
 
+/// A catalog saved under a different header set is another account's model
+/// list. The shared reader must reject it, not just the runtime that fetched
+/// it: otherwise inactive profiles keep advertising the previous account's
+/// models after an Authorization or routing header changes.
+#[test]
+fn shared_profile_reader_rejects_a_cache_saved_under_other_headers() {
+    with_clean_provider_test_env(|| {
+        crate::provider_catalog::save_env_value_to_env_file(
+            "OPENAI_COMPAT_API_KEY",
+            "opencode.env",
+            Some("sk-test-opencode"),
+        )
+        .expect("save opencode key");
+        let resolved = crate::provider_catalog::resolve_openai_compatible_profile(
+            crate::provider_catalog::OPENAI_COMPAT_PROFILE,
+        );
+        // Seed a good cache, then prove a foreign fingerprint is rejected.
+        save_test_openrouter_model_cache(
+            &resolved.id,
+            &resolved.api_base,
+            &["kimi-k2.6", "stale-account-model"],
+        );
+        assert!(
+            super::cached_live_models_for_openai_compatible_profile(&resolved).is_some(),
+            "a cache with no fingerprint predates the field and stays usable"
+        );
+
+        // Rewrite the entry with a fingerprint from another header set.
+        let jcode_home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME");
+        let path = std::path::PathBuf::from(jcode_home)
+            .join("cache")
+            .join(format!("{}_models.json", resolved.id));
+        let mut cache: jcode_provider_openrouter::DiskCache =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read cache"))
+                .expect("parse cache");
+        cache.source_headers_fingerprint = Some("foreign-header-fingerprint".to_string());
+        std::fs::write(&path, serde_json::to_string(&cache).expect("serialize"))
+            .expect("write cache");
+
+        assert!(
+            super::cached_live_models_for_openai_compatible_profile(&resolved).is_none(),
+            "a catalog saved under another header set must not be served"
+        );
+        // The scheduler treats a rejected cache as needing a refresh.
+        assert!(super::catalog_scheduler::profile_catalog_cache_needs_refresh(
+            crate::provider_catalog::OPENAI_COMPAT_PROFILE
+        ));
+    });
+}
+
 /// Parameterized test stand-in for provider runtimes that live downstream
 /// (jcode-provider-{gemini,cursor,antigravity}-runtime) and therefore cannot
 /// be constructed from base tests. Mirrors each runtime's catalog surface

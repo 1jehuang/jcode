@@ -309,3 +309,74 @@ pub fn effective_provider_http_header_overrides(
     }
     headers
 }
+
+/// Fingerprint of the effective header overrides so a saved catalog is scoped
+/// to the exact header set that produced it. The same endpoint can serve
+/// different models per `Authorization` or routing header, so every reader of
+/// a disk cache must hash the same pair the fetcher hashed.
+///
+/// Redacting anything here would weaken the cache identity: the fingerprint is
+/// a SHA-256 digest, never logged, and never persisted itself.
+pub fn http_header_overrides_fingerprint(
+    overrides: &reqwest::header::HeaderMap,
+    random_candidates: &BTreeMap<String, Vec<String>>,
+    rotation_every: u64,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut names: Vec<&str> = overrides.keys().map(|name| name.as_str()).collect();
+    names.extend(random_candidates.keys().map(String::as_str));
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        for value in overrides.get_all(name) {
+            hasher.update(value.as_bytes());
+            hasher.update([0]);
+        }
+    }
+    // Hash the full candidate list, not a per-request pick, so the disk cache
+    // identity stays stable across draws. The rotation SETTING (the window) is
+    // config and belongs in the identity: toggling rotation on or off changes
+    // which headers fetched the catalog. The draw counter and held picks are
+    // per-request state and must stay out.
+    hasher.update(b"rotation");
+    hasher.update([0]);
+    hasher.update(rotation_every.to_string().as_bytes());
+    hasher.update([0]);
+    for (name, values) in random_candidates {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        for value in values {
+            hasher.update(value.as_bytes());
+            hasher.update([0]);
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// The header fingerprint a catalog saved for `profile` today would carry,
+/// resolved from config the same way the runtime resolves its transport
+/// headers. Shared catalog readers compare the saved fingerprint against this
+/// so a changed header set cannot reuse the previous account's model list.
+pub fn catalog_headers_fingerprint(
+    global: &crate::config::ProviderConfig,
+    profile: Option<&crate::config::NamedProviderConfig>,
+    source_label: &str,
+) -> String {
+    let overrides =
+        crate::provider_catalog::resolved_provider_http_header_overrides(global, profile, source_label)
+            .unwrap_or_default();
+    let candidates = resolved_provider_random_header_candidates(global, profile, source_label)
+        .unwrap_or_default();
+    let every = effective_random_headers_rotation_requests(global, profile);
+    http_header_overrides_fingerprint(&overrides, &candidates, every)
+}
+
+/// True when a saved catalog may be reused: no fingerprint was recorded (a
+/// cache written before the field existed), or it matches the configured
+/// header set.
+pub fn saved_catalog_headers_match(stored: Option<&str>, expected: &str) -> bool {
+    stored.is_none_or(|stored| stored == expected)
+}

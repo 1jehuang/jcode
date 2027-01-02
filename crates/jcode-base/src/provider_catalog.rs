@@ -17,9 +17,10 @@ pub use profile_credentials::{
 };
 mod random_headers;
 pub use random_headers::{
-    RandomHeaderRotation, effective_provider_http_header_overrides,
-    effective_random_headers_rotation_requests, merged_provider_random_header_candidates,
-    reset_shared_random_header_rotations_for_tests, resolved_provider_random_header_candidates,
+    RandomHeaderRotation, catalog_headers_fingerprint, effective_provider_http_header_overrides,
+    effective_random_headers_rotation_requests, http_header_overrides_fingerprint,
+    merged_provider_random_header_candidates, reset_shared_random_header_rotations_for_tests,
+    resolved_provider_random_header_candidates, saved_catalog_headers_match,
     shared_random_header_rotation,
 };
 

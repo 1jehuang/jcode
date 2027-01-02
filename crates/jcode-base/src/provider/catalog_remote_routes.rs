@@ -429,7 +429,14 @@ pub(super) fn remote_openai_compatible_profile_models(
             .as_deref()
             .and_then(crate::provider_catalog::normalize_api_base)
             == crate::provider_catalog::normalize_api_base(&resolved.api_base);
-        if source_matches {
+        // A catalog saved under another header set belongs to a different
+        // account's model list, so it is not this profile's catalog either.
+        if source_matches
+            && super::super::direct_profile_routes::saved_catalog_headers_match_profile(
+                resolved,
+                cache.source_headers_fingerprint.as_deref(),
+            )
+        {
             for model in cache.models {
                 push(model.id, true);
             }

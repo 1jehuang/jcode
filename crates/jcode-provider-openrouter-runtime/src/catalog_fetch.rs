@@ -39,46 +39,19 @@ impl ProviderAuth {
 }
 
 /// Fingerprint of the effective header overrides so the saved catalog is
-/// scoped to the exact header set that produced it. Redacting anything here
-/// would weaken the cache identity: the fingerprint is a SHA-256 digest, never
-/// logged, and never persisted itself.
+/// scoped to the exact header set that produced it. The shared implementation
+/// lives in `jcode-base` so every reader of the disk cache hashes the same
+/// pair the fetcher hashed.
 pub(crate) fn http_header_overrides_fingerprint(
     overrides: &HeaderMap,
     random_candidates: &std::collections::BTreeMap<String, Vec<String>>,
     rotation_every: u64,
 ) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    let mut names: Vec<&str> = overrides.keys().map(|name| name.as_str()).collect();
-    names.extend(random_candidates.keys().map(String::as_str));
-    names.sort_unstable();
-    names.dedup();
-    for name in names {
-        hasher.update(name.as_bytes());
-        hasher.update([0]);
-        for value in overrides.get_all(name) {
-            hasher.update(value.as_bytes());
-            hasher.update([0]);
-        }
-    }
-    // Hash the full candidate list, not a per-request pick, so the disk
-    // cache identity stays stable across draws. The rotation SETTING (the
-    // window) is config and belongs in the identity: toggling rotation on or
-    // off changes which headers fetched the catalog. The draw counter and
-    // held picks are per-request state and must stay out.
-    hasher.update(b"rotation");
-    hasher.update([0]);
-    hasher.update(rotation_every.to_string().as_bytes());
-    hasher.update([0]);
-    for (name, values) in random_candidates {
-        hasher.update(name.as_bytes());
-        hasher.update([0]);
-        for value in values {
-            hasher.update(value.as_bytes());
-            hasher.update([0]);
-        }
-    }
-    format!("{:x}", hasher.finalize())
+    jcode_base::provider_catalog::http_header_overrides_fingerprint(
+        overrides,
+        random_candidates,
+        rotation_every,
+    )
 }
 
 #[expect(

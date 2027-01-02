@@ -783,7 +783,22 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
     let cache_is_fresh = current_unix_secs()
         .zip(jcode_provider_openrouter::load_disk_cache_entry_for_namespace(namespace))
         .map(|(now, cache)| {
+            let saved_under_current_headers = {
+                let cfg = jcode_base::config::config();
+                let expected = jcode_base::provider_catalog::catalog_headers_fingerprint(
+                    &cfg.provider,
+                    None,
+                    "[provider]",
+                );
+                jcode_base::provider_catalog::saved_catalog_headers_match(
+                    cache.source_headers_fingerprint.as_deref(),
+                    &expected,
+                )
+            };
+            // A catalog saved under a different header set is another
+            // account's model list, so it must refresh even inside the TTL.
             !cache.models.is_empty()
+                && saved_under_current_headers
                 && now.saturating_sub(cache.cached_at) < STANDARD_OPENROUTER_CATALOG_TTL_SECS
         })
         .unwrap_or(false);
