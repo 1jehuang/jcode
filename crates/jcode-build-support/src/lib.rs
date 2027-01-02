@@ -78,6 +78,104 @@ pub struct BuildManifest {
     pub pending_activation: Option<PendingActivation>,
 }
 
+/// Cross-process directory lock shared with the install scripts for
+/// `builds/manifest.json` read-modify-write updates.
+struct ManifestLock {
+    path: PathBuf,
+}
+
+fn manifest_lock_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Some((metadata.dev(), metadata.ino()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return Some((0, metadata.creation_time()));
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        Some((0, 0))
+    }
+}
+
+/// Reclaim a stale directory lock without deleting a replacement lock another
+/// writer acquired after this process observed the stale timestamp.
+fn recover_stale_manifest_lock(path: &Path, identity: (u64, u64)) {
+    let claim = path.join("reclaim");
+    match std::fs::create_dir(&claim) {
+        Ok(()) => {
+            let current = std::fs::metadata(path)
+                .ok()
+                .and_then(|metadata| manifest_lock_identity(&metadata));
+            if current == Some(identity) {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_dir(&claim);
+            }
+            return;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return,
+    }
+    let claim_stale = std::fs::metadata(&claim)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(10));
+    if claim_stale && std::fs::remove_dir(&claim).is_ok() && std::fs::create_dir(&claim).is_ok() {
+        let current = std::fs::metadata(path)
+            .ok()
+            .and_then(|metadata| manifest_lock_identity(&metadata));
+        if current == Some(identity) {
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_dir(&claim);
+        }
+    }
+}
+
+impl ManifestLock {
+    fn acquire() -> Result<Self> {
+        let path = manifest_path()?.with_file_name("manifest.json.lock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(metadata) = std::fs::metadata(&path)
+                        && let Some(identity) = manifest_lock_identity(&metadata)
+                        && metadata
+                            .modified()
+                            .ok()
+                            .and_then(|modified| modified.elapsed().ok())
+                            .is_some_and(|age| age > std::time::Duration::from_secs(10))
+                    {
+                        recover_stale_manifest_lock(&path, identity);
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        anyhow::bail!(
+                            "Timed out waiting for build manifest lock: {}",
+                            path.display()
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+impl Drop for ManifestLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.path);
+    }
+}
+
 impl BuildManifest {
     /// Load manifest from disk
     pub fn load() -> Result<Self> {
@@ -93,6 +191,35 @@ impl BuildManifest {
     pub fn save(&self) -> Result<()> {
         let path = manifest_path()?;
         storage::write_json(&path, self)
+    }
+
+    /// Lock, load, mutate, and save the manifest for cross-process writers.
+    pub fn update<R>(mutate: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+        Self::update_with_lock(mutate, false)
+    }
+
+    /// Like `update`, but leaves the manifest untouched when it does not exist.
+    pub fn update_existing<R>(mutate: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+        Self::update_with_lock(mutate, true)
+    }
+
+    fn update_with_lock<R>(
+        mutate: impl FnOnce(&mut Self) -> Result<R>,
+        require_existing: bool,
+    ) -> Result<R> {
+        let _lock = ManifestLock::acquire()?;
+        let existed = manifest_path()?.exists();
+        if require_existing && !existed {
+            return mutate(&mut Self::default());
+        }
+        let mut manifest = if existed {
+            Self::load()?
+        } else {
+            Self::default()
+        };
+        let result = mutate(&mut manifest)?;
+        manifest.save()?;
+        Ok(result)
     }
 
     /// Check if we should use stable or canary for a given session
@@ -177,43 +304,43 @@ impl BuildManifest {
 }
 
 pub fn complete_pending_activation_for_session(session_id: &str) -> Result<Option<String>> {
-    let mut manifest = BuildManifest::load()?;
-    let Some(pending) = manifest.pending_activation.clone() else {
-        return Ok(None);
-    };
-    if pending.session_id != session_id {
-        return Ok(None);
-    }
+    BuildManifest::update_existing(|manifest| {
+        let Some(pending) = manifest.pending_activation.clone() else {
+            return Ok(None);
+        };
+        if pending.session_id != session_id {
+            return Ok(None);
+        }
 
-    manifest.canary = Some(pending.new_version.clone());
-    manifest.canary_session = Some(session_id.to_string());
-    manifest.canary_status = Some(CanaryStatus::Passed);
-    manifest.pending_activation = None;
-    manifest.last_crash = None;
-    manifest.save()?;
-    Ok(Some(pending.new_version))
+        manifest.canary = Some(pending.new_version.clone());
+        manifest.canary_session = Some(session_id.to_string());
+        manifest.canary_status = Some(CanaryStatus::Passed);
+        manifest.pending_activation = None;
+        manifest.last_crash = None;
+        Ok(Some(pending.new_version))
+    })
 }
 
 pub fn rollback_pending_activation_for_session(session_id: &str) -> Result<Option<String>> {
-    let mut manifest = BuildManifest::load()?;
-    let Some(pending) = manifest.pending_activation.clone() else {
-        return Ok(None);
-    };
-    if pending.session_id != session_id {
-        return Ok(None);
-    }
+    BuildManifest::update_existing(|manifest| {
+        let Some(pending) = manifest.pending_activation.clone() else {
+            return Ok(None);
+        };
+        if pending.session_id != session_id {
+            return Ok(None);
+        }
 
-    if let Some(previous) = pending.previous_current_version.as_deref() {
-        update_current_symlink(previous)?;
-        update_launcher_symlink_to_current()?;
-    }
-    if let Some(previous) = pending.previous_shared_server_version.as_deref() {
-        update_shared_server_symlink(previous)?;
-    }
-    manifest.canary_status = Some(CanaryStatus::Failed);
-    manifest.pending_activation = None;
-    manifest.save()?;
-    Ok(Some(pending.new_version))
+        if let Some(previous) = pending.previous_current_version.as_deref() {
+            update_current_symlink(previous)?;
+            update_launcher_symlink_to_current()?;
+        }
+        if let Some(previous) = pending.previous_shared_server_version.as_deref() {
+            update_shared_server_symlink(previous)?;
+        }
+        manifest.canary_status = Some(CanaryStatus::Failed);
+        manifest.pending_activation = None;
+        Ok(Some(pending.new_version))
+    })
 }
 
 /// Install a binary at a specific immutable version path.
@@ -671,7 +798,19 @@ fn update_channel_symlink(channel: &str, version: &str) -> Result<PathBuf> {
 pub fn update_stable_symlink(version: &str) -> Result<PathBuf> {
     let stable_link = update_channel_symlink("stable", version)?;
     std::fs::write(stable_version_file()?, version)?;
+    let _ = sync_manifest_stable(version);
     Ok(stable_link)
+}
+
+/// Keep an existing build manifest's `stable` field aligned with the stable
+/// channel. Fresh installs without a manifest are left untouched.
+fn sync_manifest_stable(version: &str) -> Result<()> {
+    BuildManifest::update_existing(|manifest| {
+        if manifest.stable.as_deref() != Some(version) {
+            manifest.stable = Some(version.to_string());
+        }
+        Ok(())
+    })
 }
 
 /// Update current symlink to point to a version and publish current-version marker.

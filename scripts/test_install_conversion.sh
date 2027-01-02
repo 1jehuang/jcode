@@ -149,6 +149,7 @@ test "$(cat "$tmp/home/.jcode/install_conversion_id")" = "$conversion_id"
 grep -q '"stage":"installer_start".*"outcome":"success"' "$telemetry_log"
 grep -q '"stage":"installer_finish".*"outcome":"success"' "$telemetry_log"
 test "$(cat "$hotkey_setup_log")" = "setup-hotkey"
+test ! -e "$tmp/home/.jcode/builds/manifest.json"
 
 # If GitHub's release page is blocked, the static jcode.sh version endpoint
 # must keep the complete install path working.
@@ -296,6 +297,25 @@ if PATH="$tmp/bin:$PATH" \
   bash "$repo_dir/scripts/install.sh" --prerelease >/dev/null 2>&1; then
   echo "expected missing prerelease failure" >&2
   exit 1
+fi
+
+# An existing build manifest's stable field follows the installed stable version.
+manifest_home="$tmp/home-manifest"
+mkdir -p "$manifest_home/.jcode/builds"
+printf '%s\n' '{"stable":"old-version","canary":"canary-1","history":[]}' > "$manifest_home/.jcode/builds/manifest.json"
+mkdir -p "$manifest_home/.jcode/builds/manifest.json.lock"
+touch -t 202001010000 "$manifest_home/.jcode/builds/manifest.json.lock"
+PATH="$tmp/bin:$PATH" \
+HOME="$manifest_home" \
+JCODE_HOME="$manifest_home/.jcode" \
+JCODE_INSTALL_DIR="$tmp/install-manifest" \
+JCODE_SKIP_SERVER_RELOAD=1 \
+JCODE_NO_TELEMETRY=1 \
+bash "$repo_dir/scripts/install.sh" >/dev/null
+if command -v jq >/dev/null 2>&1; then
+  test ! -e "$manifest_home/.jcode/builds/manifest.json.lock"
+  test "$(jq -r '.stable' "$manifest_home/.jcode/builds/manifest.json")" = "1.2.3"
+  test "$(jq -r '.canary' "$manifest_home/.jcode/builds/manifest.json")" = "canary-1"
 fi
 
 echo "installer conversion telemetry tests passed"

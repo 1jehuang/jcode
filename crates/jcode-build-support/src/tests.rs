@@ -334,6 +334,116 @@ fn pending_activation_can_complete_and_roll_back() {
 }
 
 #[test]
+fn update_stable_symlink_syncs_existing_manifest_stable() {
+    with_temp_jcode_home(|| {
+        let old = "0.21.0";
+        let new = "0.22.0";
+        install_binary_at_version(std::env::current_exe().as_ref().unwrap(), old)
+            .expect("install old");
+        install_binary_at_version(std::env::current_exe().as_ref().unwrap(), new)
+            .expect("install new");
+        let mut manifest = BuildManifest::default();
+        manifest.stable = Some(old.to_string());
+        manifest.canary = Some("canary-1".to_string());
+        manifest.save().expect("save manifest");
+
+        update_stable_symlink(new).expect("publish stable");
+
+        let manifest = BuildManifest::load().expect("load manifest");
+        assert_eq!(manifest.stable.as_deref(), Some(new));
+        assert_eq!(manifest.canary.as_deref(), Some("canary-1"));
+    });
+}
+
+#[test]
+fn update_stable_symlink_does_not_create_manifest_when_missing() {
+    with_temp_jcode_home(|| {
+        let version = "0.22.0";
+        install_binary_at_version(std::env::current_exe().as_ref().unwrap(), version)
+            .expect("install version");
+        update_stable_symlink(version).expect("publish stable");
+        assert!(!manifest_path().expect("manifest path").exists());
+    });
+}
+
+#[test]
+fn manifest_updates_serialize_and_preserve_concurrent_writes() {
+    with_temp_jcode_home(|| {
+        let mut manifest = BuildManifest::default();
+        manifest.canary = Some("canary-1".to_string());
+        manifest.save().expect("save manifest");
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            BuildManifest::update(|manifest| {
+                manifest.stable = Some("0.22.0".to_string());
+                entered_tx.send(()).expect("signal writer entered update");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                manifest.pending_activation = Some(PendingActivation {
+                    session_id: "session-a".to_string(),
+                    new_version: "0.23.0".to_string(),
+                    previous_current_version: None,
+                    previous_shared_server_version: None,
+                    source_fingerprint: None,
+                    requested_at: Utc::now(),
+                });
+                Ok(())
+            })
+            .expect("first update");
+        });
+        entered_rx.recv().expect("wait for first update");
+        BuildManifest::update(|manifest| {
+            manifest.canary_status = Some(CanaryStatus::Testing);
+            Ok(())
+        })
+        .expect("second update");
+        writer.join().expect("join first update");
+
+        let manifest = BuildManifest::load().expect("load manifest");
+        assert_eq!(manifest.stable.as_deref(), Some("0.22.0"));
+        assert_eq!(manifest.canary.as_deref(), Some("canary-1"));
+        assert_eq!(manifest.canary_status, Some(CanaryStatus::Testing));
+        assert!(manifest.pending_activation.is_some());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_update_recovers_stale_lock_with_abandoned_claim() {
+    use std::time::{Duration, SystemTime};
+    with_temp_jcode_home(|| {
+        let mut manifest = BuildManifest::default();
+        manifest.canary = Some("canary-1".to_string());
+        manifest.save().expect("save manifest");
+        let lock = manifest_path()
+            .expect("manifest path")
+            .with_file_name("manifest.json.lock");
+        let claim = lock.join("reclaim");
+        std::fs::create_dir_all(&claim).expect("create abandoned claim");
+        let stale = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::open(&claim)
+            .expect("open claim")
+            .set_modified(stale)
+            .expect("age claim");
+        std::fs::File::open(&lock)
+            .expect("open lock")
+            .set_modified(stale)
+            .expect("age lock");
+
+        BuildManifest::update(|manifest| {
+            manifest.stable = Some("0.23.0".to_string());
+            Ok(())
+        })
+        .expect("recover stale lock");
+
+        assert!(!lock.exists());
+        let manifest = BuildManifest::load().expect("load manifest");
+        assert_eq!(manifest.stable.as_deref(), Some("0.23.0"));
+        assert_eq!(manifest.canary.as_deref(), Some("canary-1"));
+    });
+}
+
+#[test]
 fn explicit_promotion_pins_installed_version_without_moving_client_channels() {
     with_temp_jcode_home(|| {
         let stable = "0.22.0";

@@ -28,6 +28,7 @@ try {
 
     Set-Content -LiteralPath $fixture -Value $Version -NoNewline
     Invoke-JcodeInstall
+    if (Test-Path -LiteralPath (Join-Path $root 'jcode/builds/manifest.json')) { throw 'Fresh install created a build manifest' }
     $cache = Join-Path $root 'jcode/builds/versions/1.2.3/jcode.exe'
     Set-Content -LiteralPath $fixture -Value 'v9.9.9' -NoNewline
     try { Invoke-JcodeInstall; throw 'Wrong-version reinstall unexpectedly succeeded' }
@@ -35,12 +36,21 @@ try {
     foreach ($file in @($cache, (Join-Path $InstallDir 'jcode.exe'))) {
         if ((Get-Content -LiteralPath $file -Raw) -ne $Version) { throw "Failed reinstall damaged $file" }
     }
+    $manifestPath = Join-Path $root 'jcode/builds/manifest.json'
+    [System.IO.File]::WriteAllText($manifestPath, '{"stable":"old-version","canary":"canary-1","history":[]}')
+    $manifestLock = "$manifestPath.lock"
+    New-Item -ItemType Directory -Path $manifestLock | Out-Null
+    (Get-Item -LiteralPath $manifestLock).LastWriteTimeUtc = (Get-Date).AddMinutes(-5).ToUniversalTime()
     $Version = 'v1.2.4'
     Set-Content -LiteralPath $fixture -Value $Version -NoNewline
     Invoke-JcodeInstall
     foreach ($file in @('bin/jcode.exe', 'builds/current/jcode.exe', 'builds/stable/jcode.exe', 'builds/versions/1.2.4/jcode.exe')) {
         if ((Get-Content -LiteralPath (Join-Path $root "jcode/$file") -Raw) -ne $Version) { throw "Upgrade missed $file" }
     }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($manifest.stable -ne '1.2.4') { throw "Manifest stable not updated: $($manifest.stable)" }
+    if ($manifest.canary -ne 'canary-1') { throw 'Manifest canary was not preserved' }
+    if (Test-Path -LiteralPath $manifestLock) { throw 'Stale manifest lock was not removed' }
 } finally {
     foreach ($key in $original.Keys) { [Environment]::SetEnvironmentVariable($key, $original[$key]) }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

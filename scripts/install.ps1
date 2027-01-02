@@ -560,6 +560,80 @@ function Install-JcodeLauncher {
     return $LauncherPath
 }
 
+# Keep an existing builds/manifest.json's stable field aligned with the channel
+# marker. Fresh installs without a manifest are left untouched.
+function Get-JcodeManifestLockIdentity([string]$LockPath) {
+    $item = Get-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $null }
+    return $item.CreationTimeUtc.Ticks
+}
+
+function Remove-JcodeStaleManifestLock([string]$LockPath, [long]$LockIdentity) {
+    $claimPath = Join-Path $LockPath 'reclaim'
+    $claimed = $false
+    try {
+        New-Item -ItemType Directory -Path $claimPath -ErrorAction Stop | Out-Null
+        $claimed = $true
+    } catch {
+        $claim = Get-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue
+        if ($claim -and ((Get-Date).ToUniversalTime() - $claim.LastWriteTimeUtc).TotalSeconds -ge 10) {
+            Remove-Item -LiteralPath $claimPath -Recurse -Force -ErrorAction SilentlyContinue
+            try {
+                New-Item -ItemType Directory -Path $claimPath -ErrorAction Stop | Out-Null
+                $claimed = $true
+            } catch {}
+        }
+    }
+    if (-not $claimed) { return }
+    $currentIdentity = Get-JcodeManifestLockIdentity $LockPath
+    if ($currentIdentity -eq $LockIdentity) {
+        Remove-Item -LiteralPath $LockPath -Recurse -Force -ErrorAction SilentlyContinue
+    } else {
+        Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
+    $manifestPath = Join-Path $BuildsDir "manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return }
+    $lockPath = "$manifestPath.lock"
+    $lockAcquired = $false
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        try {
+            New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop | Out-Null
+            $lockAcquired = $true
+            break
+        } catch {
+            $lock = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
+            if ($lock -and ((Get-Date).ToUniversalTime() - $lock.LastWriteTimeUtc).TotalSeconds -ge 10) {
+                Remove-JcodeStaleManifestLock $lockPath $lock.CreationTimeUtc.Ticks
+            }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    if (-not $lockAcquired) { return }
+    $tmpPath = $null
+    try {
+        if (-not (Test-Path -LiteralPath $manifestPath)) { return }
+        $raw = [System.IO.File]::ReadAllText($manifestPath)
+        $pattern = '("stable"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|null)'
+        if ($raw -notmatch $pattern) { return }
+        $escaped = $VersionNum.Replace('\', '\\').Replace('"', '\"')
+        $regex = New-Object -TypeName System.Text.RegularExpressions.Regex -ArgumentList $pattern
+        $updated = $regex.Replace($raw, ('${1}"' + $escaped + '"'), 1)
+        if ($updated -eq $raw) { return }
+        $tmpPath = "$manifestPath.tmp.$PID"
+        [System.IO.File]::WriteAllText($tmpPath, $updated, [System.Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $tmpPath -Destination $manifestPath -Force
+    } catch {
+        if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+    } finally {
+        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Client reload and session resume prefer current over the PATH launcher. Publish
 # both channels, even on reinstall, so they cannot revive an older release.
 function Publish-JcodeReleaseChannels([string]$BuildsDir, [string]$VersionNum, [string]$DestBin, [string]$LauncherPath) {
@@ -569,6 +643,7 @@ function Publish-JcodeReleaseChannels([string]$BuildsDir, [string]$VersionNum, [
         Set-Content -LiteralPath (Join-Path $BuildsDir "$channel-version") -Value $VersionNum -Encoding ASCII
     }
     Install-JcodeLauncher -SourcePath $DestBin -LauncherPath $LauncherPath | Out-Null
+    Sync-JcodeManifestStable $BuildsDir $VersionNum
 }
 
 function Resolve-OptionalPath([string]$PathValue) {

@@ -33,13 +33,26 @@ BIN
 chmod +x "$TEST_REPO/target/release/jcode"
 EOF
 chmod +x "$fake_bin/git" "$fake_bin/cargo"
+jq_path="$(command -v jq 2>/dev/null || true)"
+if [ -n "$jq_path" ] && [ -x "$jq_path" ]; then
+  ln -sf "$jq_path" "$fake_bin/jq"
+fi
 run_install() {
   HOME="$tmp/home" PATH="$fake_bin:/usr/bin:/bin" TEST_REPO="$fixture" JCODE_RELEASE_PROFILE=release \
     JCODE_INSTALL_DIR="$tmp/launcher" JCODE_SKIP_SERVER_RELOAD=1 "$fixture/scripts/install_release.sh"
 }
+mkdir -p "$tmp/home/.jcode/builds"
+printf '%s\n' '{"stable":"old-version","canary":"canary-1","history":[]}' > "$tmp/home/.jcode/builds/manifest.json"
+mkdir -p "$tmp/home/.jcode/builds/manifest.json.lock"
+touch -t 202001010000 "$tmp/home/.jcode/builds/manifest.json.lock"
 TEST_DIRTY=1 run_install >/dev/null
 test -x "$tmp/home/.jcode/builds/versions/abc123def-dirty/jcode"
 test "$(cat "$tmp/home/.jcode/builds/current-version")" = abc123def-dirty
+if [ -x "$fake_bin/jq" ]; then
+  test ! -e "$tmp/home/.jcode/builds/manifest.json.lock"
+  test "$("$fake_bin/jq" -r '.stable' "$tmp/home/.jcode/builds/manifest.json")" = "abc123def-dirty"
+  test "$("$fake_bin/jq" -r '.canary' "$tmp/home/.jcode/builds/manifest.json")" = "canary-1"
+fi
 rm -rf "$tmp/home" "$tmp/launcher"
 if TEST_BINARY_HASH=stale999 TEST_DIRTY=0 run_install >"$tmp/out" 2>"$tmp/err"; then
   echo "installer accepted a binary with stale metadata" >&2; exit 1
