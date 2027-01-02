@@ -9,10 +9,16 @@ use tokio::sync::{broadcast, mpsc};
 pub(super) struct InlineView<'a> {
     pub(super) terminal: Option<&'a mut DefaultTerminal>,
     pub(super) spinner: super::super::run_shell::StatusSpinnerRenderer,
+    #[cfg(test)]
+    pub(super) fail_after_receipt: bool,
 }
 
 impl InlineView<'_> {
     pub(super) fn draw(&mut self, app: &mut App) -> Result<()> {
+        #[cfg(test)]
+        if self.fail_after_receipt && app.cost.remote_call.pricing.is_some() {
+            anyhow::bail!("terminal disconnected");
+        }
         if let Some(terminal) = self.terminal.as_deref_mut() {
             self.spinner.draw_full(app, terminal)?;
         }
@@ -90,7 +96,7 @@ impl App {
     pub(super) async fn wait_inline<T>(
         &mut self,
         events: &mut (impl futures::Stream<Item = std::io::Result<Event>> + Unpin),
-        mut bus: Option<&mut broadcast::Receiver<BusEvent>>,
+        mut bus: Option<&mut crate::bus::BusReceiver>,
         mut redraw: impl FnMut(&mut App) -> Result<()>,
         mut notices: Option<mpsc::UnboundedReceiver<NetworkWaitNotice>>,
         work: impl std::future::Future<Output = T>,

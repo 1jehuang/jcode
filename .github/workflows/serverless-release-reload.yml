@@ -19,11 +19,11 @@ jobs:
       - name: Trigger event-driven serverless runtime reload
         if: ${{ env.ADMIN_TOKEN != '' }}
         env:
-          GATEWAY_URL: ${{ vars.JCODE_SERVERLESS_GATEWAY_URL || 'https://18.234.83.103' }}
+          GATEWAY_URL: ${{ vars.JCODE_SERVERLESS_GATEWAY_URL || 'https://runtime.jcode.sh' }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'latest' }}
         run: |
           set -euo pipefail
-          curl -skfS -X POST \
+          curl -fsS -X POST \
             -H "X-Jcode-Admin-Token: ${ADMIN_TOKEN}" \
             -H "Content-Type: application/json" \
             -d "$(jq -nc --arg tag "$RELEASE_TAG" '{release_tag: $tag}')" \

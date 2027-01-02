@@ -40,6 +40,51 @@ mod retained_cell_tests {
         assert_eq!(terminal.backend().buffer()[(2, 0)].symbol(), "⠋");
         assert_ne!(terminal.current, slot);
     }
+
+    // ratatui-jcode: a one-column resize must not double both retained allocations.
+    #[test]
+    fn incremental_resize_reuses_bounded_frame_capacity() {
+        let mut terminal = Terminal::new(TestBackend::new(180, 55)).unwrap();
+        terminal.backend_mut().resize(181, 55);
+        terminal.autoresize().unwrap();
+        let capacity = terminal.previous_buffer().content.capacity();
+        assert!(capacity <= 181 * 55 * 9 / 8);
+
+        for width in [180, 182, 181, 180] {
+            terminal.backend_mut().resize(width, 55);
+            terminal.draw(|_| {}).unwrap();
+            for buffer in &terminal.buffers {
+                assert_eq!(buffer.content.capacity(), capacity);
+                assert_eq!(buffer.content.len(), usize::from(width) * 55);
+            }
+        }
+    }
+
+    // ratatui-jcode: resizing releases the high-water mark, not the working frame's contents.
+    #[test]
+    fn large_shrink_trims_both_frames_and_keeps_small_resizes_stable() {
+        let mut terminal = Terminal::new(TestBackend::new(360, 110)).unwrap();
+        terminal.current_buffer_mut()[(0, 0)].set_symbol("A");
+        for (width, height) in [(180, 55), (80, 24)] {
+            terminal.backend_mut().resize(width, height);
+            terminal.autoresize().unwrap();
+            assert_eq!(terminal.current_buffer_mut()[(0, 0)].symbol(), "A");
+            for buffer in &terminal.buffers {
+                assert!(buffer.content.capacity() <= buffer.content.len() * 9 / 8);
+            }
+        }
+
+        let capacity = terminal.previous_buffer().content.capacity();
+        for (width, height) in [(81, 24), (0, 0), (80, 24)] {
+            terminal.backend_mut().resize(width, height);
+            terminal.draw(|_| {}).unwrap();
+            for buffer in &terminal.buffers {
+                assert_eq!(buffer.content.capacity(), capacity);
+                assert_eq!(buffer.area, Rect::new(0, 0, width, height));
+                assert_eq!(buffer.content.len(), buffer.area.area() as usize);
+            }
+        }
+    }
 }
 
 /// An interface to interact and draw [`Frame`]s on the user's terminal.
@@ -301,6 +346,24 @@ where
         &mut self.buffers[self.current]
     }
 
+    /// ratatui-jcode: read the diff baseline. After a successful [`Self::draw`]
+    /// this is the completed frame, including subsequent [`Self::draw_retained_cell`]
+    /// patches. Clearing, resizing or swapping buffers changes the baseline.
+    pub const fn previous_buffer(&self) -> &Buffer {
+        &self.buffers[1 - self.current]
+    }
+
+    /// ratatui-jcode: borrow the working buffer and read-only diff baseline
+    /// together so partial renders can seed the former without a third buffer.
+    pub fn current_and_previous_buffers(&mut self) -> (&mut Buffer, &Buffer) {
+        let [first, second] = &mut self.buffers;
+        if self.current == 0 {
+            (first, second)
+        } else {
+            (second, first)
+        }
+    }
+
     /// Gets the backend
     pub const fn backend(&self) -> &B {
         &self.backend
@@ -390,8 +453,9 @@ where
     }
 
     fn set_viewport_area(&mut self, area: Rect) {
-        self.buffers[self.current].resize(area);
-        self.buffers[1 - self.current].resize(area);
+        // ratatui-jcode: bound capacity only for the two long-lived frame buffers.
+        resize_frame_buffer(&mut self.buffers[self.current], area);
+        resize_frame_buffer(&mut self.buffers[1 - self.current], area);
         self.viewport_area = area;
     }
 
@@ -975,6 +1039,26 @@ where
             self.backend.append_lines(lines_to_scroll)?;
         }
         Ok(())
+    }
+}
+
+// ratatui-jcode: avoid Vec doubling on a one-column resize. Grow by 1/8 for
+// small steps, or just enough for a large jump.
+fn resize_frame_buffer(buffer: &mut Buffer, area: Rect) {
+    const SMALL_FRAME: usize = 80 * 24;
+    let cells = area.area() as usize;
+    let capacity = buffer.content.capacity();
+    if cells > capacity {
+        let target = cells.max(capacity + (capacity / 8).max(8));
+        buffer.content.reserve_exact(target - buffer.content.len());
+    }
+    buffer.resize(area);
+
+    // Only trim at half occupancy. Leave room for nearby resizes and keep
+    // a small terminal's worth of cells even during a 0x0 resize.
+    if capacity / 2 >= cells.max(SMALL_FRAME) {
+        let target = (cells + cells / 8).max(SMALL_FRAME);
+        buffer.content.shrink_to(target);
     }
 }
 

@@ -7,6 +7,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A saturated observation is still useful but cannot be an exact total.
+pub(crate) fn add_tokens(sum: &mut u64, n: u64, complete: &mut bool) {
+    *sum = sum.checked_add(n).unwrap_or_else(|| {
+        *complete = false;
+        u64::MAX
+    });
+}
+
 /// Compact per-session aggregate. Designed to be cheap to (de)serialize so we
 /// can cache one of these per transcript file and only re-parse changed files.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -39,11 +47,23 @@ pub struct SessionSummary {
     /// Images attached/produced in the transcript.
     pub images: u32,
 
-    /// Token usage rollups.
+    /// Raw provider observations. Input may already include cache tokens.
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
+    /// Sum of request-local prompt sizes or conservative lower bounds.
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    /// An accepted response may leave no visible assistant row at all.
+    #[serde(default)]
+    pub has_omitted_response: bool,
+    /// Every assistant response has complete prompt and output accounting.
+    #[serde(default)]
+    pub token_usage_complete: bool,
+    /// Cache reads are optional even with complete prompt/output accounting.
+    #[serde(default)]
+    pub cache_reads_complete: bool,
 
     /// Local-time activity histograms (hour-of-day, weekday Mon=0).
     pub hour_hist: [u32; 24],
@@ -82,10 +102,18 @@ pub struct ProductivityReport {
     pub total_images: u64,
 
     // Tokens ---------------------------------------------------------------
+    /// Raw input is provider-specific. Use `prompt_tokens` for display.
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
+    /// Observed counts only unless `token_usage_complete` is true.
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub token_usage_complete: bool,
+    #[serde(default)]
+    pub cache_reads_complete: bool,
 
     // Human effort ---------------------------------------------------------
     pub user_chars: u64,

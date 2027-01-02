@@ -323,9 +323,12 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
         "http://127.0.0.1:8787".to_string(),
         signer,
         GatewayHandlers {
+            mobile_models: None,
+            mobile_oauth: None,
             turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
+            mobile_device: None,
             account_verifier: Some(verifier),
             reload_handler: None,
             admin_token: None,
@@ -444,6 +447,14 @@ fn silent_video_preview_is_shown_once_without_changing_the_answer() {
             .progress(Progress::Snapshot(p.clone()), "test")
             .is_empty()
     );
+    p.video_preview_omitted = true;
+    p.seq += 1;
+    assert!(
+        matches!(&relay.progress(Progress::Snapshot(p.clone()), "test")[..],
+        [crate::message::StreamEvent::StatusDetail { detail }] if detail == crate::message::video::PREVIEW_OMITTED)
+    );
+    assert!(relay.progress(Progress::Handoff, "test").is_empty());
+    assert!(relay.progress(Progress::Snapshot(p), "test").is_empty());
     assert!(!relay.shown_any);
     assert_eq!(relay.final_rest("answer".into()), "answer");
 }

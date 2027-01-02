@@ -344,26 +344,22 @@ fn load_token_from_json_does_not_change_external_permissions() -> Result<()> {
 }
 
 #[test]
-fn choose_default_model_with_opus() {
-    let models = vec![
-        CopilotModelInfo {
-            id: "claude-sonnet-4".to_string(),
-            name: String::new(),
-            vendor: String::new(),
-            version: String::new(),
-            model_picker_enabled: false,
-            capabilities: Default::default(),
-        },
-        CopilotModelInfo {
-            id: "claude-opus-4.6".to_string(),
-            name: String::new(),
-            vendor: String::new(),
-            version: String::new(),
-            model_picker_enabled: false,
-            capabilities: Default::default(),
-        },
-    ];
-    assert_eq!(choose_default_model(&models), "claude-opus-4.6");
+fn choose_default_model_requires_usable_picker_entries_and_keeps_future_ids() -> Result<()> {
+    let catalog: ModelsResponse = serde_json::from_value(serde_json::json!({"data": [
+        {"id": "claude-opus-4.6", "model_picker_enabled": true},
+        {"id": "claude-opus-4-6-fast", "model_picker_enabled": true},
+        {"id": "claude-opus-99.1", "model_picker_enabled": false},
+        {"id": "claude-sonnet-4.6"},
+        {"id": "text-embedding-3-small", "model_picker_enabled": true},
+        {"id": "  ", "model_picker_enabled": true},
+        {"id": "future-brand-2099.7", "model_picker_enabled": true, "capabilities": {"type":"chat"}}
+    ]}))?;
+    assert_eq!(choose_default_model(&catalog.data[..6]), None);
+    assert_eq!(
+        choose_default_model(&catalog.data).as_deref(),
+        Some("future-brand-2099.7")
+    );
+    Ok(())
 }
 
 fn copilot_models(ids: &[&str]) -> Vec<CopilotModelInfo> {
@@ -388,13 +384,19 @@ fn choose_default_model_prefers_newest_claude_flagship() {
         "claude-opus-5.5",
         "gpt-5.5",
     ]);
-    assert_eq!(choose_default_model(&models), "claude-opus-5.5");
+    assert_eq!(
+        choose_default_model(&models).as_deref(),
+        Some("claude-opus-5.5")
+    );
 }
 
 #[test]
 fn choose_default_model_auto_promotes_unlisted_newer_opus() {
     let models = copilot_models(&["claude-opus-4.6", "claude-opus-5.5", "claude-opus-5.9"]);
-    assert_eq!(choose_default_model(&models), "claude-opus-5.9");
+    assert_eq!(
+        choose_default_model(&models).as_deref(),
+        Some("claude-opus-5.9")
+    );
 }
 
 #[test]
@@ -402,6 +404,11 @@ fn choose_default_model_realistic_catalog_no_longer_pins_opus_4_6() {
     // Shape of a real paid-tier /models response: the shipped fallback list,
     // newer flagships, and non-picker entries such as embeddings.
     let mut models = copilot_models(jcode_provider_copilot::FALLBACK_MODELS);
+    models.extend(copilot_models(&["claude-opus-4.6", "claude-opus-4.6-fast"]));
+    assert_eq!(
+        choose_default_model(&models).as_deref(),
+        Some(jcode_provider_copilot::DEFAULT_MODEL)
+    );
     models.extend(copilot_models(&[
         "claude-opus-4.8",
         "claude-opus-5.5",
@@ -415,7 +422,7 @@ fn choose_default_model_realistic_catalog_no_longer_pins_opus_4_6() {
         model_picker_enabled: false,
         capabilities: Default::default(),
     });
-    let chosen = choose_default_model(&models);
+    let chosen = choose_default_model(&models).unwrap();
     assert_ne!(
         chosen, "claude-opus-4.6",
         "regression: stale Opus 4.6 default"
@@ -430,39 +437,33 @@ fn choose_default_model_ignores_fast_and_cheap_variants() {
         "claude-opus-4.6-fast",
         "claude-opus-4.8",
     ]);
-    assert_eq!(choose_default_model(&models), "claude-opus-4.8");
+    assert_eq!(
+        choose_default_model(&models).as_deref(),
+        Some("claude-opus-4.8")
+    );
 }
 
 #[test]
 fn choose_default_model_without_opus() {
-    let models = vec![CopilotModelInfo {
-        id: "claude-sonnet-4.6".to_string(),
-        name: String::new(),
-        vendor: String::new(),
-        version: String::new(),
-        model_picker_enabled: false,
-        capabilities: Default::default(),
-    }];
-    assert_eq!(choose_default_model(&models), "claude-sonnet-4.6");
+    let models = copilot_models(&["claude-sonnet-4.6"]);
+    assert_eq!(
+        choose_default_model(&models).as_deref(),
+        Some("claude-sonnet-4.6")
+    );
 }
 
 #[test]
 fn choose_default_model_with_sonnet_4_only() {
-    let models = vec![CopilotModelInfo {
-        id: "claude-sonnet-4".to_string(),
-        name: String::new(),
-        vendor: String::new(),
-        version: String::new(),
-        model_picker_enabled: false,
-        capabilities: Default::default(),
-    }];
-    assert_eq!(choose_default_model(&models), "claude-sonnet-4");
+    let models = copilot_models(&["claude-sonnet-4"]);
+    assert_eq!(
+        choose_default_model(&models).as_deref(),
+        Some("claude-sonnet-4")
+    );
 }
 
 #[test]
 fn choose_default_model_empty_list() {
-    let models: Vec<CopilotModelInfo> = vec![];
-    assert_eq!(choose_default_model(&models), "claude-sonnet-4");
+    assert_eq!(choose_default_model(&[]), None);
 }
 
 #[test]

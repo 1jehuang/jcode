@@ -38,8 +38,13 @@ pub(crate) async fn run_status(json: bool) -> Result<()> {
             Ok(())
         }
         Err(AccountApiError::Unauthorized) => {
-            crate::subscription_catalog::clear_account_credentials()
-                .context("The account key is revoked, and local credential cleanup failed")?;
+            if !crate::subscription_catalog::clear_rejected_account_credentials(&api_key)
+                .context("The account key was rejected, and local credential cleanup failed")?
+            {
+                anyhow::bail!(
+                    "Jcode rejected the credential used for this request. No saved login was cleared. Unset any stale JCODE_API_KEY in your shell, then retry `jcode account status` or run `jcode account login`."
+                );
+            }
             anyhow::bail!(
                 "The Jcode account key was revoked or expired. Local credentials were cleared. Run `jcode account login` to sign in again."
             )

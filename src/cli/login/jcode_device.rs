@@ -138,9 +138,15 @@ pub(super) async fn login_jcode_device_flow(no_browser: bool) -> Result<LoginCom
         }
     };
 
+    let had_override = jcode_env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV).is_some();
     persist_approved_key(&approved)?;
     eprintln!("\n  Account approved for {}.", approved.email);
     eprintln!("  Credential saved securely with owner-only permissions.");
+    if had_override {
+        eprintln!(
+            "  Unset JCODE_API_KEY in your shell to keep using this saved login on the next launch."
+        );
+    }
     eprintln!("  Waiting for hosted billing and your spending limit on /v1/me...");
 
     let activation = tokio::select! {
@@ -192,16 +198,15 @@ pub(super) async fn login_jcode_device_flow(no_browser: bool) -> Result<LoginCom
             print_recovery_actions();
             LoginCompletion::KeySavedPlanPending
         }
-        Some(ActivationOutcome::Revoked) => {
-            crate::subscription_catalog::clear_account_credentials()?;
+        Some(ActivationOutcome::Revoked | ActivationOutcome::Denied) => {
+            if !crate::subscription_catalog::clear_rejected_account_credentials(&approved.api_key)?
+            {
+                anyhow::bail!(
+                    "The issued key was rejected, but the login changed. No saved login was cleared. Check `jcode account status`."
+                );
+            }
             anyhow::bail!(
-                "The newly issued account key was revoked before hosted billing activation. Local credentials were cleared; run `jcode account login` again."
-            );
-        }
-        Some(ActivationOutcome::Denied) => {
-            crate::subscription_catalog::clear_account_credentials()?;
-            anyhow::bail!(
-                "The account server denied hosted billing checks. Local credentials were cleared; run `jcode account login` again."
+                "The issued account key was revoked or denied during activation. Local credentials were cleared. Run `jcode account login` again."
             );
         }
         None => {

@@ -67,7 +67,7 @@ fn include_old_saved_sessions_on_initial_load() -> bool {
 }
 
 const SESSION_LIST_CACHE_TTL: Duration = Duration::from_secs(5);
-const SESSION_LIST_DISK_CACHE_VERSION: u32 = 5;
+const SESSION_LIST_DISK_CACHE_VERSION: u32 = 6;
 const SESSION_LIST_DISK_CACHE_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SAVED_METADATA_TAIL_SCAN_BYTES: u64 = 64 * 1024;
 const INITIAL_TRANSCRIPT_SEARCH_BUDGET_BYTES: usize = 64 * 1024;
@@ -1366,6 +1366,7 @@ struct SessionMessageSummaryData {
     visible_message_count: usize,
     user_message_count: usize,
     assistant_message_count: usize,
+    /// Observed lower bound only, including partial and response-only records.
     estimated_tokens: usize,
     first_user_prompt: Option<String>,
     /// A fork boundary overrides the opening intent of earlier snapshot/journal data.
@@ -1384,6 +1385,13 @@ impl SessionMessageSummaryData {
             self.first_user_prompt = None;
             self.saw_fork_marker = true;
         }
+        if matches!(message.role, Role::Assistant)
+            && let Some(usage) = &message.token_usage
+        {
+            self.estimated_tokens = self
+                .estimated_tokens
+                .saturating_add(usage.observed_tokens());
+        }
         if !summary_message_is_visible_conversation(message) {
             return;
         }
@@ -1397,11 +1405,6 @@ impl SessionMessageSummaryData {
                 }
             }
             Role::Assistant => self.assistant_message_count += 1,
-        }
-        if let Some(usage) = &message.token_usage {
-            self.estimated_tokens = self
-                .estimated_tokens
-                .saturating_add(usage.total_tokens() as usize);
         }
         if let Some(content) = &message.content_search {
             self.search_text
@@ -1653,20 +1656,25 @@ fn first_text_field_raw_starts_with_system_reminder(raw: &str) -> bool {
 
 #[derive(Deserialize)]
 struct SessionTokenUsageSummary {
-    input_tokens: u64,
-    output_tokens: u64,
-    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
-    #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
 }
 
 impl SessionTokenUsageSummary {
-    fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            + self.output_tokens
-            + self.cache_read_input_tokens.unwrap_or(0)
-            + self.cache_creation_input_tokens.unwrap_or(0)
+    fn observed_tokens(&self) -> usize {
+        // Legacy input may already include cache reads and writes. Never add both.
+        let prompt = self.prompt_tokens.unwrap_or_else(|| {
+            let cached = self
+                .cache_read_input_tokens
+                .unwrap_or(0)
+                .saturating_add(self.cache_creation_input_tokens.unwrap_or(0));
+            self.input_tokens.unwrap_or(0).max(cached)
+        });
+        usize::try_from(prompt.saturating_add(self.output_tokens.unwrap_or(0)))
+            .unwrap_or(usize::MAX)
     }
 }
 

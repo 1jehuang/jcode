@@ -35,6 +35,10 @@ fn test_remote_done_shows_footer_after_final_tool_result_without_trailing_text()
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 123,
             output: 45,
@@ -124,12 +128,11 @@ fn test_remote_done_settles_visible_timer_without_client_poke() {
         assert!(app.visible_turn_started.is_none());
         assert!(!app.is_processing);
         assert!(app.current_message_id.is_none());
-        assert!(!app.display_messages().iter().any(|msg| {
-            msg.role == "user"
-                && msg
-                    .content
-                    .contains("Keep working on them.")
-        }));
+        assert!(
+            !app.display_messages()
+                .iter()
+                .any(|msg| { msg.role == "user" && msg.content.contains("Keep working on them.") })
+        );
     });
 }
 

@@ -244,6 +244,67 @@ fn provider_native_web_search_reaches_sdk_as_tool_events_without_tool_call() {
 }
 
 #[test]
+fn provider_native_web_search_history_keeps_tool_inputs_and_status() {
+    let mut session = jcode_base::session::Session::create(None, None);
+    // Also accept imported history with timing snapshots. These must neither
+    // replace a final query nor create an extra tool result.
+    session.messages = serde_json::from_value(json!([
+        {"id":"response","role":"assistant","content":[
+            {"type":"provider_native","provider":"openai","item":{
+                "type":"web_search_call","status":"in_progress","id":"ws_a",
+                "action":{"queries":["draft"],"intent":"Check releases"}
+            }},
+            {"type":"provider_native","provider":"openai","item":{
+                "type":"web_search_call","status":"searching","id":"ws_a"
+            }},
+            {"type":"provider_native","provider":"openai","item":{
+                "type":"web_search_call","status":"completed","id":"ws_a",
+                "action":{"type":"search","query":"rust news"}
+            }},
+            {"type":"provider_native","provider":"openai","item":{
+                "type":"web_search_call","status":"completed","id":"ws_b",
+                "action":{"type":"find_in_page","url":"https://example.org/","pattern":"edition"}
+            }}
+        ]}
+    ]))
+    .unwrap();
+    let rows: Vec<_> = jcode_base::session::render_messages(&session)
+        .into_iter()
+        .map(|row| jcode_base::protocol::HistoryMessage {
+            role: row.role,
+            content: row.content,
+            tool_calls: None,
+            tool_data: row.tool_data,
+            response_stats: row.response_stats,
+        })
+        .collect();
+    let mut state = state_with_session();
+    let requests = state.api_request_to_legacy(&json!({"req":"get_history", "id":1}));
+    let Outbound::Legacy(request) = &requests[0] else {
+        panic!("expected history request")
+    };
+    let frames = state.legacy_event_to_api(&json!({"type":"history", "id":request["id"],
+        "messages":rows,"activity":{"is_processing":false}}));
+    let ApiEvent::History { messages, .. } = &frames[0].event else {
+        panic!("expected history")
+    };
+    assert_eq!(messages.len(), 2);
+    let search = messages[0].tool.as_ref().unwrap();
+    assert_eq!(search.id, "ws_a");
+    assert_eq!(
+        search.input,
+        json!({"query":"rust news","intent":"Check releases"})
+    );
+    assert_eq!(messages[0].content, "Searched: rust news");
+    let page = messages[1].tool.as_ref().unwrap();
+    assert_eq!(page.id, "ws_b");
+    assert_eq!(page.input["url"], "https://example.org/");
+    assert_eq!(page.input["pattern"], "edition");
+    assert!(page.input.get("intent").is_none());
+    assert!(matches!(&frames[1].event, ApiEvent::SessionStatus { status, .. } if status == "idle"));
+}
+
+#[test]
 fn text_framing_tools_and_turn_fallback_close_once_without_phantom_messages() {
     let mut state = state_with_session();
     state.legacy_event_to_api(&json!({"type":"text_delta","text":"Checking"}));

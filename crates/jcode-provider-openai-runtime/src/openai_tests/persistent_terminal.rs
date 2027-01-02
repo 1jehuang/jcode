@@ -21,7 +21,7 @@ async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool
     let addr = listener.local_addr().unwrap();
     let user = serde_json::json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":"original"}]});
     let next = serde_json::json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":"next"}]});
-    let assistant = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Working"}]});
+    let assistant = serde_json::json!({"type":"message", "role":"assistant", "phase":"commentary", "content":[{"type":"output_text", "text":"Working"}]});
     let call = serde_json::json!({"type":"function_call", "call_id":"call_wire", "name":"read", "arguments":"{}"});
     let callback =
         serde_json::json!({"type":"function_call_output", "call_id":"call_wire", "output":"done"});
@@ -102,7 +102,7 @@ async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool
         last_input_item_hashes: persistent_ws_input_item_hashes(std::slice::from_ref(&user)),
         last_response_output: Vec::new(),
     })));
-    let (tx, _rx) = mpsc::channel(100);
+    let (tx, mut rx) = mpsc::channel(100);
     let mut input = vec![user, next];
     tokio::time::timeout(Duration::from_secs(3), async {
         for turn in 0..2 {
@@ -128,6 +128,19 @@ async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool
                 PersistentWsResult::Success
             ));
             if turn == 0 {
+                // A commentary stop would make the agent discard this call,
+                // leaving the socket with an unanswered tool and no usable delta.
+                let mut completed_calls = Vec::new();
+                let mut stops = Vec::new();
+                while let Ok(event) = rx.try_recv() {
+                    match event.unwrap() {
+                        StreamEvent::ToolUseEndFor { id } => completed_calls.push(id),
+                        StreamEvent::MessageEnd { stop_reason } => stops.push(stop_reason),
+                        _ => {}
+                    }
+                }
+                assert_eq!(completed_calls, ["call_wire"]);
+                assert_eq!(stops, [None]);
                 assert_eq!(
                     state
                         .lock()

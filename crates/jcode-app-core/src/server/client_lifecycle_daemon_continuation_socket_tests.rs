@@ -3,6 +3,15 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
+#[path = "client_lifecycle_tests/hosted_reopen.rs"]
+mod hosted_reopen;
+
+#[path = "client_lifecycle_tests/mobile_close.rs"]
+mod mobile_close;
+
+#[path = "client_lifecycle_tests/video_delivery.rs"]
+mod video_delivery;
+
 #[derive(Clone, Default)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
@@ -157,7 +166,7 @@ fn daemon_connections(
 }
 
 fn daemon_connections_with_state(
-    provider: ContinuationProvider,
+    provider: impl Provider + Clone + 'static,
     sessions: SessionAgents,
     client_connections: Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
     swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
@@ -176,7 +185,6 @@ fn daemon_connections_with_state(
     let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
     let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (swarm_event_tx, _) = broadcast::channel(8);
-    let (global_event_tx, _) = broadcast::channel(8);
     let global_is_processing = Arc::new(RwLock::new(false));
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
@@ -186,7 +194,6 @@ fn daemon_connections_with_state(
         let task = tokio::spawn(handle_client(
             server,
             sessions.clone(),
-            global_event_tx.clone(),
             Arc::new(provider.clone()),
             global_is_processing.clone(),
             global_session_id.clone(),
@@ -231,6 +238,120 @@ async fn receive_session_id(reader: &mut BufReader<crate::transport::ReadHalf>) 
             _ => {}
         }
     }
+}
+
+#[tokio::test]
+async fn require_live_subscribe_rejects_saved_and_missing_targets_without_a_fallback() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let root = home._home.path();
+    let mut saved = crate::session::Session::create(None, Some("disk only".into()));
+    saved.working_dir = Some(root.display().to_string());
+    saved.save().unwrap();
+    assert!(crate::session::session_exists(&saved.id));
+    let sessions = SessionAgents::default();
+    let connect = daemon_connections(Default::default(), sessions.clone());
+    for (target, cwd) in [
+        (Some(saved.id.as_str()), None),
+        (Some(saved.id.as_str()), Some(root)),
+        (Some("session_missing"), Some(root)),
+        (None, Some(root)),
+    ] {
+        let (task, mut reader, mut writer) = connect();
+        send(
+            &mut writer,
+            json!({"type":"subscribe", "id":1, "require_live":true,
+                "target_session_id":target, "working_dir":cwd}),
+        )
+        .await;
+        // Rejection precedes even the Ack sent by a provisional connection.
+        let event = receive(&mut reader).await;
+        assert!(
+            matches!(event, ServerEvent::Error { id: 1, ref message, .. }
+            if message.starts_with("Unknown session")),
+            "{event:?}"
+        );
+        drop((reader, writer));
+        task.await.unwrap().unwrap();
+        assert!(sessions.read().await.is_empty());
+    }
+
+    // Ordinary Subscribe still restores the same transcript. A live-only
+    // subscriber on the same daemon must then share exactly that agent.
+    let (owner, mut reader, mut writer) = connect();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":2, "target_session_id":saved.id}),
+    )
+    .await;
+    assert_eq!(receive_session_id(&mut reader).await, saved.id);
+    let agent = sessions.read().await[&saved.id].clone();
+    let (viewer, mut rx, mut tx) = connect();
+    send(&mut tx, json!({"type":"ping", "id":3})).await;
+    assert!(
+        matches!(receive(&mut rx).await, ServerEvent::Pong { capabilities, .. }
+        if capabilities.iter().any(|cap| cap == "live_attach"))
+    );
+    send(
+        &mut tx,
+        json!({"type":"subscribe", "id":4, "target_session_id":saved.id, "require_live":true}),
+    )
+    .await;
+    assert_eq!(receive_session_id(&mut rx).await, saved.id);
+    assert!(Arc::ptr_eq(&agent, &sessions.read().await[&saved.id]));
+    drop((rx, tx));
+    viewer.await.unwrap().unwrap();
+    drop((reader, writer));
+    owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn require_live_subscribe_cannot_restore_after_the_target_disappears() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let mut saved = crate::session::Session::create(None, Some("live then gone".into()));
+    saved.working_dir = Some(home._home.path().display().to_string());
+    saved.save().unwrap();
+    let id = saved.id.clone();
+    let agent = Agent::new_with_session(
+        Arc::new(ContinuationProvider::default()),
+        Registry::empty(),
+        saved,
+        None,
+    );
+    let sessions = SessionAgents::default();
+    sessions
+        .register_new(id.clone(), Arc::new(Mutex::new(agent)))
+        .await
+        .unwrap();
+    // Ack proves initial cwd resolution saw the live agent. Hold its resume
+    // gate until the agent is gone, leaving a valid transcript on disk.
+    let gate = sessions.reserve(&id).await;
+    let (task, mut reader, mut writer) = daemon_connections(Default::default(), sessions.clone())();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":1, "target_session_id":id,
+            "require_live":true, "continue_on_disconnect":true}),
+    )
+    .await;
+    assert!(matches!(
+        receive(&mut reader).await,
+        ServerEvent::Ack { id: 1 }
+    ));
+    assert!(sessions.remove(&id).await.is_some());
+    assert!(crate::session::session_exists(&id));
+    drop(gate);
+    assert!(
+        matches!(receive(&mut reader).await, ServerEvent::Error { id: 1, message, .. }
+        if message == format!("Unknown session '{id}': not live on this server"))
+    );
+    drop((reader, writer));
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("an unclaimed placeholder must not enter reconnect grace")
+        .unwrap()
+        .unwrap();
+    assert!(sessions.read().await.is_empty());
 }
 
 #[tokio::test]

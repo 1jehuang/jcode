@@ -3,7 +3,7 @@ use super::{
     get_font_size,
 };
 #[cfg(feature = "renderer")]
-use super::{RenderConfig, SVG_FONT_DB, Theme};
+use super::{RenderStageBreakdown, SVG_FONT_DB};
 #[cfg(feature = "renderer")]
 use std::path::Path;
 
@@ -79,251 +79,77 @@ pub(super) fn normalize_render_target_width(width: f64) -> u32 {
     rounded.clamp(400, DEFAULT_RENDER_WIDTH)
 }
 
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-pub(super) fn extract_xml_attribute<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
-    let pattern = format!(" {attr}=\"");
-    let start = tag.find(&pattern)? + pattern.len();
-    let end = tag[start..].find('"')? + start;
-    Some(&tag[start..end])
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-pub(super) fn parse_svg_length(value: &str) -> Option<f32> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.ends_with('%') {
-        return None;
-    }
-    let normalized = trimmed.strip_suffix("px").unwrap_or(trimmed);
-    let parsed = normalized.parse::<f32>().ok()?;
-    if parsed.is_finite() && parsed > 0.0 {
-        Some(parsed)
-    } else {
-        None
-    }
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-pub(super) fn parse_svg_viewbox_size(tag: &str) -> Option<(f32, f32)> {
-    let viewbox = extract_xml_attribute(tag, "viewBox")?;
-    let mut parts = viewbox.split_whitespace();
-    let _min_x = parts.next()?.parse::<f32>().ok()?;
-    let _min_y = parts.next()?.parse::<f32>().ok()?;
-    let width = parts.next()?.parse::<f32>().ok()?;
-    let height = parts.next()?.parse::<f32>().ok()?;
-    if width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0 {
-        Some((width, height))
-    } else {
-        None
-    }
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-pub(super) fn parse_svg_explicit_size(tag: &str) -> Option<(f32, f32)> {
-    let width = parse_svg_length(extract_xml_attribute(tag, "width")?)?;
-    let height = parse_svg_length(extract_xml_attribute(tag, "height")?)?;
-    Some((width, height))
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-fn format_svg_length(value: f32) -> String {
-    let mut out = format!("{:.3}", value.max(1.0));
-    while out.ends_with('0') {
-        out.pop();
-    }
-    if out.ends_with('.') {
-        out.pop();
-    }
-    out
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-pub(super) fn set_xml_attribute(tag: &str, attr: &str, value: &str) -> String {
-    let pattern = format!(" {attr}=\"");
-    if let Some(start) = tag.find(&pattern) {
-        let value_start = start + pattern.len();
-        if let Some(end_rel) = tag[value_start..].find('"') {
-            let value_end = value_start + end_rel;
-            let mut updated = String::with_capacity(tag.len() + value.len());
-            updated.push_str(&tag[..value_start]);
-            updated.push_str(value);
-            updated.push_str(&tag[value_end..]);
-            return updated;
-        }
-    }
-
-    let insert_pos = tag.rfind('>').unwrap_or(tag.len());
-    let mut updated = String::with_capacity(tag.len() + attr.len() + value.len() + 4);
-    updated.push_str(&tag[..insert_pos]);
-    updated.push_str(&format!(" {attr}=\"{value}\""));
-    updated.push_str(&tag[insert_pos..]);
-    updated
-}
-
-#[cfg(all(
-    feature = "renderer",
-    not(all(feature = "mmdr-size-api", mmdr_size_api_available))
-))]
-pub(super) fn retarget_svg_for_png(svg: &str, target_width: f64, target_height: f64) -> String {
-    let Some(start) = svg.find("<svg") else {
-        return svg.to_string();
-    };
-    let Some(end_rel) = svg[start..].find('>') else {
-        return svg.to_string();
-    };
-    let end = start + end_rel;
-    let root_tag = &svg[start..=end];
-
-    let (resolved_width, resolved_height) = parse_svg_viewbox_size(root_tag)
-        .or_else(|| parse_svg_explicit_size(root_tag))
-        .map(|(width, height)| {
-            let target_width = target_width.max(1.0) as f32;
-            let target_height = target_height.max(1.0) as f32;
-            let width_scale = target_width / width.max(1.0);
-            let height_scale = target_height / height.max(1.0);
-            let scale = width_scale.min(height_scale).max(0.0001);
-            let output_width = (width * scale).max(1.0);
-            let output_height = (height * scale).max(1.0);
-            (output_width, output_height)
-        })
-        .unwrap_or_else(|| (target_width.max(1.0) as f32, target_height.max(1.0) as f32));
-
-    let root_tag = set_xml_attribute(root_tag, "width", &format_svg_length(resolved_width));
-    let root_tag = set_xml_attribute(&root_tag, "height", &format_svg_length(resolved_height));
-
-    let mut updated = String::with_capacity(svg.len() - (end + 1 - start) + root_tag.len());
-    updated.push_str(&svg[..start]);
-    updated.push_str(&root_tag);
-    updated.push_str(&svg[end + 1..]);
-    updated
-}
+// Form emits a light SVG with a page background. Match Mobile's dark ink
+// palette when needed, but leave the terminal canvas transparent. Select
+// shapes, not string literals: label text is never interpreted as markup.
+#[cfg(feature = "renderer")]
+const TERMINAL_STYLE: &str = r#"
+    svg > rect { fill: none; }
+    text { font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas,
+                        'Liberation Mono', 'DejaVu Sans Mono', monospace; }
+"#;
 
 #[cfg(feature = "renderer")]
-fn primary_font_family(fonts: &str) -> String {
-    fonts
-        .split(',')
-        .map(|s| s.trim().trim_matches('"'))
-        .find(|s| !s.is_empty())
-        .unwrap_or("Inter")
-        .to_string()
-}
+const DARK_STYLE: &str = r#"
+    text { fill: #edf2f9; }
+    polyline { stroke: #acbdd1; }
+    marker path { fill: #acbdd1; }
+    g[data-label] rect { fill: #101216; stroke: #425168; }
+    g[data-node] rect { fill: #17283d; stroke: #81aee0; }
+    g[data-node] polygon { fill: #3a2c16; stroke: #e3b96f; }
+    g[data-node] rect[rx], circle { fill: #112f2c; stroke: #5dc7b7; }
+"#;
 
-/// Pick the first family in the comma-separated `fonts` list that is actually
-/// present in `db`, so usvg's default-font fallback resolves to an installed
-/// face. Generic CSS keywords (sans-serif, etc.) are skipped. Falls back to the
-/// first listed family when none are installed (preserving prior behavior).
+/// Rasterize only the fixed Form writer's output, not user-supplied XML.
+/// Form's SVG pixel dimensions are four times its logical viewBox. Fit the
+/// natural page *before* allocating so even a very long label is bounded by
+/// the terminal target and never letterboxed into a larger placeholder.
 #[cfg(feature = "renderer")]
-fn primary_font_family_in_db(fonts: &str, db: &usvg::fontdb::Database) -> String {
-    const GENERIC: [&str; 6] = [
-        "ui-sans-serif",
-        "system-ui",
-        "-apple-system",
-        "sans-serif",
-        "serif",
-        "monospace",
-    ];
-    let mut first_specific: Option<String> = None;
-    for family in fonts.split(',').map(|s| s.trim().trim_matches('"')) {
-        if family.is_empty() || GENERIC.contains(&family) {
-            continue;
-        }
-        if first_specific.is_none() {
-            first_specific = Some(family.to_string());
-        }
-        let query = usvg::fontdb::Query {
-            families: &[usvg::fontdb::Family::Name(family)],
-            ..usvg::fontdb::Query::default()
-        };
-        if db.query(&query).is_some() {
-            return family.to_string();
-        }
-    }
-    first_specific.unwrap_or_else(|| primary_font_family(fonts))
-}
-
-#[cfg(feature = "renderer")]
-fn parse_hex_color_for_png(input: &str) -> Option<resvg::tiny_skia::Color> {
-    let color = input.trim();
-    let hex = color.strip_prefix('#')?;
-    let (r, g, b, a) = match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?;
-            let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?;
-            let b = u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?;
-            (r, g, b, 255)
-        }
-        4 => {
-            let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?;
-            let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?;
-            let b = u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?;
-            let a = u8::from_str_radix(&hex[3..4].repeat(2), 16).ok()?;
-            (r, g, b, a)
-        }
-        6 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            (r, g, b, 255)
-        }
-        8 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-            (r, g, b, a)
-        }
-        _ => return None,
-    };
-    resvg::tiny_skia::Color::from_rgba8(r, g, b, a).into()
-}
-
-#[cfg(feature = "renderer")]
-pub(super) fn write_output_png_cached_fonts(
+pub(super) fn write_form_png(
     svg: &str,
     output: &Path,
-    render_cfg: &RenderConfig,
-    theme: &Theme,
-) -> anyhow::Result<()> {
-    let opt = usvg::Options {
-        font_family: primary_font_family_in_db(&theme.font_family, &SVG_FONT_DB),
-        default_size: usvg::Size::from_wh(render_cfg.width, render_cfg.height)
-            .or_else(|| usvg::Size::from_wh(800.0, 600.0))
-            .ok_or_else(|| anyhow::anyhow!("invalid mermaid render size"))?,
+    target: (u32, u32),
+    light: bool,
+) -> anyhow::Result<RenderStageBreakdown> {
+    use anyhow::Context;
+    use resvg::tiny_skia::{Pixmap, Transform};
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let mut style = TERMINAL_STYLE.to_owned();
+    if !light {
+        style.push_str(DARK_STYLE);
+    }
+    let options = usvg::Options {
         fontdb: SVG_FONT_DB.clone(),
+        style_sheet: Some(style),
         ..Default::default()
     };
+    let tree = usvg::Tree::from_str(svg, &options)?;
+    let size = tree.size();
+    let bounds =
+        usvg::Size::from_wh(target.0 as f32, target.1 as f32).context("invalid diagram size")?;
+    let fitted = size.scale_to(bounds);
+    let scale = fitted.width() / size.width();
+    let fitted = fitted.to_int_size();
+    let svg_ms = start.elapsed().as_secs_f32() * 1000.0;
 
-    let tree = usvg::Tree::from_str(svg, &opt)?;
-    let size = tree.size().to_int_size();
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
-        .ok_or_else(|| anyhow::anyhow!("Failed to allocate pixmap"))?;
-    if let Some(color) = parse_hex_color_for_png(&theme.background) {
-        pixmap.fill(color);
-    }
-
-    let mut pixmap_mut = pixmap.as_mut();
+    let start = Instant::now();
+    let mut pixmap = Pixmap::new(fitted.width(), fitted.height())
+        .context("failed to allocate diagram pixmap")?;
     resvg::render(
         &tree,
-        resvg::tiny_skia::Transform::default(),
-        &mut pixmap_mut,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
     );
     pixmap.save_png(output)?;
-    Ok(())
+    Ok(RenderStageBreakdown {
+        svg_ms,
+        png_ms: start.elapsed().as_secs_f32() * 1000.0,
+        measured_width: fitted.width(),
+        measured_height: fitted.height(),
+        viewbox_width: (size.width() / 4.0) as u32,
+        viewbox_height: (size.height() / 4.0) as u32,
+        ..Default::default()
+    })
 }

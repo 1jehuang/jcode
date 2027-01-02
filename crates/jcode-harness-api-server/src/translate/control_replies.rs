@@ -39,6 +39,14 @@ pub(super) enum SimpleKind {
 }
 
 impl BridgeState {
+    /// Context writes have no model turn. Only a matching persistence event
+    /// or rejection resolves the request, even on a turn-scoped connection.
+    pub(super) fn take_context_request(&mut self, id: u64) -> Option<u64> {
+        self.pending_no_reply_message_id
+            .take_if(|(pending_id, _)| *pending_id == id)
+            .map(|(_, api_id)| api_id)
+    }
+
     /// A rejected control is not a failed model turn. Preserve streaming state
     /// and correlate only its request, retiring its completion bookkeeping.
     pub(super) fn control_error_reply(&mut self, id: u64, event: &Value) -> Option<ServerFrame> {

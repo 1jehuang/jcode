@@ -57,19 +57,9 @@ impl Drop for EnvVarGuard {
     }
 }
 
+// app_config_dir uses this per-test sandbox before any platform config path.
 fn test_config_dir(temp: &TempDir) -> std::path::PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        temp.path().join("Library").join("Application Support")
-    }
-    #[cfg(target_os = "windows")]
-    {
-        temp.path().join("AppData").join("Roaming")
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        temp.path().to_path_buf()
-    }
+    temp.path().join("config")
 }
 
 fn write_test_api_key(temp: &TempDir, env_file: &str, env_key: &str, value: &str) {
@@ -79,7 +69,7 @@ fn write_test_api_key(temp: &TempDir, env_file: &str, env_key: &str, value: &str
         .expect("write test api key");
 }
 
-fn isolate_openrouter_autodetect_env() -> Vec<EnvVarGuard> {
+pub(super) fn isolate_openrouter_autodetect_env() -> Vec<EnvVarGuard> {
     let mut guards = vec![
         EnvVarGuard::remove("JCODE_OPENROUTER_API_BASE"),
         EnvVarGuard::remove("JCODE_OPENROUTER_API_KEY_NAME"),
@@ -1011,6 +1001,7 @@ fn test_configured_api_base_rejects_insecure_http_remote() {
 fn autodetects_single_saved_openai_compatible_profile() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp dir");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", temp.path());
     let _home = EnvVarGuard::set("HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
@@ -1036,6 +1027,7 @@ fn autodetects_single_saved_openai_compatible_profile() {
 fn autodetects_single_saved_local_openai_compatible_profile() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp dir");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", temp.path());
     let _home = EnvVarGuard::set("HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
@@ -1132,6 +1124,7 @@ fn openrouter_transport_state_distinguishes_runtime_identities() {
 fn does_not_guess_when_multiple_saved_openai_compatible_profiles_exist() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp dir");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", temp.path());
     let _home = EnvVarGuard::set("HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
@@ -1166,6 +1159,7 @@ fn does_not_guess_when_multiple_saved_openai_compatible_profiles_exist() {
 fn autodetected_profile_seeds_default_model_and_cache_namespace() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp dir");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", temp.path());
     let _home = EnvVarGuard::set("HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
@@ -1251,10 +1245,11 @@ fn make_endpoint(name: &str, throughput: f64, uptime: f64, cache: bool, cost: f6
     }
 }
 
-fn make_provider() -> OpenRouterProvider {
+pub(super) fn make_provider() -> OpenRouterProvider {
     OpenRouterProvider {
         client: jcode_provider_core::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+        catalog_default: CatalogDefault::new(true),
         reasoning_effort: Arc::new(RwLock::new(None)),
         api_base: DEFAULT_API_BASE.to_string(),
         auth: Arc::new(|| {
@@ -1290,6 +1285,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
     OpenRouterProvider {
         client: jcode_provider_core::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+        catalog_default: CatalogDefault::default(),
         reasoning_effort: Arc::new(RwLock::new(None)),
         api_base: "https://compat.example.test/v1".to_string(),
         auth: Arc::new(|| {
@@ -1350,33 +1346,13 @@ fn spawn_single_response_models_server(body: &'static str) -> (String, mpsc::Rec
 }
 
 fn spawn_single_response_chat_server() -> (String, mpsc::Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
-    let addr = listener.local_addr().expect("fake provider addr");
-    let (request_tx, request_rx) = mpsc::channel();
-
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept fake provider request");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("set read timeout");
-        let mut request = vec![0u8; 16384];
-        let n = stream.read(&mut request).unwrap_or(0);
-        let request = String::from_utf8_lossy(&request[..n]).into_owned();
-        let _ = request_tx.send(request);
-
-        let body = "data: [DONE]\n\n";
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write fake provider response");
-    });
-
-    (format!("http://{addr}/v1"), request_rx)
+    spawn_chat_server_with_body("data: [DONE]\n\n")
 }
+
+use compatible_usage_tests::spawn_chat_server_with_body;
+
+#[path = "compatible_usage_tests.rs"]
+mod compatible_usage_tests;
 
 #[test]
 fn direct_deepseek_profile_exposes_max_reasoning_effort() {
@@ -2250,6 +2226,7 @@ fn named_profile_context_window_survives_provider_qualified_model() {
 fn named_openai_compatible_loads_api_key_from_env_file() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp dir");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", temp.path());
     let _home = EnvVarGuard::set("HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
@@ -3091,6 +3068,7 @@ fn midstream_transport_fault_emits_retry_rollback_before_replay() {
             Arc::new(Mutex::new(None)),
             "test-model".to_string(),
             false,
+            None,
         )
         .await;
 

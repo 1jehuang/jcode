@@ -328,15 +328,22 @@ impl ResponsesStream {
                 if let Some(usage) = response.get("usage") {
                     let input_tokens = usage.get("input_tokens").and_then(Value::as_u64);
                     let output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
-                    if input_tokens.is_some() || output_tokens.is_some() {
+                    let cache_read_input_tokens = usage
+                        .pointer("/input_tokens_details/cached_tokens")
+                        .and_then(Value::as_u64);
+                    let cache_creation_input_tokens = usage
+                        .pointer("/input_tokens_details/cache_write_tokens")
+                        .and_then(Value::as_u64);
+                    if input_tokens.is_some()
+                        || output_tokens.is_some()
+                        || cache_read_input_tokens.is_some()
+                        || cache_creation_input_tokens.is_some()
+                    {
                         self.pending.push(StreamEvent::TokenUsage {
                             input_tokens,
                             output_tokens,
-                            cache_read_input_tokens: usage
-                                .get("input_tokens_details")
-                                .and_then(|details| details.get("cached_tokens"))
-                                .and_then(Value::as_u64),
-                            cache_creation_input_tokens: None,
+                            cache_read_input_tokens,
+                            cache_creation_input_tokens,
                         });
                     }
                 }

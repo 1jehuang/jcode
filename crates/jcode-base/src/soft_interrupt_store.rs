@@ -80,6 +80,31 @@ fn path_for_session(session_id: &str) -> Result<PathBuf> {
     Ok(dir_path()?.join(format!("{}.json", session_id)))
 }
 
+/// A client-only relay upgrade must not consume or arm a saved prompt.
+/// Read just the primary file, without the normal backup recovery path.
+pub fn passive_snapshot(session_id: &str) -> Result<Vec<SoftInterruptMessage>> {
+    let path = path_for_session(session_id)?;
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(meta) if meta.is_file() => (),
+        _ => anyhow::bail!("Invalid saved interrupt file"),
+    }
+    let saved: Vec<PersistedSoftInterrupt> = serde_json::from_slice(&std::fs::read(path)?)?;
+    anyhow::ensure!(
+        saved.iter().all(|item| {
+            matches!(
+                item.source,
+                PersistedSoftInterruptSource::BackgroundTask
+                    | PersistedSoftInterruptSource::FileActivity
+            ) && !item.urgent
+                && item.images.is_empty()
+                && item.client_id.is_none()
+        }),
+        "Saved interrupts need review"
+    );
+    Ok(saved.into_iter().map(Into::into).collect())
+}
+
 pub fn load(session_id: &str) -> Result<Vec<SoftInterruptMessage>> {
     let path = path_for_session(session_id)?;
     if !path.exists() {

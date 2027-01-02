@@ -1,5 +1,14 @@
 use super::*;
 
+// Ratatui filters control graphemes when painting, but Line::width counts
+// them. Compute the same widths for wrapped segments and their source rows.
+pub(super) fn rendered_row_width(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .map(|span| ui::line_display_width(&span.content))
+        .sum()
+}
+
 pub(super) fn semantic_swarm_line_text(plain: &str) -> (String, usize) {
     let trimmed = plain.trim_start_matches(' ');
     if let Some(rest) = trimmed.strip_prefix("│ ") {
@@ -22,8 +31,7 @@ pub(super) fn map_display_lines_to_logical_lines(
 
     for line in display_lines {
         while logical_idx < logical_plain_lines.len() {
-            let logical_width =
-                unicode_width::UnicodeWidthStr::width(logical_plain_lines[logical_idx].as_str());
+            let logical_width = ui::line_display_width(&logical_plain_lines[logical_idx]);
             if logical_col < logical_width || logical_width == 0 {
                 break;
             }
@@ -32,8 +40,8 @@ pub(super) fn map_display_lines_to_logical_lines(
         }
 
         let logical_text = logical_plain_lines.get(logical_idx)?;
-        let logical_width = unicode_width::UnicodeWidthStr::width(logical_text.as_str());
-        let display_width = line.width();
+        let logical_width = ui::line_display_width(logical_text);
+        let display_width = rendered_row_width(line);
         let remaining = logical_width.saturating_sub(logical_col);
         if display_width > remaining {
             return None;

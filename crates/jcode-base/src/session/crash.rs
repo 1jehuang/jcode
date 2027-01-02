@@ -302,8 +302,8 @@ impl SessionHeader {
 ///
 /// Uses a fast O(n) scan of `~/.jcode/active_pids/` (typically 0-5 files)
 /// instead of scanning the full sessions directory (tens of thousands).
-/// Each file in active_pids/ contains a PID; if that PID is dead, the
-/// session crashed. We then load only those specific session files.
+/// A dead owner may have had idle as well as streaming sessions. Close the
+/// idle ones and report only interrupted sessions to the startup hint.
 ///
 /// Falls back to the legacy directory scan if active_pids/ doesn't exist
 /// (first run after upgrade).
@@ -369,6 +369,9 @@ fn find_crashed_via_pid_files() -> Option<Vec<(String, String)>> {
                     session.mark_closed();
                 }
                 let _ = session.save();
+                if !matches!(session.status, SessionStatus::Crashed { .. }) {
+                    continue;
+                }
                 let ts = session.last_active_at.unwrap_or(session.updated_at);
                 if ts <= cutoff {
                     continue;

@@ -80,7 +80,11 @@ def refresh(*, tag, message_id, webhook_url, repository, token):
     if content is None:
         content = announcements.format_message(tag=tag, name=release.get('name') or tag,
                                                body=body, url=url)
-    request('PATCH', {'content': content, 'flags': 4, 'allowed_mentions': {'parse': []}})
+    payload = {'content': content, 'allowed_mentions': {'parse': []}}
+    # SUPPRESS_EMBEDS would also hide a stable release's reviewed comparisons.
+    if not is_stable or announcements.gallery.RECEIPT not in body:
+        payload['flags'] = 4
+    request('PATCH', payload)
 
 
 if __name__ == '__main__':

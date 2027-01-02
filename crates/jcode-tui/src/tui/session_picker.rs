@@ -29,6 +29,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Label for the first-run suggested review action.
@@ -265,7 +266,7 @@ struct PreviewRenderCache {
     wrapped_lines: Vec<Line<'static>>,
     image_regions: Vec<jcode_tui_messages::ImageRegion>,
     /// (wrapped line index, display number, text) for every user prompt.
-    user_prompt_markers: Vec<(usize, usize, String)>,
+    user_prompt_markers: Vec<(usize, usize, Arc<str>)>,
     /// Whether the content overflows and a scrollbar column is reserved.
     show_scrollbar: bool,
     /// First wrapped-line index that contains a highlighted search match, if

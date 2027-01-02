@@ -485,6 +485,18 @@ fn missing_cache_telemetry_never_reports() {
 }
 
 #[test]
+fn completed_request_without_reusable_tokens_retires_the_previous_prefix() {
+    for read in [None, Some(0)] {
+        let mut monitor = KvCacheMonitor::new();
+        warm(&mut monitor);
+        monitor.begin_request(route(), sig(&[10, 11, 12]));
+        assert_eq!(monitor.finish_request(0, read).is_some(), read.is_some());
+        monitor.begin_request(route(), sig(&[10, 11, 12, 13]));
+        assert_eq!(monitor.finish_request(52_000, Some(0)), None);
+    }
+}
+
+#[test]
 fn native_compaction_zero_read_is_an_expected_refresh() {
     let mut monitor = KvCacheMonitor::new();
     monitor.begin_request(route(), sig(&[10, 11]));

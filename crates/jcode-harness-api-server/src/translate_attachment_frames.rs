@@ -76,3 +76,67 @@ impl BridgeState {
         }))
     }
 }
+
+impl BridgeState {
+    // This is attachment control, never part of a turn stream. Do
+    // not forward during a switch or infer the target from focus.
+    pub(super) fn mobile_close(&self, event: &Value) -> Vec<ServerFrame> {
+        let Some(name) = &self.client_name else {
+            return vec![];
+        };
+        let (Some(session_id), Some(expires_at_ms)) = (
+            event["session_id"].as_str(),
+            event["expires_at_ms"].as_u64(),
+        ) else {
+            return vec![];
+        };
+        if !name
+            .split('/')
+            .skip(1)
+            .any(|part| part == "mobile_session_close_v1")
+            || name.split('/').any(|part| part == "global-events")
+            || session_id.is_empty()
+            || self.session_id.as_deref() != Some(session_id)
+            || self.pending_attach_id.is_some()
+            || self.pending_fork_id.is_some()
+            || self
+                .pending_simple
+                .iter()
+                .any(|(_, _, kind)| *kind == SimpleKind::Detach)
+            || self.observed_turn_active
+            || self.pending_message_id.is_some()
+            || self.pending_no_reply_message_id.is_some()
+            || !self.pending_soft_interrupt_ids.is_empty()
+            || !(1..=15_000).contains(&expires_at_ms.saturating_sub(Self::now_ms()))
+        {
+            return vec![];
+        }
+        vec![ServerFrame::event(ApiEvent::MobileSessionCloseRequested {
+            session_id: session_id.to_owned(),
+            expires_at_ms,
+        })]
+    }
+
+    pub(super) fn peer_message(&mut self, event: &Value) -> Vec<ServerFrame> {
+        // The daemon excludes the sender. Its peer event has no session
+        // id, so never guess which attachment owns it during a switch.
+        let (Some(session_id), Some(content)) =
+            (self.session_id.as_deref(), event["content"].as_str())
+        else {
+            return vec![];
+        };
+        if self.pending_attach_id.is_some() || session_id.is_empty() || content.trim().is_empty() {
+            return vec![];
+        }
+        // Older daemons have no turn_started. Observe completion even
+        // if the turn ends before any assistant output arrives.
+        if !self.turn_fence.scoped() {
+            self.observed_turn_active = true;
+            self.activity_version += 1;
+        }
+        vec![ServerFrame::event(ApiEvent::PeerUserMessage {
+            session_id: session_id.into(),
+            content: content.into(),
+        })]
+    }
+}

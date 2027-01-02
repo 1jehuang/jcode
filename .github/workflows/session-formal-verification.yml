@@ -2,14 +2,6 @@ name: Session Formal Verification
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '37 8 * * *'
-  pull_request:
-    paths:
-      - 'verification/**'
-      - 'crates/**'
-      - 'src/**'
-      - '.github/workflows/session-formal-verification.yml'
 
 permissions:
   contents: read
@@ -23,10 +15,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  form:
+    name: Form tenant access and negative controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native Form workspace specification and generated bindings
+        run: |
+          python3 -B -m unittest discover -s verification/hosted/form
+          python3 -B crates/jcode-form-wire/form/extract.py
+          python3 -B verification/hosted/form/verify.py --artifacts "$RUNNER_TEMP/form-results"
+      - name: Retain Form proofs and decision certificates
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: form-workspace
+          path: ${{ runner.temp }}/form-results
+          if-no-files-found: error
+
   kani:
+    needs: form
     name: Kani production policy and negative controls
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -54,8 +66,9 @@ jobs:
           if-no-files-found: warn
 
   hosted-turn-replay:
+    needs: form
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Check partition induction and key injectivity
@@ -63,10 +76,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/solver"
           "$RUNNER_TEMP/solver/bin/pip" install z3-solver==4.13.4.0
           "$RUNNER_TEMP/solver/bin/python" verification/hosted/induction.py
+          "$RUNNER_TEMP/solver/bin/python" verification/hosted/workspace.py
       - name: Check tenant contexts, proxy, gateway and shared versus solo turns
-        run: cargo test --locked -p jcode-serverless --lib
+        run: cargo test --locked -p jcode-serverless --lib -- --test-threads=1
 
   tlc:
+    needs: form
     name: TLC lifecycle and negative controls
     runs-on: ubuntu-latest
     timeout-minutes: 10

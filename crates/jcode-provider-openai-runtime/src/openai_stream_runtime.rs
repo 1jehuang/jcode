@@ -200,7 +200,7 @@ fn bind_requested_service_tier(event: &mut StreamEvent, request_tier: &Option<St
 
 #[path = "openai_usage_recording.rs"]
 mod openai_usage_recording;
-use openai_usage_recording::OAuthUsageRecorder;
+pub(crate) use openai_usage_recording::UsageRecorder;
 
 #[path = "openai_rate_limit_format.rs"]
 mod openai_rate_limit_format;
@@ -406,7 +406,7 @@ fn routing_header_log_fields(headers: &reqwest::header::HeaderMap) -> Vec<(&'sta
 /// Stream the response from OpenAI API
 #[path = "openai_stream_http.rs"]
 mod http;
-pub(super) use http::{stream_response, stream_response_explicit};
+pub(super) use http::{TenantHttp, stream_response, stream_response_explicit};
 
 /// Result of trying to continue on a persistent WebSocket connection
 pub(super) enum PersistentWsResult {
@@ -1057,7 +1057,7 @@ async fn continue_persistent_ws_locked(
         *guard = None;
         return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&send_credentials, request);
+    let mut usage_recorder = UsageRecorder::capture(&send_credentials, request);
     let ws_send_timeout = effective_https_idle_timeout(&continuation_request);
     if let Err(e) = send_websocket_frame(
         &mut state.ws_stream,
@@ -1079,7 +1079,7 @@ async fn continue_persistent_ws_locked(
     ));
 
     // Stream the response, extracting the new response_id
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -1218,7 +1218,7 @@ async fn continue_persistent_ws_locked(
 
                 if let Some(mut event) = parse_openai_response_event(
                     &text,
-                    &mut saw_text_delta,
+                    &mut response_text,
                     &mut saw_thinking_delta,
                     &mut streaming_tool_calls,
                     &mut completed_tool_items,
@@ -1244,7 +1244,7 @@ async fn continue_persistent_ws_locked(
                         let _ = tx.send(Ok(event)).await;
                         return PersistentWsResult::TerminalError;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1268,7 +1268,7 @@ async fn continue_persistent_ws_locked(
                     if matches!(event, StreamEvent::MessageEnd { .. }) {
                         saw_response_completed = true;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1482,7 +1482,7 @@ async fn stream_response_websocket_authenticated(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, request);
+    let mut usage_recorder = UsageRecorder::capture(&creds, request);
     let catalog_scope = OpenAIProvider::catalog_scope_for(&creds);
     let ws_request = openai_websocket_prewarm::websocket_request(
         &creds,
@@ -1595,7 +1595,7 @@ async fn stream_response_websocket_authenticated(
         request_input_stats.log_fields(),
     ));
 
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -1723,7 +1723,7 @@ async fn stream_response_websocket_authenticated(
                     };
                     if let Some(mut event) = parse_openai_response_event(
                         &text,
-                        &mut saw_text_delta,
+                        &mut response_text,
                         &mut saw_thinking_delta,
                         &mut streaming_tool_calls,
                         &mut completed_tool_items,
@@ -1756,7 +1756,7 @@ async fn stream_response_websocket_authenticated(
                             let _ = tx.send(Ok(event)).await;
                             return Ok(());
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,
@@ -1798,7 +1798,7 @@ async fn stream_response_websocket_authenticated(
                         if matches!(event, StreamEvent::MessageEnd { .. }) {
                             saw_response_completed = true;
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,

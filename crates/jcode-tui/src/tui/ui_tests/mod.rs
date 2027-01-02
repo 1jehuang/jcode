@@ -5,6 +5,7 @@ mod cloud_directories;
 mod codemode_preview;
 mod compact_agent_dms;
 mod preview_redraw_schedule;
+mod provider_block;
 mod queued_reminders;
 mod release_screenshots;
 mod resume_parity;
@@ -18,6 +19,10 @@ mod picker_chrome_parity;
 /// serialize against every other rendering test, not just each other (#593).
 fn viewport_snapshot_test_lock() -> crate::tui::ui::RenderStateTestGuard {
     crate::tui::ui::render_state_test_lock()
+}
+
+fn wrapped_row_texts(body: &PreparedMessages) -> Vec<String> {
+    body.wrapped_lines.iter().map(line_plain_text).collect()
 }
 
 #[test]

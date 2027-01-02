@@ -8,7 +8,11 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_PARALLEL: usize = 10;
+pub(super) const MAX_PARALLEL: usize = 10;
+
+pub(super) fn subcall_label(index: usize, tool: &str) -> String {
+    format!("batch-{}-{tool}", index + 1)
+}
 
 const BATCH_DESCRIPTION: &str = "Run independent tool calls in parallel (1-10). Each tool_calls entry contains tool, intent, and the tool's normal arguments as sibling fields. Do not batch dependent calls or nest batch.";
 
@@ -48,7 +52,7 @@ fn ordered_batch_subcalls(
         .iter()
         .map(|(i, tool_name, parameters)| {
             let tool_call = running.get(i).cloned().unwrap_or_else(|| ToolCall {
-                id: format!("batch-{}-{}", i + 1, tool_name),
+                id: subcall_label(*i, tool_name),
                 name: tool_name.clone(),
                 input: parameters.clone(),
                 intent: ToolCall::intent_from_input(parameters),
@@ -239,13 +243,17 @@ impl Tool for BatchTool {
             })
             .collect();
 
+        // Validate the entire group before a sibling can run on the old worker.
+        for (_, name, input) in &subcalls {
+            super::env::check_subcall(&ctx.session_id, name, input)?;
+        }
         let mut running: HashMap<usize, ToolCall> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
                 (
                     *i,
                     ToolCall {
-                        id: format!("batch-{}-{}", i + 1, tool_name),
+                        id: subcall_label(*i, tool_name),
                         name: tool_name.clone(),
                         input: parameters.clone(),
                         intent: ToolCall::intent_from_input(parameters),
@@ -277,7 +285,7 @@ impl Tool for BatchTool {
                 let i = *i;
                 let tool_name = tool_name.clone();
                 let parameters = parameters.clone();
-                let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
+                let sub_ctx = ctx.for_subcall(subcall_label(i, &tool_name));
                 let stopped = &stopped;
                 async move {
                     let result = if stopped.load(Ordering::Acquire) {
@@ -347,13 +355,22 @@ impl Tool for BatchTool {
                         output.push_str(&out.output);
                     }
                 }
-                Err(e) => {
+                Err(mut e) => {
                     error_count += 1;
-                    if e.is::<super::remote_exec::UnknownToolOutcome>() {
+                    output.push_str(&format!("Error: {e}"));
+                    if let Some(lost) = e.downcast_mut::<super::remote_exec::UnknownToolOutcome>() {
                         uncertain.push(format!("{} ({tool_name})", i + 1));
+                        // Only Code Mode supplies a bounded report of gateway-owned
+                        // handoffs. A worker's partial may name an unreachable device
+                        // task. Keep the script IDs in the failed receipt, not Display.
+                        if tool_name == "codemode"
+                            && let Some(report) = lost.take_partial()
+                        {
+                            output.push('\n');
+                            output.push_str(&report.output);
+                        }
                     }
-                    failed_tools.push(tool_name.clone());
-                    output.push_str(&format!("Error: {}", e));
+                    failed_tools.push(tool_name);
                 }
             }
             output.push_str("\n\n");

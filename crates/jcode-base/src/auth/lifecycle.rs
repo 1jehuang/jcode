@@ -1,10 +1,9 @@
 use crate::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
-use crate::provider::ModelRoute;
 use crate::provider::activation::{ProviderActivation, RuntimeProviderId};
+use crate::provider::{ModelRoute, copilot::selectable_route};
 use jcode_provider_core::ActiveProvider;
 
-#[path = "model_routing_policy.rs"]
-mod model_routing_policy;
+use jcode_provider_core::model_routing_policy::{self, normalize_model_for_preference};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuthActivationRequest {
@@ -102,6 +101,32 @@ impl AuthCatalogInvariantReport {
     }
 }
 
+/// Picker rows may carry a routing prefix while the selected runtime reports
+/// the upstream model ID. Accept a prefix only if the typed route reproduces
+/// it, never by stripping arbitrary tags from private or Bedrock model IDs.
+fn route_has_model(route: &ModelRoute, model: &str) -> bool {
+    if route.model == model {
+        return true;
+    }
+    if model
+        .split_once(':')
+        .is_some_and(|(_, id)| id == route.model)
+    {
+        return crate::provider::RouteSelection::from_model_route(route).routed_model_spec()
+            == model;
+    }
+    if route
+        .model
+        .split_once(':')
+        .is_some_and(|(_, id)| id == model)
+    {
+        let mut selection = crate::provider::RouteSelection::from_model_route(route);
+        selection.model = model.to_owned();
+        return selection.routed_model_spec() == route.model;
+    }
+    false
+}
+
 pub fn validate_catalog_invariants(
     activation: &AuthActivationResult,
     selected_model: Option<&str>,
@@ -117,11 +142,13 @@ pub fn validate_catalog_invariants(
 
     let matching_routes = routes
         .iter()
-        .filter(|route| route.available && route_matches_activation(route, activation))
+        .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
-    let selected_model_matches_provider_route = selected_model
-        .as_ref()
-        .is_some_and(|selected| matching_routes.iter().any(|route| route.model == *selected));
+    let selected_model_matches_provider_route = selected_model.as_ref().is_some_and(|selected| {
+        matching_routes
+            .iter()
+            .any(|route| route_has_model(route, selected))
+    });
     let route_sample = matching_routes
         .iter()
         .take(5)
@@ -139,34 +166,79 @@ pub fn validate_catalog_invariants(
     }
 }
 
+fn local_route_requires_selection(route: &ModelRoute) -> bool {
+    let profile_id = crate::provider::MultiProvider::openai_compatible_profile_id_from_route(
+        &route.api_method,
+        &route.provider,
+    )
+    .unwrap_or(&route.api_method);
+    crate::provider_catalog::local_model_requires_selection(profile_id, &route.model)
+}
+
 pub fn provider_model_to_select_after_auth(
     activation: &AuthActivationResult,
     selected_model: Option<&str>,
     routes: &[ModelRoute],
 ) -> Option<String> {
-    let matching_routes = routes
+    let mut matching_routes = routes
         .iter()
-        .filter(|route| route.available && route_matches_activation(route, activation))
+        .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
-    if matching_routes.is_empty() {
-        return None;
-    }
-
     let selected_model = selected_model
         .map(str::trim)
         .filter(|model| !model.is_empty());
     if let Some(selected) = selected_model
-        && matching_routes.iter().any(|route| route.model == selected)
+        && let Some(current) = matching_routes
+            .iter()
+            .find(|route| route_has_model(route, selected))
     {
+        // Keep an explicit choice, but a same-named model on another
+        // provider is not permission to switch to Ollama Cloud.
+        if local_route_requires_selection(current) {
+            return None;
+        }
         let same_model_wrong_route_exists = routes.iter().any(|route| {
-            route.available
-                && route.model == selected
+            selectable_route(route)
+                && route_has_model(route, selected)
                 && !route_matches_activation(route, activation)
         });
         if same_model_wrong_route_exists {
-            return Some(selected.to_string());
+            return Some(current.model.clone());
         }
         return None;
+    }
+
+    // This must also cover the activation hint and catalog-order fallback.
+    matching_routes.retain(|route| !local_route_requires_selection(route));
+    if matching_routes.is_empty() {
+        return None;
+    }
+
+    // Pins above may explicitly opt into e.g. a global inference profile.
+    // A login, in contrast, must not silently expand the user's geography.
+    if activation.provider_id.as_deref() == Some("bedrock") {
+        let region = crate::provider::bedrock::BedrockProvider::configured_region();
+        matching_routes.retain(|route| {
+            crate::provider::bedrock::BedrockProvider::is_default_model_eligible(
+                &route.model,
+                region.as_deref(),
+            )
+        });
+    }
+
+    // A built-in profile's activation hint can be older than a newly refreshed
+    // snapshot. Only consider models available on this exact endpoint.
+    if let Some(provider_id) = activation.provider_id.as_deref()
+        && crate::provider_catalog::profile_uses_catalog_default(provider_id)
+        && let Some(newest) = preferred_model_for_provider(
+            provider_id,
+            &matching_routes
+                .iter()
+                .map(|r| r.model.as_str())
+                .collect::<Vec<_>>(),
+        )
+    {
+        return Some(newest);
     }
 
     if let Some(activated_model) = activation
@@ -176,7 +248,7 @@ pub fn provider_model_to_select_after_auth(
         .filter(|model| !model.is_empty())
         && matching_routes
             .iter()
-            .any(|route| route.model == activated_model)
+            .any(|route| route_has_model(route, activated_model))
     {
         return Some(activated_model.to_string());
     }
@@ -190,11 +262,7 @@ pub fn provider_model_to_select_after_auth(
     // route; ties and unranked providers preserve catalog order.
     let orders = provider_preferred_model_orders(activation);
     if !orders.is_empty() {
-        // 1. Auto-promote a brand-new frontier release that is not yet in the
-        //    curated list. Model ids in these families encode their version
-        //    (`gpt-5.5`, `claude-opus-4-8`), so a strictly-newer *pure* flagship
-        //    id (no cheap/specialized suffix) should become the default the day
-        //    it ships, without waiting for a code change.
+        // 1. Rank both bundled and newly discovered general flagships.
         if let Some(newer) = newest_frontier_release(activation, &matching_routes) {
             return Some(newer);
         }
@@ -203,18 +271,6 @@ pub fn provider_model_to_select_after_auth(
             .iter()
             .min_by_key(|route| preferred_model_rank(orders, &route.model))
             .map(|route| route.model.clone());
-    }
-
-    if let Some(provider_id) = activation.provider_id.as_deref()
-        && let Some(newest_model) =
-            crate::provider_catalog::newest_released_model_for_openai_compatible_profile(
-                provider_id,
-            )
-        && matching_routes
-            .iter()
-            .any(|route| route.model == newest_model)
-    {
-        return Some(newest_model);
     }
 
     matching_routes.first().map(|route| route.model.clone())
@@ -234,19 +290,27 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     // `config.provider.default_model` is persisted by the model picker as a
     // full model spec that may carry an explicit provider/credential prefix
     // (e.g. `claude-oauth:claude-sonnet-5`, issue: default model reverts to
-    // Opus after /login or /refresh-model-list). `route.model` is always the
-    // bare id, so compare against the prefix-stripped form or this branch
+    // Opus after /login or /refresh-model-list). Most rows use the bare ID,
+    // so compare against the prefix-stripped form or this branch
     // never matches and silently falls through to the flagship-first
     // fallback below.
     let configured_bare = configured_model.map(|model| {
+        // Keep tags on bare local IDs and strip only this profile's prefix.
+        // A pin for a different transport must not authorize a cloud route.
+        if let Some(profile @ ("ollama" | "lmstudio")) = activation.provider_id.as_deref() {
+            return model
+                .split_once(':')
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(profile))
+                .map_or(model, |(_, id)| id);
+        }
         jcode_provider_core::selection::explicit_model_provider_prefix(model)
             .map(|(_, _, bare)| bare)
             .unwrap_or(model)
     });
     if let Some(configured) = configured_bare
         && routes.iter().any(|route| {
-            route.available
-                && route.model == configured
+            selectable_route(route)
+                && route_has_model(route, configured)
                 && route_matches_activation(route, activation)
         })
         && selected_model.map(str::trim) != Some(configured)
@@ -271,8 +335,7 @@ pub fn preferred_model_for_provider(provider_id: &str, models: &[&str]) -> Optio
     let provider_id = normalized_auth_provider_id(Some(provider_id))
         .map(str::to_string)
         .unwrap_or_else(|| provider_id.trim().to_ascii_lowercase());
-    crate::provider_catalog::newest_released_model_for_openai_compatible_profile(&provider_id)
-        .filter(|newest| models.contains(&newest.as_str()))
+    crate::provider_catalog::newest_eligible_profile_model(&provider_id, Some(models))
 }
 
 /// Curated-order part of [`preferred_model_for_provider`]: new-release
@@ -298,6 +361,7 @@ pub fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -> Optio
             usage: None,
             cheapness: None,
         })
+        .filter(selectable_route)
         .collect();
     let route_refs: Vec<&ModelRoute> = routes.iter().collect();
     if let Some(newer) = newest_frontier_release(&activation, &route_refs) {
@@ -331,6 +395,56 @@ pub fn default_model_for_provider(provider_id: &str) -> Option<&'static str> {
     }
 }
 
+/// Cross-provider account switches must choose from the target login, not a
+/// sibling's possibly more generous catalog. Older workers only expose a
+/// single unqualified OAuth catalog. A same-provider switch keeps its model.
+pub fn default_model_for_saved_account(
+    provider_id: &str,
+    label: &str,
+    configured: Option<&str>,
+    routes: &[ModelRoute],
+) -> Option<String> {
+    let method = match provider_id {
+        "claude" => "claude-oauth",
+        "openai" => "openai-oauth",
+        _ => return None,
+    };
+    let target = format!("{method}@{label}");
+    let scoped = routes.iter().any(|r| {
+        r.api_method
+            .split_once('@')
+            .is_some_and(|(m, _)| m == method)
+    });
+    let catalog = if scoped { &target } else { method };
+    let models: Vec<_> = routes
+        .iter()
+        .filter(|r| r.api_method == catalog && selectable_route(r))
+        .map(|r| r.model.as_str())
+        .collect();
+    if models.is_empty() && routes.iter().any(|r| r.api_method == catalog) {
+        return None;
+    }
+    let configured = configured.and_then(|spec| {
+        if let Some((key, model)) = spec.trim().split_once(':')
+            && jcode_provider_core::oauth_account_label(key).is_some()
+        {
+            return (key == target).then_some(model);
+        }
+        Some(spec)
+    });
+    let configured = super::account_pool::model_for_route(configured, method);
+    let pinned = configured
+        .as_deref()
+        .and_then(|s| s.split_once(':'))
+        .map(|(_, model)| model);
+    pinned
+        .filter(|m| !m.is_empty() && (models.is_empty() || models.contains(m)))
+        .map(str::to_owned)
+        .or_else(|| ranked_flagship_for_provider(provider_id, &models))
+        .or_else(|| models.first().map(|m| (*m).to_owned()))
+        .or_else(|| default_model_for_provider(provider_id).map(str::to_owned))
+}
+
 /// Predict the provider and model a first session will use once onboarding
 /// finishes with these logins (already connected plus selected imports).
 /// Mirrors the strongest-route choice the runtime applies after an import
@@ -345,7 +459,7 @@ pub fn onboarding_default_selection(provider_ids: &[&str]) -> Option<(String, St
                 model: model.to_string(),
                 provider: id.trim().to_string(),
                 api_method: jcode_provider_core::AuthRoute::parse(id)
-                    .map_or("", |r| r.route_api_method())
+                    .map_or(id.trim(), |r| r.route_api_method())
                     .to_owned(),
                 available: true,
                 detail: String::new(),
@@ -373,16 +487,56 @@ pub fn globally_preferred_default_route(routes: &[ModelRoute]) -> Option<ModelRo
     // is cooling down. Explicit picker and API-only routes remain available.
     let openai_login = routes.iter().any(|r| r.api_method_kind() == OpenAIOAuth);
     let claude_login = routes.iter().any(|r| r.api_method_kind() == ClaudeOAuth);
-    routes
-        .iter()
-        .enumerate()
-        .filter(|(_, route)| {
-            route.available
-                && match route.api_method_kind() {
-                    OpenAIApiKey => !openai_login,
-                    AnthropicApiKey => !claude_login,
-                    _ => true,
+    let mut logins = std::collections::HashMap::<&str, Vec<(usize, &ModelRoute)>>::new();
+    let region = std::cell::OnceCell::new();
+    for (index, route) in routes.iter().enumerate() {
+        if !selectable_route(route)
+            || !crate::provider::is_listable_model_name(&route.model)
+            || local_route_requires_selection(route)
+        {
+            continue;
+        }
+        match route.api_method_kind() {
+            OpenAIApiKey if openai_login => continue,
+            AnthropicApiKey if claude_login => continue,
+            jcode_provider_core::ModelRouteApiMethod::Bedrock => {
+                use crate::provider::bedrock::BedrockProvider;
+                let region = region.get_or_init(BedrockProvider::configured_region);
+                if !BedrockProvider::is_default_model_eligible(&route.model, region.as_deref()) {
+                    continue;
                 }
+            }
+            _ => {}
+        }
+        logins
+            .entry(&route.api_method)
+            .or_default()
+            .push((index, route));
+    }
+
+    // Rank *within* each login first. The cross-vendor order alone knows
+    // nothing about e.g. Gemini Pro vs Flash or a proxy's release timestamps.
+    logins
+        .into_values()
+        .filter_map(|group| {
+            let first = group[0].1;
+            let provider = match first.api_method_kind() {
+                ClaudeOAuth => Some("claude".to_owned()),
+                OpenAIOAuth => Some("openai".to_owned()),
+                _ => jcode_provider_core::route_pool_key_for_provider(
+                    &first.api_method,
+                    &first.provider,
+                ),
+            };
+            if let Some(provider) = provider {
+                let models: Vec<_> = group.iter().map(|(_, r)| r.model.as_str()).collect();
+                if let Some(winner) = preferred_model_for_provider(&provider, &models) {
+                    return group.into_iter().find(|(_, r)| r.model == winner);
+                }
+            }
+            group
+                .into_iter()
+                .min_by_key(|(_, route)| globally_preferred_model_rank(&route.model))
         })
         .min_by_key(|(catalog_index, route)| {
             (globally_preferred_model_rank(&route.model), *catalog_index)
@@ -392,45 +546,23 @@ pub fn globally_preferred_default_route(routes: &[ModelRoute]) -> Option<ModelRo
 
 fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     let normalized = normalize_model_for_preference(model);
-    let openai_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_OPENAI_MODEL);
-    let claude_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_CLAUDE_MODEL);
-
-    // Future discovered GPT flagships rank ahead of the bundled default,
-    // exactly as they do for provider/account fallback selection.
     let generation = jcode_provider_core::model_generation_rank(model);
-    let default_generation =
-        jcode_provider_core::model_generation_rank(jcode_provider_core::DEFAULT_OPENAI_MODEL);
-    let newer_gpt = model_routing_policy::parse_gpt_frontier_version(&normalized).is_some()
-        && generation < default_generation;
-    if newer_gpt || normalized == openai_default {
-        return (0, generation);
+    // Keep the existing cross-provider preference (Sol 5.6 or newer, then
+    // Claude, then older GPTs), but never pin a particular release to the
+    // top of its family. This also works when the newest login is unavailable.
+    if generation != usize::MAX {
+        if normalized.starts_with("claude-") {
+            return (1, generation);
+        }
+        if normalized.starts_with("gpt-") {
+            let preferred = model_routing_policy::parse_gpt_frontier_version(&normalized)
+                .is_some_and(|v| version_cmp(&v, &[5, 6]).is_gt())
+                || matches!(normalized.as_str(), "gpt-5.6-sol" | "gpt-5.6");
+            return (if preferred { 0 } else { 2 }, generation);
+        }
     }
-    // Previous OpenAI flagship profile, then the clean release id some catalogs
-    // expose instead of jcode's Sol route. Both still outrank the Claude default.
-    if normalized == "gpt-5.6-sol" {
-        return (1, 0);
-    }
-    if normalized == "gpt-5.6" {
-        return (1, 1);
-    }
-    if normalized == claude_default {
-        return (2, 0);
-    }
-    if let Some(position) = normalized_preference_order(crate::provider::ALL_CLAUDE_MODELS)
-        .iter()
-        .position(|candidate| *candidate == normalized)
-    {
-        return (3, position);
-    }
-    if let Some(position) = normalized_preference_order(crate::provider::ALL_OPENAI_MODELS)
-        .iter()
-        .position(|candidate| *candidate == normalized)
-    {
-        return (4, position);
-    }
-
     // Unknown provider families retain catalog order as the final fallback.
-    (5, usize::MAX)
+    (3, usize::MAX)
 }
 
 /// Curated flagship-first order for Bedrock-hosted models. Bedrock ids carry a
@@ -482,7 +614,7 @@ const ALL_GEMINI_MODELS: &[&str] = &[
     "gemini-1.5-flash",
 ];
 
-/// Curated flagship-first order for Grok (Grok Build subscription). Newer
+/// Curated flagship-first order for Grok (subscription and key). Newer
 /// bare `grok-N.M` releases auto-promote via [`frontier_families`]; `code`/
 /// `fast` variants never do.
 const ALL_GROK_MODELS: &[&str] = &["grok-4.7", "grok-4.6", "grok-4.5", "grok-code-fast-1"];
@@ -491,7 +623,7 @@ const ALL_GROK_MODELS: &[&str] = &["grok-4.7", "grok-4.6", "grok-4.5", "grok-cod
 /// an arbitrary matching route after a login. Each inner slice is one curated
 /// family ordered best-first; earlier families outrank later ones. Returns an
 /// empty slice for providers without a curated order (local OpenAI-compatible,
-/// raw OpenRouter, ...), which preserves live-catalog order.
+/// etc.), which can still use their endpoint's release timestamps.
 ///
 /// Copilot and Cursor proxy Claude/OpenAI models under their bare canonical ids
 /// (`copilot:claude-opus-4-8`), so they share the same "catalog lists the cheap
@@ -508,18 +640,23 @@ fn provider_preferred_model_orders(
         Some("openai") | Some("openai-api") => &[crate::provider::ALL_OPENAI_MODELS],
         // OpenRouter also proxies both families (`anthropic/claude-opus-5.5`,
         // `openai/gpt-6-astra`); the vendor prefix is stripped before ranking.
-        Some("copilot") | Some("cursor") | Some("openrouter") => &[
+        Some("cursor") => &[
+            &[crate::provider::cursor::DEFAULT_MODEL],
             crate::provider::ALL_CLAUDE_MODELS,
             crate::provider::ALL_OPENAI_MODELS,
         ],
-        Some("grok-build") => &[ALL_GROK_MODELS],
+        Some("copilot") | Some("openrouter") => &[
+            crate::provider::ALL_CLAUDE_MODELS,
+            crate::provider::ALL_OPENAI_MODELS,
+        ],
+        Some("grok-build" | "xai") => &[ALL_GROK_MODELS],
         Some("bedrock") => &[ALL_BEDROCK_MODELS],
         // Azure hosts the OpenAI family.
         Some("azure-openai") => &[crate::provider::ALL_OPENAI_MODELS],
         // Gemini (Code Assist OAuth) serves Gemini models; Antigravity defaults
         // to Gemini 4 Neon Low and falls back to the general Gemini order when
         // an account only exposes legacy Gemini 3/2.5 models.
-        Some("gemini") => &[ALL_GEMINI_MODELS],
+        Some("gemini" | "gemini-api") => &[ALL_GEMINI_MODELS],
         Some("antigravity") => &[ALL_ANTIGRAVITY_MODELS, ALL_GEMINI_MODELS],
         _ => &[],
     }
@@ -530,12 +667,15 @@ fn provider_preferred_model_orders(
 /// outranks a later one, and within a tier the curated position decides.
 /// Unknown models sort last so they only win when nothing curated matches.
 fn preferred_model_rank(orders: &[&'static [&'static str]], model: &str) -> usize {
+    normalized_model_rank(orders, &normalize_model_for_preference(model))
+}
+
+fn normalized_model_rank(orders: &[&'static [&'static str]], normalized: &str) -> usize {
     const TIER_STRIDE: usize = 10_000;
-    let normalized = normalize_model_for_preference(model);
     for (tier, order) in orders.iter().enumerate() {
         if let Some(position) = normalized_preference_order(order)
             .iter()
-            .position(|candidate| *candidate == normalized)
+            .position(|candidate| candidate == normalized)
         {
             return tier * TIER_STRIDE + position;
         }
@@ -571,85 +711,6 @@ fn normalized_preference_order(order: &'static [&'static str]) -> std::sync::Arc
     normalized
 }
 
-/// Normalize a model id for flagship-preference comparison: lowercase, drop a
-/// `[1m]` long-context suffix, strip a trailing 8-digit `-YYYYMMDD` date so live
-/// dated ids (`claude-haiku-4-5-20251001`) match bare canonical ids
-/// (`claude-haiku-4-5`), and strip hosted-vendor prefixes/suffixes so Bedrock and
-/// proxy ids line up with the curated bare ids.
-///
-/// Examples:
-///   `us.anthropic.claude-opus-4-20250514-v1:0` -> `claude-opus-4`
-///   `anthropic.claude-3-5-sonnet-20241022-v2:0` -> `claude-3-5-sonnet`
-///   `accounts/fireworks/models/qwen3-coder` -> `qwen3-coder`
-///   `models/gemini-3-pro-preview` -> `gemini-3-pro`
-fn normalize_model_for_preference(model: &str) -> String {
-    let mut id = jcode_provider_core::model_id::canonical(model);
-
-    // Drop a `/`-qualified path prefix (`accounts/x/models/y`, `models/gemini`).
-    if let Some(idx) = id.rfind('/') {
-        id = id[idx + 1..].to_string();
-    }
-
-    // Drop a trailing Bedrock version tag (`-v1:0`, `-v2:0`, `:0`).
-    if let Some(idx) = id.find(":0") {
-        id = id[..idx].to_string();
-    }
-    if let Some(stripped) = strip_trailing_bedrock_version(&id) {
-        id = stripped;
-    }
-
-    // Drop a trailing release-date suffix.
-    id = jcode_provider_core::model_id::strip_date_suffix(&id).to_string();
-
-    // Drop a trailing `-preview`/`-exp`/`-latest` marketing suffix so Gemini
-    // preview ids match their canonical family entry.
-    for suffix in ["-preview", "-exp", "-latest"] {
-        if let Some(base) = id.strip_suffix(suffix) {
-            id = base.to_string();
-        }
-    }
-
-    // Drop a leading hosted-vendor segment (`anthropic.`, `us.anthropic.`,
-    // `meta.`, `amazon.`, `mistral.`) so `anthropic.claude-opus-4` matches the
-    // curated `claude-opus-4`. Keep `amazon.nova`/`meta.llama`/`mistral.` whole
-    // because those families are listed with their vendor prefix in
-    // `ALL_BEDROCK_MODELS`; only strip the region + the redundant `anthropic.`.
-    id = strip_bedrock_region_prefix(&id);
-    if let Some(rest) = id.strip_prefix("anthropic.") {
-        id = rest.to_string();
-    }
-
-    // Copilot and OpenRouter spell Claude releases with dots
-    // (`claude-opus-4.6`) while the curated catalog uses hyphens
-    // (`claude-opus-4-6`). Without this, dotted ids never match the curated
-    // order and Copilot/Desktop fall back to arbitrary catalog order.
-    if id.starts_with("claude-") {
-        id = id.replace('.', "-");
-    }
-
-    id
-}
-
-/// Strip a leading Bedrock region routing segment (`us.`, `eu.`, `apac.`,
-/// `us-gov.`) from a model id.
-fn strip_bedrock_region_prefix(id: &str) -> String {
-    for region in ["us-gov.", "us.", "eu.", "apac.", "ap.", "global."] {
-        if let Some(rest) = id.strip_prefix(region) {
-            return rest.to_string();
-        }
-    }
-    id.to_string()
-}
-
-/// Strip a trailing Bedrock version tag like `-v1`, `-v2` (after the `:0` has
-/// already been removed). Returns `None` when there is no such tag.
-fn strip_trailing_bedrock_version(id: &str) -> Option<String> {
-    let (head, tail) = id.rsplit_once('-')?;
-    let is_version_tag =
-        tail.len() >= 2 && tail.starts_with('v') && tail[1..].chars().all(|c| c.is_ascii_digit());
-    is_version_tag.then(|| head.to_string())
-}
-
 /// A parsed "frontier flagship" model id: its family prefix (e.g. `claude-opus`
 /// or `gpt`) plus an ordered version vector parsed from the trailing numeric
 /// components, used to compare releases within a family.
@@ -659,32 +720,18 @@ fn strip_trailing_bedrock_version(id: &str) -> Option<String> {
 /// `flash`, `codex`, `pro`,
 /// `chat`, ...) are rejected so a new cheap/specialized model never auto-promotes
 /// over the flagship.
+#[cfg(test)]
 struct FrontierModel {
     family: String,
     version: Vec<u64>,
 }
 
-/// Tier/specialization words that disqualify an id from frontier auto-promotion
-/// for the default (Claude/OpenAI-style) families. These mark cheaper or
-/// non-default variants that must never outrank a clean flagship id purely
-/// because they share a (possibly higher) version number.
-///
-/// NOTE: this list is used for families whose flagship id is *bare* (no tier
-/// word), e.g. `claude-opus-4-8`, `gpt-5.5`. Named GPT profiles have a separate
-/// production eligibility policy in `model_routing_policy`. Families like Gemini,
-/// whose flagship id contains a tier word (`gemini-3-pro`), use a family-specific rule instead
-/// (see [`frontier_families`]).
-const NON_FLAGSHIP_TIER_WORDS: &[&str] = &[
-    "mini", "nano", "haiku", "flash", "lite", "small", "tiny", "instant", "codex", "pro", "chat",
-    "audio", "realtime", "image", "tts", "embed", "search", "guard", "deep", "thinking",
-];
-
 /// One frontier-eligible family: the canonical id prefix to match (after
 /// [`normalize_model_for_preference`]) and, optionally, a required flagship tier
 /// token that must be present (e.g. Gemini's `pro`). When `flagship_token` is
 /// `Some`, version parsing ignores that token and rejects any *other* trailing
-/// word; when `None`, the id must be bare (Claude/OpenAI style) and is rejected
-/// if it contains any [`NON_FLAGSHIP_TIER_WORDS`].
+/// word. The other families require numeric releases, except for general GPT
+/// profiles recognized by the shared routing policy.
 #[derive(Clone, Copy)]
 struct FrontierFamily {
     prefix: &'static str,
@@ -719,16 +766,22 @@ fn frontier_families(activation: &AuthActivationResult) -> &'static [FrontierFam
         prefix: "grok",
         flagship_token: None,
     };
+    const COMPOSER: FrontierFamily = FrontierFamily {
+        prefix: "composer",
+        flagship_token: None,
+    };
     match activation.provider_id.as_deref() {
         Some("claude") | Some("claude-api") => &[CLAUDE, FABLE],
         Some("openai") | Some("openai-api") | Some("azure-openai") => &[GPT],
-        // Copilot/Cursor proxy both families under canonical ids.
-        Some("copilot") | Some("cursor") | Some("openrouter") => &[CLAUDE, FABLE, GPT],
-        Some("grok-build") => &[GROK],
+        // Cursor's own Composer is preferred when present. Its proxy routes
+        // use the same ordering as Copilot and OpenRouter otherwise.
+        Some("cursor") => &[COMPOSER, CLAUDE, FABLE, GPT],
+        Some("copilot") | Some("openrouter") => &[CLAUDE, FABLE, GPT],
+        Some("grok-build" | "xai") => &[GROK],
         // Bedrock hosts Claude under `anthropic.claude-opus-...` (prefix stripped
         // by normalize), so the Claude family applies.
         Some("bedrock") => &[CLAUDE],
-        Some("gemini") => &[GEMINI],
+        Some("gemini" | "gemini-api") => &[GEMINI],
         Some("antigravity") => &[GEMINI_NEON, GEMINI],
         _ => &[],
     }
@@ -754,16 +807,9 @@ fn parse_frontier_version_for_family(
 
     match family.flagship_token {
         None => {
-            // Bare-flagship family (Claude/OpenAI): reject any tier word, then
-            // require a pure-numeric remainder after the prefix.
-            if !allow_suffix
-                && NON_FLAGSHIP_TIER_WORDS
-                    .iter()
-                    .any(|word| normalized_model.contains(word))
-            {
-                return None;
-            }
-            let remainder = normalized_model[family.prefix.len()..].trim_matches(['-', '.', ' ']);
+            // A numeric remainder rules out every tier suffix for bare
+            // families without scanning a list of known specializations.
+            let remainder = normalized_model[family.prefix.len()..].strip_prefix(['-', '.'])?;
             if !allow_suffix {
                 return parse_version_components(remainder);
             }
@@ -798,10 +844,7 @@ fn parse_frontier_version_for_family(
                     saw_flagship_token = true;
                     continue;
                 }
-                if allow_suffix
-                    && saw_flagship_token
-                    && matches!(part, "low" | "medium" | "high" | "xhigh")
-                {
+                if saw_flagship_token && matches!(part, "low" | "medium" | "high" | "xhigh") {
                     continue;
                 }
                 let number: u64 = part.parse().ok()?; // any other word => reject
@@ -823,8 +866,8 @@ fn parse_version_components(remainder: &str) -> Option<Vec<u64>> {
     }
     let mut version = Vec::new();
     for part in remainder.split(['.', '-']) {
-        if part.is_empty() {
-            continue;
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
         }
         version.push(part.parse::<u64>().ok()?);
     }
@@ -846,105 +889,77 @@ fn version_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-/// Auto-detect a brand-new frontier flagship release among `routes` that is
-/// strictly newer than the curated baseline flagship for the same family, and is
-/// not already the curated #1. Returns the chosen model id, or `None` when the
-/// curated default is still the newest known flagship.
-///
-/// This is the new-release robustness layer: the day Anthropic ships
-/// `claude-opus-4-9` or OpenAI ships `gpt-5.6`, the live catalog will carry it
-/// and it auto-promotes to the post-login default without a code change, while
-/// cheaper/specialized variants are excluded by [`parse_frontier_version_for_family`].
+/// Rank eligible releases within the strongest available flagship family.
+/// A catalog entry can be both bundled and newer than the preferred entry:
+/// comparing against the maximum *bundled* version would suppress exactly
+/// that upgrade. Use curated order for family preferences and version ties.
 fn newest_frontier_release(
     activation: &AuthActivationResult,
     routes: &[&ModelRoute],
 ) -> Option<String> {
+    let orders = provider_preferred_model_orders(activation);
     let families = frontier_families(activation);
     if families.is_empty() {
         return None;
     }
-
-    // Only auto-promote within the strongest frontier family that is actually
-    // present. This prevents a newer lower-priority Opus id from displacing an
-    // available Fable default, while still allowing Opus promotion when Fable is
-    // absent and GPT promotion when Sol is the active quality profile.
-    let active_family = families.iter().copied().find(|family| {
-        routes.iter().any(|route| {
-            let normalized = normalize_model_for_preference(&route.model);
-            parse_frontier_version_for_family(&normalized, *family, true).is_some()
+    let candidates: Vec<_> = routes
+        .iter()
+        .map(|route| {
+            let id = normalize_model_for_preference(&route.model);
+            let rank = normalized_model_rank(orders, &id);
+            (*route, id, rank)
         })
-    })?;
+        .collect();
+    let curated = candidates
+        .iter()
+        .filter(|(_, _, rank)| *rank != usize::MAX)
+        .min_by_key(|(_, _, rank)| *rank);
 
-    // Baseline: the strongest *available* curated release in the active family.
-    // If the preferred profile (for example Sol 5.6) is unavailable, a clean
-    // model at that release may still promote over the next available fallback
-    // (for example GPT 5.5). When no curated route is available at all, fall back
-    // to the shipped catalog baseline so an old unknown id cannot self-promote.
-    let curated_baseline = |family: FrontierFamily| -> Option<Vec<u64>> {
-        let orders = provider_preferred_model_orders(activation);
-        let available_baseline = routes
+    for &family in families {
+        let Some((winner, version, _)) = candidates
             .iter()
-            .filter(|route| preferred_model_rank(orders, &route.model) != usize::MAX)
-            .filter_map(|route| {
-                let normalized = normalize_model_for_preference(&route.model);
-                parse_frontier_version_for_family(&normalized, family, true)
+            .filter_map(|(route, id, rank)| {
+                let version = parse_frontier_version_for_family(id, family, false)?;
+                // Prefer the curated profile at the same release (e.g. Sol over
+                // a bare GPT id), then low effort for newly discovered Neon IDs.
+                let effort = match id.rsplit('-').next() {
+                    Some("low") => 0,
+                    Some("medium") => 1,
+                    Some("high") => 2,
+                    Some("xhigh") => 3,
+                    _ => 4,
+                };
+                Some((route, version, (*rank, effort)))
             })
-            .max_by(|a, b| version_cmp(a, b));
-        available_baseline.or_else(|| {
-            orders
-                .iter()
-                .flat_map(|order| order.iter())
-                .filter_map(|id| {
-                    let normalized = normalize_model_for_preference(id);
-                    parse_frontier_version_for_family(&normalized, family, true)
-                })
-                .max_by(|a, b| version_cmp(a, b))
-        })
-    };
-
-    let mut best: Option<(FrontierModel, String)> = None;
-    for route in routes {
-        let normalized = normalize_model_for_preference(&route.model);
-        let Some(version) = parse_frontier_version_for_family(&normalized, active_family, false)
+            .min_by(|(_, a, ar), (_, b, br)| version_cmp(b, a).then(ar.cmp(br)))
         else {
             continue;
         };
-        let parsed = FrontierModel {
-            family: active_family.prefix.to_string(),
-            version,
-        };
-        // Must strictly beat the curated baseline for its family.
-        let Some(baseline) = curated_baseline(active_family) else {
-            continue;
-        };
-        if version_cmp(&parsed.version, &baseline) != std::cmp::Ordering::Greater {
-            continue;
+        if let Some((_, id, _)) = curated
+            && parse_frontier_version_for_family(id, family, false).is_none()
+            // An older general GPT still beats a newer bundled Pro, Codex
+            // or web-only variant. Those are not competing flagship families.
+            && !(family.prefix == "gpt" && id.starts_with("gpt-"))
+        {
+            // Compare across families at the winner's place in the curated
+            // order, never against the newest *bundled* release. For example,
+            // Opus 4.x belongs below Fable 5, but Opus 5.x belongs above it.
+            let preferred_family = orders
+                .iter()
+                .flat_map(|order| order.iter())
+                .map(|model| normalize_model_for_preference(model))
+                .take_while(|known| known != id)
+                .any(|known| {
+                    parse_frontier_version_for_family(&known, family, true)
+                        .is_some_and(|v| !version_cmp(&version, &v).is_lt())
+                });
+            if !preferred_family {
+                continue;
+            }
         }
-        // Among qualifying releases, keep the highest version (preferring the
-        // strongest family by the order in `families` on ties).
-        let is_better = match &best {
-            None => true,
-            Some((current, _)) => match version_cmp(&parsed.version, &current.version) {
-                std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Equal => {
-                    // Tie on version: prefer the family listed earlier (stronger).
-                    let rank = |fam: &str| {
-                        families
-                            .iter()
-                            .position(|f| f.prefix == fam)
-                            .unwrap_or(usize::MAX)
-                    };
-                    rank(&parsed.family) < rank(&current.family)
-                }
-                std::cmp::Ordering::Less => false,
-            },
-        };
-        if is_better {
-            best = Some((parsed, route.model.clone()));
-        }
+        return Some(winner.model.clone());
     }
-
-    best.map(|(_, model)| model)
+    None
 }
 
 fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResult) -> bool {
@@ -1146,7 +1161,7 @@ mod activation;
 pub use activation::*;
 pub fn model_switch_request_for_provider_id(
     provider_id: Option<&str>,
-    _provider_name: &str,
+    provider_name: &str,
     model: &str,
 ) -> String {
     match normalized_auth_provider_id(provider_id) {
@@ -1163,6 +1178,9 @@ pub fn model_switch_request_for_provider_id(
         Some("openai") => format!("openai-oauth:{}", model),
         Some("openai-api") => format!("openai-api:{}", model),
         Some("openrouter") => format!("openrouter:{}", model),
+        // A relay also offers the same model on native credentials. Do not
+        // turn a subscription login into a bare switch on the current one.
+        Some("jcode") if provider_name == "serverless" => format!("jcode:{model}"),
         Some("jcode") => model.to_string(),
         Some("grok-build") => crate::provider::grok_build_model_spec(model),
         Some("bedrock") => format!("bedrock:{}", model),

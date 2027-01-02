@@ -35,6 +35,53 @@ impl Account {
 }
 
 impl App {
+    pub(super) fn hosted_fallback_account(&self) -> (Option<ResolvedCredential>, Option<&str>) {
+        let selected = self
+            .rate_limit_pending_message
+            .as_ref()
+            .and(self.hosted_failover_source.as_ref())
+            .filter(|_| self.remote_resolved_credential.is_none());
+        (
+            self.remote_resolved_credential
+                .or_else(|| selected.map(|a| a.credential)),
+            self.remote_provider_oauth_account_label
+                .as_deref()
+                .or_else(|| selected.and_then(|a| a.label.as_deref())),
+        )
+    }
+
+    /// Only a fresh inference or rollback invalidates a served account. Keep
+    /// the user's route, pending acknowledgements and picker cursor intact.
+    pub(super) fn expire_hosted_serving(&mut self) {
+        if self.is_replay || !self.is_serverless_session() {
+            return;
+        }
+        self.serving_route = None;
+        self.upstream_provider = None;
+        if self.is_remote {
+            self.clear_hosted_account();
+        }
+    }
+
+    /// The gateway can withdraw an earlier progress credential at the
+    /// terminal, while still confirming a model. Do not erase that model.
+    pub(super) fn clear_hosted_account(&mut self) -> bool {
+        let changed = self.remote_serverless_account_confirmed
+            || self.remote_resolved_credential.is_some()
+            || self.remote_provider_oauth_account_label.is_some()
+            || self.remote_provider_oauth_email.is_some();
+        self.remote_serverless_account_confirmed = false;
+        self.remote_resolved_credential = None;
+        self.remote_provider_oauth_account_label = None;
+        self.remote_provider_oauth_email = None;
+        if changed {
+            self.remote_available_service_tiers = None;
+            crate::tui::ui::prepare::invalidate_header_prep_cache();
+            self.refresh_serverless_account_marker(false);
+        }
+        changed
+    }
+
     pub(super) fn is_serverless_session(&self) -> bool {
         if self.is_remote {
             self.remote_provider_name.as_deref() == Some("serverless")
@@ -112,7 +159,10 @@ impl App {
     }
 
     pub(super) fn same_hosted_route(&self, provider: Option<&str>, model: Option<&str>) -> bool {
-        self.remote_serverless_account_confirmed
+        self.is_serverless_session()
+            && (self.remote_serverless_account_confirmed
+                || self.is_processing
+                || self.remote_turn_fence.diagnostic_identity().is_some())
             && provider.is_none_or(|name| name == "serverless")
             && model.is_none_or(|model| self.remote_provider_model.as_deref() == Some(model))
     }
@@ -151,6 +201,7 @@ impl App {
             return false;
         }
         self.remote_session_facts_provisional = false;
+        self.hosted_failover_source = None;
         self.remote_serverless_account_confirmed = true;
         self.remote_provider_oauth_email = None;
         self.remote_provider_oauth_account_label = next.label;
@@ -188,12 +239,16 @@ impl App {
     }
 
     pub(super) fn refresh_serverless_account_marker(&mut self, opening: bool) {
-        if let Some(key) = self.confirmed_serverless_account_key()
+        if !self.is_serverless_session() {
+            return;
+        }
+        let key = self.confirmed_serverless_account_key();
+        if (key.is_some() || !opening)
             && let Some(picker) = &mut self.inline_interactive_state
             && picker.kind == crate::tui::PickerKind::Account
         {
             for (index, entry) in picker.entries.iter_mut().enumerate() {
-                entry.is_current = entry.account_pool_key().as_ref() == Some(&key);
+                entry.is_current = key.is_some() && entry.account_pool_key() == key;
                 // Once open, the user's cursor, filter and pending choice win.
                 if opening && entry.is_current {
                     picker.selected = index;

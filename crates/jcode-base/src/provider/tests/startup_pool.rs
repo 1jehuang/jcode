@@ -1,6 +1,128 @@
 use super::*;
 
 #[test]
+fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
+    use crate::usage::{
+        self, MultiAccountProviderKind::OpenAI, OpenAIUsageData, OpenAIUsageWindow,
+    };
+    const ROLE: &str = "JCODE_TEST_OPENAI_COLD_QUOTA_ROLE";
+    let run = |role: &str| {
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args(["--exact", "provider::tests::startup_pool::startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery", "--nocapture"])
+            .env(ROLE, role)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{role}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    match jcode_env::var(ROLE).as_deref() {
+        Ok(role @ ("spent" | "healthy")) => {
+            let spent = role == "spent";
+            usage::store_openai_usage(
+                "label:openai-1".into(),
+                OpenAIUsageData {
+                    five_hour: Some(OpenAIUsageWindow {
+                        name: "5-hour window".into(),
+                        usage_ratio: if spent { 1.0 } else { 0.35 },
+                        resets_at: Some("2099-01-02T03:04:05Z".into()),
+                    }),
+                    hard_limit_reached: spent,
+                    fetched_at: Some(
+                        std::time::Instant::now()
+                            - std::time::Duration::from_secs(if spent { 3600 } else { 0 }),
+                    ),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok("launch") => {
+            register_test_external_runtimes();
+            let runtime = enter_test_runtime();
+            let _guard = runtime.enter();
+            let pool = crate::auth::account_pool::AccountPool::load();
+            assert!(!usage::account_known_exhausted(OpenAI, "openai-1"));
+            let before = usage::routing_usage_generation();
+            let router = MultiProvider::new_fast();
+            assert_eq!(router.oauth_account_label().as_deref(), Some("openai-2"));
+            assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
+            assert!(!usage::account_known_exhausted(OpenAI, "openai-2"));
+            assert!(usage::cached_account_usage_snapshot(OpenAI, "openai-1").is_none());
+            let hydrated = usage::routing_usage_generation();
+            assert_ne!(before, hydrated);
+            usage::hydrate_persisted_account_usage();
+            assert_eq!(hydrated, usage::routing_usage_generation());
+            assert!(usage::request_account_exhausted(OpenAI, "openai-1"));
+            models::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-1"),
+                "quota exhausted",
+            );
+            run("healthy");
+            assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
+            assert!(models::request_unavailability("openai", Some("openai-1")).is_none());
+            assert!(!usage::request_account_exhausted(OpenAI, "openai-1"));
+            assert_ne!(hydrated, usage::routing_usage_generation());
+            assert_eq!(
+                router
+                    .fork_for_new_session()
+                    .oauth_account_label()
+                    .as_deref(),
+                Some("openai-1")
+            );
+            assert_eq!(
+                auth::codex::active_account_label().as_deref(),
+                Some("openai-1")
+            );
+            assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
+            models::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-1"),
+                "quota exhausted again",
+            );
+            assert!(models::request_unavailability("openai", Some("openai-1")).is_some());
+            models::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-1"),
+                "401 unauthorized",
+            );
+            run("healthy");
+            usage::hydrate_openai_quota();
+            assert!(
+                models::request_unavailability("openai", Some("openai-1"))
+                    .unwrap()
+                    .starts_with("401 unauthorized")
+            );
+        }
+        _ => with_clean_provider_test_env(|| {
+            for label in ["openai-1", "openai-2"] {
+                auth::codex::upsert_account_from_tokens(
+                    label,
+                    "fixture-access",
+                    "fixture-refresh",
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            auth::codex::set_active_account("openai-1").unwrap();
+            crate::config::Config::set_default_model(None, None).unwrap();
+            crate::auth::account_pool::AccountPool {
+                members: vec!["openai:openai-1".into(), "openai:openai-2".into()],
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+            run("spent");
+            run("launch");
+        }),
+    }
+}
+
+#[test]
 fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() {
     const WORKER: &str = "JCODE_TEST_COLD_QUOTA_ROUTING";
     if jcode_env::var_os(WORKER).is_none() {
@@ -673,6 +795,74 @@ fn startup_pool_compatible_aliases_rotate_only_enrolled_saved_logins() {
 }
 
 #[test]
+fn startup_pool_uses_latest_scoped_opus_without_retargeting_existing_sessions() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _guard = runtime.enter();
+        let label = "claude-1";
+        auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            label: label.into(),
+            access: "fixture-access".into(),
+            refresh: "fixture-refresh".into(),
+            expires: chrono::Utc::now().timestamp_millis() + 86_400_000,
+            email: None,
+            subscription_type: Some("max".into()),
+            scopes: vec![],
+        })
+        .unwrap();
+        auth::claude::set_active_account_override(Some(label.into()));
+        crate::auth::account_pool::AccountPool {
+            members: vec![format!("claude:{label}")],
+            ..Default::default()
+        }
+        .save()
+        .unwrap();
+        external::register_external_provider(external::ANTHROPIC_RUNTIME, || {
+            Arc::new(StubExternalRuntime::new(
+                "anthropic",
+                "Anthropic",
+                "https",
+                &["claude-opus-5-5", "claude-opus-5-6", "claude-opus-72-10"],
+            )) as Arc<dyn Provider>
+        });
+        let discover = |latest: &str| {
+            let catalog = models::parse_anthropic_model_catalog(&serde_json::json!({
+                "data": [
+                    {"id": "claude-opus-5-5", "type": "model"},
+                    {"id": latest, "type": "model"},
+                    {"id": "claude-opus-5-6", "type": "model"},
+                    {"id": "claude-sonnet-99", "type": "model"}
+                ],
+                "has_more": false
+            }));
+            models::populate_anthropic_models_for_scope(
+                "oauth::claude-1",
+                catalog.available_models,
+            );
+        };
+        crate::config::Config::set_default_model(None, None).unwrap();
+        discover("claude-opus-5-6");
+        let existing = MultiProvider::new_fast();
+        assert_eq!(existing.oauth_account_label().as_deref(), Some(label));
+        assert_eq!(existing.model(), "claude-opus-5-6");
+        discover("claude-opus-72-10");
+        assert_eq!(existing.fork_for_new_session().model(), "claude-opus-72-10");
+        assert_eq!(existing.model(), "claude-opus-5-6");
+        {
+            let _model = jcode_env::EnvVarGuard::set("JCODE_ANTHROPIC_MODEL", "claude-opus-5-5");
+            bump_catalog_generation();
+            for _ in 0..2 {
+                let pinned = existing.fork_for_new_session();
+                assert_eq!(pinned.model(), "claude-opus-5-5");
+                assert_eq!(pinned.oauth_account_label().as_deref(), Some(label));
+            }
+        }
+        crate::config::Config::set_default_model(Some("claude-opus-5-5"), Some("claude")).unwrap();
+        assert_eq!(existing.fork_for_new_session().model(), "claude-opus-5-5");
+    });
+}
+
+#[test]
 fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_default() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
@@ -703,6 +893,11 @@ fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_defau
         let router = MultiProvider::new_fast();
         assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(router.model(), "gpt-6.2-astra");
+        {
+            let _model = jcode_env::EnvVarGuard::set("JCODE_OPENAI_MODEL", "gpt-6.1-sol");
+            bump_catalog_generation();
+            assert_eq!(router.fork_for_new_session().model(), "gpt-6.1-sol");
+        }
         crate::config::Config::set_default_model(Some("gpt-6.1-sol"), Some("openai")).unwrap();
         let explicit = MultiProvider::new_fast();
         assert_eq!(explicit.model(), "gpt-6.1-sol");
