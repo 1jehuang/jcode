@@ -924,12 +924,35 @@ impl CopilotModelInfo {
             .filter(|v| !v.is_empty())
             .collect()
     }
+
+    fn limits(&self) -> Option<&CopilotModelLimits> {
+        self.capabilities.as_ref()?.limits.as_ref()
+    }
+
+    /// Input budget Copilot reports for this model: the enforced prompt limit,
+    /// else the advertised context window. `None` when the catalog omits both.
+    pub fn context_limit(&self) -> Option<usize> {
+        let limits = self.limits()?;
+        limits
+            .max_prompt_tokens
+            .or(limits.max_context_window_tokens)
+            .filter(|limit| *limit > 0)
+    }
+
+    /// Output token cap Copilot reports for this model.
+    pub fn output_limit(&self) -> Option<usize> {
+        self.limits()?.max_output_tokens.filter(|limit| *limit > 0)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CopilotModelLimits {
     #[serde(default)]
     pub max_context_window_tokens: Option<usize>,
+    /// The prompt budget Copilot actually enforces; requests above it fail with
+    /// `model_max_prompt_tokens_exceeded` even when the window is larger.
+    #[serde(default)]
+    pub max_prompt_tokens: Option<usize>,
     #[serde(default)]
     pub max_output_tokens: Option<usize>,
 }

@@ -1,6 +1,7 @@
 //! Live model discovery and persistent catalog lifecycle.
 
 use super::*;
+use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub(super) enum ModelSelection {
@@ -58,6 +59,54 @@ pub(super) struct ModelCatalog {
     pub(super) models: Vec<String>,
     pub(super) default: String,
     pub(super) source: CatalogSource,
+    pub(super) limits: ModelLimits,
+}
+
+/// Per-model token limits reported by Copilot's `/models` catalog, keyed by
+/// model id. Missing entries fall back to the static Copilot table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ModelLimits {
+    pub(super) context: HashMap<String, usize>,
+    pub(super) output: HashMap<String, usize>,
+}
+
+impl ModelLimits {
+    pub(super) fn from_live(entries: &[copilot_auth::CopilotModelInfo]) -> Self {
+        let mut limits = Self::default();
+        for entry in entries {
+            if let Some(limit) = entry.context_limit() {
+                limits.context.insert(entry.id.clone(), limit);
+            }
+            if let Some(limit) = entry.output_limit() {
+                limits.output.insert(entry.id.clone(), limit);
+            }
+        }
+        limits
+    }
+
+    /// Publish reported input limits to the shared context-limit cache so every
+    /// consumer (compaction budget, info widget, model switching) sees the cap
+    /// Copilot enforces rather than the static guess. Replaces every earlier
+    /// Copilot entry, so a limit Copilot stops reporting falls back to the
+    /// static table instead of lingering.
+    pub(super) fn publish(&self) {
+        jcode_base::provider::replace_context_limits_with_prefix(
+            &jcode_provider_core::copilot_context_limit_cache_key(""),
+            self.context
+                .iter()
+                .map(|(model, limit)| {
+                    (
+                        jcode_provider_core::copilot_context_limit_cache_key(model),
+                        *limit,
+                    )
+                })
+                .collect(),
+        );
+    }
+
+    pub(super) fn output_limit(&self, model: &str) -> Option<usize> {
+        self.output.get(model).copied()
+    }
 }
 
 impl Default for ModelCatalog {
@@ -66,6 +115,7 @@ impl Default for ModelCatalog {
             models: FALLBACK_MODELS.iter().map(|id| id.to_string()).collect(),
             default: DEFAULT_MODEL.to_owned(),
             source: CatalogSource::None,
+            limits: ModelLimits::default(),
         }
     }
 }
@@ -80,6 +130,7 @@ impl ModelCatalog {
             models,
             default,
             source: CatalogSource::Cached,
+            limits: ModelLimits::default(),
         })
     }
 
@@ -98,6 +149,7 @@ impl ModelCatalog {
             models,
             default,
             source: CatalogSource::Live,
+            limits: ModelLimits::from_live(entries),
         })
     }
 }
@@ -106,6 +158,10 @@ impl ModelCatalog {
 struct PersistedCatalogRef<'a> {
     models: &'a [String],
     fetched_at_rfc3339: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    context_limits: &'a HashMap<String, usize>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    output_limits: &'a HashMap<String, usize>,
 }
 
 impl CopilotApiProvider {
@@ -135,7 +191,16 @@ impl CopilotApiProvider {
             }
         };
         match jcode_base::storage::read_json::<PersistedCatalog>(&path) {
-            Ok(catalog) => ModelCatalog::from_cache(catalog.models),
+            Ok(catalog) => {
+                let limits = ModelLimits {
+                    context: catalog.context_limits,
+                    output: catalog.output_limits,
+                };
+                ModelCatalog::from_cache(catalog.models).map(|cached| {
+                    limits.publish();
+                    ModelCatalog { limits, ..cached }
+                })
+            }
             Err(error) => {
                 jcode_base::logging::debug(&format!(
                     "Model catalog cache {} unavailable: {error}",
@@ -146,7 +211,7 @@ impl CopilotApiProvider {
         }
     }
 
-    pub(super) fn persist_catalog(models: &[String]) {
+    pub(super) fn persist_catalog(models: &[String], limits: &ModelLimits) {
         if models.is_empty() {
             return;
         }
@@ -156,6 +221,8 @@ impl CopilotApiProvider {
         let payload = PersistedCatalogRef {
             models,
             fetched_at_rfc3339: Utc::now().to_rfc3339(),
+            context_limits: &limits.context,
+            output_limits: &limits.output,
         };
         if let Err(error) = jcode_base::storage::write_json(&path, &payload) {
             jcode_base::logging::warn(&format!(
@@ -192,13 +259,18 @@ mod tests {
             vec!["未来/🦀".to_owned(), "quoted\"\\\n\tmodel".to_owned()],
         ] {
             let timestamp = "2026-11-16T06:27:30.477+00:00".to_owned();
+            let empty = HashMap::new();
             let payload = PersistedCatalogRef {
                 models: &models,
                 fetched_at_rfc3339: timestamp.clone(),
+                context_limits: &empty,
+                output_limits: &empty,
             };
             let legacy = PersistedCatalog {
                 models: models.clone(),
                 fetched_at_rfc3339: timestamp,
+                context_limits: HashMap::new(),
+                output_limits: HashMap::new(),
             };
             assert!(std::ptr::eq(payload.models, models.as_slice()));
             for (borrowed, original) in payload.models.iter().zip(&models) {

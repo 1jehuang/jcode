@@ -203,8 +203,13 @@ impl Provider for CopilotApiProvider {
     }
 
     fn context_window(&self) -> usize {
-        jcode_provider_core::context_limit_for_model_with_provider(&self.model(), Some(self.name()))
-            .unwrap_or(128_000)
+        // The jcode-base lookup consults the shared context-limit cache, where
+        // the live `/models` catalog publishes Copilot's reported limits.
+        jcode_base::provider::context_limit_for_model_with_provider(
+            &self.model(),
+            Some(self.name()),
+        )
+        .unwrap_or(128_000)
     }
 
     fn fork(&self) -> Arc<dyn Provider> {

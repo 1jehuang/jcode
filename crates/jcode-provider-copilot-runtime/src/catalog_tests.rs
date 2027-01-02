@@ -67,11 +67,14 @@ async fn reply(listener: &TcpListener, route: &str, status: &str, body: &str) ->
 #[test]
 fn refresh_replaces_filtered_legacy_cache_with_live_picker_ids_and_preserves_pins() {
     sandbox(async {
-        CopilotApiProvider::persist_catalog(&[
-            "claude-opus-4.6".into(),
-            "claude-opus-4.6-fast".into(),
-            "warm-start-2099".into(),
-        ]);
+        CopilotApiProvider::persist_catalog(
+            &[
+                "claude-opus-4.6".into(),
+                "claude-opus-4.6-fast".into(),
+                "warm-start-2099".into(),
+            ],
+            &Default::default(),
+        );
         let (provider, listener) = fixture().await;
         assert_eq!(provider.model(), "warm-start-2099");
         assert_eq!(
@@ -167,7 +170,10 @@ fn refresh_replaces_filtered_legacy_cache_with_live_picker_ids_and_preserves_pin
 fn onboarding_tracks_new_releases_but_in_use_and_restored_conversations_do_not() {
     sandbox(async {
         let previous = "claude-opus-5.5";
-        CopilotApiProvider::persist_catalog(&[previous.into(), DEFAULT_MODEL.into()]);
+        CopilotApiProvider::persist_catalog(
+            &[previous.into(), DEFAULT_MODEL.into()],
+            &Default::default(),
+        );
         let (provider, listener) = fixture().await;
         let suggestion = jcode_provider_core::RouteSelection::from_model_route(
             &jcode_base::provider::build_copilot_route(DEFAULT_MODEL, true, ""),
@@ -202,9 +208,85 @@ fn onboarding_tracks_new_releases_but_in_use_and_restored_conversations_do_not()
 }
 
 #[test]
+fn live_catalog_limits_drive_context_window_and_output_cap_and_survive_restart() {
+    sandbox(async {
+        let (provider, listener) = fixture().await;
+        // Unique ids: the context-limit cache is process-global.
+        let catalog = r#"{"data":[
+            {"id":"limits-prompt-2099","model_picker_enabled":true,
+             "capabilities":{"limits":{"max_context_window_tokens":400000,
+                 "max_prompt_tokens":272000,"max_output_tokens":16000}}},
+            {"id":"limits-window-2099","model_picker_enabled":true,
+             "capabilities":{"limits":{"max_context_window_tokens":64000}}},
+            {"id":"limits-none-2099","model_picker_enabled":true}
+        ]}"#;
+        let (result, _) = tokio::join!(
+            provider.refresh_model_catalog(),
+            reply(&listener, "GET /models", "200 OK", catalog)
+        );
+        result.unwrap();
+
+        // The enforced prompt budget wins over the larger advertised window.
+        provider.set_model("limits-prompt-2099").unwrap();
+        assert_eq!(provider.context_window(), 272_000);
+        assert_eq!(provider.max_output_tokens("limits-prompt-2099"), 16_000);
+        // The window is used when no prompt cap is reported.
+        provider.set_model("limits-window-2099").unwrap();
+        assert_eq!(provider.context_window(), 64_000);
+        assert_eq!(provider.max_output_tokens("limits-window-2099"), 32_768);
+        // Unreported models keep the static fallback.
+        provider.set_model("limits-none-2099").unwrap();
+        assert_eq!(provider.context_window(), 128_000);
+
+        let payload = provider.canonical_payload("limits-prompt-2099", false, &[], &[], "");
+        let parameter = CopilotApiProvider::max_token_parameter_for_model("limits-prompt-2099");
+        assert_eq!(payload[parameter], 16_000);
+
+        // A warm start restores the reported limits from the persisted catalog.
+        let persisted = CopilotApiProvider::load_persisted_catalog().unwrap();
+        assert_eq!(
+            persisted.limits.context.get("limits-prompt-2099"),
+            Some(&272_000)
+        );
+        assert_eq!(
+            persisted.limits.output_limit("limits-prompt-2099"),
+            Some(16_000)
+        );
+
+        // A later refresh replaces earlier limits: a changed limit updates and a
+        // limit Copilot stops reporting falls back to the static table.
+        let refreshed = r#"{"data":[
+            {"id":"limits-prompt-2099","model_picker_enabled":true,
+             "capabilities":{"limits":{"max_prompt_tokens":200000}}},
+            {"id":"limits-window-2099","model_picker_enabled":true}
+        ]}"#;
+        let (result, _) = tokio::join!(
+            provider.refresh_model_catalog(),
+            reply(&listener, "GET /models", "200 OK", refreshed)
+        );
+        result.unwrap();
+        provider.set_model("limits-prompt-2099").unwrap();
+        assert_eq!(provider.context_window(), 200_000);
+        assert_eq!(provider.max_output_tokens("limits-prompt-2099"), 32_768);
+        provider.set_model("limits-window-2099").unwrap();
+        assert_eq!(provider.context_window(), 128_000);
+
+        // An empty report clears every Copilot entry.
+        let unreported = r#"{"data":[{"id":"limits-prompt-2099","model_picker_enabled":true}]}"#;
+        let (result, _) = tokio::join!(
+            provider.refresh_model_catalog(),
+            reply(&listener, "GET /models", "200 OK", unreported)
+        );
+        result.unwrap();
+        provider.set_model("limits-prompt-2099").unwrap();
+        assert_eq!(provider.context_window(), 128_000);
+    });
+}
+
+#[test]
 fn retired_env_pin_fails_before_post_without_silently_replacing_the_pin() {
     sandbox(async {
-        CopilotApiProvider::persist_catalog(&["claude-opus-4.6".into()]);
+        CopilotApiProvider::persist_catalog(&["claude-opus-4.6".into()], &Default::default());
         assert!(CopilotApiProvider::load_persisted_catalog().is_none());
         let _pin = EnvVarGuard::set("JCODE_COPILOT_MODEL", "copilot:claude-opus-4.6");
         let (provider, _listener) = fixture().await;

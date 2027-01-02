@@ -277,7 +277,7 @@ pub use model_catalog_state::{
     populate_context_limits_from_config, populate_context_limits_from_config_value,
     record_model_unavailable_for_account, record_model_unavailable_for_scope,
     refresh_openai_model_catalog_in_background,
-    refresh_openai_model_catalog_in_background_for_scope,
+    refresh_openai_model_catalog_in_background_for_scope, replace_context_limits_with_prefix,
 };
 use model_catalog_state::{
     anthropic_static_model_ids, configured_openai_api_key_catalog_scope,

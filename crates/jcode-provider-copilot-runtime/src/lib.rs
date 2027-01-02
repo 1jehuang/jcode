@@ -101,7 +101,7 @@ impl CopilotApiProvider {
             let mut payload = json!({
                 "model": model,
                 "stream": true,
-                "max_output_tokens": 32_768u32,
+                "max_output_tokens": self.max_output_tokens(model),
             });
             payload["input"] = Value::Array(input);
             if !system.is_empty() {
@@ -111,7 +111,7 @@ impl CopilotApiProvider {
         } else {
             let mut payload = json!({ "model": model, "stream": true });
             payload["messages"] = Value::Array(Self::build_messages(system, messages));
-            Self::add_max_token_parameter(&mut payload, model, 32_768u32);
+            Self::add_max_token_parameter(&mut payload, model, self.max_output_tokens(model));
             (payload, Self::build_tools(tools))
         };
         self.add_reasoning_effort_parameter(&mut payload, model, responses);
@@ -119,6 +119,21 @@ impl CopilotApiProvider {
             payload["tools"] = Value::Array(built_tools);
         }
         payload
+    }
+
+    /// Output cap for a request: jcode's default, lowered to the model's
+    /// reported `max_output_tokens` so Copilot never rejects or clamps it.
+    fn max_output_tokens(&self, model: &str) -> u32 {
+        const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 32_768;
+        self.catalog
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .limits
+            .output_limit(model)
+            .and_then(|limit| u32::try_from(limit).ok())
+            .map_or(DEFAULT_MAX_OUTPUT_TOKENS, |limit| {
+                limit.min(DEFAULT_MAX_OUTPUT_TOKENS)
+            })
     }
 
     #[cfg(test)]
@@ -339,7 +354,8 @@ impl CopilotApiProvider {
                         .map(|m| (m.id.clone(), m.reasoning_efforts()))
                         .collect();
                 }
-                Self::persist_catalog(&catalog.models);
+                catalog.limits.publish();
+                Self::persist_catalog(&catalog.models, &catalog.limits);
                 *self.catalog.write().unwrap_or_else(|p| p.into_inner()) = catalog;
             }
             Err(e) => {
