@@ -1274,6 +1274,22 @@ the unread suffix. The worker map and other display state are still complete.
 Old owners and invalid or ambiguous offsets return the full snapshot without
 an echo. Never add that prefix twice or carry offsets across a handoff.
 
+Worker activity updates replace the current plan card. Once work has been
+observed, an obsolete card can become an empty text event. Count its slot
+but add no text bytes. This keeps old stream cursors and tool metrics valid
+without retaining or retransmitting every copy of the plan. The gateway
+releases the cloned snapshot before writing its response. A stalled
+progress reader times out without stopping the executor.
+
+`native.after_turn.v1` on a gateway protects this contract across rolls. It
+does **not** grant permission to send. After a stopped turn, the phone needs
+an authenticated `after_turn_id` on that chat's blocked continuity view.
+Only a **new** message and UUID may follow it. Supply the exact attempt and
+the committed revision, if any, to `/v1/mobile/native-turn`. The gateway
+checks both under the turn lease, including handoff and duplicate fences.
+It does not import an unfinished prompt or partial tool round. Check the
+original workspace before asking for work that might already have run.
+
 When the reverse worker disconnects, the desktop can check `/progress` with
 `X-Jcode-Progress-From: probe` while streaming or after a result transport
 failure. The failure itself never authorizes a worker upgrade. The probe

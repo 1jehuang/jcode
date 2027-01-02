@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 
 mod native_inbox;
 mod phone;
+mod stopped_owner;
 mod tool_history;
 mod web_search;
 

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use tokio::sync::{Notify, watch};
 
 mod background;
+mod snapshot;
 pub use background::LiveBashHandoff;
 
 /// Process-local state. Snapshots sent to clients never own a listener.
@@ -566,6 +567,7 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
         };
         let mut receipt = None;
         match &mut event {
+            LiveTurnEvent::Todos { payload } => payload.shrink_to_fit(),
             LiveTurnEvent::ToolStart { id, name } => {
                 names().insert(id.clone(), name.clone());
             }
@@ -584,6 +586,10 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
                     output.truncate(output.floor_char_boundary(MAX_LIVE_TOOL_OUTPUT));
                     output.push_str(LIVE_TOOL_TRUNCATION);
                 }
+                // Truncating a String does not free the original tool buffer.
+                if output.capacity() > MAX_LIVE_TOOL_OUTPUT + LIVE_TOOL_TRUNCATION.len() {
+                    output.shrink_to_fit();
+                }
             }
             _ => {}
         }
@@ -598,6 +604,9 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
             }
             if let Some(receipt) = receipt {
                 p.truncated_tool_receipts.insert(p.events.len(), receipt);
+            }
+            if matches!(event, LiveTurnEvent::Todos { .. }) {
+                p.supersede_card();
             }
             p.events.push(event);
             p.seq += 1;
@@ -941,37 +950,6 @@ pub(super) async fn handle_progress(
     match registry.live_progress(tenant, session_id, turn_id) {
         Some(active) => active.respond_progress(stream, probe).await,
         None => respond(stream, "404 Not Found", "text/plain", b"no active turn").await,
-    }
-}
-
-impl LiveProgress {
-    // Always read the same leg we verified. Even a handoff with the same UUID
-    // must not inherit a previous leg's pending reads or delivery state.
-    pub(super) async fn respond_progress(&self, stream: &mut TcpStream, probe: bool) -> Result<()> {
-        let progress = if probe {
-            // An EOF on the worker doesn't replace the SSE. Return the replay
-            // fence and proof of life without history, inbox or worker cards.
-            let p = self.snapshot();
-            LiveTurnProgress {
-                seq: p.seq,
-                committed: p.observed_work(),
-                ..Default::default()
-            }
-        } else {
-            self.snapshot().clone()
-        };
-        let body = serde_json::to_vec(&progress)?;
-        respond(stream, "200 OK", "application/json", &body).await
-    }
-
-    /// Only /result replaces the original response stream.
-    pub(super) fn result_progress(
-        &self,
-        after: Option<(usize, usize)>,
-    ) -> (LiveTurnProgress, bool) {
-        let mut p = self.snapshot();
-        p.delivery_lost = true;
-        p.result_snapshot(after)
     }
 }
 
