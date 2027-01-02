@@ -58,3 +58,31 @@ fn assert_one_line_reminder(reminder: &str, expected: &str) {
         }
     }
 }
+
+#[test]
+fn system_report_keeps_rows_that_start_with_an_issue_or_version_number() {
+    let msg = DisplayMessage::system(
+        "**Done**\n#123 fixed\n3.5 released\n1. first\n2. second\n# Heading\ntext",
+    )
+    .with_title("Context");
+    let lines = crate::tui::app::tests::with_temp_jcode_home(|| {
+        render_system_message(&msg, 80, crate::config::DiffDisplayMode::Off)
+    });
+    let rows: Vec<_> = lines
+        .iter()
+        .map(|line| extract_line_text(line).trim().to_string())
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Done",
+            "#123 fixed",
+            "3.5 released",
+            "1. first",
+            "2. second",
+            "Heading",
+            "text"
+        ]
+    );
+}
