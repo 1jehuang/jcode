@@ -446,36 +446,92 @@ fn download_model_blocking(model_dir: &Path) -> Result<()> {
         .timeout(std::time::Duration::from_secs(300))
         .build()?;
 
+    download_missing_files(model_dir, |url| client.get(url).send())
+}
+
+fn download_missing_files(
+    model_dir: &Path,
+    get: impl Fn(&str) -> reqwest::Result<reqwest::blocking::Response>,
+) -> Result<()> {
     std::fs::create_dir_all(model_dir)?;
 
     let model_path = model_dir.join("model.onnx");
     if !model_path.exists() {
-        let response = client.get(MODEL_URL).send()?;
+        let response = get(MODEL_URL)?;
         if !response.status().is_success() {
             anyhow::bail!("Failed to download model: {}", response.status());
         }
         let bytes = response.bytes()?;
-        let mut file = std::fs::File::create(&model_path)?;
-        file.write_all(&bytes)?;
+        install_download(&model_path, &bytes, |path| {
+            tract_onnx::onnx().model_for_path(path).map(drop)
+        })?;
     }
 
     let tokenizer_path = model_dir.join("tokenizer.json");
     if !tokenizer_path.exists() {
-        let response = client.get(TOKENIZER_URL).send()?;
+        let response = get(TOKENIZER_URL)?;
         if !response.status().is_success() {
             anyhow::bail!("Failed to download tokenizer: {}", response.status());
         }
         let bytes = response.bytes()?;
-        let mut file = std::fs::File::create(&tokenizer_path)?;
-        file.write_all(&bytes)?;
+        install_download(&tokenizer_path, &bytes, check_tokenizer)?;
     }
 
+    Ok(())
+}
+
+fn check_tokenizer(path: &Path) -> Result<()> {
+    Tokenizer::from_file(path)
+        .map(drop)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Later starts skip the download if the final path exists.
+fn install_download(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let dir = path.parent().context("Missing model directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    check(file.path())
+        .with_context(|| format!("Downloaded file for {} is not valid", path.display()))?;
+    file.persist(path)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_tokenizer_download_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        // A tiny ONNX graph that returns its int64[1, 256] input directly.
+        let model = b"\x08\x08\x3a\x2f\x12\x01\x67\
+                      \x5a\x14\x0a\x01\x78\x12\x0f\x0a\x0d\x08\x07\x12\x09\x0a\x02\x08\x01\x0a\x03\x08\x80\x02\
+                      \x62\x14\x0a\x01\x78\x12\x0f\x0a\x0d\x08\x07\x12\x09\x0a\x02\x08\x01\x0a\x03\x08\x80\x02\x42\x02\x10\x0d";
+        std::fs::write(dir.path().join("model.onnx"), model).unwrap();
+        let download = |body: &'static [u8]| {
+            download_missing_files(dir.path(), |url| {
+                assert_eq!(url, TOKENIZER_URL);
+                Ok(http::Response::new(body).into())
+            })
+        };
+        let path = dir.path().join("tokenizer.json");
+        let valid = br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#;
+
+        for invalid in [&b"<html>Sign in to this network</html>"[..], &valid[..60]] {
+            assert!(download(invalid).is_err());
+            assert!(!path.exists());
+        }
+
+        download(valid).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), valid);
+        Embedder::load_from_dir(dir.path()).unwrap();
+    }
 
     #[test]
     fn cosine_similarity_handles_basic_cases() {
