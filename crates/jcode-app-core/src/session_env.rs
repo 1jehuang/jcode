@@ -5,11 +5,64 @@
 //! Overrides are lost on daemon restart and must be reapplied before resuming.
 
 use anyhow::{Result, bail};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, RwLock};
 
 static SESSION_ENV: LazyLock<RwLock<HashMap<String, HashMap<String, String>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+
+type SessionMcpServers = BTreeMap<String, crate::mcp::McpServerConfig>;
+
+/// MCP servers a client supplied for one session (ACP `mcpServers`). Same
+/// rules as the env registry: may hold credentials, never log or persist.
+static SESSION_MCP: LazyLock<RwLock<HashMap<String, SessionMcpServers>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Replace a session's client-supplied MCP servers (Subscribe `mcp_servers`,
+/// MCP config entries keyed by name). Entries that do not describe a runnable
+/// stdio or HTTP server are skipped with a warning naming only the server.
+/// Every server runs owned by this session, never in the shared pool.
+pub fn set_session_mcp_servers(
+    session_id: &str,
+    raw: BTreeMap<String, serde_json::Value>,
+) -> SessionMcpServers {
+    let mut servers = SessionMcpServers::new();
+    for (name, value) in raw {
+        match serde_json::from_value::<crate::mcp::McpServerConfig>(value) {
+            Ok(mut config)
+                if !name.trim().is_empty()
+                    && config.is_runnable()
+                    && config.remote_transport()
+                        != Some(crate::mcp::RemoteTransport::LegacySse) =>
+            {
+                config.shared = false;
+                config.enabled = None;
+                config.disabled = None;
+                servers.insert(name, config);
+            }
+            _ => crate::logging::warn(&format!(
+                "Ignoring session MCP server '{name}': not a runnable stdio or HTTP server"
+            )),
+        }
+    }
+    let mut entries = SESSION_MCP.write().unwrap_or_else(|e| e.into_inner());
+    if servers.is_empty() {
+        entries.remove(session_id);
+    } else {
+        entries.insert(session_id.to_owned(), servers.clone());
+    }
+    servers
+}
+
+/// Owned snapshot of a session's client-supplied MCP servers.
+pub fn session_mcp_servers(session_id: &str) -> SessionMcpServers {
+    SESSION_MCP
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .cloned()
+        .unwrap_or_else(SessionMcpServers::new)
+}
 
 /// Replace all overrides atomically. An empty map clears the entry.
 /// Invalid updates leave the previous values untouched. Errors never include
@@ -67,6 +120,10 @@ pub fn inherit_session_env(parent: &str, child: &str) {
 
 /// Forget a destroyed session. Already-launched jobs retain their snapshots.
 pub fn remove_session_env(session_id: &str) {
+    SESSION_MCP
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
     let mut entries = SESSION_ENV.write().unwrap_or_else(|e| e.into_inner());
     entries.remove(session_id);
     crate::tool::session_http::prune(&entries);
@@ -119,5 +176,40 @@ mod tests {
         assert!(!SESSION_ENV.read().unwrap().contains_key(child));
         assert_eq!(snapshot, vars("parent"));
         remove_session_env(other);
+    }
+
+    #[test]
+    fn session_mcp_servers_are_validated_owned_and_removed_with_the_session() {
+        let sid = "mcp-session-registry";
+        let raw = BTreeMap::from([
+            (
+                "bridge".to_string(),
+                serde_json::json!({"command": "node", "args": ["bridge.js"], "env": {"A": "1"}}),
+            ),
+            (
+                "web".to_string(),
+                serde_json::json!({"type": "http", "url": "http://127.0.0.1:9/mcp"}),
+            ),
+            ("no-command".to_string(), serde_json::json!({"args": ["x"]})),
+            (
+                "sse".to_string(),
+                serde_json::json!({"type": "sse", "url": "http://127.0.0.1:9/sse"}),
+            ),
+            ("garbage".to_string(), serde_json::json!(42)),
+        ]);
+        let kept = set_session_mcp_servers(sid, raw);
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["bridge", "web"]);
+        assert!(kept.values().all(|config| !config.shared));
+        assert_eq!(session_mcp_servers(sid)["bridge"].env["A"], "1");
+        assert!(session_mcp_servers("another-session").is_empty());
+        remove_session_env(sid);
+        assert!(session_mcp_servers(sid).is_empty());
+
+        set_session_mcp_servers(
+            sid,
+            BTreeMap::from([("a".into(), serde_json::json!({"command": "x"}))]),
+        );
+        set_session_mcp_servers(sid, BTreeMap::new());
+        assert!(!SESSION_MCP.read().unwrap().contains_key(sid));
     }
 }

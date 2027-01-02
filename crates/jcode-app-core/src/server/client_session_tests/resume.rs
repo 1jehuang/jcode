@@ -2,6 +2,10 @@ use super::*;
 use crate::transport::WriteHalf;
 use anyhow::{Result, anyhow};
 
+#[cfg(unix)]
+#[path = "resume/session_mcp.rs"]
+mod session_mcp;
+
 fn setup_runtime_dir() -> Result<(tempfile::TempDir, Option<std::ffi::OsString>)> {
     let runtime = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");

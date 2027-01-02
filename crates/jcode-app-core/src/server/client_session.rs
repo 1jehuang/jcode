@@ -563,6 +563,9 @@ pub(super) async fn apply_or_defer_desktop_response_capability(
     });
 }
 
+#[path = "client_session_mcp.rs"]
+mod session_mcp;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_subscribe(
     id: u64,
@@ -811,7 +814,7 @@ pub(super) async fn handle_subscribe(
         // Resolve project-local MCP config against the session working dir,
         // not the server process cwd (issue #420). Prefer the subscribe
         // request's dir; fall back to the agent's stored session dir.
-        let mcp_working_dir = match subscribe_working_dir.as_ref() {
+        let dir = match subscribe_working_dir.as_ref() {
             // Resolve against the bound directory so a rejected home-dir report
             // cannot point project-local MCP discovery at home (issue #481).
             Some(dir) => {
@@ -838,14 +841,7 @@ pub(super) async fn handle_subscribe(
                         .and_then(|session| session.working_dir.map(PathBuf::from))
                 }),
         };
-        registry
-            .register_mcp_tools_for_dir(
-                Some(client_event_tx.clone()),
-                Some(Arc::clone(mcp_pool)),
-                Some(client_session_id.to_string()),
-                mcp_working_dir,
-            )
-            .await;
+        session_mcp::register(agent, client_event_tx, mcp_pool, client_session_id, dir).await;
         mcp_register_start.elapsed().as_millis()
     } else {
         0
@@ -1161,7 +1157,7 @@ async fn claim_live_target_agent(
     let target = sessions_guard.get(session_id).cloned()?;
     let info = connections.get_mut(client_connection_id)?;
     crate::session::clear_window_closed(session_id);
-    info.session_id = session_id.to_string();
+    switch_client_session(&mut info.session_id, client_connection_id, session_id);
     info.client_instance_id = client_instance_id.map(str::to_string);
     info.last_seen = Instant::now();
     Some(target)
@@ -1461,9 +1457,8 @@ pub(super) async fn handle_resume_session(
         let _ = client_event_tx.send(ServerEvent::Done { id });
         // Resolve project-local MCP config against the resumed session's
         // working dir, not the server process cwd (issue #420).
-        // Do not block on the agent lock here: the target agent may be busy
-        // mid-turn (lock held), and awaiting it would deadlock the resume.
-        let mcp_working_dir = working_dir_override.map(PathBuf::from).or_else(|| {
+        // A busy target must not block attachment.
+        let dir = working_dir_override.map(PathBuf::from).or_else(|| {
             live_target_agent
                 .try_lock()
                 .ok()
@@ -1480,14 +1475,14 @@ pub(super) async fn handle_resume_session(
                         .and_then(|session| session.working_dir.map(PathBuf::from))
                 })
         });
-        registry
-            .register_mcp_tools_for_dir(
-                Some(client_event_tx.clone()),
-                Some(Arc::clone(mcp_pool)),
-                Some(session_id.clone()),
-                mcp_working_dir,
-            )
-            .await;
+        session_mcp::register(
+            live_target_agent,
+            client_event_tx,
+            mcp_pool,
+            &session_id,
+            dir,
+        )
+        .await;
         spawn_model_prefetch_update(Arc::clone(provider), Arc::clone(live_target_agent));
         crate::logging::event_info(
             "SESSION_LIFECYCLE",

@@ -114,6 +114,17 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
             .insert("conn_clear".into(), client_event_tx.clone());
         member.event_txs.insert("conn_viewer".into(), viewer_tx);
     }
+    let _sdk_owner = crate::tool::sdk::ConnectionGuard("conn_clear".into());
+    let (sdk_tx, mut sdk_rx) = mpsc::unbounded_channel();
+    crate::tool::sdk::configure(
+        old_session_id,
+        "conn_clear",
+        serde_json::from_value(serde_json::json!({"enabled": [], "custom": [{
+            "name": "read", "description": "clear callback",
+            "parameters": {"type": "object"}
+        }]}))?,
+        sdk_tx,
+    )?;
     let mut client_session_id = old_session_id.to_string();
     // A reserved turn can outlive the Agent mutex while its terminal events drain.
     // Clear must respect that ownership gap, not just mutex availability.
@@ -172,6 +183,28 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         client_event_rx.try_recv().is_err(),
         "rejected clear must not publish a new session"
     );
+    {
+        let mut callback = Box::pin(crate::tool::sdk::execute(
+            old_session_id,
+            "read",
+            serde_json::json!({}),
+        ));
+        assert!(
+            futures::poll!(&mut callback).is_pending(),
+            "rejected clear revoked SDK owner"
+        );
+        let ServerEvent::ToolCall { call_id, .. } = sdk_rx.try_recv()? else {
+            panic!("expected retained callback after rejected clear")
+        };
+        crate::tool::sdk::complete(
+            "conn_clear",
+            old_session_id,
+            &call_id,
+            "retained".into(),
+            None,
+        )?;
+        assert_eq!(callback.await?.output, "retained");
+    }
     drop(lease);
 
     let old_agent = Arc::clone(&agent);
@@ -200,6 +233,22 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     )
     .await;
 
+    let mut old_callback = Box::pin(crate::tool::sdk::execute(
+        old_session_id,
+        "read",
+        serde_json::json!({}),
+    ));
+    assert!(
+        matches!(
+            futures::poll!(&mut old_callback),
+            std::task::Poll::Ready(Err(_))
+        ),
+        "clear retained SDK callback owner on the new session"
+    );
+    assert!(
+        sdk_rx.try_recv().is_err(),
+        "clear sent a source callback to the new session"
+    );
     assert_ne!(client_session_id, old_session_id);
     assert!(
         agent.lock().await.claim_server_turn().is_ok(),

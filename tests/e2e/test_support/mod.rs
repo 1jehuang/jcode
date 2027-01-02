@@ -378,6 +378,7 @@ impl WsTestClient {
             relay_handoff: None,
             client_instance_id: None,
             client_name: None,
+            mcp_servers: Default::default(),
             client_has_local_history: false,
             allow_session_takeover: false,
             terminal_env: Vec::new(),

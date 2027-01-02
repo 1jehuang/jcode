@@ -18,6 +18,7 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                 id,
                 supports_server_failover,
                 target_session_id,
+                mcp_servers,
                 ..
             } = request
             else {
@@ -28,6 +29,10 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                 "ACP must delegate account failover to the daemon"
             );
             assert_eq!(target_session_id.as_deref(), resume.then_some("existing"));
+            // session/new and session/load both hand the session's MCP servers
+            // to the daemon session.
+            assert_eq!(mcp_servers["bridge"]["command"], "node");
+            assert_eq!(mcp_servers["bridge"]["env"]["BRIDGE_ENDPOINT"], "http://x");
             // Stop after the subscription, without needing a live provider or daemon.
             let response = json!({"type": "error", "id": id, "message": "subscription captured"});
             writer
@@ -37,6 +42,13 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
         });
         let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
         let cwd = PathBuf::from("/acp-test");
+        let mcp_servers = acp_mcp_servers(&json!({"mcpServers": [{
+            "name": "bridge",
+            "command": "node",
+            "args": ["mcp-bridge"],
+            "env": [{"name": "BRIDGE_ENDPOINT", "value": "http://x"}],
+        }]}))
+        .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             if resume {
                 runtime
@@ -44,13 +56,14 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
                         "existing".into(),
                         cwd,
                         false,
+                        mcp_servers,
                         reader,
                         writer,
                     )
                     .await
             } else {
                 runtime
-                    .create_new_session_connected(cwd, reader, writer)
+                    .create_new_session_connected(cwd, mcp_servers, reader, writer)
                     .await
             }
         })
@@ -272,7 +285,7 @@ fn fork_cwd_is_optional_but_must_be_absolute() {
 }
 
 #[test]
-fn fork_rejects_unsupported_options_instead_of_ignoring_them() {
+fn fork_rejects_cursors_instead_of_ignoring_them() {
     assert!(validate_session_fork_params(&json!({"sessionId": "s"})).is_ok());
     assert!(
         validate_session_fork_params(
@@ -285,17 +298,12 @@ fn fork_rejects_unsupported_options_instead_of_ignoring_them() {
             .unwrap_err()
             .contains("cursors")
     );
+    // Fork reads mcpServers like session/new and session/load.
     assert!(
         validate_session_fork_params(
-            &json!({"sessionId": "s", "mcpServers": [{"name": "server"}]})
+            &json!({"sessionId": "s", "mcpServers": [{"name": "server", "command": "x"}]})
         )
-        .unwrap_err()
-        .contains("not supported")
-    );
-    assert!(
-        validate_session_fork_params(&json!({"sessionId": "s", "mcpServers": "server"}))
-            .unwrap_err()
-            .contains("must be an array")
+        .is_ok()
     );
 }
 
@@ -416,14 +424,8 @@ fn event_mapper_suppresses_incomplete_legacy_tool_input() {
     );
 }
 
-#[test]
-fn non_empty_mcp_servers_are_tolerated_until_session_scoped_mcp_is_supported() {
-    let params = json!({"mcpServers": [{"name": "fs"}]});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
-
-    let params = json!({"mcpServers": []});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
-}
+#[path = "mcp_tests.rs"]
+mod mcp_tests;
 
 #[test]
 fn advertised_commands_cover_all_acp_daemon_model_controls() {
