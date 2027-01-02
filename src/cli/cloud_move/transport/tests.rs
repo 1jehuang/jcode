@@ -253,6 +253,25 @@ fn credential_import_rejects_unexpected_output_without_disclosing_it() -> Result
 }
 
 #[test]
+fn a_drop_during_the_credential_write_is_a_dropped_connection() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let (_dir, target) = scripted_target("exit 255\n")?;
+    // Larger than a pipe buffer, so the write itself fails.
+    let payload = vec![b'x'; 1 << 20];
+    let account_error = target
+        .exchange_credentials("unused", &account(), Some(&payload))
+        .expect_err("dropped credential write must fail");
+    let router_error = target
+        .send_router_credentials("unused", &payload)
+        .expect_err("dropped router write must fail");
+    assert!(account_error.downcast_ref::<SshDropped>().is_some());
+    assert!(router_error.downcast_ref::<SshDropped>().is_some());
+    Ok(())
+}
+
+#[test]
 fn credential_export_returns_private_bytes() -> Result<()> {
     let (_dir, target) = scripted_target("printf 'private response'\n")?;
     let bytes = target.exchange_credentials("unused", &account(), None)?;
