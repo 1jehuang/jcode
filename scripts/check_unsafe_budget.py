@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from rust_safety_scan import code_only
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_FILE = REPO_ROOT / "scripts" / "unsafe_budget.json"
@@ -47,13 +49,7 @@ def rust_files() -> list[Path]:
 
 
 def code_lines(path: Path) -> list[str]:
-    out: list[str] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith("//"):
-            continue
-        out.append(line.split("//", 1)[0])
-    return out
+    return code_only(path.read_text(encoding="utf-8", errors="replace")).splitlines()
 
 
 def current_counts() -> dict[str, int]:

@@ -117,6 +117,22 @@ fn real<'a>(value: &'a str) { real.unwrap(); real.ok(); }
                 path.write_text('#[cfg(unix)]\npub async fn production() { value.unwrap(); value.ok(); }\n')
                 self.assertIn("value.unwrap", "\n".join(module.production_lines(path)))
 
+    def test_unsafe_budget_masks_comments_and_strings_but_keeps_code_after_urls(self):
+        module = load("check_unsafe_budget")
+        cases = [
+            ('let url = "https://example.com"; unsafe { boom(); }\n', 1),
+            ('/* unsafe */ let s = "unsafe";\n', 0),
+            ('let s = "data:text/html,unsafe";\n', 0),
+            ('let saved = json!({"last_served_model":"sk-unsafe"});\n', 0),
+            ('let r = r#"unsafe { fake(); }"#; unsafe { real(); }\n', 1),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "source.rs"
+                path.write_text(source, encoding="utf-8")
+                count = sum(len(module.PATTERN.findall(line)) for line in module.code_lines(path))
+                self.assertEqual(count, expected)
+
 
 if __name__ == "__main__":
     unittest.main()
