@@ -10,7 +10,7 @@ fn project_pinned_todo_card<R>(
     collapsed_budget: Option<usize>,
     project: impl FnOnce(&[Line<'static>]) -> R,
 ) -> R {
-    if width < 16 || !crate::config::config().display.pin_todos {
+    if width == 0 || !crate::config::config().display.pin_todos {
         return project(&[]);
     }
     let Some(payload) = payload else {
@@ -34,7 +34,24 @@ pub(super) fn pinned_todo_card_has_lines(
     diff_mode: crate::config::DiffDisplayMode,
     width: u16,
 ) -> bool {
-    project_pinned_todo_card(payload, diff_mode, width, None, |lines| !lines.is_empty())
+    width >= 16
+        && project_pinned_todo_card(payload, diff_mode, width, None, |lines| !lines.is_empty())
+}
+
+// The sticky prompt is resolved later; reserving its configured maximum
+// leaves two transcript rows even when a framed band is expanded.
+fn framed_todo_body_height(viewport_height: u16) -> Option<u16> {
+    let preview_rows = if crate::config::config().display.prompt_preview {
+        if prompt_history_expanded() {
+            EXPANDED_PROMPT_PREVIEW_COUNT as u16
+        } else {
+            2
+        }
+    } else {
+        0
+    };
+    let available = viewport_height.saturating_sub(preview_rows);
+    (available >= 6).then(|| available - 2)
 }
 
 /// Pinned todo band for an arbitrary todo payload. Shared by the live chat
@@ -52,13 +69,24 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
 
     PINNED_TODO_LAST_MAX.store(0, std::sync::atomic::Ordering::Relaxed);
 
+    let framed_height = framed_todo_body_height(viewport_height);
+    let framed = framed_height.is_some();
+    let viewport_height = framed_height.unwrap_or(viewport_height);
+    let card_width = width.saturating_sub(if framed { 4 } else { 0 });
     // Clone and animate only the visible slice of the immutable card. A long
     // plan can have thousands of lanes but the collapsed band shows at most 12.
+    // Band budget: about a third of the usable viewport.
     let budget = ((viewport_height as usize) / 3).clamp(2, 12);
-    let (mut lines, control) = project_pinned_todo_card(
+    let control_line = |label: String| {
+        super::super::truncate_line_with_ellipsis_to_width(
+            &Line::from(Span::styled(label, Style::default().fg(dim_color()))),
+            usize::from(card_width),
+        )
+    };
+    let (mut lines, more_line) = project_pinned_todo_card(
         payload,
         diff_mode,
-        width,
+        card_width,
         (!expanded).then_some(budget),
         |rows| {
             if rows.is_empty() {
@@ -66,6 +94,8 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
             }
             let total = rows.len();
             if expanded {
+                // Expanded bands get a larger budget but stay bounded so a long plan
+                // cannot swallow the transcript. Overflow scrolls with the wheel.
                 let expanded_budget = ((viewport_height as usize) * 2 / 3).max(budget);
                 let window = expanded_budget.saturating_sub(1).max(1);
                 let max_offset = total.saturating_sub(window);
@@ -81,27 +111,72 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
                 } else {
                     "  ▴ Collapse todos".to_string()
                 };
-                let mut lines = vec![Line::from(Span::styled(
-                    label,
-                    Style::default().fg(dim_color()),
-                ))];
+                let mut lines = vec![control_line(label)];
                 lines.extend_from_slice(&rows[offset..(offset + window).min(total)]);
                 (lines, Some(0))
             } else if total > budget {
                 let shown = budget - 1;
                 let mut lines = rows[..shown].to_vec();
-                lines.push(Line::from(Span::styled(
-                    format!("  … +{} more (todo)", total - shown),
-                    Style::default().fg(dim_color()),
-                )));
+                lines.push(control_line(format!("  … +{} more (todo)", total - shown)));
                 (lines, Some(shown))
             } else {
                 (rows.to_vec(), None)
             }
         },
     );
+    if lines.is_empty() {
+        return (Vec::new(), None);
+    }
     super::super::messages::animate_lane_spinners(&mut lines);
-    (lines, control)
+    if !framed {
+        return (lines, more_line);
+    }
+    let Some((done, total)) = payload.and_then(super::super::messages::todo_payload_counts) else {
+        return (lines, more_line);
+    };
+    // Keep the pinned border full-width even when the todo labels are short.
+    if let Some(first) = lines.first_mut() {
+        let padding = usize::from(card_width).saturating_sub(first.width());
+        first.spans.push(Span::raw(" ".repeat(padding)));
+    }
+    let boxed = render_rounded_box(
+        &format!("Todos {done}/{total}"),
+        lines,
+        usize::from(width),
+        Style::default().fg(super::super::messages::todo_border_color()),
+    );
+    (boxed, more_line.map(|row| row + 1))
+}
+
+pub(super) fn pinned_todo_more_rect(
+    app: &dyn TuiState,
+    text_area: Rect,
+    viewport: Rect,
+    preview_rows: u16,
+    row: usize,
+) -> Rect {
+    let inset = u16::from(
+        framed_todo_body_height(
+            viewport
+                .height
+                .saturating_sub(u16::from(app.justrust_status().is_some())),
+        )
+        .is_some()
+            && app
+                .pinned_todos_payload()
+                .and_then(super::super::messages::todo_payload_counts)
+                .is_some(),
+    );
+    Rect {
+        x: text_area.x.saturating_add(inset),
+        y: viewport
+            .y
+            .saturating_add(preview_rows)
+            .saturating_add(row as u16),
+        width: text_area.width.saturating_sub(2 * inset),
+        height: 1,
+    }
+    .intersection(text_area)
 }
 
 pub(crate) fn compute_visible_margins(
@@ -273,13 +348,20 @@ mod pinned_todo_projection_tests {
                 ] {
                     let visible = pinned_todo_card_has_lines(payload, diff, width);
                     for expanded in [false, true] {
-                        let (lines, _) =
-                            pinned_todo_band_lines_for_payload(payload, expanded, diff, width, 3);
-                        assert_eq!(
-                            visible,
-                            !lines.is_empty(),
-                            "payload={payload:?}, width={width}, expanded={expanded}"
-                        );
+                        for height in [3, 6, 24] {
+                            let (lines, _) = pinned_todo_band_lines_for_payload(
+                                payload, expanded, diff, width, height,
+                            );
+                            assert!(
+                                lines.iter().all(|line| line.width() <= usize::from(width)),
+                                "width={width}, height={height}, expanded={expanded}: {lines:?}"
+                            );
+                            assert_eq!(
+                                visible,
+                                !lines.is_empty(),
+                                "payload={payload:?}, width={width}, height={height}, expanded={expanded}"
+                            );
+                        }
                     }
                     if width < 16 || payload.is_none() || !crate::config::config().display.pin_todos
                     {
