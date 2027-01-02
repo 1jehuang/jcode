@@ -483,26 +483,7 @@ fn load_cloud_sessions_sync_state() -> Result<CloudSessionsSyncState> {
 
 fn save_cloud_sessions_sync_state(state: &CloudSessionsSyncState) -> Result<PathBuf> {
     let path = cloud_sessions_sync_state_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_vec_pretty(state)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.write_all(&content)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(&path, &content)?;
-    }
+    crate::storage::write_json_secret(&path, state)?;
     Ok(path)
 }
 
@@ -750,6 +731,8 @@ fn run_cloud_sessions_sync(request: CloudSessionsSyncRequest) -> Result<()> {
                         uploaded_at: chrono::Utc::now().to_rfc3339(),
                     },
                 );
+                // An interrupted run must not upload this session again.
+                save_cloud_sessions_sync_state(&state)?;
                 state_dirty = true;
                 report.entries.push(CloudSessionsSyncEntry {
                     session_id: candidate.session_id,

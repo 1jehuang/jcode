@@ -191,6 +191,59 @@ fn cloud_sessions_sync_dry_run_reports_without_uploading_or_writing_state() {
     assert!(!cloud_sessions_sync_state_path().unwrap().exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn cloud_sessions_sync_saves_each_upload_before_the_next() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = crate::storage::lock_test_env();
+    let _saved = SavedEnv::capture(&["JCODE_HOME", "JCODE_JADE_SESSIONS_HELPER"]);
+    let temp = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    // Each upload copies the state file as it is at that moment.
+    let seen = temp.path().join("seen.json");
+    let helper = temp.path().join("upload.sh");
+    std::fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\ncp '{}' '{}' 2>/dev/null\nexit 0\n",
+            cloud_sessions_sync_state_path().unwrap().display(),
+            seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sessions_dir = temp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::write(sessions_dir.join("session_alpha.json"), b"{\"id\":\"a\"}").unwrap();
+    std::fs::write(sessions_dir.join("session_beta.json"), b"{\"id\":\"b\"}").unwrap();
+
+    run_cloud_sessions_sync(CloudSessionsSyncRequest {
+        sessions_dir: Some(sessions_dir.display().to_string()),
+        since_days: None,
+        all: true,
+        max: 50,
+        min_interval_mins: None,
+        raw: false,
+        dry_run: false,
+        force: false,
+        json: true,
+        user_id: "dev".to_string(),
+        profile: None,
+        region: None,
+        helper: Some(helper.display().to_string()),
+    })
+    .expect("sync");
+
+    let during: CloudSessionsSyncState =
+        serde_json::from_slice(&std::fs::read(&seen).expect("state saved before second upload"))
+            .expect("parse state");
+    assert_eq!(during.sessions.len(), 1);
+    let after = load_cloud_sessions_sync_state().expect("reload state");
+    assert_eq!(after.sessions.len(), 2);
+}
+
 #[test]
 fn cloud_sessions_sync_respects_min_interval_throttle() {
     let _guard = crate::storage::lock_test_env();
