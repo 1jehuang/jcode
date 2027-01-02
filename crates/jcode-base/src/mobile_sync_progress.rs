@@ -22,6 +22,8 @@ pub(super) fn replaces(old: Option<&SessionProgress>, progress: &SessionProgress
 pub(super) struct ProgressCommit<'a> {
     enabled: bool,
     generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     phone_messages_off: bool,
     sessions: MergedSessions<'a>,
@@ -44,6 +46,7 @@ impl<'a> ProgressCommit<'a> {
         Some(Self {
             enabled: state.enabled,
             generation: state.generation,
+            destination: state.destination.as_deref(),
             phone_messages_off: state.phone_messages_off,
             sessions: MergedSessions {
                 current: &state.sessions,
