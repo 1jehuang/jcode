@@ -61,7 +61,10 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · enter view session · ! errors · R resolve/reopen in Errors · z zoom · u accounts · e environments · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · enter view session · ! errors · R resolve/reopen in Errors · z zoom · u accounts · e environments · r refresh · q quit
+
+The admin token is only sent to https:// gateways or loopback addresses;
+plaintext HTTP to remote hosts is refused.";
 
 mod panel;
 pub use panel::Panel;

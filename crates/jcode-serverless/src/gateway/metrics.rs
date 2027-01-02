@@ -374,6 +374,9 @@ pub(super) struct GatewayMetrics {
     entitlement_cache: usage::EntitlementCache,
     onboarding_cache: super::onboarding::OnboardingCache,
     disk_cache: super::disk::DiskCache,
+    /// Active worker connections, keyed by a gateway-local connection id so a
+    /// reconnect can replace an entry without an older connection's teardown
+    /// removing the newer one.
     active_workers: Vec<(u64, WorkerSnapshot)>,
     pub(super) worker_links: HashMap<u64, Arc<worker::Binding>>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
