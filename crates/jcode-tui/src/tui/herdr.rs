@@ -196,11 +196,22 @@ fn worker_loop(env: HerdrEnv, slot: Arc<(Mutex<Slot>, Condvar)>) {
     }
 }
 
-fn send_report(env: &HerdrEnv, mut report: StateReport) {
-    if RESUME_UNSUPPORTED.load(Ordering::Relaxed) {
+fn send_report(env: &HerdrEnv, report: StateReport) {
+    send_report_with(&env.pane_id, report, &RESUME_UNSUPPORTED, |args| {
+        run_herdr(&env.bin, args)
+    });
+}
+
+fn send_report_with(
+    pane_id: &str,
+    mut report: StateReport,
+    resume_unsupported: &AtomicBool,
+    mut run: impl FnMut(&[String]) -> Option<ExitStatus>,
+) {
+    if resume_unsupported.load(Ordering::Relaxed) {
         report.resume_argv = None;
     }
-    let status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
+    let status = run(&report_args(pane_id, &report, next_seq()));
     // Only a usage error on a report that carried a resume command means
     // "this herdr predates resume". Timeouts and other failures are retried
     // naturally by the next state change and must not disable resume.
@@ -208,9 +219,9 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
         return;
     }
     report.resume_argv = None;
-    let retry = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
+    let retry = run(&report_args(pane_id, &report, next_seq()));
     if retry.is_some_and(|status| status.success()) {
-        RESUME_UNSUPPORTED.store(true, Ordering::Relaxed);
+        resume_unsupported.store(true, Ordering::Relaxed);
         crate::logging::info(
             "herdr: this herdr rejects resume commands (needs 0.9.2+), reporting state only",
         );
@@ -530,106 +541,63 @@ mod tests {
         assert!(a < b && b < c);
     }
 
-    /// Fake herdr for `send_report` tests. Each call is logged; any call
-    /// carrying the `--` resume separator exits with `resume_exit_code`.
-    /// Holds the test lock and resets [`RESUME_UNSUPPORTED`] on drop, so a
-    /// failing assertion cannot leak the global flag into other tests.
     #[cfg(unix)]
-    struct FakeHerdr {
-        dir: std::path::PathBuf,
-        env: HerdrEnv,
-        _serial: std::sync::MutexGuard<'static, ()>,
-    }
+    fn report_twice(exit_codes: &[i32], expect_unsupported: bool) -> Vec<Vec<String>> {
+        use std::os::unix::process::ExitStatusExt;
 
-    #[cfg(unix)]
-    impl FakeHerdr {
-        fn new(resume_exit_code: i32) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-            static SERIAL: Mutex<()> = Mutex::new(());
-            let serial = lock(&SERIAL);
-            RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "jcode-herdr-fake-{}-{}",
-                std::process::id(),
-                next_seq()
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            let bin = dir.join("herdr");
-            // The script logs next to itself via `$0` rather than embedding
-            // the temp path, so any `TMPDIR` (spaces, quotes) works.
-            std::fs::write(
-                &bin,
-                format!(
-                    "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls.log\"\nfor a in \"$@\"; do [ \"$a\" = -- ] && exit {resume_exit_code}; done\nexit 0\n"
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let env = HerdrEnv {
-                bin: bin.display().to_string(),
-                pane_id: "p1".into(),
+        let _env = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let unsupported = AtomicBool::new(false);
+        let mut calls = Vec::new();
+        let mut codes = exit_codes.iter();
+        for _ in 0..2 {
+            let report = StateReport {
+                state: AgentState::Idle,
+                session_id: Some("session_fox_1".into()),
+                resume_argv: resume_argv_for_session("session_fox_1", |_| None),
             };
-            Self {
-                dir,
-                env,
-                _serial: serial,
-            }
+            send_report_with("p1", report, &unsupported, |args| {
+                calls.push(args.to_vec());
+                Some(ExitStatus::from_raw(*codes.next().unwrap() << 8))
+            });
+            assert_eq!(unsupported.load(Ordering::Relaxed), expect_unsupported);
         }
-
-        fn calls(&self) -> Vec<String> {
-            std::fs::read_to_string(self.dir.join("calls.log"))
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        }
+        assert_eq!(calls.len(), exit_codes.len());
+        calls
     }
 
     #[cfg(unix)]
-    impl Drop for FakeHerdr {
-        fn drop(&mut self) {
-            RESUME_UNSUPPORTED.store(false, Ordering::Relaxed);
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    #[cfg(unix)]
-    fn idle_report_with_resume() -> StateReport {
-        StateReport {
-            state: AgentState::Idle,
-            session_id: Some("session_fox_1".into()),
-            resume_argv: resume_argv_for_session("session_fox_1", |_| None),
-        }
+    fn session_args(args: &[String]) -> &[String] {
+        let start = args
+            .iter()
+            .position(|arg| arg == "--agent-session-id")
+            .unwrap();
+        &args[start..]
     }
 
     #[cfg(unix)]
     #[test]
     fn report_falls_back_to_state_only_when_herdr_rejects_resume() {
-        // herdr < 0.9.2 treats the `--` resume separator as a usage error.
-        let herdr = FakeHerdr::new(USAGE_ERROR_EXIT_CODE);
-        send_report(&herdr.env, idle_report_with_resume());
-        assert!(RESUME_UNSUPPORTED.load(Ordering::Relaxed));
-        send_report(&herdr.env, idle_report_with_resume());
-
-        let calls = herdr.calls();
-        assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(calls[0].contains(" -- jcode --resume session_fox_1"));
-        assert!(!calls[1].contains(" -- "));
-        assert!(calls[1].contains("--agent-session-id session_fox_1"));
-        // Remembered: later reports skip the doomed first attempt.
-        assert!(!calls[2].contains(" -- "));
+        let calls = report_twice(&[USAGE_ERROR_EXIT_CODE, 0, 0], true);
+        assert_eq!(
+            &session_args(&calls[0])[2..],
+            ["--", "jcode", "--resume", "session_fox_1"]
+        );
+        for args in &calls[1..] {
+            assert_eq!(session_args(args), ["--agent-session-id", "session_fox_1"]);
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn report_keeps_resume_after_non_usage_failure() {
-        // A transient failure (not a usage error) must not disable resume.
-        let herdr = FakeHerdr::new(1);
-        send_report(&herdr.env, idle_report_with_resume());
-        assert!(!RESUME_UNSUPPORTED.load(Ordering::Relaxed));
-
-        let calls = herdr.calls();
-        assert_eq!(calls.len(), 1, "no state-only retry expected: {calls:?}");
-        assert!(calls[0].contains(" -- jcode --resume session_fox_1"));
+        let calls = report_twice(&[1, 0], false);
+        for args in calls {
+            assert_eq!(
+                &session_args(&args)[2..],
+                ["--", "jcode", "--resume", "session_fox_1"]
+            );
+        }
     }
 }
