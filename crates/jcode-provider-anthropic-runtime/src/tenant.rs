@@ -25,7 +25,7 @@ impl AnthropicProvider {
             } else {
                 AnthropicCredentialMode::ApiKey
             })),
-            oauth_account: std::sync::RwLock::new(None),
+            oauth_account: std::sync::RwLock::new(jcode_provider_core::AccountScope::Legacy),
             request_credential: Arc::new(AtomicU8::new(0)),
             max_tokens_override: None,
             oauth_session_id: Uuid::new_v4().to_string(),

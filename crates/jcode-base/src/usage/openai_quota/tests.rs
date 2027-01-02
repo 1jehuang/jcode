@@ -668,9 +668,20 @@ fn saved_evidence_survives_errors_but_not_recovery_expiry_or_reset() {
     );
 
     // Warm Claude RAM can be older than a more recent disk observation.
-    let claude = "label:claude-1";
+    crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+        record_id: None,
+        label: "claude-1".into(),
+        access: "claude-access".into(),
+        refresh: "claude-refresh".into(),
+        expires: i64::MAX,
+        email: None,
+        subscription_type: None,
+        scopes: Vec::new(),
+    })
+    .unwrap();
+    let claude = &usage::credential_keys::anthropic_usage_cache_key("claude-access", None);
     cache::store_anthropic_usage(
-        claude.into(),
+        claude.clone(),
         UsageData {
             last_success_at: Some(old),
             ..Default::default()

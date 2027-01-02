@@ -705,8 +705,9 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
         for label in ["claude-1", "claude-2", "claude-3"] {
             auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                record_id: None,
                 label: label.into(),
-                access: "access".into(),
+                access: format!("access-{label}"),
                 refresh: "refresh".into(),
                 expires: chrono::Utc::now().timestamp_millis() + 86_400_000,
                 email: None,
@@ -742,7 +743,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         ] {
             headers.insert(name, value.parse().unwrap());
         }
-        crate::usage::record_anthropic_response_limits("access", Some("claude-1"), &headers);
+        crate::usage::record_anthropic_response_limits("access-claude-1", Some("claude-1"), &headers);
         provider
             .bind_auto_account_for_request(ActiveProvider::Claude)
             .unwrap();

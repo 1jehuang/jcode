@@ -42,7 +42,27 @@ pub(super) fn log_provider_control_completed(operation: &'static str, id: u64, q
     );
 }
 
-pub(super) fn spawn_deferred_agent_mutation<F>(
+pub(super) async fn ordered_agent_lock(
+    agent: Arc<Mutex<Agent>>,
+) -> impl std::future::Future<Output = tokio::sync::OwnedMutexGuard<Agent>> + Send + 'static {
+    let mut pending = Box::pin(agent.lock_owned());
+    // Enroll before returning, so an unpolled task cannot be overtaken.
+    let ready = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(match std::future::Future::poll(pending.as_mut(), cx) {
+            std::task::Poll::Ready(guard) => Some(guard),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await;
+    async move {
+        match ready {
+            Some(guard) => guard,
+            None => pending.await,
+        }
+    }
+}
+
+pub(super) async fn spawn_deferred_agent_mutation<F>(
     operation: &'static str,
     id: u64,
     agent: Arc<Mutex<Agent>>,
@@ -52,8 +72,9 @@ pub(super) fn spawn_deferred_agent_mutation<F>(
     F: FnOnce(&mut Agent, &mpsc::UnboundedSender<ServerEvent>) + Send + 'static,
 {
     let queued_at = log_provider_control_deferred(operation, id);
+    let pending = ordered_agent_lock(agent).await;
     crate::runtime_activity::spawn(async move {
-        let mut agent_guard = agent.lock().await;
+        let mut agent_guard = pending.await;
         log_provider_control_lock_acquired(operation, id, queued_at);
         apply(&mut agent_guard, &client_event_tx);
         log_provider_control_completed(operation, id, queued_at);

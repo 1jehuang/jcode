@@ -88,6 +88,12 @@ pub struct BackendInfo {
     pub skills: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuntimeControlKind {
+    User,
+    WindowAccounts,
+}
+
 /// Remote connection to jcode server
 pub struct RemoteConnection {
     reader: BufReader<crate::transport::ReadHalf>,
@@ -111,7 +117,7 @@ pub struct RemoteConnection {
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
     pub(super) client_instance_id: Option<String>,
     next_request_id: u64,
-    pending_runtime_commands: std::collections::HashSet<u64>,
+    pending_runtime_commands: std::collections::HashMap<u64, RuntimeControlKind>,
     // Bootstrap Done is not turn completion. Retain ids for duplicate acks.
     control_done_ids: std::sync::Mutex<std::collections::VecDeque<u64>>,
     request_timings: super::cloud_latency::RequestTimings,
@@ -181,6 +187,12 @@ pub(crate) trait RemoteEventState {
     /// Replayed events have no live connection and cannot request a refresh.
     fn connected_session_id(&self) -> Option<&str> {
         None
+    }
+    fn request_window_accounts(&mut self) -> Option<u64> {
+        None
+    }
+    fn is_window_accounts_request(&self, _id: u64) -> bool {
+        false
     }
 
     fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> Option<bool> {
@@ -654,14 +666,15 @@ impl RemoteConnection {
             args,
         })
         .await?;
-        self.pending_runtime_commands.insert(id);
+        self.pending_runtime_commands
+            .insert(id, RuntimeControlKind::User);
         Ok(id)
     }
 
     /// Runtime failures share the Error wire variant with chat failures. Keep
     /// request ownership so the client can render them without ending a turn.
     pub fn finish_runtime_command(&mut self, id: u64) -> bool {
-        self.pending_runtime_commands.remove(&id)
+        self.pending_runtime_commands.remove(&id).is_some()
     }
 
     /// Clear the server-side conversation and replace it with a fresh session.
@@ -1294,9 +1307,16 @@ impl RemoteConnection {
         self._dummy_peer.take()
     }
 
+    /// Counts requests other than background window-account snapshot reads,
+    /// which History, Done and model events trigger on their own.
     #[cfg(test)]
     pub(crate) fn next_request_id_for_test(&self) -> u64 {
-        self.next_request_id
+        let window_reads = self
+            .pending_runtime_commands
+            .values()
+            .filter(|kind| **kind == RuntimeControlKind::WindowAccounts)
+            .count() as u64;
+        self.next_request_id - window_reads
     }
 
     /// Set session ID

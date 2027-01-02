@@ -278,6 +278,21 @@ pub fn runtime_env_pinned_mode(provider: DualAuthProvider) -> Option<AuthMode> {
     )
 }
 
+/// A sign-in route is conditional on both its origin and the completed grant.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct AuthRouteVerification {
+    pub fingerprint: String,
+    pub completion_path: std::path::PathBuf,
+    pub attempt: String,
+    pub previous_model: String,
+    pub previous_provider: String,
+    pub previous_serving_account_label: Option<String>,
+    /// Window choice is stable when its default credential source changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_account_scope: Option<crate::AccountScope>,
+    pub previous_credential: Option<ResolvedCredential>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

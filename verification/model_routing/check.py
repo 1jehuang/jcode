@@ -40,7 +40,9 @@ def assemble(legacy=False):
                           for name in ('DEFAULT_CLAUDE_MODEL', 'DEFAULT_OPENAI_MODEL', 'CHATGPT_WEB_MODEL'))
     arrays = constants + '\n' + '\n'.join(re.search(r'pub const ' + name + r':.*?^];', models, re.M | re.S)[0]
                        for name in ('ALL_CLAUDE_MODELS', 'ALL_OPENAI_MODELS'))
-    # The production normalization module has no external dependencies.
+    model_lookup = ''.join(function(models, name) for name in (
+        'normalize_provider_id', 'provider_key_from_hint',
+        'provider_for_model_with_hint', 'provider_for_model'))
     model_id = ROOT / 'crates/jcode-provider-core/src/model_id.rs'
     source = f'''#![allow(dead_code)]
 mod jcode_provider_core {{
@@ -60,6 +62,10 @@ mod copilot {{
 }}
 use copilot::selectable_route;
 mod provider {{ {arrays} pub mod cursor {{ {cursor_default} }} }}
+mod models {{
+use crate::provider::{{ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS}};
+{model_lookup}
+}}
 #[derive(Default)] struct AuthActivationResult {{ provider_id: Option<String> }}
 struct ModelRoute {{ model: String, provider: String, api_method: String,
  available: bool, detail: String, usage: Option<()>, cheapness: Option<()> }}

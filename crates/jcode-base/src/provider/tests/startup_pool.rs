@@ -145,8 +145,9 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
         enter_test_runtime().block_on(async {
             for label in ["claude-1", "claude-2"] {
                 let saved = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                    record_id: None,
                     label: label.into(),
-                    access: "fixture-access".into(),
+                    access: format!("fixture-access-{label}"),
                     refresh: "fixture-refresh".into(),
                     expires: chrono::Utc::now().timestamp_millis() + 86_400_000,
                     email: None,
@@ -165,7 +166,8 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
             pool.save().unwrap();
             // The old sample is past the polling deadline, but its weekly
             // reset is still in the future. No usage endpoint may be needed.
-            let persisted = serde_json::json!({"label:claude-2": {
+            let key = crate::usage::anthropic_usage_cache_key_for_test("fixture-access-claude-2");
+            let persisted = serde_json::json!({(key.clone()): {
                 "last_good": {
                     "fetched_unix_ms": chrono::Utc::now().timestamp_millis() - 3_600_000,
                     "five_hour": 0.1, "five_hour_resets_at": null,
@@ -210,7 +212,7 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
             // Desktop's separate usage process wrote a new reading while the
             // session was running. The next request must not use the old wall.
             let mut recovered = persisted;
-            let good = &mut recovered["label:claude-2"]["last_good"];
+            let good = &mut recovered[&key]["last_good"];
             good["fetched_unix_ms"] = serde_json::json!(chrono::Utc::now().timestamp_millis());
             good["five_hour"] = serde_json::json!(0.31);
             good["seven_day"] = serde_json::json!(0.62);
@@ -281,6 +283,7 @@ fn startup_pool_ready_priority_head_wins_over_saved_provider_default() {
         let _guard = runtime.enter();
         let mut pool = startup_pool_fixture();
         let label = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            record_id: None,
             label: "claude-2".into(),
             access: "access".into(),
             refresh: "refresh".into(),
@@ -350,6 +353,7 @@ fn startup_pool_head_binds_when_no_config_default_exists() {
         let mut pool = startup_pool_fixture();
         crate::config::Config::set_default_model(None, None).unwrap();
         let label = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            record_id: None,
             label: "claude-2".into(),
             access: "access".into(),
             refresh: "refresh".into(),
@@ -709,6 +713,7 @@ fn startup_pool_claude_default_distinguishes_api_only_auto_from_oauth_alias() {
             crate::env::set_var("ANTHROPIC_API_KEY", "sk-anthropic-test");
             if oauth {
                 let label = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                    record_id: None,
                     label: "claude-test".into(),
                     access: "access".into(),
                     refresh: "refresh".into(),
@@ -801,6 +806,7 @@ fn startup_pool_uses_latest_scoped_opus_without_retargeting_existing_sessions() 
         let _guard = runtime.enter();
         let label = "claude-1";
         auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            record_id: None,
             label: label.into(),
             access: "fixture-access".into(),
             refresh: "fixture-refresh".into(),

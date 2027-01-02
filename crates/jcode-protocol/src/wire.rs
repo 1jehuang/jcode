@@ -423,6 +423,8 @@ pub enum Request {
         /// requests receipt matching, not automatic route authorization.
         #[serde(default, skip_serializing_if = "is_false")]
         retry_failed_input: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verification: Option<jcode_provider_core::AuthRouteVerification>,
     },
 
     /// Set or clear the session-scoped subagent model preference.

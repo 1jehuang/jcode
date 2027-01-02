@@ -89,12 +89,23 @@ impl RemoteConnection {
         selection: crate::provider::RouteSelection,
         retry_failed_input: bool,
     ) -> Result<u64> {
+        self.set_route_selection_verified(selection, retry_failed_input, None)
+            .await
+    }
+
+    pub(in crate::tui) async fn set_route_selection_verified(
+        &mut self,
+        selection: crate::provider::RouteSelection,
+        retry_failed_input: bool,
+        verification: Option<jcode_provider_core::AuthRouteVerification>,
+    ) -> Result<u64> {
         let id = self.next_request_id;
         let request = Request::SetRoute {
             id,
             selection,
             automatic_failover: false,
             retry_failed_input,
+            verification,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -113,6 +124,7 @@ impl RemoteConnection {
             selection,
             automatic_failover: true,
             retry_failed_input: false,
+            verification: None,
         })
         .await?;
         Ok(id)

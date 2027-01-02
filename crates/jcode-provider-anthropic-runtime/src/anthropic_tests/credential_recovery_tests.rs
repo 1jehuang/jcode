@@ -20,6 +20,7 @@ fn with_local_catalogs(test: impl FnOnce(&str, &str)) {
     let _key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-scoped-default-key");
     let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "auto");
     auth::claude::upsert_account(auth::claude::AnthropicAccount {
+        record_id: None,
         label: "claude-1".into(),
         access: "test-scoped-default-token".into(),
         refresh: String::new(),
@@ -221,6 +222,7 @@ async fn auto_mode_falls_back_to_api_key_when_oauth_is_expired() {
     let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "auto");
 
     jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
+        record_id: None,
         label: "claude-1".to_string(),
         access: "expired-oauth-access".to_string(),
         refresh: String::new(),
@@ -263,6 +265,7 @@ async fn explicit_oauth_mode_does_not_silently_fall_back_to_api_key() {
     let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "claude");
 
     jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
+        record_id: None,
         label: "claude-1".to_string(),
         access: "expired-oauth-access".to_string(),
         refresh: String::new(),
@@ -302,6 +305,7 @@ async fn rejected_refresh_preserves_access_until_real_expiry() {
     for expired in [false, true] {
         label =
             jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
+                record_id: None,
                 label,
                 access: "test-live-access".into(),
                 refresh: refresh.into(),

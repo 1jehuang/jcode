@@ -17,9 +17,7 @@ impl MultiProvider {
             ActiveProvider::Claude => config.anthropic_auto_fable_reset,
             _ => false,
         };
-        if (self.selected_account_for_provider(provider).is_none()
-            && active_account_label_for_provider(provider).is_none()
-            && !automatic_reset)
+        if (self.request_account_for_provider(provider).is_none() && !automatic_reset)
             || !self.provider_uses_oauth_accounts(provider)
         {
             return attempt;

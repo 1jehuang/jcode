@@ -28,6 +28,7 @@ impl Session {
         self.route_api_method.clone_from(&parent.route_api_method);
         self.allow_account_failover = parent.allow_account_failover;
         self.allow_model_fallback = parent.allow_model_fallback;
+        self.account_pins.clone_from(&parent.account_pins);
     }
 
     pub fn initialize_provider(&mut self, provider: &dyn Provider) {
@@ -68,7 +69,11 @@ impl Session {
             self.route_api_method = Some("acp".into());
         } else if let Some(method) = provider.active_route_api_method() {
             self.route_api_method = Some(method);
-        } else if let Some(label) = provider.oauth_account_label() {
+        } else if let Some(label) = provider.oauth_account_label()
+            // A retained pin does not mean API billing uses the subscription.
+            && provider.active_resolved_credential()
+                != Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        {
             let method = if provider.name().eq_ignore_ascii_case("openai") {
                 "openai-oauth"
             } else {

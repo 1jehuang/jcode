@@ -12,7 +12,11 @@ use crate::provider_catalog::{
 use super::provider_init::{ProviderChoice, login_provider_for_choice};
 use crate::provider_catalog::save_named_api_key;
 
+mod claude_cli;
+mod command;
 mod device_login;
+use claude_cli::*;
+pub(super) use command::run_login_command;
 mod existing_key_notice;
 mod google;
 mod jcode_device;
@@ -24,6 +28,8 @@ use scriptable::*;
 #[derive(Debug, Clone, Default)]
 pub struct LoginOptions {
     pub no_browser: bool,
+    pub claude_code: bool,
+    pub claude_code_completion: Option<std::path::PathBuf>,
     pub print_auth_url: bool,
     pub callback_url: Option<String>,
     pub auth_code: Option<String>,
@@ -232,6 +238,9 @@ pub async fn run_login(
     options: LoginOptions,
 ) -> Result<()> {
     options.validate()?;
+    if options.claude_code && login_provider_for_choice(choice).is_none() {
+        anyhow::bail!("--claude-code requires --provider claude.");
+    }
     if let Some(provider) = login_provider_for_choice(choice) {
         return run_login_provider(provider, account_label, options).await;
     }
@@ -280,6 +289,7 @@ pub async fn run_login_provider(
     options: LoginOptions,
 ) -> Result<()> {
     options.validate()?;
+    validate_claude_code_method(provider, account_label, &options)?;
     if options.cancel {
         return cancel_scriptable_login(provider, &options);
     }
@@ -388,6 +398,35 @@ pub async fn run_login_provider(
                         _ => LoginFlowOutcome::Completed,
                     })
             }
+            LoginProviderTarget::Claude if options.claude_code => {
+                let pending = options
+                    .claude_code_completion
+                    .as_deref()
+                    .map(auth::claude_cli_completion::claim)
+                    .transpose()?;
+                let result = login_claude_code_flow(async {
+                    auth::AuthStatus::invalidate_cache();
+                    if options.no_validate {
+                        Ok(())
+                    } else {
+                        super::commands::run_post_login_validation(provider).await
+                    }
+                })
+                .await;
+                if let (Some(path), Some(attempt)) =
+                    (options.claude_code_completion.as_deref(), pending)
+                {
+                    auth::claude_cli_completion::finish(
+                        path,
+                        &attempt,
+                        match &result {
+                            Ok(completed) => Some(completed.clone()),
+                            Err(_) => None,
+                        },
+                    )?;
+                }
+                result.map(|_| LoginFlowOutcome::Completed)
+            }
             LoginProviderTarget::Claude => login_claude_flow(account_label, options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
@@ -491,7 +530,10 @@ pub async fn run_login_provider(
     }
     // Scriptable callers require exactly one JSON object on stdout. The human
     // validation report belongs only to interactive login, including failures.
-    let validation = if options.json {
+    let validation = if options.claude_code {
+        // Claude Code validation precedes capture of its completion receipt.
+        Ok(())
+    } else if options.json {
         super::auth_test::run_post_login_validation_quiet(provider).await
     } else {
         super::commands::run_post_login_validation(provider).await
@@ -667,31 +709,6 @@ pub(crate) async fn run_jcode_account_login(no_browser: bool) -> Result<()> {
 #[path = "login_key_flows.rs"]
 mod key_flows;
 use key_flows::*;
-async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
-    let label = auth::claude::login_target_label(requested_label)?;
-    eprintln!("Logging in to Claude...");
-    let tokens = auth::oauth::login_claude(no_browser).await?;
-    auth::oauth::save_claude_tokens_for_account(&tokens, &label)?;
-    let profile_email =
-        match auth::oauth::update_claude_account_profile(&label, &tokens.access_token).await {
-            Ok(email) => email,
-            Err(e) => {
-                eprintln!(
-                    "Warning: logged in but failed to fetch profile metadata: {}",
-                    e
-                );
-                None
-            }
-        };
-    eprintln!("Successfully logged in to Claude!");
-    eprintln!(
-        "Account '{}' stored at {}",
-        auth::account_store::masked_account_name(profile_email.as_deref()),
-        auth::claude::jcode_path()?.display()
-    );
-    crate::telemetry::record_auth_success("claude", "oauth");
-    Ok(())
-}
 
 async fn login_openai_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let label = auth::codex::login_target_label(requested_label)?;

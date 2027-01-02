@@ -1,5 +1,28 @@
 use super::*;
 
+pub(super) fn account_window_badge(
+    state: Option<&crate::provider::account_routes::AccountWindowState>,
+    label: &str,
+    current: bool,
+) -> String {
+    let mut flags = Vec::new();
+    if current {
+        flags.push("current");
+    }
+    if let Some(state) = state {
+        if state.pin.is_some() && state.label.as_deref() == Some(label) {
+            flags.push("pinned");
+        }
+        if state.default_label.as_deref() == Some(label) {
+            flags.push("default");
+        }
+        if state.label.is_none() && state.pin.as_ref().is_some_and(|pin| pin.label == label) {
+            flags.push("prior pin unavailable");
+        }
+    }
+    flags.join(", ")
+}
+
 /// The login picker offers explicit additions alongside reauthentication of saved
 /// credentials. Both use the same account actions as the `/account` picker.
 pub(super) fn saved_login_picker_entries(
@@ -208,8 +231,14 @@ impl App {
     }
 
     pub(crate) fn render_openai_accounts_markdown(&self) -> String {
-        let accounts = crate::auth::codex::list_accounts().unwrap_or_default();
-        let active_label = crate::auth::codex::active_account_label();
+        let accounts = crate::auth::codex::list_accounts().unwrap_or_else(|error| {
+            crate::logging::debug(&format!("Could not list window accounts: {error:#}"));
+            Vec::new()
+        });
+        let state = self.window_account_state(jcode_provider_core::AccountProviderKind::OpenAi);
+        let active_label = state.as_ref().and_then(|state| state.label.as_deref());
+        let window_active =
+            self.window_uses_subscription(jcode_provider_core::AccountProviderKind::OpenAi);
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         if accounts.is_empty() {
@@ -218,17 +247,17 @@ impl App {
                 .to_string();
         }
 
-        let headers = ["Provider", "Email", "Status", "Active"];
+        let headers = ["Provider", "Email", "Status", "Selection"];
         let mut rows: Vec<_> = Vec::new();
         for account in &accounts {
-            let is_active = active_label.as_deref() == Some(&account.label);
+            let is_active = window_active && active_label == Some(account.label.as_str());
             let status = match account.expires_at {
                 Some(expires_at) if expires_at > now_ms => "valid",
                 Some(_) => "expired",
                 None => "valid",
             };
             let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
-            let active_mark = if is_active { "active" } else { "" };
+            let active_mark = account_window_badge(state.as_ref(), &account.label, is_active);
             rows.push([
                 "OpenAI".into(),
                 email,
@@ -257,7 +286,7 @@ impl App {
 
         lines.push(String::new());
         lines.push(
-            "Commands: /account openai switch <masked-email>, /account openai add, /account openai remove <masked-email>"
+            "Commands: /account openai switch <masked-email>, /account openai default <masked-email>, /account openai unpin, /account openai add, /account openai remove <masked-email>"
                 .to_string(),
         );
 
@@ -265,8 +294,14 @@ impl App {
     }
 
     pub(crate) fn render_anthropic_accounts_markdown(&self) -> String {
-        let accounts = crate::auth::claude::list_accounts().unwrap_or_default();
-        let active_label = crate::auth::claude::active_account_label();
+        let accounts = crate::auth::claude::list_accounts().unwrap_or_else(|error| {
+            crate::logging::debug(&format!("Could not list window accounts: {error:#}"));
+            Vec::new()
+        });
+        let state = self.window_account_state(jcode_provider_core::AccountProviderKind::Claude);
+        let active_label = state.as_ref().and_then(|state| state.label.as_deref());
+        let window_active =
+            self.window_uses_subscription(jcode_provider_core::AccountProviderKind::Claude);
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         if accounts.is_empty() {
@@ -278,7 +313,7 @@ impl App {
         let headers = ["Provider", "Email", "Status", "Use", "Subscription"];
         let mut rows: Vec<_> = Vec::new();
         for account in &accounts {
-            let is_active = active_label.as_deref() == Some(&account.label);
+            let is_active = window_active && active_label == Some(account.label.as_str());
             let status = if account.expires > now_ms {
                 "valid"
             } else {
@@ -287,10 +322,11 @@ impl App {
             let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let sub = account.subscription_type.as_deref().unwrap_or("unknown");
             let account_use = anthropic_account_use(account.subscription_type.as_deref());
-            let sub = if is_active {
-                format!("{sub} (active)")
-            } else {
+            let badge = account_window_badge(state.as_ref(), &account.label, is_active);
+            let sub = if badge.is_empty() {
                 sub.to_string()
+            } else {
+                format!("{sub} ({badge})")
             };
             rows.push([
                 "Claude".into(),
@@ -305,7 +341,7 @@ impl App {
         lines.extend(format_account_table(&headers, &rows));
         lines.push(String::new());
         lines.push(
-            "Commands: /account claude switch <masked-email>, /account claude add, /account claude remove <masked-email>"
+            "Commands: /account claude switch <masked-email>, /account claude default <masked-email>, /account claude unpin, /account claude add, /account claude remove <masked-email>"
                 .to_string(),
         );
 
@@ -317,9 +353,15 @@ impl App {
         items: &mut Vec<crate::tui::account_picker::AccountPickerItem>,
         provider: crate::provider_catalog::LoginProviderDescriptor,
     ) {
-        let active_label = crate::auth::claude::active_account_label();
+        let state = self.window_account_state(jcode_provider_core::AccountProviderKind::Claude);
+        let active_label = state.as_ref().and_then(|state| state.label.as_deref());
+        let window_active =
+            self.window_uses_subscription(jcode_provider_core::AccountProviderKind::Claude);
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let accounts = crate::auth::claude::list_accounts().unwrap_or_default();
+        let accounts = crate::auth::claude::list_accounts().unwrap_or_else(|error| {
+            crate::logging::debug(&format!("Could not list window accounts: {error:#}"));
+            Vec::new()
+        });
         for account in &accounts {
             let status = if account.expires > now_ms {
                 "valid"
@@ -331,10 +373,15 @@ impl App {
             let account_use = anthropic_account_use(account.subscription_type.as_deref());
             let label = account.label.clone();
             let display_name = format!("Claude · {email}");
-            let active_suffix = if active_label.as_deref() == Some(label.as_str()) {
-                " - active"
+            let badge = account_window_badge(
+                state.as_ref(),
+                &label,
+                window_active && active_label == Some(label.as_str()),
+            );
+            let active_suffix = if badge.is_empty() {
+                String::new()
             } else {
-                ""
+                format!(" - {badge}")
             };
             items.push(crate::tui::account_picker::AccountPickerItem::action(
                 provider.id,
@@ -374,9 +421,15 @@ impl App {
         items: &mut Vec<crate::tui::account_picker::AccountPickerItem>,
         provider: crate::provider_catalog::LoginProviderDescriptor,
     ) {
-        let active_label = crate::auth::codex::active_account_label();
+        let state = self.window_account_state(jcode_provider_core::AccountProviderKind::OpenAi);
+        let active_label = state.as_ref().and_then(|state| state.label.as_deref());
+        let window_active =
+            self.window_uses_subscription(jcode_provider_core::AccountProviderKind::OpenAi);
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let accounts = crate::auth::codex::list_accounts().unwrap_or_default();
+        let accounts = crate::auth::codex::list_accounts().unwrap_or_else(|error| {
+            crate::logging::debug(&format!("Could not list window accounts: {error:#}"));
+            Vec::new()
+        });
         for account in &accounts {
             let status = match account.expires_at {
                 Some(expires_at) if expires_at > now_ms => "valid",
@@ -386,10 +439,15 @@ impl App {
             let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let label = account.label.clone();
             let display_name = format!("OpenAI · {email}");
-            let active_suffix = if active_label.as_deref() == Some(label.as_str()) {
-                " - active"
+            let badge = account_window_badge(
+                state.as_ref(),
+                &label,
+                window_active && active_label == Some(label.as_str()),
+            );
+            let active_suffix = if badge.is_empty() {
+                String::new()
             } else {
-                ""
+                format!(" - {badge}")
             };
             items.push(
                 crate::tui::account_picker::AccountPickerItem::action(
@@ -604,5 +662,300 @@ mod account_display_tests {
         assert_eq!(anthropic_account_use(Some("max")), "personal");
         assert_eq!(anthropic_account_use(Some("team")), "work");
         assert_eq!(anthropic_account_use(None), "unknown");
+    }
+}
+
+impl App {
+    pub(super) fn build_claude_inline_account_picker(
+        &self,
+    ) -> (Vec<crate::tui::PickerEntry>, usize) {
+        let accounts = crate::auth::claude::list_accounts().unwrap_or_else(|error| {
+            crate::logging::debug(&format!("Could not list window accounts: {error:#}"));
+            Vec::new()
+        });
+        let state = self.window_account_state(jcode_provider_core::AccountProviderKind::Claude);
+        let active_label = state.as_ref().and_then(|state| state.label.as_deref());
+        let window_active =
+            self.window_uses_subscription(jcode_provider_core::AccountProviderKind::Claude);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        let mut models = Vec::with_capacity(accounts.len() + 2);
+        let mut selected = 0usize;
+
+        for (index, account) in accounts.iter().enumerate() {
+            let is_active = window_active && active_label == Some(account.label.as_str());
+            if active_label == Some(account.label.as_str()) {
+                selected = index;
+            }
+            let status = if account.expires > now_ms {
+                "valid"
+            } else {
+                "expired"
+            };
+            let plan = account.subscription_type.as_deref().unwrap_or("unknown");
+            models.push(crate::tui::PickerEntry {
+                name: account_picker_display_name("Claude", account.email.as_deref()),
+                options: vec![crate::tui::PickerOption {
+                    provider: "Claude".to_string(),
+                    api_method: {
+                        let badge = account_window_badge(state.as_ref(), &account.label, is_active);
+                        if badge.is_empty() {
+                            "saved".into()
+                        } else {
+                            badge
+                        }
+                    },
+                    available: true,
+                    detail: format!(
+                        "{} - {} - plan {}",
+                        anthropic_account_use(account.subscription_type.as_deref()),
+                        status,
+                        plan
+                    ),
+                    estimated_reference_cost_micros: None,
+                }],
+                action: crate::tui::PickerAction::Account(
+                    crate::tui::AccountPickerAction::Switch {
+                        provider_id: "claude".to_string(),
+                        label: account.label.clone(),
+                    },
+                ),
+                selected_option: 0,
+                is_current: is_active,
+                is_default: state.as_ref().is_some_and(|state| {
+                    state.default_label.as_deref() == Some(account.label.as_str())
+                }),
+                is_favorite: false,
+                recommended: false,
+                recommendation_rank: usize::MAX,
+                usage_score: 0,
+                old: false,
+                created_date: None,
+                effort: None,
+            });
+        }
+
+        models.push(crate::tui::PickerEntry {
+            name: "new account".to_string(),
+            options: vec![crate::tui::PickerOption {
+                provider: "Claude".to_string(),
+                api_method: "new".to_string(),
+                available: true,
+                detail: "Create a new login".to_string(),
+                estimated_reference_cost_micros: None,
+            }],
+            action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Add {
+                provider_id: "claude".to_string(),
+            }),
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: None,
+        });
+
+        let replace_target = accounts
+            .iter()
+            .find(|account| active_label == Some(account.label.as_str()))
+            .map(|account| account.label.clone())
+            .or_else(|| accounts.first().map(|account| account.label.clone()))
+            .unwrap_or_else(crate::auth::claude::primary_account_label);
+        models.push(crate::tui::PickerEntry {
+            name: "replace account".to_string(),
+            options: vec![crate::tui::PickerOption {
+                provider: "Claude".to_string(),
+                api_method: "replace".to_string(),
+                available: !accounts.is_empty(),
+                detail: if accounts.is_empty() {
+                    "no saved accounts yet".to_string()
+                } else {
+                    format!(
+                        "refresh {}",
+                        crate::auth::account_store::provider_account_name(
+                            "claude",
+                            &replace_target
+                        )
+                    )
+                },
+                estimated_reference_cost_micros: None,
+            }],
+            action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace {
+                provider_id: "claude".to_string(),
+                label: replace_target,
+            }),
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: None,
+        });
+
+        if accounts.is_empty() {
+            selected = 0;
+        }
+        (models, selected)
+    }
+
+    pub(super) fn build_openai_inline_account_picker(
+        &self,
+    ) -> (Vec<crate::tui::PickerEntry>, usize) {
+        let accounts = crate::auth::codex::list_accounts().unwrap_or_else(|error| {
+            crate::logging::debug(&format!("Could not list window accounts: {error:#}"));
+            Vec::new()
+        });
+        let state = self.window_account_state(jcode_provider_core::AccountProviderKind::OpenAi);
+        let active_label = state.as_ref().and_then(|state| state.label.as_deref());
+        let window_active =
+            self.window_uses_subscription(jcode_provider_core::AccountProviderKind::OpenAi);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        let mut models = Vec::with_capacity(accounts.len() + 2);
+        let mut selected = 0usize;
+
+        for (index, account) in accounts.iter().enumerate() {
+            let is_active = window_active && active_label == Some(account.label.as_str());
+            if active_label == Some(account.label.as_str()) {
+                selected = index;
+            }
+            let status = match account.expires_at {
+                Some(expires_at) if expires_at > now_ms => "valid",
+                Some(_) => "expired",
+                None => "valid",
+            };
+            models.push(crate::tui::PickerEntry {
+                name: account_picker_display_name("OpenAI", account.email.as_deref()),
+                options: vec![crate::tui::PickerOption {
+                    provider: "OpenAI".to_string(),
+                    api_method: {
+                        let badge = account_window_badge(state.as_ref(), &account.label, is_active);
+                        if badge.is_empty() {
+                            "saved".into()
+                        } else {
+                            badge
+                        }
+                    },
+                    available: true,
+                    detail: status.to_string(),
+                    estimated_reference_cost_micros: None,
+                }],
+                action: crate::tui::PickerAction::Account(
+                    crate::tui::AccountPickerAction::Switch {
+                        provider_id: "openai".to_string(),
+                        label: account.label.clone(),
+                    },
+                ),
+                selected_option: 0,
+                is_current: is_active,
+                is_default: state.as_ref().is_some_and(|state| {
+                    state.default_label.as_deref() == Some(account.label.as_str())
+                }),
+                is_favorite: false,
+                recommended: false,
+                recommendation_rank: usize::MAX,
+                usage_score: 0,
+                old: false,
+                created_date: None,
+                effort: None,
+            });
+        }
+
+        models.push(crate::tui::PickerEntry {
+            name: "new account".to_string(),
+            options: vec![crate::tui::PickerOption {
+                provider: "OpenAI".to_string(),
+                api_method: "new".to_string(),
+                available: true,
+                detail: "Create a new login".to_string(),
+                estimated_reference_cost_micros: None,
+            }],
+            action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Add {
+                provider_id: "openai".to_string(),
+            }),
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: None,
+        });
+
+        let replace_target = accounts
+            .iter()
+            .find(|account| active_label == Some(account.label.as_str()))
+            .map(|account| account.label.clone())
+            .or_else(|| accounts.first().map(|account| account.label.clone()))
+            .unwrap_or_else(crate::auth::codex::primary_account_label);
+        models.push(crate::tui::PickerEntry {
+            name: "replace account".to_string(),
+            options: vec![crate::tui::PickerOption {
+                provider: "OpenAI".to_string(),
+                api_method: "replace".to_string(),
+                available: !accounts.is_empty(),
+                detail: if accounts.is_empty() {
+                    "no saved accounts yet".to_string()
+                } else {
+                    format!(
+                        "refresh {}",
+                        crate::auth::account_store::provider_account_name(
+                            "openai",
+                            &replace_target
+                        )
+                    )
+                },
+                estimated_reference_cost_micros: None,
+            }],
+            action: crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace {
+                provider_id: "openai".to_string(),
+                label: replace_target,
+            }),
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: None,
+        });
+
+        if accounts.is_empty() {
+            selected = 0;
+        }
+        if !accounts.is_empty() {
+            models.push(Self::account_credential_entry(
+                "OpenAI usage details".to_string(),
+                "OpenAI".to_string(),
+                "usage".to_string(),
+                "Today / lifetime API-equivalent cost and tokens by account".to_string(),
+                crate::tui::PickerAction::Usage {
+                    id: "openai-oauth-accounts".to_string(),
+                    title: "ChatGPT OAuth account usage".to_string(),
+                    subtitle: "Today / lifetime API-equivalent estimates, not a bill".to_string(),
+                    status: crate::tui::usage_overlay::UsageOverlayStatus::Info,
+                    detail_lines: self
+                        .render_openai_accounts_markdown()
+                        .lines()
+                        .map(str::to_string)
+                        .collect(),
+                },
+            ));
+        }
+        (models, selected)
     }
 }

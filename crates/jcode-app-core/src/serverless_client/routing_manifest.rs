@@ -177,6 +177,7 @@ mod tests {
             let claims =
                 serde_json::json!({"https://api.openai.com/auth":{"chatgpt_plan_type":plan}});
             codex::OpenAiAccount {
+                record_id: None,
                 label: label.into(),
                 email: Some(email.into()),
                 id_token: Some(format!(

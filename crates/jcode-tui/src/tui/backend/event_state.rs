@@ -4,6 +4,12 @@ impl RemoteEventState for RemoteConnection {
     fn connected_session_id(&self) -> Option<&str> {
         self.session_id()
     }
+    fn request_window_accounts(&mut self) -> Option<u64> {
+        Some(Self::request_window_accounts(self))
+    }
+    fn is_window_accounts_request(&self, id: u64) -> bool {
+        Self::is_window_accounts_request(self, id)
+    }
 
     fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> Option<bool> {
         Self::finish_local_tools_request(self, id, accepted)

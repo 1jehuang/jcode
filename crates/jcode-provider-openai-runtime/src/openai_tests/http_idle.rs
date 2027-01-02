@@ -53,21 +53,25 @@ async fn http_transport_idle_case(heartbeats: bool, complete: bool) {
         // No EOF or final HTTP chunk until the provider has returned.
         let _ = release_rx.await;
     });
-    let creds = Arc::new(RwLock::new(CodexCredentials {
-        access_token: "fixture-key".into(),
-        refresh_token: String::new(),
-        id_token: None,
-        account_id: None,
-        expires_at: None,
-    }));
+    let creds = Arc::new(RwLock::new(
+        CodexCredentials {
+            access_token: "fixture-key".into(),
+            refresh_token: String::new(),
+            id_token: None,
+            account_id: None,
+            expires_at: None,
+        }
+        .into(),
+    ));
     let (tx, mut rx) = mpsc::channel(64);
     let started = Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
         openai_stream_runtime::stream_response(
+            jcode_provider_core::CredentialMode::Auto,
             Client::new(),
             creds,
-            None,
+            jcode_provider_core::AccountScope::Legacy,
             &serde_json::json!({"model":"fixture-model", "stream":true, "input":[]}),
             "fixture".into(),
             tx,
@@ -81,6 +85,8 @@ async fn http_transport_idle_case(heartbeats: bool, complete: bool) {
     while let Some(event) = rx.recv().await {
         events.push(event.unwrap());
     }
+    assert!(matches!(events.first(), Some(StreamEvent::StatusDetail { detail }) if detail == "fixture"));
+    assert!(matches!(events.get(1), Some(StreamEvent::ConnectionPhase { phase }) if *phase == jcode_message_types::ConnectionPhase::Authenticating));
     if complete {
         assert!(result.is_ok(), "{result:?}");
         assert!(
