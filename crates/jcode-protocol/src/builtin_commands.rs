@@ -145,6 +145,10 @@ pub const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/improve", "Autonomously improve the repository"),
     RegisteredCommand::public("/refactor", "Run a safe refactor loop"),
     RegisteredCommand::public("/compact", "Compact context"),
+    RegisteredCommand::public(
+        "/inbox",
+        "Show background task and swarm worker completions",
+    ),
     RegisteredCommand::public("/fix", "Recover when the model cannot continue"),
     RegisteredCommand::public(
         "/jarvis",

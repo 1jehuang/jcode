@@ -1548,6 +1548,11 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if trimmed == "/inbox" || trimmed.starts_with("/inbox ") {
+        handle_inbox_command(app, trimmed);
+        return true;
+    }
+
     if let Some(command) = parse_plan_command(trimmed) {
         handle_plan_command_local(app, command);
         return true;
@@ -2727,6 +2732,91 @@ fn handle_compact_notifications_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     true
+}
+
+/// `/inbox` with no argument lists entries; `open`, `read` and `dismiss`
+/// address one entry by `#id` (or everything with `all`).
+fn handle_inbox_command(app: &mut App, trimmed: &str) {
+    let rest = trimmed.strip_prefix("/inbox").unwrap_or_default().trim();
+    let (action, arg) = match rest.split_once(char::is_whitespace) {
+        Some((action, arg)) => (action, arg.trim()),
+        None => (rest, ""),
+    };
+
+    if action.is_empty() || action == "list" {
+        app.push_display_message(DisplayMessage::system(app.completion_inbox().render()));
+        return;
+    }
+
+    // `all` is only meaningful for read/dismiss.
+    let target_id = || arg.trim_start_matches('#').parse::<u64>();
+
+    match action {
+        "open" => match target_id() {
+            Ok(id) => match app.completion_inbox().get(id) {
+                Some(entry) => {
+                    let detail = entry.render_detail();
+                    app.completion_inbox_mut().mark_read(id);
+                    app.push_display_message(DisplayMessage::system(detail));
+                }
+                None => app.push_display_message(DisplayMessage::error(format!(
+                    "No inbox entry #{id}. Run /inbox to list entries."
+                ))),
+            },
+            Err(_) => app.push_display_message(DisplayMessage::error(
+                "Usage: /inbox open <id>".to_string(),
+            )),
+        },
+        "read" => {
+            if arg == "all" {
+                let changed = app.completion_inbox_mut().mark_all_read();
+                app.push_display_message(DisplayMessage::system(format!(
+                    "Marked {changed} inbox entr{} read.",
+                    if changed == 1 { "y" } else { "ies" }
+                )));
+            } else {
+                match target_id() {
+                    Ok(id) if app.completion_inbox_mut().mark_read(id) => {
+                        app.push_display_message(DisplayMessage::system(format!(
+                            "Marked inbox entry #{id} read."
+                        )))
+                    }
+                    Ok(id) => app.push_display_message(DisplayMessage::error(format!(
+                        "No inbox entry #{id}."
+                    ))),
+                    Err(_) => app.push_display_message(DisplayMessage::error(
+                        "Usage: /inbox read <id|all>".to_string(),
+                    )),
+                }
+            }
+        }
+        "dismiss" => {
+            if arg == "all" {
+                let removed = app.completion_inbox_mut().dismiss_all();
+                app.push_display_message(DisplayMessage::system(format!(
+                    "Dismissed {removed} inbox entr{}.",
+                    if removed == 1 { "y" } else { "ies" }
+                )));
+            } else {
+                match target_id() {
+                    Ok(id) if app.completion_inbox_mut().dismiss(id) => {
+                        app.push_display_message(DisplayMessage::system(format!(
+                            "Dismissed inbox entry #{id}."
+                        )))
+                    }
+                    Ok(id) => app.push_display_message(DisplayMessage::error(format!(
+                        "No inbox entry #{id}."
+                    ))),
+                    Err(_) => app.push_display_message(DisplayMessage::error(
+                        "Usage: /inbox dismiss <id|all>".to_string(),
+                    )),
+                }
+            }
+        }
+        other => app.push_display_message(DisplayMessage::error(format!(
+            "Unknown /inbox subcommand `{other}`. Use list, open, read, or dismiss."
+        ))),
+    }
 }
 
 fn handle_tool_call_details_command(app: &mut App, trimmed: &str) -> bool {

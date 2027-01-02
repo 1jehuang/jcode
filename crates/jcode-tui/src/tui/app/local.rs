@@ -508,6 +508,7 @@ fn handle_background_task_completed(app: &mut App, task: BackgroundTaskCompleted
             crate::tui::BackgroundTaskRowStatus::Failed
         };
         app.finish_background_task(task.task_id.clone(), label, status);
+        app.record_inbox_background_task(&task);
     }
     if !task.notify || task.session_id != app.session.id {
         return;
@@ -555,6 +556,7 @@ fn handle_background_task_stalled(app: &mut App, task: crate::bus::BackgroundTas
         return;
     }
 
+    app.record_inbox_stall(&task);
     let notification = crate::message::format_background_task_stalled_markdown(&task);
     let percent = app
         .background_task_rows_ref()

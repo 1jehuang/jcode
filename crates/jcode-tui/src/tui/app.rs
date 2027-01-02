@@ -78,6 +78,7 @@ mod commands_overnight;
 mod commands_plan;
 mod commands_remote;
 mod commands_review;
+mod completion_inbox;
 mod conversation_state;
 mod copy_selection;
 mod debug;
@@ -1055,6 +1056,8 @@ pub struct App {
     deferred_stream_done_id: Option<u64>,
     deferred_stream_done_identity: Option<crate::protocol::TurnIdentity>,
     remote_turn_fence: remote::turn_identity::TurnFence,
+    // Unread completions from background tasks and swarm workers.
+    completion_inbox: completion_inbox::CompletionInbox,
     remote_queue_retry_not_before: Option<Instant>,
     // Server-reported processing snapshot captured from resume/history before live events arrive.
     remote_resume_activity: Option<RemoteResumeActivity>,
