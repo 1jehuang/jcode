@@ -445,6 +445,7 @@ fn coordinator_identity(
         route_api_method: route_api_method.map(str::to_string),
         allow_account_failover: false,
         is_canary: false,
+        reasoning_effort: None,
     }
 }
 

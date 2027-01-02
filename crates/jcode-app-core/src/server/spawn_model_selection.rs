@@ -41,6 +41,7 @@ pub(super) struct CoordinatorSpawnIdentity {
     pub route_api_method: Option<String>,
     pub allow_account_failover: bool,
     pub is_canary: bool,
+    pub reasoning_effort: Option<String>,
 }
 
 /// The resolved model + auth route a spawned swarm agent should be created
@@ -84,6 +85,7 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             route_api_method: agent_guard.session_route_api_method(),
             allow_account_failover: agent_guard.session_for_split().allow_account_failover,
             is_canary: agent_guard.is_canary(),
+            reasoning_effort: agent_guard.session_reasoning_effort(),
         };
     }
 
@@ -97,6 +99,7 @@ pub(super) async fn resolve_coordinator_spawn_identity(
                 route_api_method: session.route_api_method.clone(),
                 allow_account_failover: session.allow_account_failover,
                 is_canary: session.is_canary,
+                reasoning_effort: session.reasoning_effort.clone(),
             };
             crate::logging::info(&format!(
                 "Swarm spawn: coordinator {} agent busy/unavailable, inheriting identity from persisted session (model={:?} provider_key={:?} route={:?} canary={})",
