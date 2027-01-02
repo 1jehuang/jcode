@@ -339,8 +339,10 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         let provider = agent_failover_fixture(&[]);
         let mut pool = crate::auth::account_pool::AccountPool::load();
         for (account, limit) in [("openai-2", 500_000), ("openai-1", 900_000)] {
-            auth::codex::upsert_account_from_tokens(account, "fresh", "refresh", None, None)
-                .unwrap();
+            let stored =
+                auth::codex::upsert_account_from_tokens(account, "fresh", "refresh", None, None)
+                    .unwrap();
+            assert_eq!(stored, account);
             pool.members.push(format!("openai:{account}"));
             models::persist_openai_model_catalog_for_scope(
                 account,
@@ -652,8 +654,10 @@ fn agent_failover_configured_account_pin_matches_only_exact_target_login() {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&[]);
-        auth::codex::upsert_account_from_tokens("openai-2", "fresh", "refresh", None, None)
-            .unwrap();
+        let stored =
+            auth::codex::upsert_account_from_tokens("openai-2", "fresh", "refresh", None, None)
+                .unwrap();
+        assert_eq!(stored, "openai-2");
         let mut pool = crate::auth::account_pool::AccountPool::load();
         pool.members.insert(1, "openai:openai-2".into());
         pool.save().unwrap();

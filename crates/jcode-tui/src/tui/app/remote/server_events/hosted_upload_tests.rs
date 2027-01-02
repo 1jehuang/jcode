@@ -49,6 +49,7 @@ fn serverless_upload_exhaustion_restores_the_draft_without_replaying_or_offering
                 let terminal = ServerEvent::TurnEvent {
                     identity,
                     event: Box::new(unknown_error(id, receipt)), // includes Retry-After: 0
+                    usage_recovery: None,
                 };
                 assert!(
                     handle_server_event(&mut app, terminal, &mut remote),

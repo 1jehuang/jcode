@@ -36,7 +36,7 @@ pub(super) fn openai_usage_generation() -> u64 {
 /// enforced quota. Disk observations never substitute for fresh reports.
 #[derive(Default)]
 pub(super) struct OpenAiUsageCache {
-    reports: HashMap<String, OpenAIUsageData>,
+    pub(super) reports: HashMap<String, OpenAIUsageData>,
     pub(super) observations: HashMap<String, Observation>,
 }
 

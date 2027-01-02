@@ -77,6 +77,7 @@ fn video_delivery_preserves_wrapped_photos_for_image_only_peers() -> Result<()> 
             session_id: "shared".into(),
             images: vec![item("video/mp4"), item("image/png")],
         }),
+        usage_recovery: None,
     };
     let Some(ServerEvent::TurnEvent { event, .. }) = event_for_transport(wrapped, true, false)
     else {
