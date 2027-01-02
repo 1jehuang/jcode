@@ -3,6 +3,9 @@ use super::*;
 #[test]
 fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
     let _guard = crate::storage::lock_test_env();
+    let _provider_env = ProviderEnvGuard::clear();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     // Restore on unwind, not only on the success path: a mid-test assertion
     // panic used to leave these vars cleared, poisoning concurrently running
     // auth tests that read the same process env (openrouter/named-profile
@@ -21,7 +24,6 @@ fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
         }
     }
     let tracked_env = [
-        "JCODE_HOME",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "JCODE_OPENROUTER_API_BASE",
@@ -42,8 +44,6 @@ fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
         crate::env::remove_var(key);
     }
 
-    let home = tempfile::tempdir().unwrap();
-    crate::env::set_var("JCODE_HOME", home.path());
     // Unknown rates are not spend. Give the non-native routes explicit prices.
     let rate = serde_json::json!({"input_usd_per_mtok":1.0, "output_usd_per_mtok":2.0});
     crate::storage::write_json(
