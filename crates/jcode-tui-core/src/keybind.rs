@@ -249,9 +249,8 @@ pub fn parse_keybinding(raw: &str) -> Option<KeyBinding> {
             "cmd" | "command" | "super" | "win" | "windows" => modifiers |= KeyModifiers::SUPER,
             "hyper" => modifiers |= KeyModifiers::HYPER,
             "shift" => modifiers |= KeyModifiers::SHIFT,
-            _ => {
-                key_part = Some(part);
-            }
+            _ if key_part.is_some() => return None,
+            _ => key_part = Some(part),
         }
     }
 

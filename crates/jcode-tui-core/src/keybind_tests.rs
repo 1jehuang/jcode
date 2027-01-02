@@ -389,6 +389,28 @@ fn test_parse_keybinding_command_and_meta_modifiers() {
 }
 
 #[test]
+fn malformed_keybindings_do_not_drop_extra_tokens() {
+    for input in ["ctrol+k", "ctrl+k+q"] {
+        assert!(
+            parse_keybinding(input).is_none(),
+            "{input} must be rejected"
+        );
+    }
+
+    let fallback = parse_keybinding("ctrl+k").expect("default binding");
+    let (binding, label) = parse_or_default("ctrol+k", fallback, "Ctrl+K");
+    assert_eq!(label, "Ctrl+K");
+    assert!(binding.matches(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert!(!binding.matches(KeyCode::Char('k'), KeyModifiers::empty()));
+
+    let binding = parse_keybinding("Shift + k + Control").expect("valid reordered binding");
+    assert!(binding.matches(
+        KeyCode::Char('k'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT
+    ));
+}
+
+#[test]
 fn key_binding_matches_macos_option_translated_characters() {
     let binding = parse_keybinding("alt+s").expect("alt+s should parse");
 
