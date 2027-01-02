@@ -102,7 +102,9 @@ test("opaque router aliases stay unpriced rather than guessed", () => {
 test("unknown and subscription routes do not masquerade as free inference", () => {
   for (const label of [
     "unknown", "default", "auto", "auto/router", "pool", "pool12",
-    "mystery:cloud", "ollama/mystery:cloud", "vendor-coding-plan/mystery",
+    "mystery:cloud", "ollama/mystery:cloud", "ollama/mystery:cloud ",
+    "ollama/mystery:1017-cloud", "ollama/gpt-oss:120b-cloud",
+    "ollama/mystery:1017-cloud ", "vendor-coding-plan/mystery",
     "mystery-token-plan",
   ]) {
     const row = priceOf(label);
@@ -111,7 +113,20 @@ test("unknown and subscription routes do not masquerade as free inference", () =
   }
   assert.equal(priceOf("vendor-coding-plan/claude-opus-5-5").input, 4,
     "subscription-backed inference retains its underlying model's list price");
-  for (const label of ["mock", "free", "openrouter/free", "model:free", "ollama/local-model"]) {
+  const cloudIndex = buildPriceIndex({
+    deepseek: { models: { "deepseek-v4.1-flash": { cost: { input: 0.5, output: 1.5 } } } },
+  });
+  for (const label of [
+    "ollama/deepseek-v4.1-flash:cloud",
+    "ollama/deepseek-v4.1-flash:cloud ",
+    "ollama/deepseek-v4.1-flash:1017-cloud",
+  ]) {
+    const row = resolvePriceRows([{ model: label, provider: "ollama" }], cloudIndex).get(label);
+    assert.equal(row.kind, "catalog", label);
+    assert.equal(row.sourceModel, "deepseek-v4.1-flash", label);
+    assert.equal(row.input, 0.5, label);
+  }
+  for (const label of ["mock", "free", "openrouter/free", "model:free", "ollama/local-model", " ollama/local-model "]) {
     assert.equal(priceOf(label).kind, "free", label);
   }
 });
@@ -119,15 +134,28 @@ test("unknown and subscription routes do not masquerade as free inference", () =
 test("upsert repairs obsolete free classifications without erasing catalog rates", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../migrations/0023_model_prices.sql", import.meta.url), "utf8"));
-  const put = (kind, input) => db.prepare(UPSERT_PRICE_SQL)
-    .run("some-alias", null, null, input, null, null, null, 0, kind);
-  const get = () => db.prepare("SELECT price_kind, input_usd_per_mtok AS i FROM model_prices WHERE model='some-alias'").get();
+  const put = (kind, input, model = "some-alias", sourceModel = null, sourceProvider = null) =>
+    db.prepare(UPSERT_PRICE_SQL).run(model, sourceModel, sourceProvider, input, null, null, null, 0, kind);
+  const get = (model = "some-alias") =>
+    db.prepare("SELECT price_kind, source_model, input_usd_per_mtok AS i FROM model_prices WHERE model=?").get(model);
   put("free", 0);
   put("unpriced", null);
-  assert.deepEqual({ ...get() }, { price_kind: "unpriced", i: null });
+  assert.deepEqual({ ...get() }, { price_kind: "unpriced", source_model: null, i: null });
+  put("free", 0, "ollama/claude-opus-6:1017-cloud");
+  const idx = buildPriceIndex({ anthropic: { models: { "claude-opus-5-5": { cost: opus } } } });
+  const repaired = resolvePriceRows([{ model: "ollama/claude-opus-6:1017-cloud", provider: "ollama" }], idx)
+    .get("ollama/claude-opus-6:1017-cloud");
+  assert.equal(repaired.kind, "family_estimate");
+  put(repaired.kind, repaired.input, repaired.model, repaired.sourceModel, repaired.sourceProvider);
+  assert.deepEqual(
+    { ...get("ollama/claude-opus-6:1017-cloud") },
+    { price_kind: "family_estimate", source_model: "claude-opus-5-5", i: 4 },
+  );
   put("catalog", 4);
   put("unpriced", null);
-  assert.deepEqual({ ...get() }, { price_kind: "catalog", i: 4 });
+  assert.deepEqual({ ...get() }, { price_kind: "catalog", source_model: null, i: 4 });
+  put("family_estimate", 3, "some-alias", "other");
+  assert.deepEqual({ ...get() }, { price_kind: "catalog", source_model: null, i: 4 });
   db.close();
 });
 
