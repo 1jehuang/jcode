@@ -186,6 +186,23 @@ pub(super) fn handle_resume_all_result(app: &mut App, resumed: usize, message: S
     false
 }
 
+pub(super) fn handle_session_id(
+    app: &mut App,
+    remote: &mut impl RemoteEventState,
+    session_id: String,
+) -> bool {
+    remote.set_session_id(session_id.clone());
+    app.bind_remote_session(&session_id);
+    crate::set_current_session(&session_id);
+    if app.client_focused() {
+        app.note_client_focus(true);
+    } else {
+        app.note_client_session_only();
+    }
+    app.update_terminal_title();
+    false
+}
+
 #[test]
 fn native_search_duration_ignores_only_unmeasurable_client_timing() {
     let dispatch = Some(0.000016);
