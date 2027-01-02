@@ -196,7 +196,7 @@ impl ServerlessGatewayProvider {
         let active = current
             .bound
             .as_ref()
-            .and_then(|_| current.route.as_ref())
+            .and(current.route.as_ref())
             .and_then(|r| r.api_method.as_deref());
         if typed.is_none() && prefix.is_none() && active.is_none() && !request.contains('@') {
             return Ok(None);
