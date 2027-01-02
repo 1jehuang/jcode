@@ -442,7 +442,18 @@ impl SharedMcpPool {
         match self.begin_connect(&name).await {
             ConnectAttempt::Connected => Ok(false),
             ConnectAttempt::Wait(notify) => {
-                self.wait_for_connect(&name, &notify).await;
+                // Another session leads this handshake; never wait longer than
+                // this server's own request budget for it.
+                let limit = super::client::request_timeout_for(&config);
+                if tokio::time::timeout(limit, self.wait_for_connect(&name, &notify))
+                    .await
+                    .is_err()
+                {
+                    return Err(format!(
+                        "MCP server '{name}' is still connecting after {}s",
+                        limit.as_secs()
+                    ));
+                }
                 if self
                     .handles
                     .read()
@@ -651,6 +662,52 @@ mod tests {
         )
         .await
         .expect("an already-completed attempt must not wait for a lost notification");
+    }
+
+    fn sh_config(script: &str, timeout_secs: u64) -> crate::mcp::protocol::McpServerConfig {
+        serde_json::from_value(serde_json::json!({
+            "command": "/bin/sh", "args": ["-c", script], "timeout_secs": timeout_secs
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn waiter_gives_up_on_a_leader_that_never_finishes() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(_stuck) = pool.begin_connect("stuck").await else {
+            panic!("leader");
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            pool.ensure_connected("stuck".to_string(), sh_config("true", 1)),
+        )
+        .await
+        .expect("a waiter must be bounded by the server's request timeout");
+        assert!(result.unwrap_err().contains("still connecting"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_leader_clears_its_connecting_entry() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        // An outer timeout (connect-on-call) drops the leader mid-handshake.
+        let attempt = pool.ensure_connected("hang".to_string(), sh_config("exec sleep 5", 600));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), attempt)
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while pool.connecting.lock().await.contains_key("hang") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a dropped leader must not wedge later sessions");
+        assert!(matches!(
+            pool.begin_connect("hang").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]
