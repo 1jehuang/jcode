@@ -1,5 +1,187 @@
 use super::*;
 
+struct RestoreHome(Option<std::ffi::OsString>);
+
+impl Drop for RestoreHome {
+    fn drop(&mut self) {
+        if let Some(home) = &self.0 {
+            crate::env::set_var("JCODE_HOME", home);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+        crate::config::Config::invalidate_cache();
+    }
+}
+
+#[derive(Clone)]
+struct SmallWindowProvider(Arc<std::sync::Mutex<Vec<String>>>, usize);
+
+impl SmallWindowProvider {
+    fn new(window: usize) -> Self {
+        Self(Default::default(), window)
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for SmallWindowProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[crate::message::ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        unreachable!("compaction uses simple completion")
+    }
+
+    fn name(&self) -> &str {
+        "small-window"
+    }
+
+    fn context_window(&self) -> usize {
+        self.1
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+
+    async fn complete_simple_with_usage(
+        &self,
+        prompt: &str,
+        _system: &str,
+    ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+        self.0.lock().unwrap().push(prompt.to_string());
+        Ok(("summary".to_string(), Default::default()))
+    }
+}
+
+fn with_small_window(test: impl std::future::Future<Output = ()>) {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(test);
+}
+
+async fn compact_prefix(
+    messages: &mut Vec<Message>,
+    provider: &SmallWindowProvider,
+) -> CompactionManager {
+    let prefix_len = messages.len();
+    messages.extend(vec![
+        make_text_message(Role::User, "recent");
+        RECENT_TURNS_TO_KEEP
+    ]);
+    let mut manager = CompactionManager::new().with_budget(1_000);
+    for _ in messages.iter() {
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(850);
+    manager
+        .force_compact_with(messages, Arc::new(provider.clone()))
+        .unwrap();
+    assert_eq!(manager.pending_cutoff, prefix_len);
+    while manager.is_compacting() {
+        tokio::task::yield_now().await;
+        manager.check_and_apply_compaction_with(messages);
+    }
+    manager
+}
+
+#[test]
+fn header_only_compaction_keeps_the_message() {
+    with_small_window(async {
+        let provider = SmallWindowProvider::new(4_140);
+        let mut messages = vec![make_text_message(Role::User, "keep this")];
+        let manager = compact_prefix(&mut messages, &provider).await;
+        assert_eq!(manager.active_messages(&messages).len(), messages.len());
+        assert!(manager.active_summary.is_none());
+        assert!(provider.0.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn header_only_transfer_rejects_a_single_message() {
+    with_small_window(async {
+        let provider = SmallWindowProvider::new(4_140);
+        let messages = vec![make_text_message(Role::User, "keep this")];
+        let transfer =
+            build_transfer_compaction_state(Arc::new(provider.clone()), messages, None).await;
+        assert!(transfer.is_err());
+        assert!(provider.0.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn oversized_leading_tool_pair_is_kept_and_transfer_fails() {
+    with_small_window(async {
+        let mut call = make_text_message(Role::Assistant, "");
+        call.content = vec![ContentBlock::ToolUse {
+            id: "call".into(),
+            name: "write".into(),
+            input: serde_json::json!({"text": "a".repeat(5_000)}),
+            thought_signature: None,
+        }]
+        .into();
+        let mut result = make_text_message(Role::User, "");
+        result.content = vec![ContentBlock::ToolResult {
+            tool_use_id: "call".into(),
+            content: "written".into(),
+            is_error: None,
+        }]
+        .into();
+        let mut messages = vec![call, result];
+        let provider = SmallWindowProvider::new(5_000);
+        let manager = compact_prefix(&mut messages, &provider).await;
+        let transfer =
+            build_transfer_compaction_state(Arc::new(provider.clone()), messages, None).await;
+        assert_eq!((manager.compacted_count, transfer.is_err()), (0, true));
+        assert!(manager.active_summary.is_none());
+        assert!(provider.0.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn messages_that_do_not_fit_the_summary_request_are_not_dropped() {
+    with_small_window(async {
+        let mut messages = vec![
+            make_text_message(Role::User, &format!("FIRST {}", "a".repeat(1_800))),
+            make_text_message(Role::User, &format!("{} LAST", "b".repeat(1_800))),
+        ];
+        let provider = SmallWindowProvider::new(5_000);
+        let manager = compact_prefix(&mut messages, &provider).await;
+        assert!(!provider.0.lock().unwrap()[0].contains("LAST"));
+        assert_eq!(manager.compacted_count, 1);
+        let active = manager.active_messages(&messages);
+        assert_eq!(active.len(), messages.len() - 1);
+        assert!(matches!(
+            &active[0].content[0],
+            ContentBlock::Text { text, .. } if text.ends_with("LAST")
+        ));
+
+        // A transfer hands over only the summary, so every message must reach it.
+        let provider = SmallWindowProvider::new(5_000);
+        let state =
+            build_transfer_compaction_state(Arc::new(provider.clone()), messages.clone(), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(state.covers_up_to_turn, messages.len());
+        let requests = provider.0.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|prompt| prompt.len() <= 4_000));
+        assert!(requests[0].contains("FIRST"));
+        assert!(requests[1].contains("## Previous Summary") && requests[1].contains("LAST"));
+    });
+}
+
 #[test]
 fn max_context_tokens_caps_budget_from_large_window_models() {
     // A 1M-window model with the default 0.80 trigger lets a session reach
@@ -48,17 +230,6 @@ fn proactive_floor_accepts_tokens_or_percentage() {
 #[test]
 fn max_context_tokens_applies_at_construction_and_reloads_before_requests() {
     let _lock = crate::storage::lock_test_env();
-    struct RestoreHome(Option<std::ffi::OsString>);
-    impl Drop for RestoreHome {
-        fn drop(&mut self) {
-            if let Some(home) = &self.0 {
-                crate::env::set_var("JCODE_HOME", home);
-            } else {
-                crate::env::remove_var("JCODE_HOME");
-            }
-            crate::config::Config::invalidate_cache();
-        }
-    }
     let home = tempfile::tempdir().unwrap();
     let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());

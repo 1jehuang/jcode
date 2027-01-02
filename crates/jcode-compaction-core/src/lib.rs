@@ -144,26 +144,69 @@ pub fn compacted_summary_text_block(summary: &str) -> String {
     format!("## Previous Conversation Summary\n\n{}\n\n---\n\n", summary)
 }
 
+/// Build the summary request. Also returns how many leading messages it represents:
+/// the caller must keep the others, because the summary knows nothing about them.
+/// Zero means no safe prefix fits.
 pub fn build_compaction_prompt(
     messages: &[Message],
     existing_summary: Option<&Summary>,
     max_prompt_chars: usize,
-) -> String {
-    let mut conversation_text = build_compaction_conversation_text(messages, existing_summary);
+) -> (String, usize) {
+    let (mut conversation_text, ends, previous) =
+        conversation_text_with_ends(messages, existing_summary);
+    let mut covered = messages.len();
     let overhead = SUMMARY_PROMPT.len() + 50;
-    if conversation_text.len() + overhead > max_prompt_chars && max_prompt_chars > overhead {
-        let budget = max_prompt_chars - overhead;
-        conversation_text = truncate_str_boundary(&conversation_text, budget).to_string();
-        conversation_text
-            .push_str("\n\n... [earlier conversation truncated to fit context window]\n");
+    let budget = max_prompt_chars.saturating_sub(overhead);
+    if conversation_text.len() > budget {
+        let fitting = ends.iter().take_while(|end| **end <= budget).count();
+        covered = safe_compaction_cutoff(messages, fitting);
+        if covered == 0 && previous <= budget / 2 {
+            // Shorten a standalone message only. Cutting a group can omit its tool result.
+            covered = safe_compaction_cutoff(messages, 1);
+        }
+        if covered == 0 {
+            return (String::new(), 0);
+        }
+        conversation_text.truncate(ends[covered - 1]);
+        if conversation_text.len() > budget {
+            let prefix = truncate_str_boundary(&conversation_text, budget);
+            let start = previous + role_header(&messages[0].role).len();
+            if prefix
+                .get(start..)
+                .is_none_or(|body| body.trim().is_empty())
+            {
+                return (String::new(), 0);
+            }
+            conversation_text.truncate(prefix.len());
+            conversation_text.push_str("\n\n... [truncated to fit context window]\n");
+        }
     }
-    format!("{}\n\n---\n\n{}", conversation_text, SUMMARY_PROMPT)
+    (
+        format!("{}\n\n---\n\n{}", conversation_text, SUMMARY_PROMPT),
+        covered,
+    )
 }
 
 pub fn build_compaction_conversation_text(
     messages: &[Message],
     existing_summary: Option<&Summary>,
 ) -> String {
+    conversation_text_with_ends(messages, existing_summary).0
+}
+
+fn role_header(role: &Role) -> &'static str {
+    match role {
+        Role::User => "**User:**\n",
+        Role::Assistant => "**Assistant:**\n",
+    }
+}
+
+/// Rendered conversation, message end offsets and the previous summary's rendered length.
+fn conversation_text_with_ends(
+    messages: &[Message],
+    existing_summary: Option<&Summary>,
+) -> (String, Vec<usize>, usize) {
+    let mut ends = Vec::with_capacity(messages.len());
     let mut conversation_text = String::new();
     if let Some(summary) = existing_summary {
         conversation_text.push_str("## Previous Summary\n\n");
@@ -171,12 +214,9 @@ pub fn build_compaction_conversation_text(
         conversation_text.push_str("\n\n## New Conversation\n\n");
     }
 
+    let previous = conversation_text.len();
     for msg in messages {
-        let role_str = match msg.role {
-            Role::User => "User",
-            Role::Assistant => "Assistant",
-        };
-        conversation_text.push_str(&format!("**{}:**\n", role_str));
+        conversation_text.push_str(role_header(&msg.role));
         // Provider-native search call inputs, so a result can name its query.
         let mut native_call_inputs: std::collections::HashMap<String, serde_json::Value> =
             std::collections::HashMap::new();
@@ -235,8 +275,9 @@ pub fn build_compaction_conversation_text(
             }
         }
         conversation_text.push('\n');
+        ends.push(conversation_text.len());
     }
-    conversation_text
+    (conversation_text, ends, previous)
 }
 
 pub fn truncate_str_boundary(value: &str, max_bytes: usize) -> &str {
