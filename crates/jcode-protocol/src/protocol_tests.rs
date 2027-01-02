@@ -288,3 +288,36 @@ fn client_focus_report_roundtrip() {
         }
     ));
 }
+
+#[test]
+fn peer_prompt_owner_is_additive_and_legacy_frames_still_decode() {
+    #[derive(Deserialize)]
+    #[serde(tag = "type")]
+    enum LegacyEvent {
+        #[serde(rename = "peer_user_message")]
+        PeerUserMessage { content: String },
+    }
+    for owner in [None, Some("session_target")] {
+        let event = ServerEvent::PeerUserMessage {
+            content: "same prompt".into(),
+            session_id: owner.map(str::to_string),
+        };
+        let wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(wire["content"], "same prompt");
+        assert_eq!(
+            wire.get("session_id").and_then(serde_json::Value::as_str),
+            owner
+        );
+        if owner.is_none() {
+            assert!(wire.get("session_id").is_none());
+        }
+        let LegacyEvent::PeerUserMessage { content } =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(content, "same prompt");
+        let decoded: ServerEvent = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+    }
+    for invalid in [serde_json::json!(42), serde_json::json!(["session"])] {
+        assert!(serde_json::from_value::<ServerEvent>(serde_json::json!({"type":"peer_user_message","content":"prompt","session_id":invalid})).is_err());
+    }
+}

@@ -207,6 +207,9 @@ pub(in crate::tui::app) async fn submit_remote_enter_input(
             );
             return Ok(());
         }
+        if command == "/clear" && app.wait_for_prompt_history_switch() {
+            return Ok(());
+        }
         let Some(prepared) = take_remote_draft(app, remote) else {
             return Ok(());
         };
@@ -285,6 +288,10 @@ async fn dispatch_prepared(
             app.set_status_notice(
                 "Cloud handoff pending. Use /cloud cancel before submitting more work.",
             );
+            return Ok(());
+        }
+        if prepared.expanded.trim() == "/clear" && app.wait_for_prompt_history_switch() {
+            super::input_dispatch::restore_prepared_remote_input(app, prepared);
             return Ok(());
         }
         let trimmed = prepared.expanded.trim();
@@ -367,6 +374,14 @@ async fn dispatch_prepared(
             app.save_input_for_reload(&session_id);
             app.reload_requested = Some(session_id);
             app.should_quit = true;
+            return Ok(());
+        }
+        if crate::tui::dialog::is_command(trimmed) && !prepared.images.is_empty() {
+            super::input_dispatch::restore_prepared_remote_input(app, prepared);
+            app.set_status_notice("Send or stash attached images before opening this dialog");
+            return Ok(());
+        }
+        if app.handle_tasks_command(trimmed) || app.handle_plugin_command(trimmed) {
             return Ok(());
         }
         // Jarvis belongs to this terminal, even when the agent runs elsewhere.
@@ -1159,29 +1174,7 @@ async fn dispatch_prepared(
         }
 
         if trimmed == "/clear" {
-            remote.clear().await?;
-            app.clear_provider_messages();
-            app.clear_display_messages();
-            app.queued_messages.clear();
-            app.queued_images.clear();
-            app.queued_commands.clear();
-            app.queued_command_attachments.clear();
-            app.pasted_contents.clear();
-            app.pending_images.clear();
-            app.clear_inline_image_state();
-            app.clear_streaming_render_state();
-            app.reset_session_usage();
-            // Full transcript discard: diagrams and side panel pages
-            // are both orphaned (same rationale as
-            // reset_current_session; side panel is #605).
-            crate::tui::mermaid::clear_active_diagrams();
-            app.swarm_plan_items.clear();
-            app.swarm_plan_version = None;
-            app.swarm_plan_swarm_id = None;
-            super::super::commands_review::clear_side_panel_for_new_session(app);
-            app.is_processing = false;
-            app.status = ProcessingStatus::Idle;
-            app.set_status_notice("Session cleared");
+            app.clear_session(remote).await?;
             return Ok(());
         }
 

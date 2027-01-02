@@ -137,6 +137,7 @@ mod voice_input;
 pub(crate) use state_ui_input_helpers::{registered_command_entries, registered_command_names};
 mod binary_watch;
 mod justrust_status;
+mod plugin_dialog;
 mod state_ui_history_marker;
 mod state_ui_maintenance;
 mod state_ui_messages;
@@ -145,6 +146,8 @@ mod state_ui_storage;
 mod subscribe_nudge;
 mod support;
 mod swarm_hint;
+mod swarm_navigation;
+mod tasks_dialog;
 mod terminal_liveness;
 mod terminal_setup_command;
 mod terminal_title;
@@ -1530,6 +1533,9 @@ pub struct App {
     debug_force_inline_gallery: bool,
     // Currently selected agent index in the inline swarm panel (display order).
     swarm_panel_selected: usize,
+    swarm_navigation: swarm_navigation::SwarmNavigation,
+    dialog: Option<crate::tui::dialog::Dialog>,
+    tasks_ui: tasks_dialog::TasksUiState,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
     // Whether the focused swarm panel owns the main transcript viewport.
@@ -1964,9 +1970,9 @@ pub struct App {
     workspace_client: super::workspace_client::WorkspaceClientState,
     /// Reverse prompt-history search overlay state (Ctrl+R). None = closed.
     prompt_history_search: Option<prompt_history::PromptHistorySearchState>,
-    /// Lazily-loaded persisted cross-session prompt history (oldest first,
-    /// deduped). None until first use; see `prompt_history.rs`.
+    /// Active session's independent prompt journal (oldest first, deduped).
     persisted_prompt_history: Option<Vec<String>>,
+    prompt_history_scope: prompt_history::PromptHistoryScope,
 }
 
 mod inert_provider;
