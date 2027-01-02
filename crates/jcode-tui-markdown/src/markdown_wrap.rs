@@ -130,7 +130,7 @@ pub fn wrap_line(
             &mut current_width,
             &mut pending_repeated_prefix,
         );
-        if token.word.width > width {
+        if token.word.width > width.saturating_sub(current_width) {
             // Breaking a joined emoji in two also shifts the raw copy map:
             // the individual pieces can occupy more cells than the source.
             // Only materialize the final slice for each style on each row.
