@@ -1,7 +1,9 @@
 //! Standalone startup benchmark: JUSTRUST ... --test mobile_http_startup_probe.
 //! Run this executable directly in fresh processes with MOBILE_HTTP_MODE=two|shared.
 //! CPU and allocation passes are separate: MOBILE_HTTP_COUNT=1 enables counting.
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 #[global_allocator]

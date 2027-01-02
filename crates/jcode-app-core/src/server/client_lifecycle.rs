@@ -1972,8 +1972,8 @@ pub(super) async fn handle_client(
                 .await;
             }
 
-            Request::CycleModel { id, direction } => {
-                handle_cycle_model(id, direction, &agent, &client_event_tx).await;
+            Request::CycleModel { id, direction, persist_default } => {
+                handle_cycle_model(id, direction, persist_default, &agent, &client_event_tx).await;
             }
 
             Request::RefreshModels { id } => {
@@ -1987,14 +1987,17 @@ pub(super) async fn handle_client(
                 handle_set_premium_mode(id, mode, &agent, &client_event_tx).await;
             }
 
-            Request::SetModel { id, model } => {
+            Request::SetModel { id, model, persist_default } => {
                 account_retry = Default::default();
-                handle_set_model(id, model, &agent, &client_event_tx).await;
+                handle_set_model(id, model, persist_default, &agent, &client_event_tx).await;
             }
 
-            Request::SetRoute { id, selection, automatic_failover, retry_failed_input } => {
+            Request::SetRoute { id, selection, automatic_failover, retry_failed_input, persist_default, explicit_default } => {
                 account_retry.select(&selection, automatic_failover || retry_failed_input);
-                handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
+                handle_set_route(
+                    id, selection, automatic_failover, persist_default, explicit_default, &agent, &client_event_tx,
+                )
+                .await;
             }
 
             Request::SetAgentModel { id, target, model, global } => {

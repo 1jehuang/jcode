@@ -34,8 +34,7 @@ async fn creation_policy_blocks_overlay_widening_at_registry_dispatch() {
                 ctx.clone(),
             )
             .await
-            .err()
-            .expect("creation ceiling must deny callback substitution and writes");
+            .expect_err("creation ceiling must deny callback substitution and writes");
         assert!(error.to_string().contains("creation policy"), "{error}");
     }
     assert!(!path.exists());

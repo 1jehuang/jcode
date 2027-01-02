@@ -501,6 +501,16 @@ pub struct NamedProviderModelConfig {
     pub context_window: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input: Vec<String>,
+    /// Short label shown in the model picker instead of the raw id. Purely
+    /// cosmetic: requests still send `id`, and filtering matches both spellings.
+    #[serde(
+        default,
+        alias = "display_name",
+        alias = "display-name",
+        alias = "label",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1183,6 +1193,8 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
     pub default_provider: Option<String>,
+    /// Persist user-initiated model switches back to config.toml so new sessions use them.
+    pub persist_model_switch: bool,
     /// Explicit OpenAI effort override. Unset selects persistent where supported, otherwise low if available.
     pub openai_reasoning_effort: Option<String>,
     /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
@@ -1269,6 +1281,7 @@ impl Default for ProviderConfig {
         Self {
             default_model: None,
             default_provider: None,
+            persist_model_switch: true,
             openai_reasoning_effort: None,
             anthropic_reasoning_effort: Some("low".to_string()),
             anthropic_cache_ttl_1h: true,

@@ -46,7 +46,7 @@ fn serverless_denied_auto_account_never_refreshes_auth_or_changes_model() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut agent = Agent::new(Arc::new(GatewayApi), crate::tool::Registry::empty());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    apply_set_model(23, "auto-account".into(), &mut agent, &tx);
+    apply_set_model(23, "auto-account".into(), false, &mut agent, &tx);
     assert!(matches!(rx.try_recv().unwrap(), ServerEvent::ModelChanged {
         id: 23, error: Some(_), model, ..
     } if model == "gpt-future"));
@@ -146,7 +146,7 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
     let (tx, mut rx) = mpsc::unbounded_channel();
     {
         let _off = EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false");
-        apply_set_route(1, selection.clone(), true, &mut agent, &tx);
+        apply_set_route(1, selection.clone(), true, false, false, &mut agent, &tx);
         assert!(matches!(
             rx.try_recv()?,
             ServerEvent::ModelChanged {
@@ -157,7 +157,7 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
         ));
         assert_eq!(relay.oauth_account_label(), None);
     }
-    apply_set_route(2, selection.clone(), true, &mut agent, &tx);
+    apply_set_route(2, selection.clone(), true, false, false, &mut agent, &tx);
     assert!(matches!(rx.try_recv()?, ServerEvent::ModelChanged {
         id: 2, error: None, provider_name: Some(provider), provider_oauth_account_label: Some(account),
         resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth), model: selected, ..
@@ -175,7 +175,7 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
             .eq(before.messages.iter().map(|m| &m.id))
     );
     // Choosing the same route manually is still a pin, even when pooled.
-    apply_set_route(3, selection, false, &mut agent, &tx);
+    apply_set_route(3, selection, false, false, false, &mut agent, &tx);
     assert!(!relay.automatic_account_failover());
     assert!(!relay_target_allowed(
         &agent,

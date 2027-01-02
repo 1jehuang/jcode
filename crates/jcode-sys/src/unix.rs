@@ -176,6 +176,9 @@ mod tests {
     }
 
     #[test]
+    // The child is reaped below via waitpid_nohang instead of Child::wait,
+    // which is exactly what this test exercises.
+    #[allow(clippy::zombie_processes)]
     fn reap_and_passwd() {
         let child = std::process::Command::new("sh")
             .args(["-c", "exit 7"])

@@ -12,8 +12,8 @@ mod model_picker;
 
 use crate::tui::session_picker::{self, OverlayAction, PickerResult, ResumeTarget, SessionPicker};
 use crate::tui::{
-    AccountPickerAction, InlineInteractiveState, PickerAction, PickerEntry, PickerKind,
-    PickerOption,
+    AccountPickerAction, AgentModelTarget, InlineInteractiveState, ModelPickerTarget, PickerAction,
+    PickerEntry, PickerKind, PickerOption,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +31,8 @@ mod openers;
 mod preview;
 #[path = "inline_interactive/preview_request.rs"]
 mod preview_request;
+#[path = "inline_interactive/target.rs"]
+mod target;
 use helpers::{
     agent_model_default_summary, agent_model_target_label, agent_model_target_slug,
     catchup_candidates, catchup_queue_position, model_entry_base_name, model_entry_saved_spec,
@@ -38,8 +40,17 @@ use helpers::{
     save_agent_model_override,
 };
 
-pub(super) fn subagent_picker_model_spec(entry: &PickerEntry) -> String {
+pub(crate) fn subagent_picker_model_spec(entry: &PickerEntry) -> String {
     model_entry_saved_spec(entry)
+}
+
+/// Memory extraction only supports OpenAI/Claude routes. Checked by base name so
+/// an effort-qualified row such as `gpt-5.5 (high)` still validates.
+pub(crate) fn memory_target_supports_entry(entry: &PickerEntry) -> bool {
+    matches!(
+        crate::provider::provider_for_model(&model_entry_base_name(entry)),
+        Some("openai" | "claude")
+    )
 }
 
 const REMOTE_MODEL_CATALOG_CACHE_FILE: &str = "remote_model_catalog_cache.json";
@@ -335,7 +346,7 @@ fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<
         .map(|(_, filtered_pos, _)| *filtered_pos)
 }
 
-fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
+pub(crate) fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
     picker.is_loading_model_picker()
         || (picker.kind == PickerKind::Model
             && picker
@@ -1073,7 +1084,8 @@ impl App {
     /// Catalog updates only invalidate the picker cache, so a picker opened on
     /// placeholder ("remote-catalog") rows would keep showing them until the
     /// user closed and reopened it. Reopen in place instead, preserving the
-    /// typed filter.
+    /// typed filter and the Ctrl+T target: resetting the target here silently
+    /// redirected an Enter from Swarm/Memory to a live model switch.
     pub(super) fn refresh_open_model_picker_after_catalog_update(&mut self) {
         let picker_open = self
             .inline_interactive_state
@@ -2060,20 +2072,24 @@ impl App {
         let active = self
             .inline_interactive_state
             .as_ref()
-            .map(|picker| picker.preview && picker_is_runtime_model_picker(picker))
-            .unwrap_or(false);
+            .is_some_and(|picker| picker.preview && picker_is_runtime_model_picker(picker));
         if !active {
             return Ok(false);
         }
-        // Use Ctrl+O (set default) and Ctrl+N (toggle favorite) so the picker
-        // preview no longer steals Ctrl+B / Ctrl+F / Alt+F, which are the tmux
-        // prefix and readline word-navigation keys users rely on while editing
-        // the `/model` command line. Cycling favorites stays on Shift+Tab.
-        let is_default =
-            modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'o');
-        let is_favorite =
-            modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 'n');
-        if is_default || is_favorite {
+        // Use Ctrl+O (set default), Ctrl+N (toggle favorite), Ctrl+T (cycle
+        // the assignment target), and Ctrl+G (cycle the save scope on a
+        // scope-sensitive target) so the preview does not steal the tmux
+        // prefix or readline keys. Outside the preview, Ctrl+T and Ctrl+G
+        // keep their global meanings.
+        let ctrl = |key: char| {
+            modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, key)
+        };
+        let is_cycle_scope = ctrl('g')
+            && matches!(
+                self.model_picker_target,
+                ModelPickerTarget::Swarm | ModelPickerTarget::Memory
+            );
+        if ctrl('o') || ctrl('n') || ctrl('t') || is_cycle_scope {
             self.handle_inline_interactive_key(code, modifiers)?;
             return Ok(true);
         }
@@ -3334,15 +3350,40 @@ impl App {
                     }
                 }
             }
+            // While a runtime model picker is open, Ctrl+T cycles the target
+            // (Current/Default/Swarm/Memory) and never falls through to the
+            // global queue-mode toggle; outside the picker Ctrl+T still toggles
+            // queue mode.
+            code if modifiers.contains(KeyModifiers::CONTROL)
+                && key_char_eq_ignore_ascii_case(code, 't')
+                && self
+                    .inline_interactive_state
+                    .as_ref()
+                    .is_some_and(picker_is_runtime_model_picker) =>
+            {
+                self.cycle_model_picker_target();
+            }
+            // Ctrl+G cycles the save scope (session/global) for the Swarm and
+            // Memory targets, mirroring the /agents view's toggle. It only
+            // claims the chord while a runtime model picker is open with a
+            // scope-sensitive target; outside the picker Ctrl+G keeps its
+            // global meaning.
+            code if modifiers.contains(KeyModifiers::CONTROL)
+                && key_char_eq_ignore_ascii_case(code, 'g')
+                && self
+                    .inline_interactive_state
+                    .as_ref()
+                    .is_some_and(picker_is_runtime_model_picker)
+                && matches!(
+                    self.model_picker_target,
+                    ModelPickerTarget::Swarm | ModelPickerTarget::Memory
+                ) =>
+            {
+                self.cycle_model_picker_save_scope();
+            }
             code if modifiers.contains(KeyModifiers::CONTROL)
                 && key_char_eq_ignore_ascii_case(code, 'o') =>
             {
-                if super::commands_dispatch::ssh_local_action_blocked(
-                    self,
-                    "Saving a default model",
-                ) {
-                    return Ok(());
-                }
                 if let Some(ref picker) = self.inline_interactive_state {
                     if !picker_is_runtime_model_picker(picker) {
                         return Ok(());
@@ -3355,77 +3396,26 @@ impl App {
                     if !matches!(entry.action, PickerAction::Model) {
                         return Ok(());
                     }
-                    let route = entry.options.get(entry.selected_option);
-
-                    let bare_name = model_entry_base_name(entry);
-                    let entry_effort = entry.effort.clone();
-
-                    let (model_spec, provider_key) = if let Some(r) = route {
-                        let selection =
-                            crate::provider::MultiProvider::default_model_selection_from_route(
-                                &bare_name,
-                                &r.api_method,
-                                &r.provider,
-                            );
-                        (selection.model_spec, selection.provider_key)
-                    } else {
-                        (bare_name.clone(), None)
-                    };
-
-                    let notice = format!(
-                        "Default → {} via {}",
-                        model_spec,
-                        provider_key.as_deref().unwrap_or("auto")
-                    );
-
-                    match crate::config::Config::set_default_model(
-                        Some(&model_spec),
-                        provider_key.as_deref(),
-                    ) {
-                        Ok(()) => {
-                            // Persist the effort variant the user picked, so an
-                            // effort-qualified entry (e.g. "Claude Opus 5 (high)")
-                            // survives restarts instead of silently dropping the
-                            // effort (issue #675).
-                            if let Some(effort) = entry_effort.as_deref() {
-                                let save_result = match provider_key.as_deref() {
-                                    Some("claude-oauth") | Some("claude-api") => {
-                                        Some(crate::config::Config::set_anthropic_reasoning_effort(
-                                            Some(effort),
-                                        ))
-                                    }
-                                    Some("openai-oauth") | Some("openai-api") => {
-                                        Some(crate::config::Config::set_openai_reasoning_effort(
-                                            Some(effort),
-                                        ))
-                                    }
-                                    _ => None,
-                                };
-                                if let Some(Err(e)) = save_result {
-                                    self.push_display_message(DisplayMessage::error(format!(
-                                        "Saved default model, but failed to save effort: {}",
-                                        e
-                                    )));
-                                }
-                            }
-                            self.invalidate_model_picker_cache();
-                            if let Some(ref mut picker) = self.inline_interactive_state {
-                                for entry in &mut picker.entries {
-                                    entry.is_default = false;
-                                }
-                                if let Some(entry) = picker.entries.get_mut(idx) {
-                                    entry.is_default = true;
-                                }
-                            }
-                            self.push_display_message(DisplayMessage::system(format!(
-                                "Saved default model: {} via {}. This affects future sessions.",
-                                model_spec,
-                                provider_key.as_deref().unwrap_or("auto")
-                            )));
-                            self.set_status_notice(notice)
-                        }
-                        Err(e) => self.set_status_notice(format!("Failed to save default: {}", e)),
+                    let entry = entry.clone();
+                    // Ctrl+O routes to the same default the picker's DEFAULT
+                    // target writes, so it shares the refusal: an unavailable
+                    // row or the still-loading placeholder used to save
+                    // `Loading models…` as the configured default.
+                    if let Some(rejection) =
+                        Self::model_picker_target_rejection(ModelPickerTarget::Default, &entry)
+                    {
+                        self.set_status_notice(rejection);
+                        return Ok(());
                     }
+                    // Remote and SSH share one "set default" behavior with the
+                    // DEFAULT target: stage the route so the remote event loop
+                    // persists the server-side default. Writing the client's
+                    // local config from here diverged from Enter on DEFAULT.
+                    if self.is_remote {
+                        self.stage_remote_default_target(&entry);
+                        return Ok(());
+                    }
+                    self.set_selected_model_as_default(&entry);
                 }
             }
             code if modifiers.contains(KeyModifiers::CONTROL)
@@ -3434,14 +3424,16 @@ impl App {
                 self.toggle_selected_model_favorite();
             }
             KeyCode::Enter => {
-                let Some(ref mut picker) = self.inline_interactive_state else {
+                // Snapshot the selection and drop the picker borrow first: the
+                // target dispatch below needs `&mut self`.
+                let Some(entry) = self
+                    .inline_interactive_state
+                    .as_ref()
+                    .filter(|picker| !picker.filtered.is_empty())
+                    .and_then(|picker| picker.selected_entry().cloned())
+                else {
                     return Ok(());
                 };
-                if picker.filtered.is_empty() {
-                    return Ok(());
-                }
-                let idx = picker.filtered[picker.selected];
-                let entry = picker.entries[idx].clone();
 
                 if crate::tui::is_ssh_remote()
                     && !matches!(
@@ -3461,13 +3453,34 @@ impl App {
                     return Ok(());
                 }
 
-                if matches!(entry.action, PickerAction::Model) {
+                // A non-Current Ctrl+T target applies the highlighted model to
+                // that surface directly. This must stay ahead of the column
+                // walk: the walk only changes display state, so leaving it first
+                // made a multi-route row swallow two Enters before the third
+                // saved the model.
+                if self.apply_model_picker_target_selection() {
+                    return Ok(());
+                }
+
+                if matches!(entry.action, PickerAction::Model)
+                    && let Some(ref mut picker) = self.inline_interactive_state
+                {
                     if picker.column == 0 && entry.options.len() > 1 {
                         picker.column = 1;
+                        // The column walk swallows up to two Enters with only a
+                        // focus change otherwise. Say what Enter just did.
+                        self.set_status_notice(format!(
+                            "Enter: choose route for {} · arrows move, Enter again applies",
+                            entry.name
+                        ));
                         return Ok(());
                     }
                     if picker.column == 1 {
                         picker.column = picker.max_navigable_column();
+                        self.set_status_notice(format!(
+                            "Enter: switch this session to {}",
+                            entry.name
+                        ));
                         return Ok(());
                     }
                 }
@@ -3548,62 +3561,7 @@ impl App {
                         target,
                         clear_override,
                     } => {
-                        self.inline_interactive_state = None;
-                        let spec = (!clear_override).then(|| model_entry_saved_spec(&entry));
-                        let result = if self.is_remote {
-                            // The server owns both scopes in remote mode: global
-                            // defaults go to its config, not this client's. Only
-                            // AgentModelsChanged confirms persistence. Generic Ack
-                            // is sent by the server before request dispatch.
-                            self.set_status_notice(if self.agent_models_global_scope {
-                                "Applying agent model [global]…"
-                            } else {
-                                "Applying agent model [session]…"
-                            });
-                            return Ok(());
-                        } else if self.agent_models_global_scope {
-                            save_agent_model_override(target, spec.as_deref())
-                        } else {
-                            self.session
-                                .set_agent_model_override(agent_model_target_slug(target), spec)
-                                .and_then(|()| self.session.save_prepared())
-                        };
-                        match result {
-                            Ok(()) => {
-                                let label = format!(
-                                    "{} [{}]",
-                                    agent_model_target_label(target),
-                                    if self.agent_models_global_scope {
-                                        "global"
-                                    } else {
-                                        "session"
-                                    }
-                                );
-                                if clear_override {
-                                    self.push_display_message(DisplayMessage::system(format!(
-                                        "{} model override cleared. Using default `{}`.",
-                                        label,
-                                        agent_model_default_summary(target, self)
-                                    )));
-                                    self.set_status_notice(format!("{} model: inherit", label));
-                                } else {
-                                    let spec = model_entry_saved_spec(&entry);
-                                    self.push_display_message(DisplayMessage::system(format!(
-                                        "Saved {} model override: `{}`.",
-                                        label, spec
-                                    )));
-                                    self.set_status_notice(format!("{} model → {}", label, spec));
-                                }
-                            }
-                            Err(error) => {
-                                self.push_display_message(DisplayMessage::error(format!(
-                                    "Failed to save {} model override: {}",
-                                    agent_model_target_label(target),
-                                    error
-                                )));
-                                self.set_status_notice("Agent model save failed");
-                            }
-                        }
+                        self.save_selected_agent_target(target, &entry, clear_override);
                     }
                     PickerAction::SubagentModelChoice { inherit } => {
                         self.inline_interactive_state = None;
@@ -3739,6 +3697,11 @@ impl App {
                             self.session.pin_route(route_selection.api_method.clone());
                             self.pending_route_selection = Some(route_selection);
                             self.pending_model_switch = Some(spec);
+                            // The server persists the confirmed switch as its
+                            // config default (persist_default=true on the
+                            // set_route/set_model request). No client-side
+                            // staging: over SSH the client's config is not the
+                            // file new sessions read.
                             // In remote mode `self.provider` is a local
                             // stand-in, so applying the picked effort variant
                             // to it does not reach the server. Stage it so the
@@ -3766,6 +3729,17 @@ impl App {
                                     self.session.model = Some(active_model.clone());
                                     self.session.pin_route(route_selection.api_method.clone());
                                     let _ = self.session.save();
+                                    // Persist the user's picker choice (and the
+                                    // picked effort variant) to config.toml so it
+                                    // survives relaunch/new sessions, just like
+                                    // cycle_model and /model <name> do. Pass the
+                                    // spec verbatim and the resolved provider_key.
+                                    let persist_provider_key = self.session.provider_key.clone();
+                                    self.persist_model_switch_with_effort_to_config(
+                                        &spec,
+                                        persist_provider_key.as_deref(),
+                                        effort.as_deref(),
+                                    );
                                     crate::logging::event_info(
                                         "model_picker_select_applied",
                                         vec![

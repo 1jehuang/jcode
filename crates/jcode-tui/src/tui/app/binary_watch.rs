@@ -22,36 +22,41 @@ pub(super) fn rearm() {
     PENDING.store(true, Ordering::Release);
 }
 
+#[cfg_attr(
+    not(all(target_os = "linux", not(test))),
+    expect(
+        unused_variables,
+        reason = "inotify watcher is only implemented on Linux outside tests"
+    )
+)]
 pub(super) fn ensure_started() {
-    if STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
+    let already_started = STARTED.swap(true, Ordering::AcqRel);
     #[cfg(all(target_os = "linux", not(test)))]
-    {
-        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if !already_started {
         if let Ok(path) = crate::build::current_binary_path()
             && let Some(dir) = path.parent()
         {
+            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
             dirs.push(dir.to_path_buf());
-        }
-        if let Ok(path) = crate::build::launcher_binary_path()
-            && let Some(dir) = path.parent()
-        {
-            dirs.push(dir.to_path_buf());
-        }
-        if let Some(repo) = crate::build::get_repo_dir()
-            && let Some(dir) = crate::build::selfdev_binary_path(&repo).parent()
-        {
-            dirs.push(dir.to_path_buf());
-        }
-        dirs.sort();
-        dirs.dedup();
-        if let Err(error) = std::thread::Builder::new()
-            .name("jcode-bin-watch".to_string())
-            .spawn(move || imp::run(dirs))
-        {
-            STARTED.store(false, Ordering::Release);
-            crate::logging::warn(&format!("Failed to start binary watcher: {error}"));
+            if let Ok(path) = crate::build::launcher_binary_path()
+                && let Some(dir) = path.parent()
+            {
+                dirs.push(dir.to_path_buf());
+            }
+            if let Some(repo) = crate::build::get_repo_dir()
+                && let Some(dir) = crate::build::selfdev_binary_path(&repo).parent()
+            {
+                dirs.push(dir.to_path_buf());
+            }
+            dirs.sort();
+            dirs.dedup();
+            if let Err(error) = std::thread::Builder::new()
+                .name("jcode-bin-watch".to_string())
+                .spawn(move || imp::run(dirs))
+            {
+                STARTED.store(false, Ordering::Release);
+                crate::logging::warn(&format!("Failed to start binary watcher: {error}"));
+            }
         }
     }
 }

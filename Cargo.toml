@@ -254,6 +254,13 @@ bedrock = ["jcode-tui/bedrock"]
 # compatibility image while preserving the glibc 2.17 runtime baseline.
 linux-compat-vendored-openssl = ["jcode-tui/linux-compat-vendored-openssl"]
 pdf = ["jcode-tui/pdf"]
+# `--all-features` turns on every feature of the vendored ratatui-core fork
+# (a workspace member), including `scrolling-regions`, which adds trait
+# methods the registry ratatui-crossterm backend must implement. Forward the
+# same feature through ratatui so it reaches ratatui-crossterm too; without
+# this the all-features clippy gate fails to compile ratatui-crossterm
+# (missing `scroll_region_up`/`scroll_region_down`).
+scrolling-regions = ["ratatui/scrolling-regions"]
 
 # The harness API bridge ships inside the released binary as `jcode api-bridge`.
 # SDK users must not need a Rust toolchain to reach the API: requiring
@@ -365,6 +372,25 @@ opt-level = 3
 
 [profile.test.package."jcode-fuzzy"]
 opt-level = 3
+
+# The root crate's clap command tree is the largest single derive in the
+# workspace. Unoptimized, its stack frames are dominated by per-arg temporary
+# slots that never get merged: measured on arm64 debug, Command's
+# augment_subcommands alone reserves ~970 KiB of stack, CloudCommand's adds
+# ~570 KiB, and the next subcommand's prologue hits the guard page just past
+# 2 MiB. Test threads inherit that 2 MiB default, so parser tests aborted
+# with "stack overflow" and an earlier workaround raised RUST_MIN_STACK for
+# every thread of every build. Optimizing just this crate in both profiles
+# that can run tests (the same treatment jcode-tui-anim and jcode-fuzzy get
+# above) lets LLVM merge those slots and the whole command tree fits in the
+# default stack. The selfdev entry also costs some root-crate iteration
+# speed, the same trade those two make; release builds stay untouched.
+
+[profile.selfdev.package."jcode"]
+opt-level = 1
+
+[profile.test.package."jcode"]
+opt-level = 1
 
 # Session snapshots can be tens of MB, and every reload re-parses them on the
 # resume path. Unoptimized, serde_json's tokenizer made a 40MB parse take

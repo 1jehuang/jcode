@@ -68,7 +68,9 @@ fn model_picker_state() -> TestState {
 #[test]
 fn model_picker_hotkey_hint_renders_above_the_box() {
     let state = model_picker_state();
-    let lines = render_inline_picker(&state, 80, 12);
+    // 120 cols fits the full hint; at narrower widths the hint truncates
+    // with an ellipsis by design, which would hide the "Ctrl+N favorite" part.
+    let lines = render_inline_picker(&state, 120, 12);
 
     // The first non-empty row should be the hotkey hint, and it must sit ABOVE
     // the rounded top border of the picker box (which starts with '╭').
@@ -114,6 +116,39 @@ fn render_model_suggestions(
 }
 
 #[test]
+fn model_picker_hint_stays_one_row_at_narrow_widths() {
+    // UI chrome never wraps: at narrow widths the target hint must occupy a
+    // single logical row, truncated with an ellipsis instead of wrapping.
+    for (target, name) in [
+        (crate::tui::ModelPickerTarget::Current, "CURRENT"),
+        (crate::tui::ModelPickerTarget::Default, "DEFAULT"),
+        (crate::tui::ModelPickerTarget::Swarm, "SWARM"),
+        (crate::tui::ModelPickerTarget::Memory, "MEMORY"),
+    ] {
+        for width in [20u16, 40, 80] {
+            let mut state = model_picker_state();
+            state.model_picker_target = target;
+            let lines = render_inline_picker(&state, width, 12);
+            let hint_rows = lines.iter().filter(|line| line.contains("Ctrl+T")).count();
+            assert_eq!(
+                hint_rows,
+                1,
+                "target {name} at width {width} must render the hint on exactly one row:\n{}",
+                lines.join("\n")
+            );
+            let hint_row = lines
+                .iter()
+                .find(|line| line.contains("Ctrl+T"))
+                .expect("hint row with Ctrl+T");
+            assert!(
+                hint_row.chars().count() <= width as usize,
+                "target {name} hint must be truncated to the terminal width: {hint_row}"
+            );
+        }
+    }
+}
+
+#[test]
 fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
     for preview in [true, false] {
         let mut state = model_picker_state();
@@ -122,11 +157,20 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
         let lines = render_model_suggestions(&state, 120, 20, 12);
         let text = lines.join("\n");
         assert!(text.contains("GPT-5.4"), "{text}");
-        assert!(text.contains("openai"), "{text}");
+        // The provider cell truncates to its column budget instead of wrapping:
+        // "openai" shares the row with the method column on one visual line.
+        assert!(text.contains("ope…"), "{text}");
         assert!(text.contains("current"), "{text}");
         assert!(text.contains("type high or effort:all"), "{text}");
         assert!(text.contains("Ctrl+N favorite"), "{text}");
         assert!(!text.contains('╭') && !text.contains('│'), "{text}");
+        // Rows never wrap: every non-empty line fits the terminal width.
+        for line in &lines {
+            assert!(
+                line.chars().count() <= 120,
+                "row must fit the terminal width: {line}"
+            );
+        }
         assert!(lines[12..].iter().all(|line| line.trim().is_empty()));
     }
 }
@@ -144,12 +188,19 @@ fn model_suggestions_show_up_to_sixteen_options_and_keep_selection_visible() {
         .collect();
     picker.filtered = (0..20).collect();
     picker.selected = 17;
-    for (height, options) in [(1, 1), (2, 1), (3, 2), (10, 9), (17, 16), (30, 16)] {
+    // The Ctrl+T target hint always reserves one row of the suggestion
+    // window (the only place the target is named on this surface), so the
+    // visible model rows are the window minus the hint. When nothing else
+    // fits, the hint still renders on its own.
+    for (height, options) in [(1, 0), (2, 1), (3, 2), (10, 9), (17, 16), (30, 16)] {
         let lines = render_model_suggestions(&state, 120, 32, height);
         let text = lines.join("\n");
         assert_eq!(text.matches("custom-model-").count(), options, "{text}");
-        assert!(text.contains("▸ custom-model-17"), "{text}");
-        assert!(text.contains("+2 more"), "{text}");
+        assert!(text.contains("Ctrl+T target: CURRENT"), "{text}");
+        if options > 0 {
+            assert!(text.contains("▸ custom-model-17"), "{text}");
+            assert!(text.contains("+2 more"), "{text}");
+        }
         assert!(
             lines[height as usize..]
                 .iter()
@@ -252,7 +303,14 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
     let picker = state.inline_interactive_state.as_mut().unwrap();
     picker.filter = "gpt".to_string();
     picker.column = 1;
-    let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(picker, 10);
+    let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(
+        picker,
+        10,
+        // Wide enough that the hint, filter and navigation survive on the one
+        // hint row without truncation; the picker bounds rows to this width.
+        200,
+        Default::default(),
+    );
     let text = lines
         .iter()
         .map(ToString::to_string)
@@ -260,11 +318,85 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
         .join("\n");
     assert!(text.contains("Filter: gpt"), "{text}");
     assert!(text.contains("↑↓ route"), "{text}");
+    // Column 1 focus underlines the provider cell, which may be ellipsized to
+    // fit its column budget; the underline must land on the provider span.
+    let provider_span = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content.contains(" · ") || span.content.contains('…'))
+        .map(|span| span.content.clone())
+        .unwrap_or_default();
     assert!(
-        lines[0]
-            .spans
-            .iter()
-            .any(|span| span.content.contains("openai")
-                && span.style.add_modifier.contains(Modifier::UNDERLINED))
+        lines[0].spans.iter().any(|span| {
+            span.style.add_modifier.contains(Modifier::UNDERLINED)
+                && (span.content.contains("ope") || span.content.contains("openai"))
+        }),
+        "provider span {provider_span:?} must be underlined for column focus, got: {text}"
     );
+}
+
+#[test]
+fn model_picker_renders_configured_short_label_instead_of_raw_id() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.label-gw]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.label-gw.models]]
+id = "vendor/my-model"
+name = "Juno"
+"#,
+    )
+    .expect("write config");
+
+    let mut state = model_picker_state();
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].name = "vendor/my-model".to_string();
+    picker.entries[0].options[0].provider = "label-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:label-gw".to_string();
+
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Juno"),
+        "configured label should be rendered:\n{text}"
+    );
+    assert!(
+        !text.contains("vendor/my-model"),
+        "raw id should not be the visible row title:\n{text}"
+    );
+
+    // Without the profile active the row falls back to the raw id.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("vendor/my-model"),
+        "no active profile keeps the raw id:\n{text}"
+    );
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    if let Some(prev_marker) = prev_marker {
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", prev_marker);
+    } else {
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    }
+    crate::config::Config::invalidate_cache();
 }

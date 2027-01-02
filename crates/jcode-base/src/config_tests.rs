@@ -863,6 +863,7 @@ fn populate_context_limits_from_config_ref_seeds_global_cache() {
         NamedProviderConfig {
             base_url: "https://gateway.example.test/v1".to_string(),
             models: vec![NamedProviderModelConfig {
+                name: None,
                 id: model_id.to_string(),
                 reasoning: None,
                 reasoning_effort: None,
@@ -899,6 +900,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
             base_url: "http://10.15.15.53:8080/v1".to_string(),
             models: vec![
                 NamedProviderModelConfig {
+                    name: None,
                     id: "issue421-qwen-128k".to_string(),
                     reasoning: None,
                     reasoning_effort: None,
@@ -906,6 +908,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
                     input: Vec::new(),
                 },
                 NamedProviderModelConfig {
+                    name: None,
                     id: "/opt/models/issue421-ornith-35b-q4.gguf".to_string(),
                     reasoning: None,
                     reasoning_effort: None,
@@ -1122,6 +1125,9 @@ fn global_voice_devices_fall_back_to_desktop_selection() {
 
 #[path = "config_tests/default_provider.rs"]
 mod default_provider;
+
+#[path = "config_tests/model_effort_pair.rs"]
+mod model_effort_pair;
 
 /// `display.overscroll_status` was removed; configs that still set it (users
 /// had `"on"` written by older versions) must load without losing settings.

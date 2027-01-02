@@ -625,6 +625,24 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Ctrl+N",
         "Toggle favorite model (in /model picker)",
     ));
+    // Ctrl+T is the global queue-mode toggle outside the picker; the runtime
+    // /model picker (and its as-you-type preview) shadows it only while open.
+    lines.push(key_entry(
+        "Ctrl+T",
+        "Cycle model target: current/default/swarm/memory (in /model picker)",
+    ));
+    // The four target words only appear as bare labels elsewhere, so define
+    // them here: one line each, readable by a first-time user.
+    lines.push(key_entry(
+        "  current",
+        "Enter switches this session's model",
+    ));
+    lines.push(key_entry(
+        "  default",
+        "Save as the default model for future sessions",
+    ));
+    lines.push(key_entry("  swarm", "Set the model for subagents"));
+    lines.push(key_entry("  memory", "Set the model for memory extraction"));
 
     lines.push(Line::from(""));
     lines.push(separator());
@@ -680,7 +698,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Use opposite send mode while processing",
     ));
     lines.push(key_entry("Ctrl+Up", "Retrieve pending message for editing"));
-    lines.push(key_entry("Ctrl+Tab / Ctrl+T", "Toggle queue mode"));
+    lines.push(key_entry(
+        "Ctrl+Tab / Ctrl+T",
+        "Toggle queue mode (except in /model picker)",
+    ));
     lines.push(key_entry(
         "Ctrl+R",
         "Search prompt history (across sessions)",

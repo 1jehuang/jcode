@@ -200,13 +200,39 @@ fn test_set_route_deserializes_as_set_model_compat_alias() -> Result<()> {
     // Legacy/desktop compatibility shape: a bare model string under the
     // `set_route` tag. `decode_request` (not raw serde) normalizes it.
     let decoded = decode_request(r#"{"type":"set_route","id":42,"model":"claude-opus-4-5"}"#)?;
-    let Request::SetModel { id, model } = decoded else {
+    let Request::SetModel { id, model, .. } = decoded else {
         return Err(anyhow!(
             "expected set_route compatibility alias to decode as SetModel"
         ));
     };
     assert_eq!(id, 42);
     assert_eq!(model, "claude-opus-4-5");
+    Ok(())
+}
+
+#[test]
+fn test_set_route_compat_alias_honors_explicit_persist_default() -> Result<()> {
+    // A missing flag keeps the pre-flag behavior (persist the default);
+    // an explicit false asks for a temporary switch and must be honored.
+    let decoded = decode_request(r#"{"type":"set_route","id":43,"model":"gpt-5.5"}"#)?;
+    let Request::SetModel {
+        persist_default, ..
+    } = decoded
+    else {
+        return Err(anyhow!("expected SetModel"));
+    };
+    assert!(persist_default);
+
+    let decoded = decode_request(
+        r#"{"type":"set_route","id":44,"model":"gpt-5.5","persist_default":false}"#,
+    )?;
+    let Request::SetModel {
+        persist_default, ..
+    } = decoded
+    else {
+        return Err(anyhow!("expected SetModel"));
+    };
+    assert!(!persist_default);
     Ok(())
 }
 
@@ -219,6 +245,8 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
+        explicit_default: false,
         id: 7,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -237,6 +265,8 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
         selection,
         automatic_failover,
         retry_failed_input,
+        persist_default,
+        explicit_default,
     } = decoded
     else {
         return Err(anyhow!(
@@ -245,6 +275,8 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
     };
     assert!(!automatic_failover);
     assert!(!retry_failed_input);
+    assert!(!persist_default);
+    assert!(!explicit_default);
     assert_eq!(id, 7);
     assert_eq!(selection.model, "gpt-5.5");
     Ok(())
@@ -255,6 +287,8 @@ fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
+        explicit_default: false,
         id: 8,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -304,6 +338,8 @@ fn test_set_route_retry_markers_and_legacy_defaults() -> Result<()> {
         selection,
         automatic_failover: true,
         retry_failed_input: false,
+        persist_default: false,
+        explicit_default: false,
     };
     let mut wire = serde_json::to_value(&request)?;
     assert_eq!(wire["automatic_failover"], true);
@@ -344,6 +380,8 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
+        explicit_default: false,
         id: 9,
         selection: jcode_provider_core::RouteSelection {
             model: "grok-build:grok-4.6".to_string(),
@@ -384,6 +422,8 @@ fn test_unknown_runtime_key_other_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
+        explicit_default: false,
         id: 10,
         selection: jcode_provider_core::RouteSelection {
             model: "custom-model".to_string(),
@@ -818,7 +858,13 @@ fn context_cap_wire_roundtrip() -> Result<()> {
 #[test]
 fn subscribe_and_resume_client_name_is_optional_and_compatible() {
     let old: Request = serde_json::from_str(r#"{"type":"subscribe","id":1}"#).unwrap();
-    assert!(matches!(old, Request::Subscribe { client_name: None, .. }));
+    assert!(matches!(
+        old,
+        Request::Subscribe {
+            client_name: None,
+            ..
+        }
+    ));
     let new: Request =
         serde_json::from_str(r#"{"type":"subscribe","id":1,"client_name":"jcode-ios/1.0"}"#)
             .unwrap();
@@ -829,7 +875,13 @@ fn subscribe_and_resume_client_name_is_optional_and_compatible() {
         r#"{"type":"resume_session","id":2,"session_id":"s","client_name":"jcode-ios/1.0"}"#,
     )
     .unwrap();
-    assert!(matches!(resume, Request::ResumeSession { client_name: Some(_), .. }));
+    assert!(matches!(
+        resume,
+        Request::ResumeSession {
+            client_name: Some(_),
+            ..
+        }
+    ));
     let json = serde_json::to_string(&old).unwrap();
     assert!(!json.contains("client_name"));
 }

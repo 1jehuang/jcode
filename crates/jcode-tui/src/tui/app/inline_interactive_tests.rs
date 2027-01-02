@@ -1,3 +1,5 @@
+use crate::tui::TuiState as _;
+
 #[test]
 fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
     if crate::tui::app::commands_dispatch::ssh_test_runs_in_child(
@@ -25,12 +27,15 @@ fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
     app.persist_remote_model_catalog_cache();
     app.handle_inline_interactive_key(KeyCode::Char('o'), crossterm::event::KeyModifiers::CONTROL)
         .unwrap();
+    // Ctrl+O shares the DEFAULT target's refusal: the still-loading
+    // placeholder must not be staged as the server default. The staged
+    // assertion belongs to a settled route row.
+    assert!(app.pending_route_selection.is_none());
     assert!(
-        app.display_messages
-            .last()
-            .unwrap()
-            .content
-            .contains("Saving a default model")
+        app.status_notice()
+            .is_some_and(|notice| notice.contains("still loading")),
+        "Ctrl+O on the placeholder must explain the refusal, got {:?}",
+        app.status_notice()
     );
     // Choosing a runtime route still stages a request for the remote daemon.
     for _ in 0..3 {
@@ -982,4 +987,84 @@ fn provider_allowlist_keeps_only_exact_active_route_when_model_and_provider_over
             ("qwen3-coder", "llama.cpp", "openai-compatible:llamacpp"),
         ]
     );
+}
+
+#[test]
+fn model_picker_filter_matches_configured_display_label_and_raw_id() {
+    // Label rows keep the raw id in `entry.name` (it is the wire id), so both
+    // spellings must score through the filter text: the row shows "Juno" but
+    // still matches `juno` and `vendor/my-model`.
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    // The dev machine may have a real profile active; the test needs its own.
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    let prev_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.my-gateway]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.my-gateway.models]]
+id = "vendor/my-model"
+name = "Juno"
+"#,
+    )
+    .expect("write config");
+
+    // With no active named profile the row filters by id alone; with the
+    // profile active both the label and the id match.
+    let entry = picker_entry("vendor/my-model", "my-gateway", 0);
+    let picker_for = |filter: &str| InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered: vec![0],
+        entries: vec![entry.clone()],
+        selected: 0,
+        column: 0,
+        filter: filter.to_string(),
+        preview: false,
+    };
+    for query in ["vendor/my-model", "vendor", "my-model"] {
+        let mut picker = picker_for(query);
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.filtered, vec![0], "query {query:?} should match");
+    }
+
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "my-gateway");
+    for query in ["juno", "vendor/my-model", "vendor", "my-model"] {
+        let mut picker = picker_for(query);
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(
+            picker.filtered,
+            vec![0],
+            "active profile: query {query:?} should match"
+        );
+    }
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    if let Some(prev_marker) = prev_marker {
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", prev_marker);
+    } else {
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    }
+    if let Some(prev_namespace) = prev_namespace {
+        crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", prev_namespace);
+    } else {
+        crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    }
+    crate::config::Config::invalidate_cache();
 }

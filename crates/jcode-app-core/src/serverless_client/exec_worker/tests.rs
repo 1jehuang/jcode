@@ -424,11 +424,11 @@ async fn reverse_worker_ready_bound_reconnect_and_drop() {
             );
             let mut saw_bound_session = false;
             while let Ok(event) = bus_events.try_recv() {
-                if let crate::bus::BusEvent::FileTouch(touch) = event {
-                    if touch.path == expected_dir.join("worker-scope.txt") {
-                        assert_eq!(touch.session_id, "actual_mobile_session");
-                        saw_bound_session = true;
-                    }
+                if let crate::bus::BusEvent::FileTouch(touch) = event
+                    && touch.path == expected_dir.join("worker-scope.txt")
+                {
+                    assert_eq!(touch.session_id, "actual_mobile_session");
+                    saw_bound_session = true;
                 }
             }
             assert!(
@@ -781,7 +781,7 @@ async fn check_preflight_reattach(scoped: bool) {
         .unwrap();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn stalled_upgrade_has_bounded_startup_and_cancels_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -792,6 +792,13 @@ async fn stalled_upgrade_has_bounded_startup_and_cancels_connection() {
     let (stream, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(stream);
     headers(&mut stream).await;
+    // The handshake above is real socket I/O, so the clock must stay live
+    // until it completes; a start_paused runtime can auto-advance straight
+    // to the 15s attachment deadline while the connect is still in flight
+    // and abort the worker before the request is ever read. From here the
+    // peer is stalled and only the attachment deadline remains, so the
+    // paused clock makes the startup bound deterministic.
+    tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(16)).await;
     assert!(
         attempt
@@ -801,6 +808,7 @@ async fn stalled_upgrade_has_bounded_startup_and_cancels_connection() {
             .to_string()
             .contains("timed out")
     );
+    tokio::time::resume();
     let mut line = String::new();
     assert_eq!(stream.read_line(&mut line).await.unwrap(), 0);
 }

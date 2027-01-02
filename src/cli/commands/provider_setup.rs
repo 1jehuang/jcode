@@ -177,6 +177,7 @@ pub(crate) fn configure_provider_profile(
         model_catalog: options.model_catalog,
         allow_provider_pinning: options.provider_routing,
         models: vec![NamedProviderModelConfig {
+            name: None,
             id: model.clone(),
             reasoning: None,
             reasoning_effort: None,
