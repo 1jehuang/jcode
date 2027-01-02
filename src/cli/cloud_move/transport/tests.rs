@@ -238,6 +238,33 @@ fn ssh_drop_is_distinct_from_remote_command_failure() -> Result<()> {
 }
 
 #[test]
+fn completion_probe_retries_a_drop_and_trusts_only_an_unknown_command() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let (_dropped, target) =
+        scripted_target("[ -f \"$0.seen\" ] || { : > \"$0.seen\"; exit 255; }\n")?;
+    assert!(target.completion_supported("unused")?);
+    let (_old, target) =
+        scripted_target("echo \"error: unrecognized subcommand 'complete-return'\" >&2\nexit 2\n")?;
+    assert!(!target.completion_supported("unused")?);
+    let (_option, target) = scripted_target("echo 'unrecognized option' >&2\nexit 2\n")?;
+    assert!(target.completion_supported("unused").is_err());
+    let (_lost, target) = scripted_target(
+        "echo \"error: unrecognized subcommand 'complete-return'\" >&2\nexit 255\n",
+    )?;
+    assert!(
+        target
+            .completion_supported("unused")
+            .unwrap_err()
+            .is::<SshDropped>()
+    );
+    let (_broken, target) = scripted_target("echo 'cannot start' >&2\nexit 1\n")?;
+    assert!(target.completion_supported("unused").is_err());
+    Ok(())
+}
+
+#[test]
 fn credential_import_rejects_unexpected_output_without_disclosing_it() -> Result<()> {
     let (_dir, target) = scripted_target("cat >/dev/null\nprintf 'private response'\n")?;
     let error = target
