@@ -346,7 +346,7 @@ validate_feature_profile() {
     ""|default|minimal|none|pdf|embeddings|full)
       ;;
     *)
-      printf 'error: unsupported JCODE_DEV_FEATURE_PROFILE=%s (expected default|minimal|pdf|embeddings|full)\n' "$profile" >&2
+      printf 'error: unsupported JCODE_DEV_FEATURE_PROFILE=%s (expected default|minimal|none|pdf|embeddings|full)\n' "$profile" >&2
       exit 1
       ;;
   esac
