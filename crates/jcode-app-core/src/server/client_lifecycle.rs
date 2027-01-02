@@ -21,6 +21,7 @@ use super::client_lightweight_control::{
 use super::client_session::{
     PendingCheck, ResumeTarget, handle_clear_session, handle_reload, handle_resume_session,
     handle_subscribe,
+    response_capability::{refresh_session, set_capability},
 };
 use super::client_state::{
     HistoryPayloadMode, handle_get_compacted_history, handle_get_history, handle_get_model_catalog,
@@ -304,7 +305,6 @@ pub(super) async fn handle_client(
     let mut supports_pdf_panels = false;
     // Keep only the window preference, never a session-specific prefix fingerprint.
     let mut recent_history_messages = None;
-    let mut supports_user_response = false;
     let mut supports_server_failover = false;
     let mut account_retry = account_retry::AccountRetry::default();
     let mut stopped_submission = None;
@@ -341,7 +341,7 @@ pub(super) async fn handle_client(
     };
     let provider_fork_ms = client_start.elapsed().as_millis();
     let t0 = std::time::Instant::now();
-    let registry = Registry::new(provider.clone()).await;
+    let mut registry = Registry::new(provider.clone()).await;
     let registry_ms = t0.elapsed().as_millis();
 
     let mut swarm_enabled = crate::config::config().features.swarm;
@@ -394,6 +394,7 @@ pub(super) async fn handle_client(
         connections.insert(
             client_connection_id.clone(),
             ClientConnectionInfo {
+                supports_user_response: false,
                 client_id: client_connection_id.clone(),
                 session_id: client_session_id.clone(),
                 client_instance_id: None,
@@ -1045,6 +1046,7 @@ pub(super) async fn handle_client(
                 continue;
             }
         };
+        let sdk_session_before_request = client_session_id.clone();
         match request {
             Request::ScreenContext { .. } => unreachable!("Passive screen control dispatched before acknowledgment"),
             Request::ConfigureTools { .. } | Request::ListTools { .. } | Request::ToolResult { .. } => unreachable!("SDK controls dispatched before acknowledgment"),
@@ -1308,7 +1310,8 @@ pub(super) async fn handle_client(
                         &client_connection_id,
                         &agent,
                         &provider,
-                        &registry,
+                        &mut registry,
+                        &mcp_pool,
                         &sessions,
                         &shutdown_signals,
                         &soft_interrupt_queues,
@@ -1472,6 +1475,7 @@ pub(super) async fn handle_client(
             }
 
             Request::PrepareDisconnect { id } => {
+                set_capability(&sessions, &client_connections, &client_connection_id, &client_session_id, false).await;
                 mobile_view.take();
                 drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
                 let json = encode_event(&ServerEvent::Done { id });
@@ -1559,7 +1563,6 @@ pub(super) async fn handle_client(
                 continue_on_disconnect = requested_continuation;
                 supports_pdf_panels = requested_pdf_panels;
                 recent_history_messages = history_base.and_then(|base| base.recent_messages);
-                supports_user_response = requested_user_response;
                 supports_server_failover = requested_server_failover;
                 active_terminal_env = terminal_env;
                 current_client_instance_id = client_instance_id.clone();
@@ -1606,7 +1609,7 @@ pub(super) async fn handle_client(
                                 &client_connection_id,
                                 &agent,
                                 &provider,
-                                &registry,
+                                &mut registry,
                                 &sessions,
                                 &shutdown_signals,
                                 &soft_interrupt_queues,
@@ -1758,11 +1761,7 @@ pub(super) async fn handle_client(
                     // front of the client's GetHistory, delaying first paint.
                     bus_updates.last_available_models_snapshot = None;
                 }
-                super::client_session::apply_or_defer_desktop_response_capability(
-                    &agent,
-                    supports_user_response,
-                )
-                .await;
+                set_capability(&sessions, &client_connections, &client_connection_id, &client_session_id, requested_user_response).await;
                 if requested_continuation {
                     super::runtime_ssh_loops::initialize_remote_session(
                         &client_session_id,
@@ -1910,7 +1909,7 @@ pub(super) async fn handle_client(
                         &client_connection_id,
                         &agent,
                         &provider,
-                        &registry,
+                        &mut registry,
                         &sessions,
                         &shutdown_signals,
                         &soft_interrupt_queues,
@@ -1940,11 +1939,7 @@ pub(super) async fn handle_client(
                 if client_session_id != pre_resume_session_id {
                     provisional_session = false;
                 }
-                super::client_session::apply_or_defer_desktop_response_capability(
-                    &agent,
-                    supports_user_response,
-                )
-                .await;
+                refresh_session(&sessions, &client_connections, &client_session_id).await;
                 session_control = refresh_session_control_handle(
                     &client_session_id,
                     &agent,
@@ -3274,6 +3269,10 @@ pub(super) async fn handle_client(
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
+        if sdk_session_before_request != client_session_id {
+            refresh_session(&sessions, &client_connections, &sdk_session_before_request).await;
+            refresh_session(&sessions, &client_connections, &client_session_id).await;
+        }
         if request_lifecycle_logged {
             log_request_lifecycle_handled(
                 ServerRequestLifecycleFields {
@@ -3315,6 +3314,7 @@ pub(super) async fn handle_client(
         &client_connections,
     )
     .await;
+    refresh_session(&sessions, &client_connections, &client_session_id).await;
 
     // Cleanup serializes the successor decision against live attachment claims.
     // A successor must inherit the active owner, including its completion receiver,
