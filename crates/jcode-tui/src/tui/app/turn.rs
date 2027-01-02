@@ -3,6 +3,7 @@ pub(super) mod system_reminder;
 use super::*;
 #[path = "turn_prepared_turn.rs"]
 mod prepared_turn;
+use crate::provider::account_routes::ensure_account_identity;
 
 use crate::message::ToolDefinition;
 use crate::network_retry::{INFERENCE_NO_REPLAY, NativeToolRequests, NetworkRecoveryTracker};
@@ -57,6 +58,7 @@ impl App {
                 self.cancel_inline_turn();
                 return Ok(());
             }
+            ensure_account_identity(self.provider.as_ref(), &self.session)?;
             self.streaming.response_output.reset();
             // Mark the turn as in-flight work: from here until the turn ends,
             // missing progress beats mean a real hang, not an idle client.

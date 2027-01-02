@@ -1354,6 +1354,7 @@ fn credential_mode_runtime_provider_identity_round_trips() {
     }
 }
 
+include!("anthropic_account_mode_tests.rs");
 #[path = "anthropic_tests/credential_recovery_tests.rs"]
 mod credential_recovery_tests;
 

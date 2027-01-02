@@ -419,6 +419,8 @@ pub enum Request {
         /// Automatic retries must revalidate the server's current account pool.
         #[serde(default, skip_serializing_if = "is_false")]
         automatic_failover: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verification: Option<jcode_provider_core::AuthRouteVerification>,
         /// An accepted manual fallback will resend the failed input. This only
         /// requests receipt matching, not automatic route authorization.
         #[serde(default, skip_serializing_if = "is_false")]

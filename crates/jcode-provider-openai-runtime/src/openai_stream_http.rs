@@ -10,9 +10,10 @@ pub(crate) struct TenantHttp<'a> {
 }
 
 pub(crate) async fn stream_response(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: Option<jcode_provider_core::AccountPin>,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -20,7 +21,7 @@ pub(crate) async fn stream_response(
     stream_response_explicit(
         client,
         credentials,
-        account_label,
+        (credential_mode, account_label),
         request,
         initial_status_detail,
         tx,
@@ -39,8 +40,11 @@ pub(crate) async fn stream_response(
 )]
 pub(crate) async fn stream_response_explicit(
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    (credential_mode, account_label): (
+        OpenAICredentialMode,
+        Option<jcode_provider_core::AccountPin>,
+    ),
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -83,7 +87,7 @@ pub(crate) async fn stream_response_explicit(
         stream_one(
             client.clone(),
             Arc::clone(&credentials),
-            account_label.clone(),
+            (credential_mode, account_label.clone()),
             &current,
             detail,
             tx.clone(),
@@ -151,8 +155,11 @@ struct Round<'a> {
 
 async fn stream_one(
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    (credential_mode, account_label): (
+        OpenAICredentialMode,
+        Option<jcode_provider_core::AccountPin>,
+    ),
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -191,7 +198,7 @@ async fn stream_one(
     let access_token = if tenant {
         credentials.read().await.access_token.clone()
     } else {
-        openai_access_token(account_label.clone(), &credentials).await?
+        openai_access_token(credential_mode, account_label.clone(), &credentials).await?
     };
     if tx.is_closed() {
         return Ok(());
@@ -385,8 +392,13 @@ async fn stream_one(
                 )));
             }
 
-            match force_refresh_openai_token(&credentials, &refresh_token, account_label.clone())
-                .await
+            match force_refresh_openai_token(
+                credential_mode,
+                &credentials,
+                &refresh_token,
+                account_label.clone(),
+            )
+            .await
             {
                 Ok(_) => {
                     jcode_base::logging::info(
@@ -435,7 +447,16 @@ async fn stream_one(
             // Make the denial visible to the very next session. Disk locking
             // and the atomic write belong on the blocking pool.
             let record = tokio::task::spawn_blocking(move || {
-                jcode_base::usage::record_openai_quota_denial(&label, reset, stream_started_at);
+                match jcode_base::auth::account_pins::resolve_openai(&label) {
+                    Ok(label) => jcode_base::usage::record_openai_quota_denial(
+                        &label,
+                        reset,
+                        stream_started_at,
+                    ),
+                    Err(error) => jcode_base::logging::warn(&format!(
+                        "Skipping quota update for unavailable account: {error}"
+                    )),
+                }
             });
             if record.await.is_err() {
                 // A failed cache update must not supersede the provider's error or timing.

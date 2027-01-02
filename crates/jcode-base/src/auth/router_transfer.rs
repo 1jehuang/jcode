@@ -412,8 +412,7 @@ pub fn import_at(
         };
         let path = dir.join(&entry.name);
         let text = if entry.root == Root::Jcode && entry.name == ACCOUNT_POOL_FILE {
-            let existing = read_regular(&path, &entry.name)?;
-            merge_pool(&text, existing.as_deref())?
+            merge_pool(&text, None)?
         } else if entry.root == Root::Jcode && entry.name == ROUTING_CONFIG_FILE {
             let existing = read_regular(&path, &entry.name)?;
             merge_routing_config(&text, existing.as_deref())?
@@ -428,6 +427,18 @@ pub fn import_at(
         };
         planned.push((path, entry.name, text));
     }
+    let _pool_lock = if let Some((path, name, text)) = planned
+        .iter_mut()
+        .find(|(_, name, _)| name == ACCOUNT_POOL_FILE)
+    {
+        let lock = super::account_store::lock_store(jcode_home, ACCOUNT_POOL_FILE)
+            .map_err(|_| RouterTransferError::Write(name.clone()))?;
+        let existing = read_regular(path, name)?;
+        *text = merge_pool(text, existing.as_deref())?;
+        Some(lock)
+    } else {
+        None
+    };
     let mut written = Vec::new();
     for (path, name, text) in planned {
         crate::storage::write_text_secret(&path, &text)

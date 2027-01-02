@@ -43,6 +43,7 @@ mod tool_image_decay;
 mod compaction_elision;
 mod export_sharing;
 
+mod account_pins;
 #[test]
 fn omitted_response_history_survives_journal_reload_and_rewind() -> anyhow::Result<()> {
     let _lock = lock_env();

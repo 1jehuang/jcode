@@ -43,12 +43,16 @@ impl OpenAIProvider {
 
         let requested_model = self.model.read().await.clone();
         let model = self.model_id().await;
-        let access_token =
-            openai_access_token(self.refresh_account_label(), &self.credentials).await?;
+        let access_token = openai_access_token(
+            self.credential_mode_snapshot(),
+            self.refresh_account_label(),
+            &self.credentials,
+        )
+        .await?;
         let creds = self.credentials.read().await;
         anyhow::ensure!(
             access_token == creds.access_token,
-            "OpenAI credentials changed before compaction"
+            "OpenAI credentials changed before compaction, retrying"
         );
         let is_chatgpt_mode = Self::is_chatgpt_mode(&creds);
         let mut recorder = openai_stream_runtime::UsageRecorder::new(&creds, model.clone(), None);
