@@ -159,38 +159,76 @@ pub(crate) fn parse_model_info_value(value: &Value) -> Option<ModelInfo> {
             .to_string()
     });
 
+    let max_input_tokens = first_positive_u64_field(
+        object,
+        &[
+            "max_input_tokens",
+            "maxInputTokens",
+            "input_token_limit",
+            "inputTokenLimit",
+        ],
+    )
+    .or_else(|| parse_limit_field(object, "input"))
+    .or_else(|| parse_muse_limit_field(object, "input"));
+
+    let max_output_tokens = first_positive_u64_field(
+        object,
+        &[
+            "max_output_tokens",
+            "maxOutputTokens",
+            "max_completion_tokens",
+            "maxCompletionTokens",
+            "output_token_limit",
+            "outputTokenLimit",
+        ],
+    )
+    .or_else(|| parse_limit_field(object, "output"))
+    .or_else(|| parse_top_provider_max_completion_tokens(object))
+    .or_else(|| parse_muse_limit_field(object, "output"));
+
+    let context_length = first_positive_u64_field(
+        object,
+        &[
+            "context_length",
+            "context_window",
+            "contextWindow",
+            "context_size",
+            "contextLength",
+            "max_context_length",
+            "maxModelLength",
+            "max_model_len",
+            "trainingContextLength",
+        ],
+    )
+    // OpenCode Go / models.dev catalogs nest token limits under a top-level
+    // `limit` object (`limit.context`, `limit.input`, `limit.output`).
+    .or_else(|| parse_limit_field(object, "context"))
+    // Native Muse shape nests the live window in
+    // `metadata["muse-code"].limit.context` (and .output). Preserve it
+    // verbatim; no fallback to `output` and no guessed default like
+    // Wonder/Full (1_007_997) is synthesized here.
+    .or_else(|| parse_muse_limit_field(object, "context"))
+    // llama.cpp's /v1/models reports the serving context only inside
+    // `meta` (`n_ctx`, with `n_ctx_train` as the trained maximum). Without
+    // this, local llama.cpp models fall back to the generic 200K default
+    // and the context gauge overstates the real window (issue #447).
+    .or_else(|| {
+        object
+            .get("meta")
+            .and_then(Value::as_object)
+            .and_then(|meta| first_positive_u64_field(meta, &["n_ctx", "n_ctx_train"]))
+    })
+    // If a catalog omits total context length but advertises an input token
+    // limit (e.g. `limit.input` or `max_input_tokens`), use it rather than
+    // falling back to the generic 200K default. Never fall back to output.
+    .or(max_input_tokens);
+
     Some(ModelInfo {
         id,
         name,
-        context_length: first_u64_field(
-            object,
-            &[
-                "context_length",
-                "context_window",
-                "contextWindow",
-                "context_size",
-                "contextLength",
-                "max_context_length",
-                "maxModelLength",
-                "max_model_len",
-                "trainingContextLength",
-            ],
-        )
-        // Native Muse shape nests the live window in
-        // `metadata["muse-code"].limit.context` (and .output). Preserve it
-        // verbatim; no fallback to `output` and no guessed default like
-        // Wonder/Full (1_007_997) is synthesized here.
-        .or_else(|| parse_muse_context_limit(object))
-        // llama.cpp's /v1/models reports the serving context only inside
-        // `meta` (`n_ctx`, with `n_ctx_train` as the trained maximum). Without
-        // this, local llama.cpp models fall back to the generic 200K default
-        // and the context gauge overstates the real window (issue #447).
-        .or_else(|| {
-            object
-                .get("meta")
-                .and_then(Value::as_object)
-                .and_then(|meta| first_u64_field(meta, &["n_ctx", "n_ctx_train"]))
-        }),
+        context_length,
+        max_input_tokens,
+        max_output_tokens,
         pricing: parse_model_pricing(object.get("pricing")),
         created: object.get("created").and_then(value_as_u64),
         input: parse_input_modalities(object),
@@ -232,14 +270,34 @@ fn is_muse_non_text_output(object: &serde_json::Map<String, Value>) -> bool {
     })
 }
 
-fn parse_muse_context_limit(object: &serde_json::Map<String, Value>) -> Option<u64> {
+fn parse_limit_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<u64> {
+    let limit = object.get("limit")?.as_object()?;
+    value_as_positive_u64(limit.get(field)?)
+}
+
+fn parse_top_provider_max_completion_tokens(
+    object: &serde_json::Map<String, Value>,
+) -> Option<u64> {
+    let top_provider = object.get("top_provider")?.as_object()?;
+    first_positive_u64_field(
+        top_provider,
+        &[
+            "max_completion_tokens",
+            "max_output_tokens",
+            "maxCompletionTokens",
+            "maxOutputTokens",
+        ],
+    )
+}
+
+fn parse_muse_limit_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<u64> {
     let mc = object
         .get("metadata")
         .and_then(Value::as_object)
         .and_then(|meta| meta.get("muse-code"))
         .and_then(Value::as_object)?;
     let limit = mc.get("limit")?.as_object()?;
-    value_as_u64(limit.get("context")?)
+    value_as_positive_u64(limit.get(field)?)
 }
 
 /// Read the modalities a catalog entry declares for its input.
@@ -281,12 +339,16 @@ pub(crate) fn parse_input_modalities(object: &serde_json::Map<String, Value>) ->
         .collect()
 }
 
-pub(crate) fn first_u64_field(
+pub(crate) fn first_positive_u64_field(
     object: &serde_json::Map<String, Value>,
     keys: &[&str],
 ) -> Option<u64> {
     keys.iter()
-        .find_map(|key| object.get(*key).and_then(value_as_u64))
+        .find_map(|key| object.get(*key).and_then(value_as_positive_u64))
+}
+
+pub(crate) fn value_as_positive_u64(value: &Value) -> Option<u64> {
+    value_as_u64(value).filter(|&n| n > 0)
 }
 
 pub(crate) fn value_as_u64(value: &Value) -> Option<u64> {
@@ -502,5 +564,176 @@ mod tests {
                 .context_length,
             Some(1_007_997)
         );
+    }
+
+    #[test]
+    fn opencode_go_catalog_parses_nested_limit_context_input_and_output() {
+        let fixture = r#"{
+            "object": "list",
+            "data": [
+                {
+                    "id": "muse-ember-1.1",
+                    "object": "model",
+                    "created": 1797774540,
+                    "owned_by": "opencode",
+                    "name": "Muse Ember 1.1",
+                    "limit": {
+                        "context": 1048576,
+                        "output": 270000
+                    }
+                },
+                {
+                    "id": "hy4-flash",
+                    "object": "model",
+                    "created": 1797774540,
+                    "owned_by": "opencode",
+                    "name": "Hy4 flash",
+                    "limit": {
+                        "context": 1048576,
+                        "input": 983040,
+                        "output": 65536
+                    }
+                },
+                {
+                    "id": "deepseek-v4.1-flash",
+                    "object": "model",
+                    "created": 1797774540,
+                    "owned_by": "opencode",
+                    "name": "DeepSeek V4.1 Flash 1214",
+                    "limit": {
+                        "context": 1000000,
+                        "output": 384000
+                    }
+                }
+            ]
+        }"#;
+
+        let models = parse_openai_compatible_models_response(fixture)
+            .expect("OpenCode Go catalog response should parse");
+        assert_eq!(models.len(), 3);
+
+        let muse = models
+            .iter()
+            .find(|m| m.id == "muse-ember-1.1")
+            .expect("muse-ember-1.1");
+        assert_eq!(muse.name, "Muse Ember 1.1");
+        assert_eq!(muse.context_length, Some(1_048_576));
+        assert_eq!(muse.max_input_tokens, None);
+        assert_eq!(muse.max_output_tokens, Some(270_000));
+
+        let hy4 = models
+            .iter()
+            .find(|m| m.id == "hy4-flash")
+            .expect("hy4-flash");
+        assert_eq!(hy4.name, "Hy4 flash");
+        assert_eq!(hy4.context_length, Some(1_048_576));
+        assert_eq!(hy4.max_input_tokens, Some(983_040));
+        assert_eq!(hy4.max_output_tokens, Some(65_536));
+
+        let deepseek = models
+            .iter()
+            .find(|m| m.id == "deepseek-v4.1-flash")
+            .expect("deepseek-v4.1-flash");
+        assert_eq!(deepseek.context_length, Some(1_000_000));
+        assert_eq!(deepseek.max_input_tokens, None);
+        assert_eq!(deepseek.max_output_tokens, Some(384_000));
+    }
+
+    #[test]
+    fn opencode_go_nested_limit_handles_input_only_output_only_zeros_and_strings() {
+        let fixture = r#"{
+            "data": [
+                {"id": "input-only", "limit": {"input": 983040, "output": 65536}},
+                {"id": "output-only", "limit": {"output": 65536}},
+                {"id": "zero-limits", "limit": {"context": 0, "input": 0, "output": 0}},
+                {"id": "embedding-zero-output", "limit": {"context": 8192, "output": 0}},
+                {"id": "string-limits", "limit": {"context": "1048576", "input": "983040", "output": "65536"}},
+                {"id": "malformed-limit", "limit": "not-an-object"}
+            ]
+        }"#;
+
+        let models = parse_openai_compatible_models_response(fixture).unwrap();
+
+        let input_only = models.iter().find(|m| m.id == "input-only").unwrap();
+        assert_eq!(input_only.context_length, Some(983_040));
+        assert_eq!(input_only.max_input_tokens, Some(983_040));
+        assert_eq!(input_only.max_output_tokens, Some(65_536));
+
+        let output_only = models.iter().find(|m| m.id == "output-only").unwrap();
+        assert_eq!(output_only.context_length, None);
+        assert_eq!(output_only.max_input_tokens, None);
+        assert_eq!(output_only.max_output_tokens, Some(65_536));
+
+        let zero_limits = models.iter().find(|m| m.id == "zero-limits").unwrap();
+        assert_eq!(zero_limits.context_length, None);
+        assert_eq!(zero_limits.max_input_tokens, None);
+        assert_eq!(zero_limits.max_output_tokens, None);
+
+        let embedding = models
+            .iter()
+            .find(|m| m.id == "embedding-zero-output")
+            .unwrap();
+        assert_eq!(embedding.context_length, Some(8_192));
+        assert_eq!(embedding.max_output_tokens, None);
+
+        let string_limits = models.iter().find(|m| m.id == "string-limits").unwrap();
+        assert_eq!(string_limits.context_length, Some(1_048_576));
+        assert_eq!(string_limits.max_input_tokens, Some(983_040));
+        assert_eq!(string_limits.max_output_tokens, Some(65_536));
+
+        let malformed = models.iter().find(|m| m.id == "malformed-limit").unwrap();
+        assert_eq!(malformed.context_length, None);
+        assert_eq!(malformed.max_input_tokens, None);
+        assert_eq!(malformed.max_output_tokens, None);
+    }
+
+    #[test]
+    fn flat_limit_fields_take_precedence_over_nested_limit_object() {
+        let fixture = r#"{
+            "data": [
+                {
+                    "id": "flat-wins",
+                    "context_length": 262144,
+                    "max_input_tokens": 200000,
+                    "max_output_tokens": 32768,
+                    "limit": {
+                        "context": 1048576,
+                        "input": 983040,
+                        "output": 65536
+                    }
+                },
+                {
+                    "id": "openrouter-top-provider",
+                    "context_length": 200000,
+                    "top_provider": {
+                        "max_completion_tokens": 64000
+                    }
+                },
+                {
+                    "id": "flat-camel",
+                    "contextWindow": 512000,
+                    "maxCompletionTokens": 16384
+                }
+            ]
+        }"#;
+
+        let models = parse_openai_compatible_models_response(fixture).unwrap();
+
+        let flat_wins = models.iter().find(|m| m.id == "flat-wins").unwrap();
+        assert_eq!(flat_wins.context_length, Some(262_144));
+        assert_eq!(flat_wins.max_input_tokens, Some(200_000));
+        assert_eq!(flat_wins.max_output_tokens, Some(32_768));
+
+        let openrouter = models
+            .iter()
+            .find(|m| m.id == "openrouter-top-provider")
+            .unwrap();
+        assert_eq!(openrouter.context_length, Some(200_000));
+        assert_eq!(openrouter.max_input_tokens, None);
+        assert_eq!(openrouter.max_output_tokens, Some(64_000));
+
+        let flat_camel = models.iter().find(|m| m.id == "flat-camel").unwrap();
+        assert_eq!(flat_camel.context_length, Some(512_000));
+        assert_eq!(flat_camel.max_output_tokens, Some(16_384));
     }
 }
