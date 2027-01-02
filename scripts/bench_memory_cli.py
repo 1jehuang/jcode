@@ -245,7 +245,7 @@ def launch_interactive(argv: list[str], cwd: Path, env: dict[str, str], timeout_
         if rlist:
             try:
                 chunk = os.read(master_fd, 65536)
-            except BlockingIOError:
+            except OSError:  # nothing to read, or EIO once the tool has exited
                 chunk = b""
             if chunk:
                 buf += chunk
@@ -270,7 +270,7 @@ def launch_interactive(argv: list[str], cwd: Path, env: dict[str, str], timeout_
     elapsed = time.perf_counter() - start
     return SessionLaunch(
         root_pid=proc.pid,
-        pgid=os.getpgid(proc.pid),
+        pgid=proc.pid,  # setsid; getpgid would fail once the tool has exited
         master_fd=master_fd,
         ready=ready,
         input_ready=input_ready,
