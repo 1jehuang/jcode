@@ -1,8 +1,111 @@
+// Own descriptors in a separate process so parallel forks cannot retain them.
+fn session_test_runs_in_child(test_name: &str) -> bool {
+    if jcode_env::var("JCODE_BROWSER_SESSION_TEST").as_deref() == Ok(test_name) {
+        return false;
+    }
+    let _guard = crate::storage::lock_test_env();
+    let output = jcode_env::command(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("browser::browser_session::tests::{test_name}"),
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("JCODE_BROWSER_SESSION_TEST", test_name)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated {test_name} failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 use super::*;
 use std::os::unix::net::UnixListener;
 
 #[test]
+fn long_session_ids_bind_real_unix_sockets_for_all_bridge_browsers() {
+    let _guard = crate::storage::lock_test_env();
+    let previous_runtime = jcode_env::var_os("XDG_RUNTIME_DIR");
+    crate::env::set_var("XDG_RUNTIME_DIR", "/tmp");
+    for length in [49, 100, 300] {
+        let id = format!("{}{}", "x".repeat(length), std::process::id());
+        for kind in [
+            BrowserKind::Chrome,
+            BrowserKind::Firefox,
+            BrowserKind::Chromium,
+            BrowserKind::Brave,
+            BrowserKind::Opera,
+            BrowserKind::Edge,
+        ] {
+            let name = session_name_for(&id, Some(kind.id()));
+            let path = session_socket_path(&name);
+            use std::os::unix::ffi::OsStrExt;
+            assert!(
+                path.as_os_str().as_bytes().len() < 104,
+                "{}",
+                path.display()
+            );
+            let listener = UnixListener::bind(&path).unwrap();
+            drop(listener);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("jcode-socket-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let longer_runtime = temp.path().join("r".repeat(30));
+    std::fs::create_dir(&longer_runtime).unwrap();
+    crate::env::set_var("XDG_RUNTIME_DIR", &longer_runtime);
+    for browser in ["chrome", "firefox", "chromium", "brave", "opera", "edge"] {
+        let name = session_name_for(&"long-session".repeat(20), Some(browser));
+        let path = session_socket_path(&name);
+        let listener = UnixListener::bind(&path).unwrap();
+        drop(listener);
+        std::fs::remove_file(path).unwrap();
+    }
+    crate::env::set_var("XDG_RUNTIME_DIR", format!("/tmp/{}", "r".repeat(120)));
+    assert!(ensure_browser_session_for("cannot-bind", Some("chrome")).is_none());
+    match previous_runtime {
+        Some(runtime) => crate::env::set_var("XDG_RUNTIME_DIR", runtime),
+        None => crate::env::remove_var("XDG_RUNTIME_DIR"),
+    }
+}
+
+#[test]
+fn session_names_do_not_collide_when_sanitized_or_truncated() {
+    let _guard = crate::storage::lock_test_env();
+    assert_ne!(
+        session_name_for("a/b", Some("chrome")),
+        session_name_for("ab", Some("chrome"))
+    );
+    let common = "x".repeat(70);
+    assert_ne!(
+        session_name_for(&format!("{common}a"), Some("chrome")),
+        session_name_for(&format!("{common}b"), Some("chrome"))
+    );
+    assert_ne!(
+        session_name_for("same", Some("chrome")),
+        session_name_for("same", Some("brave"))
+    );
+    assert!(session_name_for("same", Some("chrome")).ends_with("-target-v4"));
+}
+
+#[test]
+fn unsupported_explicit_session_targets_do_not_fall_back() {
+    assert!(ensure_browser_session_for("unsupported-test", Some("unknown-browser")).is_none());
+    assert!(ensure_browser_session_for("unsupported-test", Some("safari")).is_none());
+}
+
+#[test]
 fn browser_session_liveness_checks_pid_and_listener() {
+    if session_test_runs_in_child("browser_session_liveness_checks_pid_and_listener") {
+        return;
+    }
     let _guard = crate::storage::lock_test_env();
     let name = format!("jcode-liveness-test-{}", std::process::id());
     let socket = session_socket_path(&name);
