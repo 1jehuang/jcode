@@ -1153,6 +1153,14 @@ impl Stream for OpenAIResponsesStream {
                 }
                 Poll::Ready(None) => {
                     let this = &mut *self;
+                    this.buffer.push_str(&this.utf8.flush());
+                    // The last event may lack its closing blank line.
+                    let end = this.buffer.trim_end().len();
+                    if end > 0 {
+                        this.buffer.truncate(end);
+                        this.buffer.push_str("\n\n");
+                        continue;
+                    }
                     this.response_text.finish(None, &mut this.pending);
                     return Poll::Ready(this.pending.pop_front().map(Ok));
                 }
