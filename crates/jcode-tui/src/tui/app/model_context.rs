@@ -572,7 +572,7 @@ impl App {
         }
     }
 
-    fn current_model_for_fallback(&self) -> String {
+    pub(super) fn current_model_for_fallback(&self) -> String {
         if self.is_remote {
             self.remote_provider_model
                 .clone()

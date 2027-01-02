@@ -353,20 +353,26 @@ fn remote_compaction_notice_follows_buffered_response() {
         &mut remote,
     );
     let count = app.display_messages.len();
+    // The buffered response, then the one-line usage notice, then the receipt.
     assert_eq!(
-        app.display_messages[count - 2].content,
+        app.display_messages[count - 3].content,
         "response before compaction"
+    );
+    assert!(
+        app.display_messages[count - 2]
+            .content
+            .starts_with("📦 Compacted (automatic): from ~216,517 tokens")
+    );
+    assert!(!app.display_messages[count - 2].content.contains("unknown"));
+    assert!(
+        !app.display_messages[count - 2]
+            .content
+            .contains("unavailable")
     );
     assert!(
         app.display_messages[count - 1]
             .content
-            .starts_with("📦 Compacted (automatic): from ~216,517 tokens")
-    );
-    assert!(!app.display_messages[count - 1].content.contains("unknown"));
-    assert!(
-        !app.display_messages[count - 1]
-            .content
-            .contains("unavailable")
+            .starts_with("📦 compaction receipt")
     );
     assert!(app.streaming.streaming_text.is_empty());
 }

@@ -16,7 +16,7 @@ const TODO_CARD_ROLE: &str = "todos";
 pub(super) mod remote_cache;
 
 impl App {
-    fn current_todo_state(&self) -> std::sync::Arc<remote_cache::TodoState> {
+    pub(super) fn current_todo_state(&self) -> std::sync::Arc<remote_cache::TodoState> {
         // A session-bound remote snapshot can arrive before History. SSH still
         // never reads local todo files, including for the requested resume id.
         let session_id = self

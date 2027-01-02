@@ -337,6 +337,10 @@ impl App {
             Self::format_compaction_complete_message(&event, self.context_limit)
         };
         self.push_display_message(DisplayMessage::system(message));
+        // The receipt records what the summary covers and what pending work
+        // survived it, which the one-line usage message cannot show.
+        let receipt = crate::tui::app::compaction_receipt::CompactionReceipt::collect(self, &event);
+        self.push_display_message(DisplayMessage::system(receipt.render()));
     }
 
     pub(super) fn invalidate_kv_cache_after_compaction(&mut self) {
