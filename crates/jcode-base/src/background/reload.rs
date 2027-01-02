@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "reload/tests.rs"]
 mod tests;
 
 /// How long a reload waits for in-flight in-process background tasks to finish
@@ -29,6 +30,12 @@ async fn lock_pending_completions(path: &std::path::Path) -> Result<std::fs::Fil
 }
 
 impl BackgroundTaskManager {
+    /// Automatic upgrades wait for every relay's in-process tasks. This is
+    /// deliberately independent of persisted tasks owned by another process.
+    pub async fn has_live_tasks(&self) -> bool {
+        !self.tasks.read().await.is_empty()
+    }
+
     /// Abort every live in-process task before an exec-based server reload.
     ///
     /// `exec` replaces the process image without running destructors, so
@@ -87,16 +94,13 @@ impl BackgroundTaskManager {
                 )),
             }
 
+            // An aborted async owner may still have a blocking publication in flight.
+            let status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
             let (notify_flag, wake_flag) = *task.delivery_flags.borrow();
             let prior_status = self.read_status_file(&task.status_path).await;
-            // If the task won the race and finished naturally, keep its real
-            // terminal status instead of stamping it as interrupted.
-            if prior_status
+            let was_running = prior_status
                 .as_ref()
-                .is_some_and(|status| status.status != BackgroundTaskStatus::Running)
-            {
-                continue;
-            }
+                .is_none_or(|status| status.status == BackgroundTaskStatus::Running);
             let remote_bash = is_hosted_bash(&task.tool_name, &task.session_id);
             let wake_flag = wake_flag && !remote_bash;
             let error = if remote_bash {
@@ -104,58 +108,72 @@ impl BackgroundTaskManager {
             } else {
                 "Interrupted by server reload: the owning server process was replaced before the task finished".to_string()
             };
-            let mut final_status = TaskStatusFile {
-                task_id: task.task_id,
-                tool_name: task.tool_name,
-                display_name: prior_status
-                    .as_ref()
-                    .and_then(|status| status.display_name.clone())
-                    .or(task.display_name),
-                session_id: task.session_id,
-                status: BackgroundTaskStatus::Failed,
-                exit_code: None,
-                error: Some(error.clone()),
-                started_at: task.started_at_rfc3339,
-                completed_at: Some(chrono::Utc::now().to_rfc3339()),
-                duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
-                pid: None,
-                owner_pid: Some(std::process::id()),
-                owner_instance: Some(model::process_instance_token().to_string()),
-                detached: false,
-                notify: notify_flag,
-                wake: wake_flag,
-                progress: prior_status
-                    .as_ref()
-                    .and_then(|status| status.progress.clone()),
-                event_history: match prior_status {
-                    Some(status) => status.event_history,
-                    None => Vec::new(),
-                },
-                stall_wake_seconds: None,
-            };
-            push_task_event(
-                &mut final_status,
-                terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
-            );
-            Self::write_status_file(&task.status_path, &final_status).await;
-            if notify_flag || wake_flag {
-                pending_completions.push(BackgroundTaskCompleted {
-                    task_id: final_status.task_id.clone(),
-                    tool_name: final_status.tool_name.clone(),
-                    display_name: final_status.display_name.clone(),
-                    session_id: final_status.session_id.clone(),
+            let mut final_status = match prior_status {
+                Some(status) if status.status != BackgroundTaskStatus::Running => status,
+                prior_status => TaskStatusFile {
+                    task_id: task.task_id,
+                    tool_name: task.tool_name,
+                    display_name: prior_status
+                        .as_ref()
+                        .and_then(|status| status.display_name.clone())
+                        .or(task.display_name),
+                    session_id: task.session_id,
                     status: BackgroundTaskStatus::Failed,
                     exit_code: None,
-                    output_preview: error.clone(),
-                    output_file: self
-                        .output_dir
-                        .join(format!("{}.output", final_status.task_id)),
-                    duration_secs: final_status.duration_secs.unwrap_or(0.0),
+                    error: Some(error.clone()),
+                    started_at: task.started_at_rfc3339,
+                    completed_at: Some(chrono::Utc::now().to_rfc3339()),
+                    duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
+                    pid: None,
+                    owner_pid: Some(std::process::id()),
+                    owner_instance: Some(model::process_instance_token().to_string()),
+                    detached: false,
                     notify: notify_flag,
                     wake: wake_flag,
-                });
+                    progress: prior_status
+                        .as_ref()
+                        .and_then(|status| status.progress.clone()),
+                    event_history: match prior_status {
+                        Some(status) => status.event_history,
+                        None => Vec::new(),
+                    },
+                    stall_wake_seconds: None,
+                },
+            };
+            if was_running {
+                push_task_event(
+                    &mut final_status,
+                    terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
+                );
+                Self::write_status_file(
+                    &task.status_path,
+                    &final_status,
+                    Some(Arc::clone(&status_guard)),
+                )
+                .await;
+                finalized += 1;
             }
-            finalized += 1;
+            // Deliver what was saved: the owner may already have suppressed the
+            // wake of a lost receipt.
+            if final_status.notify || final_status.wake {
+                let output_preview = if was_running {
+                    error.clone()
+                } else {
+                    match fs::read_to_string(self.output_path_for(&final_status.task_id)).await {
+                        Ok(output) => final_status.completion_preview(output),
+                        Err(error) => {
+                            crate::logging::debug(&format!(
+                                "Cannot read reload completion output: {error}"
+                            ));
+                            final_status.error.clone().unwrap_or_else(|| {
+                                format!("Cannot read reload completion output: {error}")
+                            })
+                        }
+                    }
+                };
+                let output_path = self.output_path_for(&final_status.task_id);
+                pending_completions.push(final_status.completion(output_path, output_preview));
+            }
         }
 
         pending_completions.extend(drained);

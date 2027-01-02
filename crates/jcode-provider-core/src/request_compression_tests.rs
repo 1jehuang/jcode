@@ -378,6 +378,22 @@ fn incompressible_body_stays_raw_in_auto() {
 }
 
 #[test]
+fn poisoned_uplink_lock_skips_upload_sample() {
+    let _test_guard = UPLINK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _guard = UPLINK.lock().unwrap();
+            panic!("poison uplink lock for the failure-path test");
+        })
+        .is_err()
+    );
+    let sample = record_upload(SAMPLE_CHUNK_BYTES * 2, MIN_SAMPLE_DURATION);
+    UPLINK.clear_poison();
+    reset_uplink_for_tests(None);
+    assert_eq!(sample, None);
+}
+
+#[test]
 fn sampler_records_rate_after_skip_window() {
     let _guard = UPLINK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset_uplink_for_tests(None);
