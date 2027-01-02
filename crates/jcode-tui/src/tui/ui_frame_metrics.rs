@@ -429,7 +429,6 @@ const FLICKER_LOG_INTERVAL_MS: u64 = 500;
 const FLICKER_UI_NOTICE_MAX_AGE_MS: u64 = 30_000;
 
 static FRAME_PERF_STATS: OnceLock<Mutex<FramePerfStats>> = OnceLock::new();
-static SLOW_FRAME_HISTORY: OnceLock<Mutex<SlowFrameHistory>> = OnceLock::new();
 static FLICKER_FRAME_HISTORY: OnceLock<Mutex<FlickerFrameHistory>> = OnceLock::new();
 static FRAME_RESOURCE_START: OnceLock<Mutex<Option<FrameResourceStart>>> = OnceLock::new();
 
@@ -437,7 +436,9 @@ fn frame_perf_stats() -> &'static Mutex<FramePerfStats> {
     FRAME_PERF_STATS.get_or_init(|| Mutex::new(FramePerfStats::default()))
 }
 
+#[cfg(not(test))]
 fn slow_frame_history() -> &'static Mutex<SlowFrameHistory> {
+    static SLOW_FRAME_HISTORY: OnceLock<Mutex<SlowFrameHistory>> = OnceLock::new();
     SLOW_FRAME_HISTORY.get_or_init(|| Mutex::new(SlowFrameHistory::default()))
 }
 
@@ -1199,7 +1200,8 @@ pub(crate) fn recent_flicker_copy_target_for_key(key: char) -> Option<VisibleCop
 }
 
 pub(crate) fn record_slow_frame_sample(sample: SlowFrameSample) {
-    let mut history = slow_frame_history()
+    let history = slow_frame_history();
+    let mut history = history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     history.samples.push_back(sample.clone());
@@ -1227,7 +1229,8 @@ pub(crate) fn record_slow_frame_sample(sample: SlowFrameSample) {
 }
 
 pub(crate) fn debug_slow_frame_history(limit: usize) -> serde_json::Value {
-    let history = slow_frame_history()
+    let history = slow_frame_history();
+    let history = history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let take = limit.clamp(1, SLOW_FRAME_HISTORY_MAX_SAMPLES);
@@ -1269,15 +1272,12 @@ pub(crate) fn debug_slow_frame_history(limit: usize) -> serde_json::Value {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_slow_frame_history_for_tests() {
-    let mut history = slow_frame_history()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    history.samples.clear();
-    history.last_log_at_ms = None;
-    reset_frame_perf_stats();
-    set_last_chat_scrollbar_visible(false);
-}
+#[path = "ui_frame_metrics_slow_history_tests.rs"]
+mod slow_history_tests;
+#[cfg(test)]
+pub(crate) use slow_history_tests::clear_slow_frame_history_for_tests;
+#[cfg(test)]
+use slow_history_tests::slow_frame_history;
 
 #[cfg(test)]
 pub(crate) fn clear_flicker_frame_history_for_tests() {

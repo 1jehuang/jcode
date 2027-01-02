@@ -353,8 +353,12 @@ fn test_inline_ui_gap_height_only_when_inline_ui_visible() {
 
 #[test]
 fn test_slow_frame_history_retains_recent_samples() {
+    let _env = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _lock = viewport_snapshot_test_lock();
     clear_slow_frame_history_for_tests();
-    record_slow_frame_sample(SlowFrameSample {
+    let first = SlowFrameSample {
         timestamp_ms: 1,
         threshold_ms: 40.0,
         session_id: Some("session_test".to_string()),
@@ -382,7 +386,10 @@ fn test_slow_frame_history_retains_recent_samples() {
             body_misses: 1,
             ..Default::default()
         },
-    });
+    };
+    record_slow_frame_sample(first.clone());
+    let writer = std::thread::spawn(move || record_slow_frame_sample(first));
+    writer.join().unwrap();
     record_slow_frame_sample(SlowFrameSample {
         timestamp_ms: 2,
         threshold_ms: 40.0,
@@ -412,7 +419,6 @@ fn test_slow_frame_history_retains_recent_samples() {
             ..Default::default()
         },
     });
-
     let payload = debug_slow_frame_history(8);
     assert_eq!(payload["buffered_samples"], 2);
     assert_eq!(payload["returned_samples"], 2);
