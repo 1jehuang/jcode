@@ -113,6 +113,19 @@ fn parse_duration_after_keyword(after: &str) -> Option<Duration> {
     None
 }
 
+/// Parse an explicit `retry-after:` header from a formatted provider error.
+/// Reset headers may sit on the same line; they must not override the
+/// server's retry window.
+fn parse_retry_after_header(error_lower: &str) -> Option<Duration> {
+    let idx = error_lower.find("retry-after:")?;
+    let after = &error_lower[idx + "retry-after:".len()..];
+    let value = after.split([',', '\n', '\r']).next()?.trim();
+    let token = value.split_whitespace().next()?;
+    let seconds = parse_plain_seconds_token(token)
+        .or_else(|| parse_unit_duration_token(token).map(|duration| duration.as_secs()))?;
+    (seconds > 0).then(|| Duration::from_secs(seconds.min(MAX_TURN_HOLD_SECS)))
+}
+
 /// Parse rate limit reset time from error message
 /// Returns the Duration until rate limit resets, if this is a rate limit error
 pub(crate) fn parse_rate_limit_error(error: &str) -> Option<Duration> {
@@ -137,6 +150,12 @@ pub(crate) fn parse_rate_limit_error(error: &str) -> Option<Duration> {
         // to a loose numeric scan, which could mistake -1 for one second.
         return structured_retry_after_seconds(error)
             .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)));
+    }
+
+    if error_lower.contains("retry-after:") {
+        // An explicit header is authoritative: malformed values must not fall
+        // through to nearby x-ratelimit-reset-* values or date words.
+        return parse_retry_after_header(&error_lower);
     }
 
     if let Some(idx) = error_lower.find("retry")
@@ -226,6 +245,30 @@ mod rate_limit_parse_tests {
             );
             assert_eq!(parse_rate_limit_error(&err), None, "{err}");
         }
+    }
+
+    #[test]
+    fn retry_after_header_in_rate_limit_error_is_parsed() {
+        let err = "chat request failed\n  status: 429 Too Many Requests\n  headers: cf-ray: ray-abc, retry-after: 7, x-ratelimit-remaining: 0\n  response: {\"error\":{\"message\":\"Provider rate limited\"}}\nHint: the provider rate limited the request. Wait before trying again or switch models with /model.";
+        assert_eq!(parse_rate_limit_error(err), Some(Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn retry_after_header_wins_over_reset_headers_on_same_line() {
+        let err = "chat request failed\n  status: 429 Too Many Requests\n  headers: retry-after: 60, x-ratelimit-reset-requests: 1s, x-ratelimit-reset-tokens: 2s\n  response: {\"error\":{\"message\":\"Provider rate limited\"}}";
+        assert_eq!(parse_rate_limit_error(err), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn normalized_http_date_retry_after_header_is_parsed() {
+        let err = "chat request failed\n  status: 429 Too Many Requests\n  headers: retry-after: 3600s (raw: wed, 21 oct 2015 07:28:00 gmt), x-ratelimit-reset-requests: 1s\n  response: {\"error\":{\"message\":\"Provider rate limited\"}}";
+        assert_eq!(parse_rate_limit_error(err), Some(Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn sse_rate_limit_payload_retry_after_seconds_is_parsed() {
+        let err = "Provider returned error\n  payload: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"provider_name\":\"Google\",\"retry_after_seconds\":12}},\"provider\":\"Google AI Studio\"}";
+        assert_eq!(parse_rate_limit_error(err), Some(Duration::from_secs(12)));
     }
 
     #[test]
