@@ -520,6 +520,46 @@ fn test_chat_drag_into_composer_clamps_to_chat_pane() {
 }
 
 #[test]
+fn test_input_composer_drag_over_a_masked_api_key_copies_the_mask() {
+    with_temp_jcode_home(|| {
+        let _offline = EnvRestoreGuard::set("JCODE_NO_TELEMETRY", "1");
+        let _render_lock = scroll_render_test_lock();
+        let mut app = create_test_app();
+        app.start_auto_api_key_login();
+        app.input = "sk-or-v1-supersecret999988887777".to_string();
+        app.cursor_pos = app.input.len();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        render_and_snap(&app, &mut terminal);
+        let points = input_pane_screen_points(80, 24);
+        let (first, last) = (points.first().unwrap(), points.last().unwrap());
+        let mut copied = String::new();
+        for (kind, (column, row, _)) in [
+            (MouseEventKind::Down(MouseButton::Left), first),
+            (MouseEventKind::Drag(MouseButton::Left), last),
+            (MouseEventKind::Up(MouseButton::Left), last),
+        ] {
+            app.handle_copy_selection_mouse_with(
+                MouseEvent {
+                    kind,
+                    column: *column,
+                    row: *row,
+                    modifiers: KeyModifiers::empty(),
+                },
+                |text| {
+                    copied = text.to_string();
+                    true
+                },
+            );
+        }
+        assert!(
+            copied.len() > 1 && copied.chars().all(|c| c == '•'),
+            "a masked API key must copy as its mask, got {copied:?}"
+        );
+    });
+}
+
+#[test]
 fn test_input_composer_click_still_moves_caret() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();

@@ -542,10 +542,11 @@ pub(in super::super) fn draw_input(
     // machinery so mouse drags can select and copy the text being typed
     // (issue #430). The prompt prefix / continuation indent is excluded via
     // per-row left margins, so hit-testing and the copied text only ever
-    // cover the typed text, never the prompt decoration.
+    // cover the typed text, never the prompt decoration. It holds the displayed
+    // text, so a masked API key copies as its mask.
     if visible_input_rows > 0 {
         let (wrapped_plain, raw_plain, line_map) =
-            input_copy_snapshot_parts(input_text, line_width);
+            input_copy_snapshot_parts(display_input_text, line_width);
         let left_margins: Vec<u16> = (0..visible_input_rows)
             .map(|rel| {
                 let abs = scroll_offset + rel;
