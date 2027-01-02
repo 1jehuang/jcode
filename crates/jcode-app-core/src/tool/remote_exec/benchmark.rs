@@ -126,6 +126,7 @@ pub(crate) async fn measure_guest<S: AsyncRead + AsyncWrite + Unpin + Send + 'st
                         tool_call_id: format!("t{id}"),
                         working_dir: Some("/home/jcode".into()),
                         bash_terminal_v1: None,
+                        outer_handoff: false,
                     }
                 };
                 let start = Instant::now();

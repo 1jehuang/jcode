@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::fs::{self, File};
-use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
@@ -760,6 +759,7 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
+            output_sources: Arc::default(),
             handle,
             handoff,
         };
@@ -904,16 +904,14 @@ impl BackgroundTaskManager {
                 }
             };
 
-            let write_output = async {
-                let mut file = File::create(&output_path_clone).await?;
-                file.write_all(output_text.as_bytes()).await?;
-                file.flush().await
-            };
-            if let Err(error) = write_output.await {
-                crate::logging::warn(&format!("Cannot persist adopted task output: {error}"));
-            }
-
-            let status_guard = status_updates.lock().await;
+            let status_guard = Arc::new(status_updates.clone().lock_owned().await);
+            let output_text = Arc::new(output_text);
+            Self::write_output_file(
+                &output_path_clone,
+                Arc::clone(&output_text),
+                Arc::clone(&status_guard),
+            )
+            .await;
             let (notify_flag, wake_flag) = *delivery_flags_rx.borrow();
             let prior_status = tokio::fs::read_to_string(&status_path_clone)
                 .await
@@ -971,7 +969,7 @@ impl BackgroundTaskManager {
 
             final_status.publish_completion(
                 output_path_clone,
-                final_status.completion_preview(output_text),
+                final_status.completion_preview(output_text.as_ref().clone()),
             );
 
             Ok(TaskResult {
@@ -991,6 +989,7 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339: initial_status.started_at.clone(),
             delivery_flags: delivery_flags_tx,
+            output_sources: Arc::default(),
             handle: wrapper_handle,
             handoff: None,
         };
@@ -1490,3 +1489,6 @@ mod cleanup;
 
 #[path = "background/reload.rs"]
 mod reload;
+
+#[path = "background/live_output.rs"]
+mod live_output;

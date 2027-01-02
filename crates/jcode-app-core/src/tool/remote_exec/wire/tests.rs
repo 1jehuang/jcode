@@ -13,6 +13,7 @@ fn call(id: u64) -> Frame {
         tool_call_id: "call_456".into(),
         working_dir: Some("/workspace/project".into()),
         bash_terminal_v1: Some(30_000),
+        outer_handoff: false,
     }
 }
 
@@ -41,8 +42,14 @@ async fn fragmented_and_coalesced_frames_preserve_the_full_rpc() -> Result<()> {
         event: Box::new(event),
         input_includes_cache,
     };
+    let mut owned = call(id);
+    if let Frame::Call { outer_handoff, .. } = &mut owned {
+        *outer_handoff = true;
+    }
     let frames = [
         (Tag::Call, call(id)),
+        (Tag::WorkerJson, owned),
+        (Tag::WorkerJson, Frame::HandoffRequest { id }),
         (
             Tag::InferText,
             infer(StreamEvent::TextDelta(data.into()), None),

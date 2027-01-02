@@ -250,6 +250,7 @@ async fn shared_worker_wire_keeps_scope_checks_after_upgrade() -> anyhow::Result
             message_id: "m".into(),
             tool_call_id: "t".into(),
             bash_terminal_v1: None,
+            outer_handoff: false,
         },
         &mut bytes,
     )?;
@@ -413,6 +414,7 @@ async fn owner_returns_actual_exit_after_broken_frame_without_reexecuting() -> a
             tool_call_id: "t".into(),
             working_dir: Some(dir.path().canonicalize()?),
             bash_terminal_v1: None,
+            outer_handoff: false,
             input: json!({"command":"printf x >> marker; printf unique-output; exit 7"}),
         },
         &mut bytes,

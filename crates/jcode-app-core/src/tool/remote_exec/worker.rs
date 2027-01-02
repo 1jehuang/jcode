@@ -284,6 +284,7 @@ where
                 message_id,
                 tool_call_id,
                 working_dir,
+                outer_handoff,
                 bash_terminal_v1,
             } => {
                 let session_bound = working_dir.is_none()
@@ -361,6 +362,20 @@ where
                                 Err(_) => Ok(ToolOutput::new(
                                     "Bash outcome unconfirmed. Check for partial effects and do not replay."
                                 ).with_metadata(serde_json::json!({"bash_outcome_unknown": true, "exit_code": null}))),
+                            }
+                        } else if outer_handoff {
+                            let call = registry.execute_local(&name, input, ctx);
+                            let handoff = jcode_agent_runtime::InterruptSignal::new();
+                            let (_owner, call) =
+                                super::super::handoff::scope_with_task(call, handoff.clone());
+                            tokio::pin!(call);
+                            tokio::select! {
+                                biased;
+                                result = &mut call => result,
+                                _ = handoff.notified() => {
+                                    if results.send(Frame::HandoffRequest { id }).is_err() { return id; }
+                                    call.await
+                                }
                             }
                         } else {
                             execute_backgroundable(&registry, name.clone(), input, ctx).await

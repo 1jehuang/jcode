@@ -21,8 +21,10 @@ impl BackgroundTaskManager {
             removed_files: 0,
             skipped_running_files: 0,
         };
-        let cutoff =
-            std::time::SystemTime::now() - std::time::Duration::from_secs(max_age_hours * 3600);
+        let now = std::time::SystemTime::now();
+        let cutoff = now - std::time::Duration::from_secs(max_age_hours * 3600);
+        // shortcut: writer temps may be active for one hour; use leases if writes can exceed it.
+        let writer_cutoff = now - std::time::Duration::from_secs(3600);
 
         if let Ok(mut entries) = fs::read_dir(&self.output_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
@@ -33,7 +35,24 @@ impl BackgroundTaskManager {
                 let Ok(modified) = metadata.modified() else {
                     continue;
                 };
-                if modified >= cutoff {
+                // Hard links inherit old output mtimes; their name records publication time.
+                let fresh_output_temp = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        if name.ends_with(".tmp")
+                            && let Some(rest) = name.strip_prefix(".jcode-output-")
+                            && let Some((timestamp, _)) = rest.split_once('-')
+                            && let Ok(timestamp) = timestamp.parse::<u64>()
+                            && let Some(created) = std::time::UNIX_EPOCH
+                                .checked_add(std::time::Duration::from_secs(timestamp))
+                        {
+                            created >= writer_cutoff && created <= now
+                        } else {
+                            false
+                        }
+                    });
+                if modified >= cutoff || fresh_output_temp {
                     continue;
                 }
 
@@ -64,6 +83,17 @@ impl BackgroundTaskManager {
                     continue;
                 }
 
+                // A handed-off shell still reads this source when it finishes.
+                let _guard = self.progress_updates.lock().await;
+                if self.tasks.read().await.values().any(|task| {
+                    task.output_sources
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains(&path)
+                }) {
+                    result.skipped_running_files += 1;
+                    continue;
+                }
                 result.matched_files += 1;
                 if !dry_run {
                     fs::remove_file(&path).await?;

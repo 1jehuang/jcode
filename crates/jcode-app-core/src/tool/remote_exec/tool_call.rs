@@ -96,8 +96,9 @@ async fn execute_background(
 ) -> Result<ToolOutput> {
     let flag =
         |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
-    let wake = flag("wake", false);
-    let notify = flag("notify", true) || wake;
+    let notify = flag("notify", true);
+    let wake = flag("wake", notify);
+    let notify = notify || wake;
     let text = |key: &str| {
         input
             .get(key)
@@ -198,12 +199,8 @@ async fn execute_background(
         } else {
             "Hosted wake alone does not start a new turn. Wait for the receipt before ending this turn if needed."
         }
-    } else if wake {
-        "The agent will be woken when the task completes."
-    } else if notify {
-        "You will be notified when the task completes."
     } else {
-        "Notifications disabled."
+        crate::tool::background_delivery_notice(wake)
     };
     let reason = match foreground_ms {
         Some(_) if manual => "Command moved to background by the user. Wait for the original command's result using this task ID; do not rerun it.".into(),

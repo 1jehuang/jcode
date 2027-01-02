@@ -12,6 +12,8 @@ pub(super) enum Frame {
         message_id: String,
         tool_call_id: String,
         working_dir: Option<PathBuf>,
+        #[serde(default)]
+        outer_handoff: bool,
         /// Total execution limit in ms. Only the gateway may request this
         /// on a stream offering `bash.terminal.v1`, never the tool input.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +74,9 @@ pub(super) enum Frame {
         error: Option<String>,
     },
     Cancel {
+        id: u64,
+    },
+    HandoffRequest {
         id: u64,
     },
     // Negotiated owner control, not a tool. Never treat an intentional
