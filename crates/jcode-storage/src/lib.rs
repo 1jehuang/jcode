@@ -683,15 +683,16 @@ where
     T: DeserializeOwned,
     F: FnMut(StorageRecoveryEvent<'_>),
 {
-    let data = std::fs::read_to_string(path)?;
-    match serde_json::from_str(&data) {
+    // Bytes, not text: a file torn inside a multibyte character must reach the backup below.
+    let data = std::fs::read(path)?;
+    match serde_json::from_slice(&data) {
         Ok(val) => Ok(val),
         Err(e) => {
             let bak_path = path.with_extension("bak");
             if bak_path.exists() {
                 on_recovery(StorageRecoveryEvent::CorruptPrimary { path, error: &e });
-                let bak_data = std::fs::read_to_string(&bak_path)?;
-                match serde_json::from_str(&bak_data) {
+                let bak_data = std::fs::read(&bak_path)?;
+                match serde_json::from_slice(&bak_data) {
                     Ok(val) => {
                         on_recovery(StorageRecoveryEvent::RecoveredFromBackup {
                             backup_path: &bak_path,
