@@ -345,7 +345,7 @@ async fn interleave_recovery_only_cancels_a_proven_refusal() {
         .await
         .unwrap();
         drop(fwd);
-        let (cancelled, missing) = control.cancel_soft_interrupts_by_id(std::slice::from_ref(&id));
+        let (cancelled, missing) = control.cancel_soft_interrupts_by_id(&[id]).unwrap();
         assert_eq!(cancelled.len(), usize::from(refused), "{reply:?}");
         assert_eq!(missing.len(), usize::from(!refused));
         assert_eq!(control.pending_soft_interrupt_count(), 0);
