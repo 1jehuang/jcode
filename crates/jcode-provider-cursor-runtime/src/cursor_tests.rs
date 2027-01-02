@@ -1198,3 +1198,61 @@ fn allowlist_prechecks_decode_and_reply_on_matching_field() {
         .unwrap();
     assert_eq!(allowed.varint, 1);
 }
+
+#[test]
+fn cursor_mcp_readiness_with_hook_metadata() {
+    use crate::wire::{self, ExecServerMessageVariant};
+
+    let mut request = wire::field_varint(1, 7);
+    request.extend(wire::field_ld(19, &[]));
+    request.extend(wire::field_ld(
+        36,
+        &wire::field_str(1, wire::JCODE_TOOL_PROVIDER),
+    ));
+    request.extend(wire::field_varint(55, 1));
+
+    let decoded = wire::decode_exec_server_message(&request).unwrap();
+    assert!(matches!(
+        decoded.variant,
+        ExecServerMessageVariant::McpState(_)
+    ));
+
+    // Flag before the command.
+    let mut flag_first = wire::field_varint(1, 7);
+    flag_first.extend(wire::field_varint(55, 1));
+    flag_first.extend(wire::field_ld(
+        36,
+        &wire::field_str(1, wire::JCODE_TOOL_PROVIDER),
+    ));
+    let decoded = wire::decode_exec_server_message(&flag_first).unwrap();
+    assert!(matches!(
+        decoded.variant,
+        ExecServerMessageVariant::McpState(_)
+    ));
+
+    // No flag.
+    let mut no_flag = wire::field_varint(1, 7);
+    no_flag.extend(wire::field_ld(
+        36,
+        &wire::field_str(1, wire::JCODE_TOOL_PROVIDER),
+    ));
+    let decoded = wire::decode_exec_server_message(&no_flag).unwrap();
+    assert!(matches!(
+        decoded.variant,
+        ExecServerMessageVariant::McpState(_)
+    ));
+
+    // A real second command must still fail.
+    request.extend(wire::field_ld(11, &[]));
+    let err = wire::decode_exec_server_message(&request).unwrap_err();
+    assert_eq!(err.to_string(), "Ambiguous Cursor execution request");
+
+    // Field 55 with the wrong wire type is not metadata.
+    let mut wrong_wire = wire::field_varint(1, 7);
+    wrong_wire.extend(wire::field_ld(
+        36,
+        &wire::field_str(1, wire::JCODE_TOOL_PROVIDER),
+    ));
+    wrong_wire.extend(wire::field_ld(55, &[1]));
+    assert!(wire::decode_exec_server_message(&wrong_wire).is_err());
+}

@@ -674,7 +674,9 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
     let mut variant = None;
 
     for field in checked_fields(bytes)? {
-        if !matches!(field.field, 1 | 15 | 19) && variant.is_some() {
+        // Field 55 (accept_hook_additional_contexts) is a varint envelope flag.
+        let is_hook_flag = field.field == 55 && field.wire == 0;
+        if !matches!(field.field, 1 | 15 | 19) && !is_hook_flag && variant.is_some() {
             bail!("Ambiguous Cursor execution request");
         }
         match field.field {
@@ -685,6 +687,9 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
             1 | 15 => bail!("Invalid or duplicate Cursor execution ID"),
             19 => {
                 // span_context: tracing metadata, ignored
+            }
+            55 if field.wire == 0 => {
+                // accept_hook_additional_contexts: envelope metadata, ignored
             }
             2 => {
                 // ShellArgs (command=1, working_directory=2)
