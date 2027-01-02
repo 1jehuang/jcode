@@ -188,6 +188,10 @@ pub const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/subscription", "Show jcode subscription status"),
     RegisteredCommand::public("/subscribe", "Why and how to subscribe to jcode"),
     RegisteredCommand::public("/config", "Show or edit configuration"),
+    RegisteredCommand::public(
+        "/settings",
+        "Show settings; toggle the decision chooser and its timeout",
+    ),
     RegisteredCommand::public("/log", "Mark the current location in the jcode logs"),
     RegisteredCommand::public(
         "/keys",

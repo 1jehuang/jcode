@@ -1,11 +1,12 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 use super::client_lifecycle::process_reserved_message_streaming_mpsc;
+use super::state::{QueueOutcome, queue_soft_interrupt_with_images_for_session};
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmMember, SwarmState,
     VersionedPlan, broadcast_swarm_status, fanout_session_event, persist_swarm_state_for,
-    queue_soft_interrupt_for_session, remove_session_channel_subscriptions,
-    remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
+    remove_session_channel_subscriptions, remove_session_from_swarm, swarm_id_for_session,
+    truncate_detail, update_member_status,
 };
 use crate::agent::Agent;
 use crate::protocol::{FeatureToggle, NotificationType, ServerEvent};
@@ -107,20 +108,28 @@ pub(super) async fn handle_notify_session(
     };
 
     let queued_interrupt = if ran_immediately {
-        false
+        None
     } else {
-        queue_soft_interrupt_for_session(
-            &session_id,
-            message.clone(),
-            false,
-            SoftInterruptSource::System,
-            ctx.soft_interrupt_queues,
-            ctx.sessions,
+        Some(
+            queue_soft_interrupt_with_images_for_session(
+                &session_id,
+                message.clone(),
+                Vec::new(),
+                false,
+                SoftInterruptSource::System,
+                ctx.soft_interrupt_queues,
+                ctx.sessions,
+            )
+            .await,
         )
-        .await
     };
 
-    if ran_immediately || notified || queued_interrupt {
+    // PersistedOnly means the message reached disk but no live consumer.
+    // The runner needs the Error in that case so it falls back to a headless
+    // resume instead of believing the task reached a live session.
+    let delivered =
+        queued_interrupt.is_some_and(|outcome| matches!(outcome, QueueOutcome::Delivered));
+    if ran_immediately || notified || delivered {
         let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
     } else {
         let _ = ctx.client_event_tx.send(ServerEvent::Error {
@@ -380,6 +389,7 @@ pub(super) fn handle_run_subagent(
             tool_call_id: tool_call_id.clone(),
             working_dir,
             stdin_request_tx: None,
+            decision_request_tx: None,
             graceful_shutdown_signal: None,
             execution_mode: crate::tool::ToolExecutionMode::Direct,
         };
@@ -1125,6 +1135,31 @@ pub(super) async fn handle_stdin_response(
 ) {
     if let Some(tx) = stdin_responses.lock().await.remove(&request_id) {
         let _ = tx.send(input);
+    }
+    let _ = client_event_tx.send(ServerEvent::Done { id });
+}
+
+/// Deliver the user's answer to a blocking `ask_user` decision request.
+pub(super) async fn handle_decision_response(
+    id: u64,
+    request_id: String,
+    choice: crate::protocol::DecisionChoice,
+    decision_responses: &Arc<
+        Mutex<HashMap<String, tokio::sync::oneshot::Sender<crate::tool::DecisionInputResponse>>>,
+    >,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let answer = match choice {
+        crate::protocol::DecisionChoice::Option { index } => {
+            crate::tool::DecisionInputResponse::Option(index)
+        }
+        crate::protocol::DecisionChoice::Text { text } => {
+            crate::tool::DecisionInputResponse::Text(text)
+        }
+        crate::protocol::DecisionChoice::Dismissed => crate::tool::DecisionInputResponse::Dismissed,
+    };
+    if let Some(tx) = decision_responses.lock().await.remove(&request_id) {
+        let _ = tx.send(answer);
     }
     let _ = client_event_tx.send(ServerEvent::Done { id });
 }

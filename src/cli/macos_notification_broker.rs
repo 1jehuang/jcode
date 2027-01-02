@@ -163,6 +163,13 @@ mod platform {
                 _ => {}
             }
         });
+        #[expect(
+            clippy::multiple_unsafe_ops_per_block,
+            reason = "the timer and its run-loop registration are one construction step"
+        )]
+        // SAFETY: NSTimer scheduling and run-loop registration are unsafe
+        // objc2 calls; the run loop owns the timer, whose block owns the center,
+        // for the process lifetime.
         unsafe {
             let timer =
                 NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block);
@@ -273,9 +280,17 @@ mod platform {
         let metadata_value = NSString::from_str(&route);
         let metadata =
             NSDictionary::<NSString, NSString>::from_slices(&[&*metadata_key], &[&*metadata_value]);
-        // SAFETY: NSString is a property-list type accepted by UserNotifications,
-        // and both key and value remain retained by the immutable dictionary.
-        unsafe { content.setUserInfo(metadata.cast_unchecked()) };
+        #[expect(
+            clippy::multiple_unsafe_ops_per_block,
+            reason = "cast_unchecked and setUserInfo are one retag-and-retain step"
+        )]
+        // SAFETY: two operations in one statement, both sound. cast_unchecked
+        // retags the dictionary this function just built with NSString keys and
+        // values, and setUserInfo retains it. NSString is a property-list type
+        // accepted by UserNotifications.
+        unsafe {
+            content.setUserInfo(metadata.cast_unchecked())
+        };
         if let Some(sound) = envelope.sound.as_deref() {
             let sound = UNNotificationSound::soundNamed(&NSString::from_str(sound));
             content.setSound(Some(&sound));

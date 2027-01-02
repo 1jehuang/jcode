@@ -193,7 +193,9 @@ fn restore_desktop(saved: &mut StoredTranscript, context: &mut TurnContext) -> R
         .windows(2 * n)
         .enumerate()
         .filter_map(|(index, rows)| {
-            rows.chunks_exact(2)
+            rows.as_chunks::<2>()
+                .0
+                .iter()
                 .zip(tail)
                 .all(|(pair, turn)| {
                     plain(&pair[0], "user", &turn.prompt)

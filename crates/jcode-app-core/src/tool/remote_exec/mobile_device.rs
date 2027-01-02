@@ -535,13 +535,10 @@ impl ReturnPath {
         // RPC IDs are process-wide and never reused on this gateway. A
         // lookup has no command, working directory or execution fallback.
         let mut query = self.while_selected(&workspace, || {
-            match next
-                .online(&workspace)?
+            // An Err here leaves the cancellation guard armed.
+            next.online(&workspace)?
                 .submit(Frame::ReceiptLookup { id, session_id })
-            {
-                Ok(query) => Some(query),
-                Err(_) => None, // Leave the cancellation guard armed.
-            }
+                .ok()
         })?;
         // From this point the query's Drop sends a normal in-order Cancel.
         unclaimed.session = None;

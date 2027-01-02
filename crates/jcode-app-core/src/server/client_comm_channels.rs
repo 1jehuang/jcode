@@ -282,3 +282,49 @@ pub(super) async fn handle_comm_unsubscribe_channel(
         });
     }
 }
+/// Forward one `ask_user` request to the client and settle it when the
+/// client channel is closed: no client will ever see the request (e.g.
+/// a retained turn outliving its client), so resolving `Dismissed` lets the
+/// turn degrade to plain text instead of hanging (default timeout is 0).
+pub(crate) async fn forward_decision_request(
+    request_id: &str,
+    question: String,
+    options: Vec<crate::tool::DecisionInputOption>,
+    tool_call_id: String,
+    decision_responses: &std::sync::Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                tokio::sync::oneshot::Sender<crate::tool::DecisionInputResponse>,
+            >,
+        >,
+    >,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let event = ServerEvent::DecisionRequest {
+        request_id: request_id.to_string(),
+        question,
+        options: options
+            .into_iter()
+            .map(|opt| crate::protocol::DecisionOption {
+                label: opt.label,
+                detail: opt.detail,
+            })
+            .collect(),
+        tool_call_id,
+    };
+    if client_event_tx.send(event).is_err()
+        && let Some(tx) = decision_responses.lock().await.remove(request_id)
+        && tx
+            .send(crate::tool::DecisionInputResponse::Dismissed)
+            .is_err()
+    {
+        crate::logging::event_warn(
+            "DECISION_FORWARD",
+            vec![
+                ("phase", "client_channel_closed".into()),
+                ("request_id", request_id.to_string()),
+            ],
+        );
+    }
+}

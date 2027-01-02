@@ -11,7 +11,9 @@ use super::live_turn::{
     LiveTurnError, LiveTurnInput, LiveTurnSwarmContext, idle_live_agent,
     spawn_tracked_live_turn_with_images,
 };
-use super::state::{fanout_live_client_event, queue_soft_interrupt_with_images_for_session};
+use super::state::{
+    QueueOutcome, fanout_live_client_event, queue_soft_interrupt_with_images_for_session,
+};
 use super::{SessionAgents, SessionInterruptQueues, SwarmMember};
 use crate::agent::Agent;
 use crate::mobile_runner::{
@@ -299,7 +301,7 @@ impl DaemonSessions {
         }
         // A soft interrupt joins an already issued turn. Never change the
         // active issuer or leak this phone's opt-in to a later turn.
-        if queue_soft_interrupt_with_images_for_session(
+        match queue_soft_interrupt_with_images_for_session(
             session_id,
             text.to_string(),
             images,
@@ -310,9 +312,10 @@ impl DaemonSessions {
         )
         .await
         {
-            Ok(())
-        } else {
-            anyhow::bail!("that session is busy and could not queue the message")
+            QueueOutcome::Delivered | QueueOutcome::PersistedOnly => Ok(()),
+            QueueOutcome::NotFound => {
+                anyhow::bail!("that session is busy and could not queue the message")
+            }
         }
     }
 }

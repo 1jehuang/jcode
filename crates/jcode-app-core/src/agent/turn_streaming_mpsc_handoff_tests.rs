@@ -59,6 +59,7 @@ async fn sdk_dispatch_cannot_be_backgrounded_before_its_receipt() {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
+        decision_request_tx: None,
         execution_mode: ToolExecutionMode::AgentTurn,
     };
     for action in ["status", "wait"] {
@@ -114,6 +115,7 @@ async fn callback_paths_honor_custom_and_disabled_budgets() {
             tool_call_id: "configured-probe".into(),
             working_dir: None,
             stdin_request_tx: None,
+            decision_request_tx: None,
             graceful_shutdown_signal: None,
             execution_mode: ToolExecutionMode::Direct,
         };
@@ -178,6 +180,7 @@ async fn ask_user_waits_past_budget_and_returns_its_answer() {
         tool_call_id: "ask-user-probe".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -250,6 +253,7 @@ async fn nonstreaming_background_wait_returns_original_result_after_budget() {
         tool_call_id: "wait-probe".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -359,6 +363,7 @@ async fn check_bash_handoff(explicit: bool, persist: bool) {
         tool_call_id: "command".into(),
         working_dir: Some(dir.path().to_owned()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: persist.then(InterruptSignal::new),
         execution_mode: ToolExecutionMode::AgentTurn,
     };
@@ -454,6 +459,7 @@ async fn asap_hands_off_live_work_and_leaves_input_for_injection() {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
+        decision_request_tx: None,
         execution_mode: ToolExecutionMode::Direct,
     };
     let work = execute_with_background_budget(
@@ -513,6 +519,7 @@ async fn asap_already_queued_releases_wait_without_nesting_a_task() {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
+        decision_request_tx: None,
         execution_mode: ToolExecutionMode::Direct,
     };
     let result = execute_with_background(

@@ -78,7 +78,11 @@ fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
 /// Whether the command palette is active for the current composer state.
 fn command_suggestions_active(app: &dyn TuiState, suggestions: &[(String, &'static str)]) -> bool {
     let mode = composer_mode(app.input(), app.is_remote_mode());
-    !suggestions.is_empty()
+    // A pending decision owns the keyboard: typing goes to the chooser's
+    // answer row, so a stale slash draft must not float the palette over
+    // the question and swallow Enter.
+    app.pending_decision().is_none()
+        && !suggestions.is_empty()
         && matches!(mode, ComposerMode::SlashCommand | ComposerMode::Chat)
         && (matches!(mode, ComposerMode::SlashCommand) || !app.is_processing())
 }
@@ -92,6 +96,12 @@ pub(super) fn draw_prompt_history_search_overlay(
     app: &dyn TuiState,
     area: Rect,
 ) {
+    // A pending decision owns the keyboard: the chooser gate sends Enter and
+    // digits to the chooser while this overlay would still draw on top and
+    // could hide the question, so a history entry would silently answer it.
+    if app.pending_decision().is_some() {
+        return;
+    }
     let Some(view) = app.prompt_history_search() else {
         return;
     };
@@ -245,6 +255,11 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     if app.login_input_hint().is_some() || app.voice_composer_preview().is_some() {
         return 1;
     }
+    // A pending decision locks the composer with no hint row (see
+    // `draw_input_locked_for_decision`), so it reserves no height either.
+    if app.pending_decision().is_some() {
+        return 0;
+    }
     // Command suggestions render as an overlay (see
     // `draw_command_suggestions_overlay`) and intentionally reserve no layout
     // height: opening the palette must not move the transcript or footer.
@@ -253,7 +268,15 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     }
     let mode = composer_mode(app.input(), app.is_remote_mode());
 
-    u16::from(shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed())
+    // Mirror `composer_text_hint`: the queue/send hint shown while a turn is
+    // processing with a draft in the box also gets its own row. Without this
+    // the layout reserves no hint row and the hint steals the draft's only
+    // row, hiding the text the user is typing.
+    let followup_hint = app.is_processing() && !app.input().is_empty();
+
+    u16::from(
+        shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed() || followup_hint,
+    )
 }
 
 pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
