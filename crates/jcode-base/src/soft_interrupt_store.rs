@@ -173,6 +173,26 @@ pub fn remove_by_client_ids(session_id: &str, client_ids: &[String]) -> Result<V
     Ok(removed)
 }
 
+/// Drop persisted interrupts whose content equals `content`, returning how
+/// many were removed.
+///
+/// The replacement is written atomically while the old file stays in place, so
+/// a failed write can neither lose unrelated interrupts nor leave the store
+/// empty for the caller that continues after it.
+pub fn remove_by_content(session_id: &str, content: &str) -> Result<usize> {
+    let current = load(session_id)?;
+    let before = current.len();
+    let remaining: Vec<_> = current
+        .into_iter()
+        .filter(|message| message.content != content)
+        .collect();
+    let removed = before - remaining.len();
+    if removed > 0 {
+        overwrite(session_id, &remaining)?;
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 #[path = "soft_interrupt_store_tests.rs"]
 mod soft_interrupt_store_tests;
