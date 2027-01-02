@@ -178,3 +178,14 @@ pub(super) fn server_request_lifecycle_fields(
     }
     fields
 }
+
+pub(super) fn send_runtime_command_result(
+    tx: &tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>,
+    event: crate::protocol::ServerEvent,
+) {
+    if let Err(error) = tx.send(event) {
+        crate::logging::warn(&format!(
+            "Cannot deliver runtime command result to disconnected client: {error}"
+        ));
+    }
+}

@@ -527,7 +527,7 @@ async fn terminal_split_keeps_inherited_todos_idle_until_explicit_poke() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        handle_split(1, parent_id, &parent, &tx),
+        handle_split(1, parent_id, &parent, &tx, None),
     )
     .await
     .expect("split must not wait on the parent turn");

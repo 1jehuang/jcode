@@ -95,6 +95,10 @@ pub(super) async fn handle_workspace_command(
         app.workspace_client
             .enable(current_session, &app.remote_sessions);
         app.workspace_client.queue_split_target(target);
+        app.pending_split_startup_message = None;
+        app.pending_split_parent_session_id = None;
+        app.pending_split_model_override = None;
+        app.pending_split_provider_key_override = None;
         app.pending_split_label = Some("Workspace".to_string());
         if app.is_processing {
             app.pending_split_request = true;
@@ -104,7 +108,7 @@ pub(super) async fn handle_workspace_command(
             app.set_status_notice("Workspace add queued");
         } else {
             begin_remote_split_launch(app, "Workspace");
-            remote.split().await?;
+            remote.split(None).await?;
         }
         return Ok(true);
     }
