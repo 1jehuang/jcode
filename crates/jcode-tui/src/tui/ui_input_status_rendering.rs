@@ -116,7 +116,7 @@ pub(in super::super) fn draw_status(
     } else if app.is_processing() {
         let spinner = super::super::activity_indicator(elapsed, 12.5);
 
-        match app.status() {
+        let mut line = match app.status() {
             ProcessingStatus::Idle => Line::from(""),
             ProcessingStatus::Sending => {
                 let mut snapshot = live_status_snapshot(app, elapsed);
@@ -305,7 +305,16 @@ pub(in super::super) fn draw_status(
                 push_queued_suffix(&mut spans, &queued_suffix);
                 Line::from(spans)
             }
+        };
+        if let Some(pct) = app.request_progress_pct()
+            && !matches!(
+                app.status(),
+                ProcessingStatus::Idle | ProcessingStatus::WaitingForNetwork { .. }
+            )
+        {
+            crate::tui::info_widget::add_request_progress(&mut line, pct, area.width);
         }
+        line
     } else if let Some((total_in, total_out)) = app.total_session_tokens() {
         let total = total_in.saturating_add(total_out);
         if let Some(warning) = occasional_session_history_warning(

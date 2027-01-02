@@ -44,6 +44,7 @@ mod panel;
 mod patch;
 mod read;
 pub mod remote_exec;
+pub mod request_progress;
 pub(crate) mod sdk;
 pub mod selfdev;
 pub(crate) mod serde_coerce;
@@ -652,6 +653,7 @@ impl Registry {
         &self,
         allowed_tools: Option<&HashSet<String>>,
     ) -> Vec<ToolDefinition> {
+        let progress = crate::config::config().display.request_progress_every > 0;
         let tools = self.tools.read().await;
         let mut defs: Vec<ToolDefinition> = tools
             .iter()
@@ -665,6 +667,9 @@ impl Registry {
                 // just the raw tool name)
                 if def.name != *name {
                     def.name = name.clone();
+                }
+                if progress {
+                    request_progress::advertise(&mut def);
                 }
                 def
             })
@@ -812,10 +817,7 @@ impl Registry {
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&ctx.session_id)?;
-        // Mark this call in-flight for the whole execution so the missing
-        // tool-output repair paths do not mistake a slow tool for an
-        // interrupted one and inject a duplicate synthetic result. See
-        // `tool::inflight`.
+        // Keep output repair from injecting a duplicate result for a slow tool.
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
@@ -835,8 +837,7 @@ impl Registry {
                 resolved_name
             );
         }
-        // Enforce product separation here too: batch/subcalls dispatch through
-        // the registry without going through Agent::validate_tool_allowed.
+        // Batch subcalls bypass Agent::validate_tool_allowed, so recheck product separation.
         if !is_custom
             && matches!(
                 resolved_name,
@@ -874,8 +875,7 @@ impl Registry {
             match tools.get(resolved_name) {
                 Some(tool) => tool.clone(),
                 None => {
-                    // List available tools so the model can recover instead of
-                    // spiraling through hallucinated names like "ToolSearch" (#104).
+                    // List tools to recover from hallucinated names like ToolSearch (#104).
                     let mut available: Vec<&str> = tools
                         .keys()
                         .filter(|k| self.turn_allows(k))
@@ -893,9 +893,12 @@ impl Registry {
             }
         };
 
-        // Drop the lock before executing
         drop(tools);
 
+        let mut input = input;
+        if !is_custom {
+            request_progress::strip(resolved_name, &mut input);
+        }
         let working_dir = ctx
             .working_dir
             .as_ref()
@@ -908,9 +911,6 @@ impl Registry {
         )
         .await;
 
-        // User-configured pre_tool gate: external policy hook that can block
-        // this call (exit 2 or JSON deny), rewrite its input, or attach
-        // context for the model. Skipped entirely when not configured.
         let mut input = input;
         let mut gate_context: Vec<String> = Vec::new();
         if crate::hooks::hook_configured("pre_tool") {

@@ -215,9 +215,8 @@ impl App {
         mut session: Session,
     ) -> Self {
         let skills = Arc::new(SkillRegistry::default());
-        // Remote and replay clients never connect MCP servers locally (the
-        // server owns them), so skip parsing ~/.claude.json and friends on the
-        // first-frame path.
+        // Remote and replay clients use server-owned MCP connections.
+        // Skip local config parsing on the first frame.
         let mcp_manager = Arc::new(RwLock::new(McpManager::with_config(
             crate::mcp::McpConfig::default(),
         )));
@@ -331,6 +330,7 @@ impl App {
             batch_progress: None,
             processing_started: None,
             visible_turn_started: None,
+            request_progress: None,
             poke_timing: Default::default(),
             last_api_completed: None,
             last_api_completed_provider: None,
@@ -880,6 +880,7 @@ impl App {
             batch_progress: None,
             processing_started: None,
             visible_turn_started: None,
+            request_progress: None,
             poke_timing: Default::default(),
             last_api_completed: None,
             last_api_completed_provider: None,

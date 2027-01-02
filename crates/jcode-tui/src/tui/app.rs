@@ -154,6 +154,7 @@ mod wake_stats;
 pub(crate) use todos_view::pinned_todos_payload_for_session;
 pub(super) mod client_observation;
 mod experience;
+mod request_progress;
 mod tui_lifecycle;
 mod tui_lifecycle_runtime;
 mod tui_state;
@@ -1083,6 +1084,7 @@ pub struct App {
     processing_started: Option<Instant>,
     // Start of the current live segment, retained across transport recovery.
     visible_turn_started: Option<Instant>,
+    request_progress: Option<request_progress::RequestProgress>,
     poke_timing: turn_timing::PokeTiming,
     // When the last API response completed (for cache TTL tracking)
     last_api_completed: Option<Instant>,

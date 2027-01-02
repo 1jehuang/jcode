@@ -251,6 +251,7 @@ impl App {
     }
 
     pub(super) fn mark_soft_interrupt_injected(&mut self, content: &str) -> Vec<(String, String)> {
+        self.reset_request_progress();
         crate::logging::info(&format!(
             "REMOTE_SOFT_INTERRUPT_MARK_INJECTED content_bytes={} content_chars={} pending_requests={} pending_messages={}",
             content.len(),

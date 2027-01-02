@@ -141,7 +141,7 @@ impl App {
                             true
                         }
                         Ok(BusEvent::BatchProgress(progress)) if progress.session_id == self.session.id => {
-                            self.batch_progress = Some(progress);
+                            self.receive_batch_progress(progress);
                             true
                         }
                         other => super::super::local::handle_bus_event(self, other),

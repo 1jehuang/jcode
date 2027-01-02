@@ -1,6 +1,7 @@
 // Tests for the inline chat todo card (`/todos` command + todo-card hotkey).
 
 include!("todo_card_remote.rs");
+include!("request_progress.rs");
 
 #[test]
 fn todos_command_requires_a_token_boundary() {

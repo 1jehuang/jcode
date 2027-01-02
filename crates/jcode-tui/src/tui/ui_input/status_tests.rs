@@ -1,6 +1,23 @@
 use super::*;
 use ratatui::style::Modifier;
 
+#[test]
+fn request_progress_fits_status_and_preserves_spinner() {
+    for width in [12, 20, 32, 80] {
+        let mut line = Line::from(vec![
+            Span::raw("⠋"),
+            Span::raw(" running bash… 12s · Verify 界 output"),
+        ]);
+        crate::tui::info_widget::add_request_progress(&mut line, 100, width);
+        let row = status_with_background_tasks(line, &[], width.into(), true);
+        assert!(row.width() <= width as usize);
+        assert_eq!(row.spans[0].content, "⠋");
+        assert_eq!(row.to_string().contains("~99%"), width >= 14);
+        assert_eq!(row.to_string().contains('▰'), width >= 28);
+        assert_eq!(row.to_string().contains('▱'), width >= 28);
+    }
+}
+
 fn background_row(
     label: &str,
     status: crate::tui::BackgroundTaskRowStatus,

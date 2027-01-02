@@ -447,6 +447,24 @@ impl LimitBar<'_> {
     }
 }
 
+pub(crate) fn add_request_progress(line: &mut Line<'static>, pct: u8, width: u16) {
+    if line.spans.is_empty() || width < 14 {
+        return;
+    }
+    let pct = pct.min(99);
+    // Reserve at least one unfilled cell even when the ratio rounds up.
+    let (cells, fill) = match width {
+        44.. => (10, pct.min(90)),
+        28.. => (5, pct.min(80)),
+        _ => (0, 0),
+    };
+    let color = limit_color(100 - pct);
+    let suffix = Span::styled(format!("~{pct}%"), Style::default().fg(color));
+    let bar = bar_line("", 1, fill, cells, color, vec![suffix]);
+    // Preserve the spinner in cell zero for single-cell redraws.
+    line.spans.splice(1..1, bar.spans);
+}
+
 fn bar_line(
     label: &str,
     label_width: usize,

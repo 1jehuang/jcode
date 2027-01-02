@@ -37,18 +37,24 @@ pub const MERMAID_PROMPT: &str = "# Mermaid\n\nRender fenced `mermaid` blocks in
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptCapabilities {
     pub mermaid: bool,
+    pub request_progress_every: u16,
 }
 
 impl Default for PromptCapabilities {
     fn default() -> Self {
-        Self { mermaid: true }
+        Self {
+            mermaid: true,
+            request_progress_every: 0,
+        }
     }
 }
 
 impl PromptCapabilities {
     fn current() -> Self {
+        let config = crate::config::config();
         Self {
-            mermaid: crate::config::config().features.mermaid,
+            mermaid: config.features.mermaid,
+            request_progress_every: config.display.request_progress_every,
         }
     }
 }
@@ -60,6 +66,12 @@ fn base_system_prompt_parts(
     let mut parts = vec![load_base_system_prompt(working_dir)];
     if capabilities.mermaid {
         parts.push(MERMAID_PROMPT.to_string());
+    }
+    let every = capabilities.request_progress_every;
+    if every > 0 {
+        parts.push(format!(
+            "Set progress_pct on the first eligible call and roughly every {every} calls: % of the user request already done (0-99). Revise down if scope grows. Never call tools just to report progress."
+        ));
     }
     parts
 }
