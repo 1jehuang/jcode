@@ -1027,55 +1027,10 @@ fn parse_todo_tool_output(content: &str) -> Option<ParsedTodoToolOutput> {
         serde_json::Deserializer::from_str(content).into_iter::<Vec<crate::todo::TodoItem>>();
     let todos = todo_stream.next()?.ok()?;
     let mut remainder = content.get(todo_stream.byte_offset()..)?.trim_start();
-    let plan = if let Some(plan_json) = remainder.strip_prefix("Plan:") {
-        let mut plan_stream = serde_json::Deserializer::from_str(plan_json.trim_start())
-            .into_iter::<crate::todo::TodoPlan>();
-        let plan = plan_stream.next().and_then(Result::ok).unwrap_or_default();
-        remainder = plan_json
-            .trim_start()
-            .get(plan_stream.byte_offset()..)
-            .unwrap_or_default()
-            .trim_start();
-        plan
-    } else {
-        crate::todo::TodoPlan::default()
-    };
-    let goals = if let Some(goal_json) = remainder.strip_prefix("Goals:") {
-        let mut goal_stream = serde_json::Deserializer::from_str(goal_json.trim_start())
-            .into_iter::<Vec<crate::todo::TodoGoal>>();
-        let goals = goal_stream.next().and_then(Result::ok).unwrap_or_default();
-        remainder = goal_json
-            .trim_start()
-            .get(goal_stream.byte_offset()..)
-            .unwrap_or_default()
-            .trim_start();
-        goals
-    } else {
-        Vec::new()
-    };
-    let plan_update = if let Some(update_json) = remainder.strip_prefix("Plan updates:") {
-        let mut update_stream = serde_json::Deserializer::from_str(update_json.trim_start())
-            .into_iter::<crate::todo::TodoPlanChange>();
-        let update = update_stream.next().and_then(Result::ok);
-        remainder = update_json
-            .trim_start()
-            .get(update_stream.byte_offset()..)
-            .unwrap_or_default()
-            .trim_start();
-        update
-    } else {
-        None
-    };
-    let goal_updates = if let Some(update_json) = remainder.strip_prefix("Goal updates:") {
-        let mut update_stream = serde_json::Deserializer::from_str(update_json.trim_start())
-            .into_iter::<Vec<crate::todo::TodoGoalChange>>();
-        update_stream
-            .next()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let plan = take_todo_section(&mut remainder, "Plan:").unwrap_or_default();
+    let goals = take_todo_section(&mut remainder, "Goals:").unwrap_or_default();
+    let plan_update = take_todo_section(&mut remainder, "Plan updates:");
+    let goal_updates = take_todo_section(&mut remainder, "Goal updates:").unwrap_or_default();
     Some(ParsedTodoToolOutput {
         todos,
         plan,
@@ -1083,6 +1038,27 @@ fn parse_todo_tool_output(content: &str) -> Option<ParsedTodoToolOutput> {
         plan_update,
         goal_updates,
     })
+}
+
+/// Read the JSON section after `label`. A malformed section is logged and skipped up to the
+/// next blank line, so it cannot hide the sections after it.
+fn take_todo_section<T: serde::de::DeserializeOwned>(text: &mut &str, label: &str) -> Option<T> {
+    let json = text.strip_prefix(label)?.trim_start();
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<T>();
+    let result = stream.next()?;
+    let end = if result.is_ok() {
+        stream.byte_offset()
+    } else {
+        json.find("\n\n").unwrap_or(json.len())
+    };
+    *text = json[end..].trim_start();
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            crate::logging::warn(&format!("Skipping malformed todo section {label} {error}"));
+            None
+        }
+    }
 }
 
 pub(crate) fn strip_todo_tool_output_headers(content: &str) -> &str {
