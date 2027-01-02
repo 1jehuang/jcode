@@ -22,7 +22,7 @@ use crate::test_support::*;
 //   - server::util::reload_target_tests: no-downgrade exec-target guard.
 //
 // E2E (real spawned process, run with --ignored; need a release binary):
-//   - binary_integration_reload_handoff: server identity changes, marker clears.
+//   - binary_integration_reload_handoff: server identity changes, marker is SocketReady.
 //   - binary_integration_selfdev_reload_reconnects_quickly: repeated reloads.
 //   - binary_integration_selfdev_client_reload_resumes_session.
 //   - binary_integration_selfdev_full_reload_resumes_session_quickly.
@@ -158,6 +158,8 @@ async fn binary_integration_reload_handoff() -> Result<()> {
 
     let socket_path = runtime_dir.join("jcode.sock");
     let debug_socket_path = runtime_dir.join("jcode-debug.sock");
+    // The marker check below runs in this process and must read the server's marker.
+    let _runtime_guard = EnvVarGuard::set("JCODE_RUNTIME_DIR", &runtime_dir);
 
     let stderr_file = std::fs::File::create(&stderr_path)?;
     let mut child = jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
@@ -191,28 +193,28 @@ async fn binary_integration_reload_handoff() -> Result<()> {
             .to_string();
 
         let mut client = wait_for_server_client(&socket_path).await?;
+        // The server refuses a reload from a client that has not subscribed.
+        // It handles the requests of one connection in order.
+        client.subscribe().await?;
         client.reload().await?;
 
-        let disconnect_deadline = Instant::now() + Duration::from_secs(10);
-        let mut saw_disconnect = false;
-        while Instant::now() < disconnect_deadline {
-            match tokio::time::timeout(Duration::from_secs(1), client.read_event()).await {
-                Ok(Ok(_)) => continue,
-                Ok(Err(_)) | Err(_) => {
-                    saw_disconnect = true;
-                    break;
-                }
-            }
-        }
+        // Only a read error is a disconnect. A quiet server is not.
+        let disconnected = tokio::time::timeout(Duration::from_secs(10), async {
+            while client.read_event().await.is_ok() {}
+        })
+        .await;
         assert!(
-            saw_disconnect,
+            disconnected.is_ok(),
             "old client connection never disconnected during reload"
         );
 
         let marker_deadline = Instant::now() + Duration::from_secs(20);
-        while jcode::server::reload_marker_active(Duration::from_secs(30)) {
+        // The marker is not deleted after a reload. It ends as SocketReady.
+        while !jcode::server::recent_reload_state(Duration::from_secs(30))
+            .is_some_and(|state| state.phase == jcode::server::ReloadPhase::SocketReady)
+        {
             if Instant::now() >= marker_deadline {
-                anyhow::bail!("reload marker remained active too long after restart");
+                anyhow::bail!("reload marker never became SocketReady after restart");
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
