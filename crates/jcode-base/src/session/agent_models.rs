@@ -60,6 +60,7 @@ impl Session {
     /// Persist a single preference without taking the live Agent lock.
     /// None uses the global default, while "inherit" bypasses that default.
     pub fn set_agent_model_override(&mut self, target: &str, model: Option<String>) -> Result<()> {
+        let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, &self.id)?;
         let _guard = UPDATE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

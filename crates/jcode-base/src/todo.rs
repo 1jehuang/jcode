@@ -24,6 +24,8 @@ fn todo_state_path(session_id: &str, file: TodoFile) -> Result<PathBuf> {
 /// Background waits and worker assignments point at process-owned tasks and
 /// session ids that the fork cannot resume.
 pub fn copy_fork_todo_state(parent_session_id: &str, child_session_id: &str) -> anyhow::Result<()> {
+    let _writer =
+        crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, child_session_id)?;
     let mut todos = load_todos(parent_session_id)?;
     for todo in &mut todos {
         todo.waiting_on.clear();
@@ -158,6 +160,7 @@ pub fn save_todos(session_id: &str, todos: &[TodoItem]) -> Result<()> {
 
 /// Save without lane mirroring (used by the mirror itself).
 fn write_todos(session_id: &str, todos: &[TodoItem]) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     let path = todo_path(session_id)?;
     storage::write_json_fast(&path, todos)?;
     publish_stored(session_id);
@@ -185,6 +188,7 @@ pub fn update_todo_review_cycle(
     previous: &[TodoItem],
     incoming: &[TodoItem],
 ) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     if incoming.is_empty() {
         return Ok(());
     }
@@ -211,6 +215,7 @@ pub fn update_todo_review_cycle(
 /// Atomically decide and mark whether the one-shot long-session assessment
 /// review is due. Marking before queueing prevents reloads from duplicating it.
 pub fn take_long_session_review_if_due(session_id: &str) -> Result<bool> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     let path = todo_review_path(session_id)?;
     if !path.exists() {
         return Ok(false);
@@ -275,6 +280,7 @@ pub fn load_session_title(session_id: &str) -> Option<String> {
 }
 
 pub fn save_goals(session_id: &str, goals: &[TodoGoal]) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     let path = goals_path(session_id)?;
     storage::write_json_fast(&path, goals)?;
     publish_stored(session_id);
@@ -304,6 +310,7 @@ pub fn load_plan(session_id: &str) -> Result<TodoPlan> {
 }
 
 pub fn save_plan(session_id: &str, plan: &TodoPlan) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     let path = plan_path(session_id)?;
     storage::write_json_fast(&path, plan)?;
     publish_stored(session_id);
@@ -333,6 +340,7 @@ pub fn load_gate_observations(session_id: &str) -> Result<Vec<GateObservation>> 
 }
 
 pub fn save_gate_observations(session_id: &str, observations: &[GateObservation]) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     let path = gate_observations_path(session_id)?;
     storage::write_json_fast(&path, observations)
 }
@@ -579,6 +587,7 @@ fn load_lane_links(session_id: &str) -> Result<Vec<stages::LaneLink>> {
 }
 
 fn save_lane_links(session_id: &str, links: &[stages::LaneLink]) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     storage::write_json_fast(&todo_state_path(session_id, TodoFile::LaneLinks)?, links)
 }
 

@@ -54,6 +54,7 @@ impl Agent {
         let notices = crate::soft_interrupt_store::passive_snapshot(&sid)?;
         // Last possible check after the authenticated GET, immediately
         // before ownership. Never re-open via load_for_resume or take().
+        let _guard = crate::session::deletion::guard_session_read(&sid)?;
         reader.recheck_relay(&session)?;
         session.claim_relay_presence()?;
         self.restore_session_inner(&sid, None, false, Some((session, notices)))
@@ -88,6 +89,12 @@ impl Agent {
         persist: bool,
         relay: Option<(Session, Vec<jcode_agent_runtime::SoftInterruptMessage>)>,
     ) -> Result<SessionStatus> {
+        // Relay restores already hold this guard across recheck and claim.
+        let restore_guard = if relay.is_none() {
+            Some(crate::session::deletion::guard_session_read(session_id)?)
+        } else {
+            None
+        };
         let restore_start = Instant::now();
         let restore_cpu_start = crate::server::thread_cpu_ms();
         let load_start = Instant::now();
@@ -174,6 +181,7 @@ impl Agent {
         } else {
             self.begin_concurrency_tracking();
         }
+        drop(restore_guard);
         let mark_active_ms = mark_active_start.elapsed().as_millis();
         self.sync_memory_dedup_state_from_session();
 

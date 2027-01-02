@@ -327,3 +327,59 @@ fn stale_backfill_cannot_overwrite_a_newer_save() -> Result<()> {
     assert_eq!(recent(1)?[0].custom_title, current.custom_title);
     Ok(())
 }
+
+#[test]
+fn deletion_excludes_resume_and_prevents_stale_backfill_and_save() -> Result<()> {
+    use crate::session::deletion::{delete_closed, guard_session_read};
+    use crate::todo::{self, store};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let id = "session_deleted_history";
+    let mut saved = session(id, "Disposable");
+    saved.status = crate::session::SessionStatus::Closed;
+    saved.save_prepared()?;
+    let path = crate::session::session_path(id)?;
+    let fingerprint = SessionFingerprint::read(&path).unwrap();
+    let stale = Session::load_startup_stub(id)?;
+    for n in 0..2 {
+        let item = todo::TodoItem {
+            id: format!("item-{n}"),
+            ..Default::default()
+        };
+        todo::save_todos(id, std::slice::from_ref(&item))?;
+        todo::save_goals(id, &[])?;
+        todo::save_plan(id, &Default::default())?;
+        store::append_cancellations(
+            home.path(),
+            id,
+            &[store::TodoCancellation::new(item, "cancelled".into())],
+        )?;
+    }
+    let paths = [
+        store::TodoFile::Todos,
+        store::TodoFile::Plan,
+        store::TodoFile::Goals,
+    ]
+    .map(|kind| store::todo_file_path(home.path(), id, kind));
+    for file in &paths {
+        assert!(file.exists() && file.with_extension("bak").exists());
+    }
+    let claim = guard_session_read(id)?;
+    assert!(delete_closed(home.path(), id).is_err());
+    assert!(path.exists());
+    drop(claim);
+    delete_closed(home.path(), id).unwrap();
+    for file in paths
+        .into_iter()
+        .chain([store::cancellation_path(home.path(), id)?])
+    {
+        assert!(!file.exists() && !file.with_extension("bak").exists());
+    }
+    backfill_resume_session(&stale, &fingerprint)?;
+    assert!(saved.save_prepared().is_err());
+    assert!(!path.exists());
+    assert!(!resume_entries()?.contains_key(id));
+    assert!(recent(10)?.iter().all(|row| row.session_id != id));
+    Ok(())
+}

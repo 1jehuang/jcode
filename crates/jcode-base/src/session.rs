@@ -19,6 +19,7 @@ pub use window_closures::{clear_window_closed, recent_window_closures, record_wi
 mod account_route;
 mod agent_models;
 mod crash;
+pub mod deletion;
 mod initial_context;
 pub use agent_models::AgentModelOverrides;
 mod journal;
