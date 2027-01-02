@@ -12,6 +12,7 @@ use poll_policy::{
 };
 
 mod debug_events;
+mod effort;
 mod focus;
 mod model_requests;
 #[path = "backend_screen.rs"]
@@ -990,17 +991,6 @@ impl RemoteConnection {
         let request = Request::SetPremiumMode {
             id: self.next_request_id,
             mode,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set reasoning effort on the server (for OpenAI models)
-    pub async fn set_reasoning_effort(&mut self, effort: &str) -> Result<()> {
-        let request = Request::SetReasoningEffort {
-            id: self.next_request_id,
-            effort: effort.to_string(),
-            target_session_id: None,
         };
         self.next_request_id += 1;
         self.send_request(request).await
