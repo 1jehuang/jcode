@@ -386,10 +386,11 @@ impl App {
         call.add(&mut live.total_cache_reported_input_tokens, input);
         call.add(&mut live.total_cache_read_tokens, read.unwrap_or(0));
         call.add(&mut live.total_cache_creation_tokens, write.unwrap_or(0));
-        call.add(
-            &mut live.total_cache_optimal_input_tokens,
-            optimal.unwrap_or(0),
-        );
+        // Yield counts reads only from calls that had a nonzero optimal denominator.
+        if let Some(optimal) = optimal.filter(|optimal| *optimal > 0) {
+            call.add(&mut live.total_cache_optimal_input_tokens, optimal);
+            call.add(&mut live.total_cache_optimal_read_tokens, read.unwrap_or(0));
+        }
         live.cache_prompt_incomplete |= call.invalid_tokens;
         live.last_cache_reported_input_tokens = if prompt.is_some() {
             Some(input)
