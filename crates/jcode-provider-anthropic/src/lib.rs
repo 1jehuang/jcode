@@ -373,6 +373,42 @@ pub fn downgrade_native_replay(messages: &mut [ApiMessage]) -> bool {
     changed
 }
 
+/// True when Anthropic refused to accept a replayed `thinking` block.
+///
+/// `block_binding` lets the API drop blocks whose prefix changed, but it does
+/// not cover a block whose signature cannot be verified at all. jcode up to
+/// v1.11.8 joined the signatures of every thinking block in a turn into one, so
+/// transcripts it saved keep failing this way after an upgrade.
+pub fn is_rejected_thinking_error(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("thinking")
+        && (error.contains("invalid `signature`") || error.contains("cannot be modified"))
+}
+
+/// Remove every replayed `thinking` block whose signature matches `remove`.
+/// Visible text and tool calls are never touched. Returns true when anything
+/// changed.
+pub fn remove_thinking(messages: &mut [ApiMessage], mut remove: impl FnMut(&str) -> bool) -> bool {
+    let mut changed = false;
+    for message in messages.iter_mut() {
+        let before = message.content.len();
+        message.content.retain(
+            |block| !matches!(block, ApiContentBlock::Thinking { signature, .. } if remove(signature)),
+        );
+        if message.content.len() == before {
+            continue;
+        }
+        changed = true;
+        if message.content.is_empty() {
+            message.content.push(ApiContentBlock::Text {
+                text: "[earlier reasoning]".to_string(),
+                cache_control: None,
+            });
+        }
+    }
+    changed
+}
+
 /// Convert our ContentBlock to Anthropic API format
 pub fn format_content_blocks(blocks: &[ContentBlock], is_oauth: bool) -> Vec<ApiContentBlock> {
     format_content_blocks_with_native(blocks, is_oauth, false)
@@ -941,3 +977,6 @@ mod native_display_accepted;
 mod native_display_legacy;
 #[cfg(test)]
 mod native_display_probe;
+
+#[cfg(test)]
+mod thinking_repair_tests;

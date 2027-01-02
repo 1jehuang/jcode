@@ -34,6 +34,7 @@ fn repair_tenant_request(
     is_oauth: bool,
     allow_model_fallback: bool,
     settings: &reasoning_request::RetrySettings,
+    rejected_thinking: &RejectedThinking,
 ) -> Option<String> {
     let message = error.to_string().to_ascii_lowercase();
     let status = jcode_provider_core::transport::native_http_status(&message)?;
@@ -52,6 +53,9 @@ fn repair_tenant_request(
             && jcode_provider_anthropic::downgrade_native_replay(&mut request.messages)
         {
             return Some("Anthropic rejected search history, retrying with text summaries".into());
+        }
+        if rejected_thinking.recover(&message, &mut request.messages) {
+            return Some("Anthropic rejected earlier reasoning, retrying without it".into());
         }
     }
     if !allow_model_fallback {
@@ -82,6 +86,7 @@ pub(super) async fn run_stream_with_retries(
     model_state: Arc<std::sync::RwLock<String>>,
     direct_transport: DirectTransportConfig,
     retry_settings: reasoning_request::RetrySettings,
+    rejected_thinking: RejectedThinking,
 ) {
     let usage_label = if direct_transport.tenant {
         None
@@ -103,6 +108,7 @@ pub(super) async fn run_stream_with_retries(
     let mut first_failure_at: Option<std::time::Instant> = None;
 
     let mut retry_http1 = false;
+    rejected_thinking.omit(&mut request.messages);
     for attempt in 0..TRANSPORT_MAX_RETRIES {
         if tx.is_closed() {
             return;
@@ -228,6 +234,7 @@ pub(super) async fn run_stream_with_retries(
                             is_oauth,
                             allow_model_fallback,
                             &retry_settings,
+                            &rejected_thinking,
                         )
                     {
                         if tx
@@ -469,6 +476,17 @@ pub(super) async fn run_stream_with_retries(
                     jcode_base::logging::warn(&format!(
                         "Anthropic rejected replayed server tool blocks; retrying with text summaries: {}",
                         e
+                    ));
+                    last_error = Some(e);
+                    continue;
+                }
+
+                // Replayed thinking the API cannot verify, such as the joined
+                // signatures older versions saved, is refused even with
+                // `drop_block`. Resend without it instead of bricking the session.
+                if !saw_output && rejected_thinking.recover(&error_str, &mut request.messages) {
+                    jcode_base::logging::warn(&format!(
+                        "Anthropic rejected replayed thinking; retrying without it: {e}"
                     ));
                     last_error = Some(e);
                     continue;
