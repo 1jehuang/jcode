@@ -126,6 +126,111 @@ async fn byok_implicit_pool_skips_only_the_failed_lookup_in_this_turn() -> Resul
     Ok(())
 }
 
+fn ranked_openai_pool() -> serde_json::Value {
+    let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
+    let routes = snapshot["routing"]["routes"].as_array_mut().unwrap();
+    // B ranks first. Even an enrolled metered key outranks the named source A.
+    routes[0]["priority"] = 2.into();
+    routes[1]["priority"] = 0.into();
+    routes.push(serde_json::json!({
+        "provider": "openai", "slot": "openai#3", "account_key": "openai-api",
+        "priority": 1, "auto_switch": true
+    }));
+    snapshot
+}
+
+#[tokio::test]
+async fn byok_named_oauth_skips_unrenewable_ranked_alternate_before_inference() -> Result<()> {
+    use futures::TryStreamExt;
+    let policy = (
+        "get /v1/vault/routing ",
+        200,
+        ranked_openai_pool().to_string(),
+    );
+    let (provider, server) = openai_mock(vec![
+        policy.clone(),
+        (
+            "get /v1/vault/credential |slot|openai#2",
+            503,
+            "credential refresh unavailable".into(),
+        ),
+        policy.clone(),
+        (
+            "get /v1/vault/credential |slot|openai",
+            200,
+            serde_json::json!({
+                "secret": PRIMARY_SECRET, "routing_revision": 1, "account_id": "account-a"
+            })
+            .to_string(),
+        ),
+        (
+            "chatgpt-account-id: account-a\r\n|model|gpt-future-native-2077",
+            200,
+            responses_sse("once"),
+        ),
+        // Only the test's probe may follow the one native request.
+        policy,
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-future-native-2077")?;
+    provider.set_automatic_account_failover(true);
+    let mut stream = provider
+        .complete(&[Message::user("answer once")], &[], "", None)
+        .await?;
+    let mut deltas = Vec::new();
+    while let Some(event) = stream.try_next().await? {
+        if let StreamEvent::TextDelta(text) = event {
+            deltas.push(text);
+        }
+    }
+    assert_eq!(deltas, ["once"]);
+    assert_eq!(provider.serving_account_key().as_deref(), Some("openai:a"));
+    provider.fetch_routing().await?;
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_named_oauth_lookup_never_uses_paid_or_stale_routes() -> Result<()> {
+    use VaultRouteError::{RenewalUnavailable, RevisionChanged};
+    for (changed, expected) in [(false, RenewalUnavailable), (true, RevisionChanged)] {
+        let mut snapshot = ranked_openai_pool();
+        // On the unchanged revision only the metered key remains healthy after B fails.
+        snapshot["routing"]["routes"][0]["known_exhausted"] = (!changed).into();
+        let mut steps = vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            (
+                "get /v1/vault/credential |slot|openai#2",
+                503,
+                "credential refresh unavailable".into(),
+            ),
+        ];
+        if changed {
+            // B's slot now holds the metered key. Even healthy A is not the revision pin.
+            snapshot["routing_revision"] = 2.into();
+            let routes = snapshot["routing"]["routes"].as_array_mut().unwrap();
+            routes.remove(1);
+            routes[1]["slot"] = "openai#2".into();
+        }
+        let probe = ("get /v1/vault/routing ", 200, snapshot.to_string());
+        steps.push(probe.clone());
+        if changed {
+            // Re-resolve B, then confirm no newer revision after finding B gone.
+            steps.extend([probe.clone(), probe.clone()]);
+        }
+        steps.push(probe);
+        let (provider, server) = openai_mock(steps).await;
+        provider.set_model("openai-oauth@a:gpt-future-native-2077")?;
+        provider.set_automatic_account_failover(true);
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert_eq!(error.downcast_ref(), Some(&expected));
+        assert!(provider.serving_account_key().is_none());
+        provider.fetch_routing().await?;
+        server.await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn byok_mid_turn_sync_rechecks_the_original_account_not_the_old_slot() {
     use futures::StreamExt;
