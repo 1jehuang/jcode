@@ -755,6 +755,10 @@ fn kill_process_group(child: &Child) {
 }
 
 #[cfg(all(test, unix))]
+#[path = "client_child_env_tests.rs"]
+mod child_env_tests;
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::{McpClient, is_sensitive_inherited_env_key, mcp_child_env};
     use crate::mcp::protocol::McpServerConfig;
