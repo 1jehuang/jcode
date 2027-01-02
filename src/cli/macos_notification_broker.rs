@@ -145,6 +145,7 @@ mod platform {
         );
     }
 
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn spawn_inbox_timer(center: Retained<UNUserNotificationCenter>, authorization: Arc<AtomicU8>) {
         let ticks = AtomicU32::new(0);
         let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
@@ -163,6 +164,10 @@ mod platform {
                 _ => {}
             }
         });
+        // SAFETY: NSTimer scheduling and run-loop registration are unsafe objc2
+        // calls; the run loop owns the timer, whose block owns the center, for
+        // the process lifetime.
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
         unsafe {
             let timer =
                 NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block);
@@ -246,6 +251,7 @@ mod platform {
             })
     }
 
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn submit(
         center: &UNUserNotificationCenter,
         envelope: &crate::notifications::MacosNotificationEnvelope,
@@ -273,9 +279,14 @@ mod platform {
         let metadata_value = NSString::from_str(&route);
         let metadata =
             NSDictionary::<NSString, NSString>::from_slices(&[&*metadata_key], &[&*metadata_value]);
-        // SAFETY: NSString is a property-list type accepted by UserNotifications,
-        // and both key and value remain retained by the immutable dictionary.
-        unsafe { content.setUserInfo(metadata.cast_unchecked()) };
+        // SAFETY: two operations in one statement, both sound. cast_unchecked
+        // retags a dictionary this function just built with NSString keys and
+        // values, and setUserInfo retains the dictionary. NSString is a
+        // property-list type accepted by UserNotifications.
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
+        unsafe {
+            content.setUserInfo(metadata.cast_unchecked())
+        };
         if let Some(sound) = envelope.sound.as_deref() {
             let sound = UNNotificationSound::soundNamed(&NSString::from_str(sound));
             content.setSound(Some(&sound));
