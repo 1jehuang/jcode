@@ -866,6 +866,18 @@ fn parse_scored_response(resp: &str, n: usize) -> Vec<(usize, f32)> {
     out
 }
 
+#[path = "memory_recall_bench/model_calls.rs"]
+mod model_calls;
+
+fn bench_sidecar(backend: &str, model: &str, reasoning: String) -> jcode::sidecar::Sidecar {
+    if backend == "openai" {
+        let effort = (reasoning != "default").then_some(reasoning);
+        jcode::sidecar::Sidecar::with_openai_model(model, effort)
+    } else {
+        jcode::sidecar::Sidecar::with_claude_model(model)
+    }
+}
+
 fn cmd_judge(args: &[String]) -> Result<()> {
     let opts = parse_kv(args);
     let model = opts
@@ -897,94 +909,21 @@ fn cmd_judge(args: &[String]) -> Result<()> {
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
+    let queries = inputs.len();
     eprintln!(
-        "Judging {} queries with model {} backend={} (concurrency {})",
-        inputs.len(),
-        model,
-        backend,
-        concurrency
+        "Judging {queries} queries with model {model} backend={backend} (concurrency {concurrency})"
     );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
 
-    let results = rt.block_on(async {
-        use futures::stream::{self, StreamExt};
-        stream::iter(inputs)
-            .map(|input| {
-                let model = model.clone();
-                let backend = backend.clone();
-                let reasoning = reasoning.clone();
-                async move {
-                    let sidecar = if backend == "openai" {
-                        let eff = if reasoning == "default" {
-                            None
-                        } else {
-                            Some(reasoning)
-                        };
-                        jcode::sidecar::Sidecar::with_openai_model(&model, eff)
-                    } else {
-                        jcode::sidecar::Sidecar::with_claude_model(&model)
-                    };
-                    let prompt = build_judge_prompt(&input);
-                    let n = input.candidates.len();
-                    let mut relevant_ids = Vec::new();
-                    // Retry once on transient failure.
-                    for attempt in 0..2 {
-                        match sidecar.complete(JUDGE_SYSTEM, &prompt).await {
-                            Ok(resp) => {
-                                let idxs = parse_judge_response(&resp, n);
-                                relevant_ids = idxs
-                                    .into_iter()
-                                    .map(|i| input.candidates[i].id.clone())
-                                    .collect();
-                                break;
-                            }
-                            Err(e) => {
-                                if attempt == 1 {
-                                    eprintln!("judge failed for {}: {}", input.qid, e);
-                                } else {
-                                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                                }
-                            }
-                        }
-                    }
-                    GoldRecord {
-                        qid: input.qid,
-                        relevant_ids,
-                    }
-                }
-            })
-            .buffer_unordered(concurrency)
-            .collect::<Vec<_>>()
-            .await
-    });
-
-    let out_path = bench_root().join("labels/gold.jsonl");
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut out = String::new();
-    let mut with_rel = 0usize;
-    let mut total = 0usize;
-    for g in &results {
-        if !g.relevant_ids.is_empty() {
-            with_rel += 1;
-        }
-        total += g.relevant_ids.len();
-        out.push_str(&serde_json::to_string(g)?);
-        out.push('\n');
-    }
-    std::fs::write(&out_path, out)?;
-    println!(
-        "Judged {} queries -> {} ({} with >=1 relevant, {} total labels)",
-        results.len(),
-        out_path.display(),
-        with_rel,
-        total
-    );
-    Ok(())
+    let sidecar = bench_sidecar(&backend, &model, reasoning);
+    rt.block_on(model_calls::judge_inputs(
+        inputs,
+        concurrency,
+        &async |system, prompt| sidecar.complete(system, prompt).await,
+    ))
 }
 
 // ---------------- Metrics ----------------
@@ -1188,10 +1127,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         //   cites which candidates it used; we score on the cited `used` ids and
         //   save the notes to results/synth_notes.jsonl for quality/faithfulness
         //   review.
-        let padded = config == "llm_rerank_padded";
         let synth = config == "llm_synth";
-        let strict = config == "llm_strict";
-        let judge_sel = config == "llm_judge";
         let model = opts
             .get("model")
             .cloned()
@@ -1221,10 +1157,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         // Build (qid, focused_query, pool_candidates) for judged queries only.
         let mut jobs: Vec<ExtractionJob> = Vec::new();
         for q in &queries {
-            let Some(rel) = gold.get(&q.qid) else {
-                continue;
-            };
-            if rel.is_empty() {
+            if gold.get(&q.qid).is_none_or(Vec::is_empty) {
                 continue;
             }
             let q_emb = embedding::embed(&q.query)?;
@@ -1261,98 +1194,21 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             };
             jobs.push((q.qid.clone(), rq, cands));
         }
+        let job_count = jobs.len();
         eprintln!(
-            "llm_rerank: reranking {} queries (pool={}) with {} backend={} (concurrency {})",
-            jobs.len(),
-            rerank_pool,
-            model,
-            backend,
-            concurrency
+            "llm_rerank: reranking {job_count} queries (pool={rerank_pool}) with {model} backend={backend} (concurrency {concurrency})"
         );
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        let raw: Vec<(String, Vec<String>, String, usize, usize)> = rt.block_on(async {
-            use futures::stream::{self, StreamExt};
-            stream::iter(jobs)
-                .map(|(qid, query, cands)| {
-                    let model = model.clone();
-                    let backend = backend.clone();
-                    let reasoning = reasoning.clone();
-                    async move {
-                        let sidecar = if backend == "openai" {
-                            let eff = if reasoning == "default" {
-                                None
-                            } else {
-                                Some(reasoning)
-                            };
-                            jcode::sidecar::Sidecar::with_openai_model(&model, eff)
-                        } else {
-                            jcode::sidecar::Sidecar::with_claude_model(&model)
-                        };
-                        let n = cands.len();
-                        // Prompt + system for cost accounting (char proxy for tokens).
-                        let (system, prompt) = if synth {
-                            (LLM_SYNTH_SYSTEM, build_synth_prompt(&query, &cands))
-                        } else if strict {
-                            (
-                                LLM_RERANK_STRICT_SYSTEM,
-                                build_rerank_prompt(&query, &cands),
-                            )
-                        } else if judge_sel {
-                            // Use the EXACT gold-judge prompt as the selector: the
-                            // gold labels were produced by this judge, so this is
-                            // the precision ceiling for an LLM selector (it agrees
-                            // with the labeler by construction up to sampling noise).
-                            (JUDGE_SYSTEM, build_rerank_prompt(&query, &cands))
-                        } else {
-                            (LLM_RERANK_SYSTEM, build_rerank_prompt(&query, &cands))
-                        };
-                        let prompt_chars = system.len() + prompt.len();
-                        let mut ranked_ids: Vec<String> = Vec::new();
-                        let mut note = String::new();
-                        for attempt in 0..2 {
-                            match sidecar.complete(system, &prompt).await {
-                                Ok(resp) => {
-                                    if synth {
-                                        let (used, n_text) = parse_synth_response(&resp, n);
-                                        ranked_ids =
-                                            used.iter().map(|&i| cands[i].0.clone()).collect();
-                                        note = n_text;
-                                    } else {
-                                        let kept = parse_rerank_response(&resp, n);
-                                        let kept_set: std::collections::HashSet<usize> =
-                                            kept.iter().copied().collect();
-                                        ranked_ids =
-                                            kept.iter().map(|&i| cands[i].0.clone()).collect();
-                                        if padded {
-                                            for (i, (id, _)) in cands.iter().enumerate() {
-                                                if !kept_set.contains(&i) {
-                                                    ranked_ids.push(id.clone());
-                                                }
-                                            }
-                                        }
-                                    }
-                                    break;
-                                }
-                                Err(e) => {
-                                    if attempt == 1 {
-                                        eprintln!("llm_rerank failed for {qid}: {e}");
-                                    } else {
-                                        tokio::time::sleep(std::time::Duration::from_millis(500))
-                                            .await;
-                                    }
-                                }
-                            }
-                        }
-                        (qid, ranked_ids, note.clone(), prompt_chars, note.len())
-                    }
-                })
-                .buffer_unordered(concurrency)
-                .collect::<Vec<_>>()
-                .await
-        });
+        let sidecar = bench_sidecar(&backend, &model, reasoning);
+        let raw = rt.block_on(model_calls::rerank_jobs(
+            jobs,
+            &config,
+            concurrency,
+            &async |system, prompt| sidecar.complete(system, prompt).await,
+        ))?;
 
         // For synth: save the notes + cost proxy for human review, and report
         // average prompt/output sizes (the real lever is cost/latency, not the
@@ -1362,16 +1218,16 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             let mut out = String::new();
             let mut total_prompt = 0usize;
             let mut total_note = 0usize;
-            for (qid, used, note, pchars, nchars) in &raw {
+            for (qid, used, note, pchars, _) in &raw {
                 total_prompt += *pchars;
-                total_note += *nchars;
+                total_note += note.len();
                 out.push_str(
                     &serde_json::to_string(&serde_json::json!({
                         "qid": qid,
                         "used": used,
                         "note": note,
                         "prompt_chars": pchars,
-                        "note_chars": nchars,
+                        "note_chars": note.len(),
                     }))
                     .unwrap_or_default(),
                 );
@@ -1394,7 +1250,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         {
             let nq = raw.len().max(1);
             let total_prompt: usize = raw.iter().map(|(_, _, _, p, _)| *p).sum();
-            let total_out: usize = raw.iter().map(|(_, _, n, _, _)| n.len()).sum();
+            let total_out = ranking_metrics::rerank_output_size(&raw);
             eprintln!(
                 "{config}: {} LLM calls | avg prompt ~{} tok, avg output ~{} tok (1 call/turn)",
                 raw.len(),
@@ -1726,8 +1582,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
     let mut empty_injected = 0usize; // total wrongly-injected memories on empty-gold
     if empty_aware {
         for q in &queries {
-            let is_empty = gold.get(&q.qid).map(|r| r.is_empty()).unwrap_or(true);
-            if !is_empty {
+            if !ranking_metrics::is_empty_gold(gold.get(&q.qid)) {
                 continue;
             }
             empty_q += 1;
@@ -1774,7 +1629,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         let Some(rel) = gold.get(&q.qid) else {
             continue;
         };
-        if rel.is_empty() {
+        if rel.is_empty() || (!llm_rerank_map.is_empty() && !llm_rerank_map.contains_key(&q.qid)) {
             continue;
         }
         judged += 1;
