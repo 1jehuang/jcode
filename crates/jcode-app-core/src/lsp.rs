@@ -372,6 +372,8 @@ struct LspServer {
     language_id: String,
     server_name: String,
     writer: Arc<AsyncMutex<ChildStdin>>,
+    sync_lock: AsyncMutex<()>,
+    write_timeout: Duration,
     child: AsyncMutex<Child>,
     next_id: AtomicI64,
     pending: StdMutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>,
@@ -399,12 +401,26 @@ impl LspServer {
 
     async fn write(&self, message: &Value) -> Result<()> {
         let body = serde_json::to_vec(message)?;
-        let mut writer = self.writer.lock().await;
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        writer.write_all(header.as_bytes()).await?;
-        writer.write_all(&body).await?;
-        writer.flush().await?;
-        Ok(())
+        // A server that stops reading stdin must not deadlock a caller on the
+        // pipe write before the request timeout can apply to the response.
+        let timeout = self.write_timeout;
+        tokio::time::timeout(timeout, async {
+            let mut writer = self.writer.lock().await;
+            writer.write_all(header.as_bytes()).await?;
+            writer.write_all(&body).await?;
+            writer.flush().await?;
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "timed out after {}ms writing to language server '{}'",
+                timeout.as_millis(),
+                self.server_name
+            )
+        })?
+        .map_err(Into::into)
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<()> {
@@ -541,6 +557,9 @@ impl LspServer {
     /// Open the document or push the current buffer, then prompt a save so the
     /// server re-publishes diagnostics.
     async fn sync_file(&self, path: &Path) -> Result<()> {
+        // Serialize reads, version bumps and notifications so parallel callers
+        // cannot send an older text last or a didChange before its didOpen.
+        let _sync = self.sync_lock.lock().await;
         let text = tokio::fs::read_to_string(path)
             .await
             .with_context(|| format!("cannot read {} for LSP sync", path.display()))?;
@@ -745,6 +764,8 @@ async fn spawn_server(spec: &ResolvedServer, config: &LspConfig) -> Result<Arc<L
         language_id: spec.language_id.clone(),
         server_name: spec.command.clone(),
         writer: Arc::new(AsyncMutex::new(stdin)),
+        sync_lock: AsyncMutex::new(()),
+        write_timeout: timeout,
         child: AsyncMutex::new(child),
         next_id: AtomicI64::new(1),
         pending: StdMutex::new(HashMap::new()),
@@ -851,7 +872,8 @@ async fn reap_idle() {
 async fn get_or_spawn(spec: ResolvedServer, config: &LspConfig) -> Result<Arc<LspServer>> {
     let m = manager();
     let key = spec.key();
-    if let Some(server) = m.servers.lock().unwrap().get(&key).cloned() {
+    let cached = m.servers.lock().unwrap().get(&key).cloned();
+    if let Some(server) = cached {
         if server.alive.load(Ordering::SeqCst) {
             server.touch();
             return Ok(server);
@@ -859,7 +881,8 @@ async fn get_or_spawn(spec: ResolvedServer, config: &LspConfig) -> Result<Arc<Ls
         m.servers.lock().unwrap().remove(&key);
     }
     let _guard = m.spawn_lock.lock().await;
-    if let Some(server) = m.servers.lock().unwrap().get(&key).cloned() {
+    let cached = m.servers.lock().unwrap().get(&key).cloned();
+    if let Some(server) = cached {
         if server.alive.load(Ordering::SeqCst) {
             server.touch();
             return Ok(server);
@@ -1237,7 +1260,14 @@ pub(crate) fn format_diagnostics(
         lines.push(line);
     }
     if lines.is_empty() {
-        return "No errors or warnings reported.".to_string();
+        let mut out = "No errors or warnings reported.".to_string();
+        if !result.fresh {
+            out.push_str(&format!(
+                "\n(note: diagnostics were not refreshed within the wait window; '{}' may still be indexing)",
+                result.server
+            ));
+        }
+        return out;
     }
     let total = lines.len();
     let mut out = lines.into_iter().take(25).collect::<Vec<_>>().join("\n");
@@ -1502,6 +1532,31 @@ mod tests {
         assert!(output.contains("not refreshed within the wait window"));
         let all = format_diagnostics("src/lib.rs", &result, true);
         assert!(all.contains("hint: consider"));
+    }
+
+    #[test]
+    fn format_diagnostics_stale_empty_result_is_not_reported_clean() {
+        let stale = DiagnosticsResult {
+            diagnostics: Vec::new(),
+            fresh: false,
+            server: "rust-analyzer".into(),
+        };
+        let output = format_diagnostics("src/lib.rs", &stale, false);
+        assert!(output.contains("No errors or warnings reported."));
+        assert!(
+            output.contains("not refreshed within the wait window"),
+            "an unfinished check must not look clean: {output}"
+        );
+
+        let fresh = DiagnosticsResult {
+            diagnostics: Vec::new(),
+            fresh: true,
+            server: "rust-analyzer".into(),
+        };
+        assert_eq!(
+            format_diagnostics("src/lib.rs", &fresh, false),
+            "No errors or warnings reported."
+        );
     }
 
     #[test]
