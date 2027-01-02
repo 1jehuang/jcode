@@ -14,10 +14,12 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { HarnessError } from "./errors.js";
 import { bundledJcodeBinary, platformBinaryPackage } from "./binary.js";
+import { transportEndpoint } from "./sockets.js";
 
 /**
  * Files inherited from the user's jcode home when logins are inherited.
@@ -185,7 +187,7 @@ export interface LaunchOptions {
    * precedence over `env.JCODE_WAKE_MODE`.
    */
   wakeMode?: WakeMode;
-  /** Milliseconds to wait for the socket to appear. Defaults to 30000. */
+  /** Milliseconds to wait for the API endpoint to be ready. Defaults to 30000. */
   startupTimeoutMs?: number;
   /** Forward the instance's stderr to this process. Defaults to false. */
   inheritStderr?: boolean;
@@ -514,6 +516,21 @@ function removeInstanceHome(home: string): void {
   }
 }
 
+// The Windows bridge listens on a named pipe derived from the socket path.
+// Probe the same endpoint the client will dial, then release the connection.
+function pipeReady(socketPath: string, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = net.createConnection(transportEndpoint(socketPath));
+    const finish = (ready: boolean) => {
+      probe.destroy();
+      resolve(ready);
+    };
+    probe.once("connect", () => finish(true));
+    probe.once("error", () => finish(false));
+    probe.setTimeout(Math.min(timeoutMs, 250), () => finish(false));
+  });
+}
+
 /**
  * Start a private jcode instance and return once its API socket is accepting
  * connections.
@@ -536,7 +553,7 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
   const socketPath = path.join(runtimeDir, "jcode-api.sock");
 
   // A reused `jcodeHome` still holds the previous run's socket files. The
-  // startup loop waits for the API socket to *appear*, so a leftover one makes
+  // Unix startup loop waits for the API socket to appear, so a leftover one makes
   // launch() return immediately against a socket nothing is listening on, and
   // the first request fails with ECONNREFUSED. Clearing them is safe: a live
   // instance on this home would mean two daemons sharing one state directory,
@@ -742,7 +759,10 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
           (stderr ? `:\n${stderr.trim()}` : ""),
       );
     }
-    if (fs.existsSync(socketPath)) {
+    const ready = process.platform === "win32"
+      ? await pipeReady(socketPath, Math.max(1, deadline - Date.now()))
+      : fs.existsSync(socketPath);
+    if (ready && !exited) {
       return {
         socketPath,
         jcodeHome,

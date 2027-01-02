@@ -269,6 +269,43 @@ test(
   },
 );
 
+test("launch waits for a listening Windows pipe without a socket file", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const { once } = await import("node:events");
+  const { default: net } = await import("node:net");
+  const { default: childProcess } = await import("node:child_process");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { launchInstance, transportEndpoint } = await import("../dist/index.js");
+
+  // Stand in for the CLI, but bind a real named pipe in a separate process.
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, "spawn", (_binary, _args, options) => {
+    const pipe = transportEndpoint(options.env.JCODE_API_SOCKET);
+    return spawn(process.execPath, [
+      "-e",
+      "require('node:net').createServer().listen(process.argv[1])",
+      pipe,
+    ], options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const instance = await launchInstance({ inheritLogins: false, startupTimeoutMs: 5000 });
+  try {
+    assert.equal(fs.existsSync(instance.socketPath), false);
+    const client = net.createConnection(transportEndpoint(instance.socketPath));
+    await once(client, "connect");
+    client.destroy();
+  } finally {
+    await instance.shutdown();
+  }
+  assert.equal(fs.existsSync(instance.jcodeHome), false);
+});
+
 test(
   "private instances opt out of auto-update, which would restart them mid-session",
   { skip: process.platform === "win32" },
