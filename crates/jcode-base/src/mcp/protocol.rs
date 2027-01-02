@@ -82,6 +82,30 @@ pub struct ClientInfo {
     pub version: String,
 }
 
+/// Per-request metadata required by MCP 2026-07-28 (`params._meta`).
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestMeta {
+    #[serde(rename = "io.modelcontextprotocol/protocolVersion")]
+    pub protocol_version: String,
+    #[serde(rename = "io.modelcontextprotocol/clientInfo")]
+    pub client_info: ClientInfo,
+    #[serde(rename = "io.modelcontextprotocol/clientCapabilities")]
+    pub client_capabilities: ClientCapabilities,
+}
+
+/// `server/discover` result (MCP 2026-07-28).
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct DiscoverResult {
+    #[serde(rename = "supportedVersions", default)]
+    pub supported_versions: Vec<String>,
+    #[serde(default)]
+    pub capabilities: ServerCapabilities,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
+}
+
 /// MCP Initialize result
 #[derive(Debug, Clone, Deserialize)]
 pub struct InitializeResult {
