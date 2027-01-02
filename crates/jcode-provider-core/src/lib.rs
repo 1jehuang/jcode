@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_pin;
 pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
@@ -25,6 +26,7 @@ mod session_api_cost;
 pub mod transport;
 pub mod ws_deflate;
 
+pub use account_pin::AccountPin;
 pub use account_routing::{
     AccountAdmission, AccountBlock, AccountEvent, AccountHealth, AccountQuota, QuotaObservation,
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
@@ -34,6 +36,8 @@ pub use account_routing::{
 pub use jcode_message_types::ServingAuth;
 pub use jcode_message_types::cache::input_includes_cache;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
+pub use model_id::grok_build_model_spec;
+use model_id::openrouter_catalog_model_id;
 pub use session_api_cost::{SessionApiCost, deserialize_session_api_cost, usd_nanos};
 pub use transport::is_transient_transport_error;
 
@@ -44,8 +48,8 @@ pub use anthropic::{
     anthropic_oauth_beta_headers, anthropic_reasoning_caps, anthropic_strip_1m_suffix,
 };
 pub use auth_mode::{
-    AuthMode, AuthRoute, DualAuthProvider, pinned_mode_for, runtime_env_auth_route,
-    runtime_env_pinned_mode,
+    AuthMode, AuthRoute, AuthRouteVerification, DualAuthProvider, pinned_mode_for,
+    runtime_env_auth_route, runtime_env_pinned_mode,
 };
 pub use catalog_refresh::{
     CatalogDefault, ModelCatalogRefreshSummary, summarize_model_catalog_refresh,
@@ -107,8 +111,7 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>;
 /// Provider trait for LLM backends.
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// Bind requests to a stable application session for provider-side affinity.
-    /// This is distinct from a provider response id used to resume a stream.
+    /// Bind provider affinity to an app session, independently of stream resume IDs.
     /// Backends without session-affinity support can retain the default no-op.
     fn set_session_id(&self, _session_id: &str) {}
 
@@ -321,6 +324,19 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Identity captured when this runtime was bound, retained across forks.
+    fn oauth_account_pin(&self) -> Option<AccountPin> {
+        None
+    }
+
+    fn set_oauth_account_pin(&self, pin: &AccountPin) -> Result<()> {
+        anyhow::ensure!(
+            pin.identity.is_none() && pin.record_id.is_none(),
+            "This provider cannot verify a saved OAuth identity"
+        );
+        self.set_oauth_account(Some(&pin.label))
+    }
+
     /// Identify the saved credential an unbound subscription request would
     /// use, without refreshing it. Unknown and external tokens are not pins.
     /// This may read local credentials and must not be called for rendering.
@@ -374,6 +390,15 @@ pub trait Provider: Send + Sync {
     /// by [`RouteSelection::runtime_key`] instead of reparsing a lossy model string.
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
+    }
+
+    /// Atomically select a route only when its OAuth grant matches the sign-in result.
+    fn set_route_selection_verified(
+        &self,
+        _selection: &RouteSelection,
+        _fingerprint: &str,
+    ) -> Result<()> {
+        anyhow::bail!("This provider cannot verify a completed OAuth sign-in")
     }
 
     /// A quality-first onboarding route is not a manual model choice.
@@ -1152,27 +1177,6 @@ impl RouteSelection {
             | RuntimeKey::Current
             | RuntimeKey::Other { .. } => model.to_string(),
         }
-    }
-}
-
-/// Grok Build routing spec: `grok-4.6` and `grok-build:grok-4.6` both become
-/// `grok-build:grok-4.6` so `MultiProvider::set_model` dispatches to the Grok
-/// Build runtime instead of treating the bare id as the active provider's model.
-pub fn grok_build_model_spec(model: &str) -> String {
-    let bare = model.strip_prefix("grok-build:").unwrap_or(model).trim();
-    format!("grok-build:{bare}")
-}
-
-/// OpenRouter catalog id for a bare model: claude models gain an `anthropic/`
-/// prefix, OpenAI models an `openai/` prefix, already-qualified ids pass
-/// through. Mirrors `jcode_base::provider::openrouter_catalog_model_id` but
-/// lives here so [`RouteSelection::routed_model_spec`] has no upward dep.
-fn openrouter_catalog_model_id(model: &str) -> String {
-    let trimmed = model.trim();
-    match crate::models::provider_for_model(trimmed) {
-        Some("claude") => format!("anthropic/{trimmed}"),
-        Some("openai") => format!("openai/{trimmed}"),
-        _ => trimmed.to_string(),
     }
 }
 

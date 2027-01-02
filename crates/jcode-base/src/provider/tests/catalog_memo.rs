@@ -301,3 +301,38 @@ fn catalog_sharing_identity_tracks_auth_catalog_home_and_fork_scope() {
         crate::env::set_var("JCODE_HOME", old_home);
     });
 }
+
+#[test]
+fn account_rename_rebuilds_cached_routes_with_the_same_provider_instance() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _entered = rt.enter();
+        let provider = test_multi_provider_with_openai();
+        let old = crate::auth::codex::list_accounts().unwrap()[0]
+            .label
+            .clone();
+        let old_route = format!("openai-oauth@{old}");
+        let first = provider.fresh_routes_memo_entry();
+        assert!(
+            first
+                .routes
+                .iter()
+                .any(|route| route.api_method == old_route)
+        );
+        crate::auth::account_pins::rename_saved_account("openai", &old, "Renamed Catalog Account")
+            .unwrap();
+        let next = provider.fresh_routes_memo_entry();
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert!(
+            next.routes
+                .iter()
+                .any(|route| route.api_method == "openai-oauth@Renamed Catalog Account")
+        );
+        assert!(
+            !next
+                .routes
+                .iter()
+                .any(|route| route.api_method == old_route)
+        );
+    });
+}

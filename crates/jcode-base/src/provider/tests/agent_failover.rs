@@ -338,9 +338,10 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&[]);
         let mut pool = crate::auth::account_pool::AccountPool::load();
-        for (account, limit) in [("openai-2", 500_000), ("openai-1", 900_000)] {
-            auth::codex::upsert_account_from_tokens(account, "fresh", "refresh", None, None)
+        for (account, limit) in [("openai-fox", 500_000), ("openai-otter", 900_000)] {
+            let assigned = auth::codex::upsert_account_from_tokens(account, "fresh", "refresh", None, None)
                 .unwrap();
+            auth::codex::rename_account(&assigned, account).unwrap();
             pool.members.push(format!("openai:{account}"));
             models::persist_openai_model_catalog_for_scope(
                 account,
@@ -354,7 +355,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         pool.save().unwrap();
         agent_failover_catalog(
             &provider,
-            ["openai-2", "openai-1"]
+            ["openai-fox", "openai-otter"]
                 .into_iter()
                 .map(|account| ModelRoute {
                     api_method: format!("openai-oauth@{account}"),
@@ -364,7 +365,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         );
         assert_eq!(
             agent_failover_target(&provider, 625_657, "429 rate limit exceeded"),
-            Some("openai-oauth@openai-1:gpt-6.1-sol".into()),
+            Some("openai-oauth@openai-otter:gpt-6.1-sol".into()),
             "do not borrow a larger or smaller window from another login"
         );
         let messages = [Message::user_with_images(
@@ -388,7 +389,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         assert!(tokens < 10_000, "images and unloaded schemas are not text");
         assert_eq!(
             agent_failover_target(&provider, tokens, "429 rate limit exceeded"),
-            Some("openai-oauth@openai-2:gpt-6.1-sol".into()),
+            Some("openai-oauth@openai-fox:gpt-6.1-sol".into()),
             "the screenshot-shaped request must fit the preferred modern OAuth route"
         );
     });
@@ -652,15 +653,16 @@ fn agent_failover_configured_account_pin_matches_only_exact_target_login() {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&[]);
-        auth::codex::upsert_account_from_tokens("openai-2", "fresh", "refresh", None, None)
+        let assigned = auth::codex::upsert_account_from_tokens("openai-fox", "fresh", "refresh", None, None)
             .unwrap();
+        auth::codex::rename_account(&assigned, "openai-fox").unwrap();
         let mut pool = crate::auth::account_pool::AccountPool::load();
-        pool.members.insert(1, "openai:openai-2".into());
+        pool.members.insert(1, "openai:openai-fox".into());
         pool.save().unwrap();
         for (configured, expected) in [
-            ("openai-oauth@openai-3:gpt-5.5", "gpt-6-astra"),
+            ("openai-oauth@openai-panda:gpt-5.5", "gpt-6-astra"),
             ("openai-api:gpt-5.5", "gpt-6-astra"),
-            ("openai-oauth@openai-2:gpt-5.5", "gpt-5.5"),
+            ("openai-oauth@openai-fox:gpt-5.5", "gpt-5.5"),
             ("openai-oauth:gpt-5.5", "gpt-5.5"),
         ] {
             agent_failover_set_default_model(configured).unwrap();
@@ -669,14 +671,14 @@ fn agent_failover_configured_account_pin_matches_only_exact_target_login() {
                 ["gpt-6-astra", "gpt-5.5"]
                     .into_iter()
                     .map(|model| ModelRoute {
-                        api_method: "openai-oauth@openai-2".into(),
+                        api_method: "openai-oauth@openai-fox".into(),
                         ..build_openai_oauth_route(model, true, "")
                     })
                     .collect(),
             );
             assert_eq!(
                 agent_failover_target(&provider, 128, "401 unauthorized"),
-                Some(format!("openai-oauth@openai-2:{expected}"))
+                Some(format!("openai-oauth@openai-fox:{expected}"))
             );
         }
     });

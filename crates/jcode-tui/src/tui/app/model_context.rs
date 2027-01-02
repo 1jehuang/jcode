@@ -13,38 +13,6 @@ use jcode_core::provider_block::ProviderBlock;
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
 impl App {
-    /// Shared post-switch bookkeeping for every local model/provider switch
-    /// path (/model, model cycling, failover, post-login activation).
-    ///
-    /// Centralized so all paths agree on what a switch means: reset provider
-    /// session ids, drop upstream/status details, invalidate the model picker
-    /// cache, update the context limit, recompute the session provider key,
-    /// and persist the session. Returns the active model after the switch.
-    ///
-    /// `model_request` is the original request string (it may carry an
-    /// explicit provider prefix like `openrouter:`); for provider-level
-    /// switches without a model request, pass the active model name.
-    pub(super) fn finalize_model_switch(&mut self, model_request: &str) -> String {
-        self.usage_reset.openai_quota_rejected = false;
-        self.provider_session_id = None;
-        self.session.provider_session_id = None;
-        self.upstream_provider = None;
-        self.serving_route = None;
-        self.status_detail = None;
-        self.invalidate_model_picker_cache();
-        let active_model = self.provider.model();
-        self.update_context_limit_for_model(&active_model, None);
-        self.session
-            .record_model_switch(self.provider.as_ref(), model_request);
-        self.session.model = Some(active_model.clone());
-        if let Err(error) = self.session.save() {
-            self.push_display_message(DisplayMessage::error(format!(
-                "Model switched for this session, but the saved route could not be persisted: {error}"
-            )));
-        }
-        active_model
-    }
-
     fn apply_provider_switch_for_failover(
         &mut self,
         prompt: &crate::provider::ProviderFailoverPrompt,
@@ -762,26 +730,8 @@ impl App {
         match self.provider.set_route_selection(&offer.selection) {
             Ok(()) => {
                 let spec = offer.selection.routed_model_spec();
-                self.provider_session_id = None;
-                self.session.provider_session_id = None;
-                self.upstream_provider = None;
-                self.status_detail = None;
-                self.invalidate_model_picker_cache();
-                let active_model = self.provider.model();
-                self.update_context_limit_for_model(&active_model, None);
-                self.session.provider_key =
-                    crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                        &spec,
-                        self.provider.name(),
-                        self.session.provider_key.as_deref(),
-                    );
-                self.session.model = Some(active_model.clone());
                 self.session.pin_route(offer.selection.api_method.clone());
-                if let Err(error) = self.session.save() {
-                    self.push_display_message(DisplayMessage::error(format!(
-                "Model switched for this session, but the saved route could not be persisted: {error}"
-            )));
-                }
+                let active_model = self.finalize_model_switch(&spec);
                 self.push_display_message(DisplayMessage::system(format!(
                     "↪ Switched to {} and resending (was {}).",
                     offer.target_label, offer.from_label,

@@ -26,6 +26,7 @@ impl Session {
     pub fn inherit_provider_route(&mut self, parent: &Self) {
         self.provider_key.clone_from(&parent.provider_key);
         self.route_api_method.clone_from(&parent.route_api_method);
+        self.account_pins.clone_from(&parent.account_pins);
         self.allow_account_failover = parent.allow_account_failover;
         self.allow_model_fallback = parent.allow_model_fallback;
     }
@@ -68,18 +69,16 @@ impl Session {
             self.route_api_method = Some("acp".into());
         } else if let Some(method) = provider.active_route_api_method() {
             self.route_api_method = Some(method);
-        } else if let Some(label) = provider.oauth_account_label() {
-            let method = if provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            self.route_api_method = Some(format!("{method}@{label}"));
-        } else if self
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
+        } else if let Some((method, label)) =
+            crate::provider::account_routes::observed_oauth_account_route(provider)
         {
+            self.route_api_method = Some(format!("{method}@{label}"));
+        } else if self.route_api_method.as_deref().is_some_and(|method| {
+            jcode_provider_core::oauth_account_label(method).is_some()
+                || (provider.active_resolved_credential()
+                    == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+                    && matches!(method, "claude-oauth" | "openai-oauth"))
+        }) {
             self.route_api_method = None;
         }
     }

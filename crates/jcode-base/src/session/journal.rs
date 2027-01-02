@@ -38,6 +38,9 @@ pub(super) struct SessionJournalMeta {
     /// from a new entry explicitly clearing the route to `None`.
     #[serde(default)]
     pub(super) route_api_method_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) account_pins:
+        Option<std::collections::BTreeMap<String, jcode_provider_core::AccountPin>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) allow_account_failover: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -121,6 +124,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.omitted_response_after != current.omitted_response_after
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method
+        || prev.account_pins != current.account_pins
         || prev.allow_account_failover != current.allow_account_failover
         || prev.allow_model_fallback != current.allow_model_fallback
         || prev.reasoning_effort != current.reasoning_effort
