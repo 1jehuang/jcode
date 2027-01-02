@@ -7,6 +7,19 @@ pub(super) fn line_plain_text(line: &Line<'_>) -> String {
         .collect()
 }
 
+pub(super) fn push_link_url(
+    spans: &mut Vec<Span<'static>>,
+    table_cell: Option<&mut String>,
+    url: &str,
+) {
+    let suffix = format!(" ({url})");
+    if let Some(cell) = table_cell {
+        cell.push_str(&suffix);
+    } else {
+        spans.push(Span::styled(suffix, Style::default().fg(md_dim_color())));
+    }
+}
+
 pub fn extract_copy_targets_from_rendered_lines(lines: &[Line<'static>]) -> Vec<RawCopyTarget> {
     let mut targets = Vec::new();
 
