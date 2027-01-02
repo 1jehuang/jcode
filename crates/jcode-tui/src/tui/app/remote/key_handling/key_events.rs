@@ -379,6 +379,11 @@ async fn handle_key_with_origin(
         app.toggle_centered_mode();
         return Ok(());
     }
+    if app.scroll_keys.is_to_bottom(code, modifiers) {
+        app.jump_to_chat_bottom();
+        return Ok(());
+    }
+
     app.normalize_diagram_state();
     let diagram_available = app.diagram_available();
     if app.handle_diagram_focus_key(code, modifiers, diagram_available) {
