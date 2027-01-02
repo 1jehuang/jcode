@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn focused_query_keeps_user_text_after_inline_reminder() -> Result<()> {
+    let _lock = jcode::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let query =
+        focus_query("Assistant:\nold\n<system-reminder>hidden</system-reminder>\nUser:\nnew");
+    assert_eq!(query, "new\nold\nnew");
+    Ok(())
+}
+
 pub(super) fn precision_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
     let denom = ranked.len().min(k);
     if denom == 0 {
