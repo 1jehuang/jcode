@@ -75,15 +75,6 @@ pub(super) async fn create_headless_session(
         registry.register_selfdev_tools().await;
     }
 
-    registry
-        .register_mcp_tools_for_dir(
-            None,
-            mcp_pool,
-            Some("headless".to_string()),
-            working_dir.clone(),
-        )
-        .await;
-
     let working_dir_string = working_dir
         .as_ref()
         .map(|dir| dir.to_string_lossy().into_owned());
@@ -107,6 +98,7 @@ pub(super) async fn create_headless_session(
         new_agent.set_session_provider_key(selection.provider_key.clone());
     }
     let client_session_id = new_agent.session_id().to_string();
+    let registry = new_agent.registry().clone();
 
     if let Some(model) = selection.model {
         // Build a model-switch request that preserves the coordinator's auth
@@ -203,6 +195,15 @@ pub(super) async fn create_headless_session(
         report_back_to_session_id,
     )
     .await?;
+    registry
+        .register_mcp_tools_for_dir(
+            None,
+            mcp_pool,
+            Some(client_session_id.clone()),
+            working_dir.clone(),
+        )
+        .await;
+
     Ok(serde_json::json!({
         "session_id": client_session_id,
         "working_dir": working_dir,
