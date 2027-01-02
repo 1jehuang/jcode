@@ -146,6 +146,7 @@ async fn running_loop_observes_enable_edit_without_cache_invalidation() {
 #[derive(Clone, Default)]
 struct StreamingTestProvider {
     responses: Arc<StdMutex<VecDeque<Vec<StreamEvent>>>>,
+    seen_tools: Arc<StdMutex<Vec<Vec<String>>>>,
 }
 
 impl StreamingTestProvider {
@@ -182,10 +183,14 @@ impl Provider for StreamingTestProvider {
     async fn complete(
         &self,
         _messages: &[Message],
-        _tools: &[ToolDefinition],
+        tools: &[ToolDefinition],
         _system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        self.seen_tools
+            .lock()
+            .unwrap()
+            .push(tools.iter().map(|tool| tool.name.clone()).collect());
         let events = self
             .responses
             .lock()
@@ -275,6 +280,7 @@ async fn spawn_target_creates_one_child_session_and_runs_task() {
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
 
     let provider = StreamingTestProvider::default();
+    let seen_tools = Arc::clone(&provider.seen_tools);
     provider.queue_response(vec![
         StreamEvent::TextDelta("Spawned session handled task.".to_string()),
         StreamEvent::MessageEnd { stop_reason: None },
@@ -328,4 +334,69 @@ async fn spawn_target_creates_one_child_session_and_runs_task() {
                 .content_preview()
                 .contains("Spawned session handled task.")
     }));
+
+    let seen = seen_tools.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty(),
+        "spawned scheduled task should have issued a model request"
+    );
+    for tools in &seen {
+        assert!(
+            tools.iter().any(|name| name == "mcp"),
+            "spawned scheduled session must expose the mcp management tool like an interactive session; got: {tools:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dead_session_scheduled_task_exposes_mcp_tool() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let _runtime_dir = EnvVarGuard::set_path("JCODE_RUNTIME_DIR", temp.path());
+
+    let provider = StreamingTestProvider::default();
+    let seen_tools = Arc::clone(&provider.seen_tools);
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("Resumed session handled task.".to_string()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let provider: Arc<dyn Provider> = Arc::new(provider);
+
+    let mut session = Session::create(None, Some("Dead scheduled target".to_string()));
+    session.save().expect("save target session");
+    let item = ScheduledItem {
+        id: "sched_dead_session_test".to_string(),
+        scheduled_for: chrono::Utc::now(),
+        context: "Resume task".to_string(),
+        priority: Priority::Normal,
+        target: ScheduleTarget::Session {
+            session_id: session.id.clone(),
+        },
+        created_by_session: session.id.clone(),
+        created_at: chrono::Utc::now(),
+        working_dir: None,
+        task_description: Some("Resume task".to_string()),
+        relevant_files: vec![],
+        git_branch: None,
+        additional_context: None,
+    };
+
+    let runner = AmbientRunnerHandle::new(Arc::new(crate::safety::SafetySystem::new()));
+    runner
+        .deliver_scheduled_direct_item(&provider, &item)
+        .await
+        .expect("dead session should resume for a scheduled task");
+
+    let seen = seen_tools.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty(),
+        "resumed scheduled task should have issued a model request"
+    );
+    for tools in &seen {
+        assert!(
+            tools.iter().any(|name| name == "mcp"),
+            "resumed scheduled session must expose the mcp management tool like an interactive session; got: {tools:?}"
+        );
+    }
 }

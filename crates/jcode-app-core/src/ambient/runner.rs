@@ -24,7 +24,7 @@ use crate::tool::ambient as ambient_tools;
 use chrono::Utc;
 use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource};
 use std::sync::Arc;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, OnceCell, RwLock};
 
 const MAX_IDLE_POLL_SECS: u64 = 30;
 
@@ -60,10 +60,19 @@ struct AmbientRunnerInner {
     /// Soft interrupt queue for the currently-running ambient agent (if any).
     /// Telegram replies push messages here so they arrive mid-cycle.
     active_cycle_queue: RwLock<Option<(String, SoftInterruptQueue)>>,
+    /// Shared MCP server pool, shared with the server and initialized lazily.
+    mcp_pool: Arc<OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
 }
 
 impl AmbientRunnerHandle {
     pub fn new(safety: Arc<SafetySystem>) -> Self {
+        Self::with_mcp_pool(safety, Arc::new(OnceCell::new()))
+    }
+
+    pub fn with_mcp_pool(
+        safety: Arc<SafetySystem>,
+        mcp_pool: Arc<OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
+    ) -> Self {
         let state = AmbientState::load().unwrap_or_default();
         Self {
             inner: Arc::new(AmbientRunnerInner {
@@ -76,8 +85,17 @@ impl AmbientRunnerHandle {
                 notifier: NotificationDispatcher::new(),
                 active_user_sessions: RwLock::new(0),
                 active_cycle_queue: RwLock::new(None),
+                mcp_pool,
             }),
         }
+    }
+
+    async fn shared_mcp_pool(&self) -> Arc<crate::mcp::SharedMcpPool> {
+        self.inner
+            .mcp_pool
+            .get_or_init(|| async { Arc::new(crate::mcp::SharedMcpPool::from_default_config()) })
+            .await
+            .clone()
     }
 
     /// Nudge the ambient loop to check sooner (e.g., after session close/crash).
@@ -399,6 +417,14 @@ impl AmbientRunnerHandle {
         if session.is_canary {
             registry.register_selfdev_tools().await;
         }
+        registry
+            .register_mcp_tools_for_dir(
+                None,
+                Some(self.shared_mcp_pool().await),
+                Some(session_id.to_string()),
+                session.working_dir.clone().map(std::path::PathBuf::from),
+            )
+            .await;
 
         let mut agent = Agent::new(cycle_provider, registry);
         agent.set_debug(session.is_debug);
@@ -473,11 +499,20 @@ impl AmbientRunnerHandle {
         let child_session_id = child.id.clone();
         let child_is_canary = child.is_canary;
         let child_is_debug = child.is_debug;
+        let child_working_dir = child.working_dir.clone().map(std::path::PathBuf::from);
         let cycle_provider = provider.fork();
         let registry = tool::Registry::new(cycle_provider.clone()).await;
         if child_is_canary {
             registry.register_selfdev_tools().await;
         }
+        registry
+            .register_mcp_tools_for_dir(
+                None,
+                Some(self.shared_mcp_pool().await),
+                Some(child_session_id.clone()),
+                child_working_dir,
+            )
+            .await;
 
         let mut agent = Agent::new_with_session(cycle_provider, registry, child, None);
         agent.set_debug(child_is_debug);
