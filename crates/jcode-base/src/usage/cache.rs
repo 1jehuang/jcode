@@ -10,9 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-/// Shared Anthropic usage cache used by the info widget, `/usage`, and
-/// multi-account fallback logic so they don't hammer the same endpoint through
-/// separate code paths.
+/// Share Anthropic probes across the info widget, `/usage`, and account fallback.
 static ANTHROPIC_USAGE_CACHE: OnceLock<Mutex<HashMap<String, UsageData>>> = OnceLock::new();
 
 static OPENAI_USAGE_GENERATION: AtomicU64 = AtomicU64::new(0);

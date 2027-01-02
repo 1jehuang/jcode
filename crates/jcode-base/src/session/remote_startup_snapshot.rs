@@ -32,6 +32,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) route_api_method: Option<String>,
     #[serde(default)]
+    pub(super) account_pins: BTreeMap<String, jcode_provider_core::AccountPin>,
+    #[serde(default)]
     pub(super) allow_account_failover: bool,
     #[serde(default)]
     pub(super) allow_model_fallback: bool,
@@ -93,6 +95,7 @@ impl Session {
         session.provider_key = snapshot.provider_key;
         session.model = snapshot.model;
         session.route_api_method = snapshot.route_api_method;
+        session.account_pins = snapshot.account_pins;
         session.allow_account_failover = snapshot.allow_account_failover;
         session.allow_model_fallback = snapshot.allow_model_fallback;
         session.reasoning_effort = snapshot.reasoning_effort;

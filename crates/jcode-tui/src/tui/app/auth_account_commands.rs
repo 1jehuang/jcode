@@ -1,4 +1,7 @@
 use super::*;
+#[path = "auth_account_rename.rs"]
+mod rename;
+use rename::parse_rename_names;
 
 pub(crate) fn handle_auth_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/auth" {
@@ -229,9 +232,7 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
         }));
     }
 
-    let mut parts = rest.split_whitespace();
-    let first = parts.next()?;
-    let remainder = parts.collect::<Vec<_>>().join(" ");
+    let (first, remainder) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let remainder = remainder.trim();
 
     match first {
@@ -298,9 +299,9 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
             }));
         }
 
-        let mut provider_parts = remainder.split_whitespace();
-        let subcommand = provider_parts.next().unwrap_or_default();
-        let value = provider_parts.collect::<Vec<_>>().join(" ");
+        let (subcommand, value) = remainder
+            .split_once(char::is_whitespace)
+            .unwrap_or((remainder, ""));
         let value = value.trim();
 
         let parsed = match subcommand {
@@ -337,6 +338,17 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
                 AccountCommand::Switch {
                     provider_id: provider.id.to_string(),
                     label: value.to_string(),
+                }
+            }
+            "rename" if matches!(provider.id, "claude" | "openai") => {
+                let (label, new_label) = match parse_rename_names(value) {
+                    Ok(names) => names,
+                    Err(error) => return Some(Err(error)),
+                };
+                AccountCommand::Rename {
+                    provider_id: provider.id.into(),
+                    label,
+                    new_label,
                 }
             }
             "remove" | "rm" | "delete" => {
@@ -534,6 +546,11 @@ pub(crate) fn execute_account_command_local(app: &mut App, command: AccountComma
                 provider_id
             ))),
         },
+        AccountCommand::Rename {
+            provider_id,
+            label,
+            new_label,
+        } => rename::rename_account_local(app, &provider_id, &label, &new_label),
         AccountCommand::SetDefaultProvider(provider) => {
             save_default_provider_setting(app, provider.as_deref())
         }
@@ -576,7 +593,9 @@ pub(crate) async fn execute_account_command_remote(
     if !crate::tui::is_ssh_remote()
         && !matches!(
             &command,
-            AccountCommand::Switch { .. } | AccountCommand::SwitchShorthand { .. }
+            AccountCommand::Switch { .. }
+                | AccountCommand::SwitchShorthand { .. }
+                | AccountCommand::Rename { .. }
         )
     {
         match command {
@@ -603,6 +622,19 @@ pub(crate) async fn execute_account_command_remote(
         return Ok(());
     }
     match command {
+        AccountCommand::Rename {
+            provider_id,
+            label,
+            new_label,
+        } => {
+            remote
+                .runtime_command(
+                    "ssh_account",
+                    vec!["rename".into(), provider_id, label, new_label],
+                )
+                .await?;
+            app.set_status_notice("Account rename requested");
+        }
         AccountCommand::OpenOverlay { provider_filter } => {
             app.open_remote_account_picker(provider_filter.as_deref());
             remote.poll_account_usage().await?;
@@ -1134,123 +1166,5 @@ mod diagnostics;
 use diagnostics::render_auth_doctor_markdown;
 use diagnostics::render_provider_settings_markdown;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn masked_targets_require_a_unique_match() {
-        let login = |label: &str, email: &str| crate::auth::account_pool::OAuthLogin {
-            provider: "openai",
-            label: label.into(),
-            email: Some(email.into()),
-            active: false,
-        };
-        let accounts = [
-            login("openai-fox", "alice@example.org"),
-            login("openai-otter", "anne@example.org"),
-        ];
-        let tag = "a***e@example.org";
-        assert!(unique_target(&accounts, None, tag).is_none());
-        assert!(unique_target(&accounts[..1], Some("claude"), tag).is_none());
-        assert_eq!(
-            unique_target(&accounts[..1], Some("openai"), tag)
-                .unwrap()
-                .label,
-            "openai-fox"
-        );
-    }
-
-    #[test]
-    fn parse_account_doctor_subcommands() {
-        assert!(matches!(
-            parse_account_command("/account doctor"),
-            Some(Ok(AccountCommand::Doctor { provider_id: None }))
-        ));
-        assert!(matches!(
-            parse_account_command("/account openai doctor"),
-            Some(Ok(AccountCommand::Doctor { provider_id: Some(provider_id) })) if provider_id == "openai"
-        ));
-    }
-
-    #[test]
-    fn parse_native_jcode_account_actions() {
-        assert!(matches!(
-            parse_account_command("/account jcode login"),
-            Some(Ok(AccountCommand::Login { provider_id })) if provider_id == "jcode"
-        ));
-        assert!(matches!(
-            parse_account_command("/account jcode status"),
-            Some(Ok(AccountCommand::JcodeStatus))
-        ));
-        assert!(matches!(
-            parse_account_command("/account jcode manage"),
-            Some(Ok(AccountCommand::JcodeManage))
-        ));
-        assert!(matches!(
-            parse_account_command("/account jcode logout"),
-            Some(Ok(AccountCommand::JcodeLogout))
-        ));
-    }
-
-    #[test]
-    fn parse_account_command_requires_a_token_boundary() {
-        assert!(
-            parse_account_command("/accounting").is_none(),
-            "/accounting must not be parsed as /account with label `ing`"
-        );
-        assert!(matches!(
-            parse_account_command("/accounts"),
-            Some(Ok(AccountCommand::OpenOverlay {
-                provider_filter: None
-            }))
-        ));
-    }
-
-    #[test]
-    fn named_provider_login_does_not_discard_label() {
-        assert!(
-            matches!(parse_account_command("/account openai login work team"), Some(Ok(AccountCommand::Add { provider_id, label: Some(label) })) if provider_id == "openai" && label == "work team")
-        );
-    }
-
-    #[test]
-    fn ssh_account_runtime_arguments_preserve_labels_and_clear_values() {
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::Remove {
-                provider_id: "openai".into(),
-                label: "work confirm".into()
-            })
-            .unwrap(),
-            vec!["remove", "openai", "work confirm"]
-        );
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::SetDefaultModel(None)).unwrap(),
-            vec!["default-model", "clear"]
-        );
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::SetOpenAiFast(true)).unwrap(),
-            vec!["openai", "fast", "on"]
-        );
-        assert_eq!(
-            ssh_account_runtime_args(&AccountCommand::Doctor { provider_id: None }).unwrap(),
-            vec!["doctor"]
-        );
-        assert!(
-            ssh_account_runtime_args(&AccountCommand::Add {
-                provider_id: "openai".into(),
-                label: Some("work".into())
-            })
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn render_auth_doctor_markdown_includes_recovery_steps() {
-        let _guard = crate::storage::lock_test_env();
-        let markdown = render_auth_doctor_markdown(Some("openai"));
-        assert!(markdown.contains("OpenAI (openai)"));
-        assert!(markdown.contains("Next steps"));
-        assert!(markdown.contains("jcode login --provider openai"));
-        assert!(markdown.contains("Review current state: jcode auth status --json"));
-    }
-}
+#[path = "auth_account_commands/tests.rs"]
+mod tests;

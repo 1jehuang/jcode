@@ -23,6 +23,8 @@ pub use debug_events::{DebugEvent, DebugMessage};
 #[path = "backend_protocol_io.rs"]
 mod protocol_io;
 
+mod route_selection;
+
 use crate::protocol::{AuthChanged, FeatureToggle, HistoryBase, Request, ServerEvent};
 use crate::server;
 use crate::transport::{Stream, WriteHalf};

@@ -115,17 +115,16 @@ fn account_routing_fixture(
     AccountRoutingFixtureCleanup,
 ) {
     let provider = test_multi_provider_with_openai();
-    let labels = ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"];
-    // Import named logins explicitly. New-login allocation generates numbered IDs.
-    let template = auth::codex::list_accounts().unwrap().remove(0);
-    auth::codex::save_auth_file(&auth::codex::JcodeOpenAiAuthFile {
-        active_openai_account: Some(labels[0].into()),
-        openai_accounts: labels.iter().map(|label| auth::codex::OpenAiAccount {
-            label: (*label).into(),
-            ..template.clone()
-        }).collect(),
-    }).unwrap();
-    for label in labels {
+    for label in ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"] {
+        let assigned = auth::codex::upsert_account_from_tokens(
+            label,
+            "fake-access",
+            "fake-refresh",
+            None,
+            None,
+        )
+        .expect("save fixture login");
+        auth::codex::rename_account(&assigned, label).unwrap();
         auth::codex::set_active_account_override(Some(label.into()));
         clear_provider_unavailable_for_account("openai");
     }
@@ -703,8 +702,9 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let runtime = enter_test_runtime();
         let _guard = runtime.enter();
         let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
-        for label in ["claude-1", "claude-2", "claude-3"] {
-            auth::claude::upsert_account(auth::claude::AnthropicAccount {
+        for label in ["claude-otter", "claude-fox", "claude-panda"] {
+            let assigned = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                record_id: None,
                 label: label.into(),
                 access: "access".into(),
                 refresh: "refresh".into(),
@@ -714,12 +714,13 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
                 scopes: vec![],
             })
             .unwrap();
+            auth::claude::rename_account(&assigned, label).unwrap();
             models::clear_claude_provider_unavailability_for_account_label(Some(label));
         }
-        auth::claude::set_active_account_override(Some("claude-1".into()));
+        auth::claude::set_active_account_override(Some("claude-otter".into()));
         let pool = crate::auth::account_pool::AccountPool {
-            members: vec!["claude:claude-1".into(), "claude:claude-2".into()],
-            excluded: vec!["claude:claude-3".into()],
+            members: vec!["claude:claude-otter".into(), "claude:claude-fox".into()],
+            excluded: vec!["claude:claude-panda".into()],
             ..Default::default()
         };
         pool.save().unwrap();
@@ -731,7 +732,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             mode: Mutex::new(CredentialMode::Auto),
         });
         *provider.anthropic.write().unwrap() = Some(original.clone());
-        let _quota = LoginQuota("claude-1");
+        let _quota = LoginQuota("claude-otter");
         let reset = (chrono::Utc::now().timestamp() + 7200).to_string();
         let mut headers = reqwest::header::HeaderMap::new();
         for (name, value) in [
@@ -742,7 +743,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         ] {
             headers.insert(name, value.parse().unwrap());
         }
-        crate::usage::record_anthropic_response_limits("access", Some("claude-1"), &headers);
+        crate::usage::record_anthropic_response_limits("access", Some("claude-otter"), &headers);
         provider
             .bind_auto_account_for_request(ActiveProvider::Claude)
             .unwrap();
@@ -750,11 +751,11 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             provider
                 .selected_account_for_provider(ActiveProvider::Claude)
                 .as_deref(),
-            Some("claude-2")
+            Some("claude-fox")
         );
         assert_eq!(
             auth::claude::active_account_label().as_deref(),
-            Some("claude-1")
+            Some("claude-otter")
         );
         assert_eq!(original.credential_mode(), CredentialMode::Auto);
         original.set_credential_mode(CredentialMode::OAuth).unwrap();
@@ -767,7 +768,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             provider
                 .selected_account_for_provider(ActiveProvider::Claude)
                 .as_deref(),
-            Some("claude-2")
+            Some("claude-fox")
         );
         assert_eq!(original.oauth_account_label(), None);
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
@@ -920,9 +921,6 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             use futures::StreamExt;
-            // A recovered earlier pool member is eligible too. Give the intended
-            // alternative actual headroom rather than assuming cyclic slot order.
-            let _quota = reported_usage("openai-panda", 0.2, 0.3);
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
                 bind_fixture_account(
@@ -931,6 +929,10 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                     "openai-fox",
                     &[("openai-fox", "429 quota exhausted")],
                 );
+                // A recovered earlier pool member is eligible too. Give the intended
+                // alternative actual headroom rather than assuming cyclic slot order.
+                // Report it after the fixture has saved the logins.
+                let _quota = reported_usage("openai-panda", 0.2, 0.3);
                 let sibling = provider.fork();
                 let result = if split {
                     provider
@@ -987,27 +989,38 @@ fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             let provider = test_multi_provider_with_openai();
-            let personal = auth::codex::upsert_account_from_tokens("personal", "a", "ra", None, None).unwrap();
-            let work = auth::codex::upsert_account_from_tokens("work", "b", "rb", None, None).unwrap();
+            let personal =
+                auth::codex::upsert_account_from_tokens("personal", "a", "ra", None, None).unwrap();
+            let work =
+                auth::codex::upsert_account_from_tokens("work", "b", "rb", None, None).unwrap();
             bind_fixture_account(&provider, &Arc::new(Mutex::new(Vec::new())), &work, &[]);
-            models::persist_openai_model_catalog_for_scope(&personal, &models::OpenAIModelCatalog {
-                available_models: vec!["gpt-5.4".into()],
-                context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
-                ..Default::default()
-            });
+            models::persist_openai_model_catalog_for_scope(
+                &personal,
+                &models::OpenAIModelCatalog {
+                    available_models: vec!["gpt-5.4".into()],
+                    context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
+                    ..Default::default()
+                },
+            );
             let mut pool = crate::auth::account_pool::AccountPool::default();
-            pool.members = vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()];
+            pool.members = vec![
+                format!("openai:{personal}"),
+                format!("openai:{work}"),
+                "openai-api".into(),
+            ];
             for key in pool.members.clone() {
                 pool.set_priority(&key, 0);
             }
             pool.save().unwrap();
-            let prompt = provider.cross_provider_pool_prompt(
-                ActiveProvider::OpenAI,
-                ActiveProvider::OpenAI,
-                "OAuth usage exhausted".into(),
-                0,
-                0,
-            ).expect("available pooled credential");
+            let prompt = provider
+                .cross_provider_pool_prompt(
+                    ActiveProvider::OpenAI,
+                    ActiveProvider::OpenAI,
+                    "OAuth usage exhausted".into(),
+                    0,
+                    0,
+                )
+                .expect("available pooled credential");
             assert_eq!(
                 prompt.target_route,
                 Some(format!("openai-oauth@{personal}:gpt-5.4"))

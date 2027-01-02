@@ -306,6 +306,7 @@ mod usage_cards;
 fn test_show_accounts_includes_masked_email_column() {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let accounts = vec![crate::auth::claude::AnthropicAccount {
+        record_id: None,
         label: "work".to_string(),
         access: "acc".to_string(),
         refresh: "ref".to_string(),
@@ -348,6 +349,7 @@ fn test_account_openai_command_opens_account_picker() {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "work".to_string(),
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -410,6 +412,7 @@ fn test_account_picker_marks_routed_session_login_not_global_last_account() {
         for label in ["personal", "work"] {
             labels.push(
                 crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+                    record_id: None,
                     label: label.into(),
                     access_token: "acc".into(),
                     refresh_token: "ref".into(),
@@ -468,6 +471,7 @@ fn test_account_picker_includes_all_configured_credentials_even_excluded_and_man
         crate::env::set_var("COPILOT_GITHUB_TOKEN", "picker-test-secret-device-token");
         crate::env::set_var("GROQ_API_KEY", "picker-test-secret-compatible-key");
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "work".into(),
             access_token: "picker-test-secret-oauth-access".into(),
             refresh_token: "picker-test-secret-oauth-refresh".into(),
@@ -715,6 +719,7 @@ fn test_account_command_opens_account_picker() {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+            record_id: None,
             label: "claude-1".to_string(),
             access: "claude_acc".to_string(),
             refresh: "claude_ref".to_string(),
@@ -726,6 +731,7 @@ fn test_account_command_opens_account_picker() {
         .unwrap();
 
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "work".to_string(),
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -803,6 +809,7 @@ fn test_account_picker_supports_arrow_and_vim_navigation() {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "first".to_string(),
             access_token: "acc1".to_string(),
             refresh_token: "ref1".to_string(),
@@ -813,6 +820,7 @@ fn test_account_picker_supports_arrow_and_vim_navigation() {
         })
         .unwrap();
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "second".to_string(),
             access_token: "acc2".to_string(),
             refresh_token: "ref2".to_string(),
@@ -871,6 +879,7 @@ fn test_account_picker_preview_from_input_filters_accounts() {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "first".to_string(),
             access_token: "acc1".to_string(),
             refresh_token: "ref1".to_string(),
@@ -881,6 +890,7 @@ fn test_account_picker_preview_from_input_filters_accounts() {
         })
         .unwrap();
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "second".to_string(),
             access_token: "acc2".to_string(),
             refresh_token: "ref2".to_string(),
@@ -928,6 +938,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+            record_id: None,
             label: "claude-1".to_string(),
             access: "claude_acc".to_string(),
             refresh: "claude_ref".to_string(),
@@ -938,6 +949,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
         })
         .unwrap();
         crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: "openai-1".to_string(),
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -993,6 +1005,7 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
         let openai_emails = ["openai.personal@example.com", "openai.work@example.com"];
         for (index, email) in claude_emails.iter().enumerate() {
             crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+                record_id: None,
                 label: format!("claude-{}", index + 1),
                 access: "access".to_string(),
                 refresh: "refresh".to_string(),
@@ -1005,6 +1018,7 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
         }
         for (index, email) in openai_emails.iter().enumerate() {
             crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+                record_id: None,
                 label: format!("openai-{}", index + 1),
                 access_token: "access".to_string(),
                 refresh_token: "refresh".to_string(),
@@ -1093,10 +1107,9 @@ fn test_account_switch_shorthand_switches_openai_account_by_label() {
     with_temp_jcode_home(|| {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        // `account_store::upsert_account` ignores the requested label for a new
-        // account and assigns its own canonical one (`openai-<animal>`), so the
-        // switch has to use the label it actually returns.
+        // Use the canonical label assigned on insert.
         let open_account = |account_id: &str, email: &str| crate::auth::codex::OpenAiAccount {
+            record_id: None,
             label: String::new(),
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
