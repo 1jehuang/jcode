@@ -41,3 +41,37 @@ fn expanded_diff_rows_preserve_source_and_align_continuations() {
     assert_eq!(reconstructed, source);
     assert_eq!(rows[0].spans[1].style.fg, Some(diff_add_color()));
 }
+
+#[test]
+fn collapsed_diff_keeps_tab_indentation_and_fits_narrow_rows() {
+    let new_string: String = (0..14).map(|i| format!("\tv{i}\n")).collect();
+    let msg = DisplayMessage {
+        role: "tool".into(),
+        content: "Edited Makefile".into(),
+        tool_calls: Vec::new(),
+        duration_secs: None,
+        title: None,
+        tool_data: Some(crate::message::ToolCall {
+            id: "collapsed_tabs".into(),
+            name: "edit".into(),
+            input: serde_json::json!({
+                "file_path": "Makefile",
+                "old_string": "",
+                "new_string": new_string,
+            }),
+            intent: None,
+            thought_signature: None,
+        }),
+    };
+    let lines = crate::tui::app::tests::with_temp_jcode_home(|| {
+        render_tool_message(&msg, 20, crate::config::DiffDisplayMode::Inline)
+    });
+    let rows: Vec<_> = lines
+        .iter()
+        .filter(|line| extract_line_text(line).contains('│'))
+        .collect();
+    assert_eq!(rows.len(), 13, "{lines:?}");
+    assert!(rows.iter().all(|row| row.width() < 20), "{rows:?}");
+    assert!(extract_line_text(rows[0]).ends_with("    v0"), "{rows:?}");
+    assert!(extract_line_text(rows[6]).ends_with('…'), "{rows:?}");
+}
