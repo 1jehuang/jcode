@@ -228,6 +228,13 @@ impl Tool for ApplyPatchTool {
                                 if let Some(parent) = dest_resolved.parent() {
                                     tokio::fs::create_dir_all(parent).await?;
                                 }
+                                if is_same_file(&resolved, &dest_resolved) {
+                                    results.push(format!(
+                                        "✗ {}: not changed, {} is the same file",
+                                        path, dest
+                                    ));
+                                    continue;
+                                }
                                 let dest_existed = dest_resolved.exists();
                                 let dest_old = tokio::fs::read_to_string(&dest_resolved).await.ok();
                                 tokio::fs::write(&dest_resolved, &new_contents).await?;
@@ -463,6 +470,18 @@ fn build_file_touch_preview(diff: &str) -> Option<String> {
     }
 
     Some(preview)
+}
+
+/// A move writes the destination and then deletes the source, which would
+/// delete the only copy when both paths lead to one file.
+fn is_same_file(source: &Path, destination: &Path) -> bool {
+    match (
+        std::fs::canonicalize(source),
+        std::fs::canonicalize(destination),
+    ) {
+        (Ok(source), Ok(destination)) => source == destination,
+        _ => false,
+    }
 }
 
 async fn apply_update_chunks(path: &Path, chunks: &[UpdateFileChunk]) -> Result<(String, String)> {

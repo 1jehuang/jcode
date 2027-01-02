@@ -300,6 +300,66 @@ async fn apply_patch_refuses_to_delete_a_protected_path() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn moving_a_file_onto_itself_keeps_it() {
+    struct Home(Option<std::ffi::OsString>);
+    impl Drop for Home {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(old) => crate::env::set_var("JCODE_HOME", old),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = Home(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "old\n").unwrap();
+    let mut destinations = vec!["file", "./file", "new/../file"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&file, dir.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("dir")).unwrap();
+        destinations.extend(["link", "dir/file"]);
+    }
+    if dir.path().join("FILE").exists() {
+        // The disk ignores case.
+        destinations.push("FILE");
+    }
+    for destination in destinations {
+        let patch = format!(
+            "*** Begin Patch\n*** Update File: file\n*** Move to: {destination}\n@@\n-old\n+new\n*** End Patch"
+        );
+        let output = ApplyPatchTool
+            .execute(
+                json!({ "patch_text": patch }),
+                ToolContext {
+                    session_id: "patch-self-move".to_string(),
+                    message_id: "m".to_string(),
+                    tool_call_id: "c".to_string(),
+                    working_dir: Some(dir.path().to_path_buf()),
+                    stdin_request_tx: None,
+                    graceful_shutdown_signal: None,
+                    execution_mode: crate::tool::ToolExecutionMode::Direct,
+                },
+            )
+            .await
+            .unwrap()
+            .output;
+        assert!(output.starts_with("✗ file:"), "{destination}: {output}");
+        assert_eq!(
+            std::fs::read_to_string(&file).ok().as_deref(),
+            Some("old\n"),
+            "{destination}: {output}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn apply_patch_still_deletes_ordinary_files() {
     // The guard must not break the tool's normal job.
     let temp = tempfile::tempdir().expect("temp dir");
