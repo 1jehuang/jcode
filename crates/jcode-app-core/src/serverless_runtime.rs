@@ -178,58 +178,6 @@ struct RoutingSnapshot {
 }
 
 impl ByokTenantProvider {
-    fn cache_key(&self) -> Option<String> {
-        self.cache_key
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn note_served(&self, account_key: &str) {
-        *self
-            .served_account
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(account_key.to_string());
-    }
-
-    async fn record_success(&self, route: &jcode_provider_core::VaultAccountRoute, started: u64) {
-        self.note_served(&route.account_key);
-        // A stream already exists. Failed affinity bookkeeping must not
-        // discard it or turn it into a retryable inference error.
-        if self
-            .routing_state
-            .update(|state| state.mark_success(route, started))
-            .await
-            .is_err()
-        {
-            crate::logging::warn("Could not save tenant account health after accepted inference");
-        }
-    }
-
-    async fn record_failure(
-        &self,
-        route: &jcode_provider_core::VaultAccountRoute,
-        error: &anyhow::Error,
-    ) -> Result<routing::RoutingState> {
-        let observed = routing::now_unix_ms();
-        // Transport retry hints and account-wide plan resets are not
-        // interchangeable. Only the provider's structured denial establishes
-        // a quota reset, which can be hours or days away.
-        let reset = jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error);
-        let until = reset.unwrap_or_else(|| {
-            observed.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
-        });
-        self.routing_state
-            .update(|state| {
-                if let Some(reset) = reset {
-                    state.mark_exhausted(route, reset, observed);
-                } else {
-                    state.mark_unavailable(route, until, observed);
-                }
-            })
-            .await
-    }
-
     async fn complete_on_snapshot(
         &self,
         snapshot: Option<&RoutingSnapshot>,
@@ -284,6 +232,14 @@ impl ByokTenantProvider {
                     )
                     .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
             })
+        });
+        // Only the submitting login can request live renewal. A higher-ranked
+        // sibling may have an expired vault copy that the relay cannot repair.
+        let renewal_source = automatic_source.as_ref().filter(|_| {
+            revision_pin.is_none()
+                && exact
+                    .as_ref()
+                    .is_some_and(|r| r.oauth == Some(true) && r.label.is_some())
         });
         if let Some(exact) = exact.filter(|_| automatic_candidates.is_none()) {
             // Without a manifest we cannot prove an account is missing. Never
@@ -372,11 +328,24 @@ impl ByokTenantProvider {
                 // sent no prompt. Stay in the already authorized, ranked pool.
                 // Never infer this from a provider response or retry a turn.
                 Err(error)
-                    if can_skip_renewal
-                        && error.downcast_ref() == Some(&VaultRouteError::RenewalUnavailable) =>
+                    if error.downcast_ref() == Some(&VaultRouteError::RenewalUnavailable) =>
                 {
-                    last_error.get_or_insert(error);
-                    continue;
+                    if can_skip_renewal {
+                        last_error.get_or_insert(error);
+                        continue;
+                    }
+                    // Before any model attempt, fall back only to the original
+                    // eligible OAuth login, never to an intervening metered key.
+                    if last_error.is_none()
+                        && let Some(original) = renewal_source
+                        && original.account_key != route.account_key
+                    {
+                        candidates.retain(|c| c.account_key == original.account_key);
+                        if !candidates.is_empty() {
+                            continue;
+                        }
+                    }
+                    return Err(error);
                 }
                 Err(error) if error.is::<VaultRouteError>() => return Err(error),
                 Err(error) => return Err(last_error.unwrap_or(error)),
