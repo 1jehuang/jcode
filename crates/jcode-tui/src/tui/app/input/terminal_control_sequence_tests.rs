@@ -97,6 +97,44 @@ fn strips_late_osc_color_replies() {
     );
 }
 
+#[test]
+fn strips_st_terminator_arriving_after_reply_body() {
+    use super::insert_input_text;
+    let mut app = crate::tui::app::tests::create_test_app();
+    for ch in "]11;rgb:3030/3434/4646".chars() {
+        insert_input_text(&mut app, &ch.to_string());
+    }
+    assert_eq!(app.input, "");
+    insert_input_text(&mut app, "\\");
+    assert_eq!(app.input, "");
+    insert_input_text(&mut app, "\\");
+    assert_eq!(app.input, "\\");
+    insert_input_text(&mut app, "ok");
+    assert_eq!(app.input, "\\ok");
+}
+
+#[test]
+fn bel_terminated_reply_does_not_swallow_next_user_backslash() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = crate::tui::app::tests::create_test_app();
+    for ch in "]11;rgb:3030/3434/4646".chars() {
+        app.handle_key_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    assert_eq!(app.input, "");
+
+    // BEL terminates the reply as Ctrl+G; the default scroll-bookmark shortcut
+    // consumes it without calling the composer insertion helper.
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+    assert_eq!(app.input, "");
+
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE));
+    assert_eq!(app.input, "\\");
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    assert_eq!(app.input, "\\ok");
+}
+
 /// Non-suspicious text must not be reallocated.
 #[test]
 fn borrows_when_nothing_to_strip() {
