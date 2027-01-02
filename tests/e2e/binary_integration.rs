@@ -59,7 +59,7 @@ async fn binary_integration_independent_claude() -> Result<()> {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
-        output.status.success() || stdout.contains("test") || stderr.contains("Claude"),
+        output.status.success(),
         "Binary should run successfully. stdout: {}, stderr: {}",
         stdout,
         stderr
@@ -91,13 +91,8 @@ async fn binary_integration_openai_provider() -> Result<()> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    // Check either success or identifiable OpenAI response
-    let has_response = stdout.to_lowercase().contains("openai")
-        || stdout.to_lowercase().contains("ok")
-        || stderr.contains("OpenAI");
-
     assert!(
-        output.status.success() || has_response,
+        output.status.success(),
         "OpenAI provider should work. stdout: {}, stderr: {}",
         stdout,
         stderr
