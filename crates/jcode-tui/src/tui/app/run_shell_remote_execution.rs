@@ -59,6 +59,16 @@ impl App {
         remote_working_dir: Option<String>,
         mut initial_connection: Option<Box<crate::tui::backend::RemoteConnection>>,
     ) -> Result<RunResult> {
+        // Lazy construction: `then` defers building the guard until the
+        // condition holds, so Drop (the idle emission) cannot fire when the
+        // OSC channel is disabled or this is a replay session.
+        let _exit_osc_idle: Option<ExitStatusOscIdle> =
+            (crate::config::config().terminal_status_osc9
+                    && !self.is_replay
+                    // Native iTerm2 turns OSC 9 payloads into desktop
+                    // notifications; only herdr panes consume the channel.
+                    && jcode_core::console::osc9_status_channel_active())
+            .then(|| ExitStatusOscIdle);
         if crate::tui::is_ssh_remote() {
             self.session.working_dir = remote_working_dir.clone();
         }
