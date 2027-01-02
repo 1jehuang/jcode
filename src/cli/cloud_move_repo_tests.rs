@@ -121,6 +121,76 @@ fn cloud_restore_accepts_unchanged_snapshot_on_retry() {
 }
 
 #[test]
+fn cloud_restore_saves_a_different_ignored_env_file_once() {
+    let (root, _stage, _) = repository();
+    let env = root.path().join(".env");
+    std::fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(&env, "KEY=local\n").unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let repo = snapshot_repo(root.path(), "env-session", stage.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(repo.ignored_files, [".env"]);
+    std::fs::write(&env, "KEY=host\n").unwrap();
+    // The second run finds the incoming file in place and has nothing to save.
+    for _ in 0..2 {
+        restore_repo(
+            &repo,
+            &stage.path().join("repo.bundle"),
+            &stage.path().join("ignored.tar"),
+            "env-session",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEY=local\n");
+    }
+    let saved: Vec<_> = std::fs::read_dir(root.path().join(".git/jcode-cloud-saved"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(
+        std::fs::read_to_string(saved[0].join(".env")).unwrap(),
+        "KEY=host\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_restore_accepts_an_env_file_that_is_a_link() {
+    let (root, _stage, _) = repository();
+    let shared = tempfile::tempdir().unwrap();
+    let env = root.path().join(".env");
+    std::fs::write(root.path().join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(shared.path().join("shared.env"), "KEY=local\n").unwrap();
+    std::os::unix::fs::symlink(shared.path().join("shared.env"), &env).unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let repo = snapshot_repo(root.path(), "link-session", stage.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(repo.ignored_files, [".env"]);
+    // The host has its own file, and the link's target does not exist there.
+    std::fs::remove_file(shared.path().join("shared.env")).unwrap();
+    std::fs::remove_file(&env).unwrap();
+    std::fs::write(&env, "KEY=host\n").unwrap();
+    restore_repo(
+        &repo,
+        &stage.path().join("repo.bundle"),
+        &stage.path().join("ignored.tar"),
+        "link-session",
+    )
+    .unwrap();
+    let saved = std::fs::read_dir(root.path().join(".git/jcode-cloud-saved"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(saved.path().join(".env")).unwrap(),
+        "KEY=host\n"
+    );
+}
+
+#[test]
 fn cloud_restore_accepts_incremental_bundle_without_branch_advertisement() {
     let (root, stage, mut repo) = repository();
     let dest = tempfile::tempdir().unwrap();

@@ -37,6 +37,8 @@ use crate::auth::router_transfer;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 
+mod ignored_files;
+
 mod todo_state;
 use todo_state::{install_todo_state, stage_todo_state, todo_file};
 
@@ -1904,6 +1906,7 @@ fn restore_repo_contents(
         git(&root, &["config", "user.email", email])?;
     }
     if ignored_tar.is_file() {
+        ignored_files::save_replaced(repo, &root, ignored_tar, session_id)?;
         let mut command = jcode_env::command("tar");
         command.arg("-xf").arg(ignored_tar).arg("-C").arg(&root);
         run_ok(command, "restore ignored files")?;
