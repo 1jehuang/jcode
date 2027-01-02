@@ -1,6 +1,8 @@
 #[path = "ui_input_suggestion_geometry.rs"]
 mod suggestion_geometry;
-use suggestion_geometry::{command_suggestion_window_start, command_suggestions_overlay_rect};
+use suggestion_geometry::{
+    command_suggestion_window_start, command_suggestions_overlay_rect, render_overlay_rows,
+};
 
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
@@ -162,8 +164,7 @@ pub(super) fn draw_prompt_history_search_overlay(
         return;
     };
     lines.truncate(rect.height as usize);
-    frame.render_widget(ratatui::widgets::Clear, rect);
-    frame.render_widget(Paragraph::new(lines), rect);
+    render_overlay_rows(frame, &lines, rect);
 }
 
 /// Draw the command-suggestion popover as a late overlay pass.
@@ -186,8 +187,7 @@ pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiS
                 area.width,
                 lines.len() as u16,
             );
-            frame.render_widget(ratatui::widgets::Clear, rect);
-            frame.render_widget(Paragraph::new(lines), rect);
+            render_overlay_rows(frame, &lines, rect);
         }
         return;
     }
@@ -207,8 +207,7 @@ pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiS
             .map(|l| l.alignment(Alignment::Center))
             .collect();
     }
-    frame.render_widget(ratatui::widgets::Clear, rect);
-    frame.render_widget(Paragraph::new(lines), rect);
+    render_overlay_rows(frame, &lines, rect);
 }
 
 /// Extract the slash-command portion of the typed input that should be matched
@@ -979,7 +978,10 @@ fn notification_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
         lines.push(caption_line(row, width));
     }
     if !spans.is_empty() {
-        lines.push(Line::from(spans));
+        lines.push(jcode_tui_render::truncate_line_with_ellipsis_to_width(
+            &Line::from(spans),
+            usize::from(width),
+        ));
     }
     lines
         .into_iter()

@@ -1,5 +1,17 @@
 use super::*;
 
+/// Draw overlay rows, cutting each one with an ellipsis at the right edge.
+pub(super) fn render_overlay_rows(frame: &mut Frame, lines: &[Line<'static>], rect: Rect) {
+    let rows: Vec<Line<'static>> = lines
+        .iter()
+        .map(|line| {
+            jcode_tui_render::truncate_line_with_ellipsis_to_width(line, usize::from(rect.width))
+        })
+        .collect();
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.render_widget(Paragraph::new(rows), rect);
+}
+
 pub(super) fn command_suggestion_window_start(selected: usize, suggestion_count: usize) -> usize {
     if suggestion_count <= app::COMMAND_SUGGESTION_VISIBLE_LIMIT {
         0
