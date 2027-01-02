@@ -209,6 +209,21 @@ fn non_model_pickers_still_reserve_inline_panel_height() {
 }
 
 #[test]
+fn draw_is_reentrant_under_the_render_state_lock() {
+    // Rendering tests hold `render_state_test_lock` before drawing; `draw`
+    // also takes it in test builds. A non-reentrant draw would deadlock the
+    // test thread on its own lock (Greptile round 4: the suite hung). Hold
+    // the lock, draw, and finish: completing within any timeout proves the
+    // nested acquisition is a no-op instead of a self-deadlock.
+    let _render_lock = crate::tui::ui::render_state_test_lock();
+    let state = model_picker_state();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &state))
+        .unwrap();
+}
+
+#[test]
 fn model_suggestions_full_frame_keeps_composer_position() {
     let _lock = viewport_snapshot_test_lock();
     let mut state = model_picker_state();

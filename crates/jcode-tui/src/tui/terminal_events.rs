@@ -163,6 +163,15 @@ impl ColorReports {
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && ch.is_ascii()
         {
+            // Once the report prefix is recognized, only hex digits and the
+            // component separator can still belong to the body. Any other
+            // printable key is user typing: drop the partial report (terminal
+            // noise is never replayed) and deliver the key as fresh input.
+            if self.recognized() && !ch.is_ascii_hexdigit() && ch != '/' {
+                self.reset(false);
+                self.ready.push_back(event);
+                return;
+            }
             self.body.push(ch);
             self.held.push(event);
             let prefix = "11;rgb:".starts_with(&self.body) || "11;rgba:".starts_with(&self.body);
@@ -223,6 +232,9 @@ struct RuntimeTheme {
     unfocused: bool,
     /// When the last user event was delivered. Color reports never count.
     last_input: Option<Instant>,
+    /// `/theme system` (or a custom theme) asked for a fresh background
+    /// query; the next poll must send it at once, even off the timer cadence.
+    requery_requested: bool,
 }
 
 impl RuntimeTheme {
@@ -296,6 +308,9 @@ impl RuntimeTheme {
         }
         if let Some(cache_query_at) = self.cache_query_at {
             at = at.min(cache_query_at);
+        }
+        if self.requery_requested {
+            return now;
         }
         if self.queries_enabled {
             at = at.min(
@@ -393,7 +408,12 @@ pub(super) fn request_initial_theme() {
 fn query_if_due(state: &mut RuntimeTheme, now: Instant, focused: bool) {
     state.queries_enabled = super::theme_detect::runtime_queries_enabled();
     if !state.queries_enabled {
+        state.requery_requested = false;
         return;
+    }
+    if state.requery_requested {
+        state.requery_requested = false;
+        state.last_query = None;
     }
     if state.cache_query_at.is_some_and(|at| now >= at) {
         state.cache_query_at = None;
@@ -433,6 +453,16 @@ fn write_background_query(state: &mut RuntimeTheme, now: Instant, passthrough: b
     {
         state.reports.expecting_until = Some(now + REPORT_TIMEOUT);
     }
+}
+
+/// Ask the event reader to re-query the terminal background on its next poll.
+/// The query and its reply then go through the one stdin reader that exists,
+/// never a second colorsaurus reader competing for keystrokes.
+pub(super) fn request_theme_requery() {
+    let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
+    state.last_query = None;
+    state.cache_query_at = None;
+    state.requery_requested = true;
 }
 
 fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
@@ -760,6 +790,37 @@ mod tests {
         assert!(filter.ready.is_empty());
         filter.push(key('x', KeyModifiers::NONE), now + REPORT_TIMEOUT);
         assert_eq!(filter.ready.pop_front(), Some(key('x', KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn typing_after_a_recognized_report_prefix_is_not_swallowed() {
+        let now = Instant::now();
+        let mut filter = ColorReports::default();
+        filter.push(key(']', KeyModifiers::ALT), now);
+        for ch in "11;rgb:ff/".chars() {
+            filter.push(key(ch, KeyModifiers::NONE), now);
+        }
+        assert!(filter.ready.is_empty());
+        // A printable key that cannot belong to a color report is fresh input,
+        // and the half-built report is dropped rather than replayed.
+        let input = key('z', KeyModifiers::NONE);
+        filter.push(input.clone(), now);
+        assert_eq!(filter.ready.pop_front(), Some(input));
+        assert!(filter.ready.is_empty());
+        assert_eq!(filter.mode, None);
+        // A backspace mid-report is also delivered, while hex digits keep
+        // accumulating into the report body.
+        filter.push(key(']', KeyModifiers::ALT), now);
+        for ch in "11;rgb:".chars() {
+            filter.push(key(ch, KeyModifiers::NONE), now);
+        }
+        let backspace = Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        filter.push(backspace.clone(), now);
+        assert_eq!(filter.ready.pop_front(), Some(backspace));
+        // With the report dropped, even a hex digit is just typing again.
+        let digit = key('a', KeyModifiers::NONE);
+        filter.push(digit.clone(), now);
+        assert_eq!(filter.ready.pop_front(), Some(digit));
     }
 
     #[test]

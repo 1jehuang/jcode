@@ -661,6 +661,20 @@ impl StatusSpinnerRenderer {
         let mut cell = previous_frame[(area.x, area.y)].clone();
         cell.set_symbol(symbol)
             .set_style(status_spinner_patch_style());
+        // The spinner cell is patched outside the full-frame draw, so mirror
+        // `finish_frame` for it. Terminal-adapting themes adapt the foreground
+        // inside `status_spinner_patch_style`; custom TOML themes opt out of
+        // that, and instead need the palette pass here so a saved
+        // `[display.colors]` override reaches the tick exactly as it does the
+        // full frame (idle-animation rows do the same per-cell pass).
+        if !jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+            // The background came from the finished frame and already went
+            // through the palette pass, so keep it: adapting it again would
+            // remap it a second time (user_bg would land on selection_bg).
+            let frame_bg = cell.bg;
+            jcode_tui_style::palette::adapt_cell_for_palette(&mut cell);
+            cell.bg = frame_bg;
+        }
 
         // Keep ratatui's virtual buffers authoritative while preserving the user's cursor position.
         // The only terminal mutation outside ratatui here is cursor save/restore; cell contents still
@@ -715,10 +729,19 @@ fn render_status_spinner_into_buffer_mut(buffer: &mut Buffer, area: Rect, symbol
 }
 
 fn status_spinner_patch_style() -> Style {
-    Style::default().fg(jcode_tui_style::adapt_foreground_for_display(
-        jcode_tui_style::theme::ai_color(),
-        ratatui::style::Color::Reset,
-    ))
+    // The spinner cell is patched outside the full-frame draw, so mirror the
+    // `finish_frame` policy explicitly. Terminal-adapting themes adapt the
+    // foreground; custom TOML themes opt out of that pass, so applying it
+    // here would luminance-flip the spinner differently from the full frame
+    // (white from the theme on one tick, flipped black on the patch tick).
+    if jcode_tui_style::theme::active_theme_uses_terminal_adaptation() {
+        Style::default().fg(jcode_tui_style::adapt_foreground_for_display(
+            jcode_tui_style::theme::ai_color(),
+            ratatui::style::Color::Reset,
+        ))
+    } else {
+        Style::default().fg(jcode_tui_style::theme::ai_color())
+    }
 }
 
 impl App {

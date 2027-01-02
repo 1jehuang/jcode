@@ -2426,6 +2426,12 @@ impl SessionPicker {
         }
         // Detect light/dark terminal background before raw mode (OSC 11 query).
         super::theme_detect::init_theme_mode();
+        // `init_theme_mode` only sets the light/dark mode and the `[display.colors]`
+        // overrides. The configured named theme is installed separately (App
+        // constructors do this), so without this call the picker would draw
+        // with the default system theme, ignoring saved custom themes and
+        // forced backgrounds.
+        super::theme_detect::apply_configured_palette();
         let mut terminal = jcode_tui_style::init_terminal().map_err(|error| {
             anyhow::anyhow!("failed to initialize session picker terminal: {error}")
         })?;
@@ -2448,10 +2454,10 @@ impl SessionPicker {
             // Keep live working/ready badges current while the picker idles.
             self.maybe_refresh_live_presence();
             terminal.draw(|frame| {
+                // Pin the theme; this loop also skips ui::draw's shared pass.
+                let _theme_pin = jcode_tui_style::theme::pin_theme_for_frame();
                 self.render(frame);
-                // Standalone picker loop bypasses `ui::draw`; adapt for light
-                // terminal themes here (no-op on dark).
-                jcode_tui_style::adapt_buffer_for_display(frame.buffer_mut());
+                jcode_tui_style::finish_frame(frame.buffer_mut());
                 crate::tui::ui::adapt_buffer_for_emoji_preference(frame.buffer_mut());
             })?;
             // Always paint before polling, including on a cold cache. Neither
