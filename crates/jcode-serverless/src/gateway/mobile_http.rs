@@ -71,9 +71,7 @@ enum WorkspaceOrigin {
     },
     // Retain the native conversation identity, never the native device slot
     // or any direct Cloud computer share (including --all-chats).
-    Continuation {
-        revision: String,
-    },
+    Continuation(continuity::Base),
 }
 
 impl MobileWorkspace {
@@ -103,9 +101,9 @@ impl MobileWorkspace {
         !matches!(self.origin, WorkspaceOrigin::Native)
     }
 
-    pub(super) fn continuation_revision(&self) -> Option<&str> {
+    pub(super) fn continuation(&self) -> Option<&continuity::Base> {
         match &self.origin {
-            WorkspaceOrigin::Continuation { revision } => Some(revision),
+            WorkspaceOrigin::Continuation(base) => Some(base),
             _ => None,
         }
     }
@@ -183,7 +181,7 @@ impl MobileWorkspace {
 
     pub fn directory(&self) -> &str {
         match &self.origin {
-            WorkspaceOrigin::Native | WorkspaceOrigin::Continuation { .. } => "/home/jcode",
+            WorkspaceOrigin::Native | WorkspaceOrigin::Continuation(_) => "/home/jcode",
             WorkspaceOrigin::Mobile { directory, .. } => {
                 directory.as_deref().unwrap_or("/home/jcode")
             }
@@ -558,7 +556,7 @@ pub(super) async fn handle(
     let prepared = if native {
         continuity::message(provider, body)
             .await
-            .map(|(id, req, revision)| (id, req, WorkspaceOrigin::Continuation { revision }))
+            .map(|(id, req, base)| (id, req, WorkspaceOrigin::Continuation(base)))
     } else {
         let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
             return respond(

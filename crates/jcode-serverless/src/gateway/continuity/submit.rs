@@ -9,24 +9,34 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 struct Message {
     session_id: String,
-    revision: String,
+    revision: Option<String>,
+    after_turn_id: Option<String>,
     content: String,
     #[serde(default)]
     images: Vec<(String, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::gateway) struct Base {
+    revision: Option<String>,
+    after_turn_id: Option<String>,
+}
+
 pub(in crate::gateway) async fn message(
     provider: &str,
     body: &[u8],
-) -> Result<(String, TurnRequest, String)> {
+) -> Result<(String, TurnRequest, Base)> {
     let Message {
         session_id,
         revision,
+        after_turn_id,
         mut content,
         images,
     } = serde_json::from_slice(body)?;
     ensure!(
-        native_id(&session_id) && uuid(&revision),
+        native_id(&session_id)
+            && (revision.is_some() || after_turn_id.is_some())
+            && revision.iter().chain(&after_turn_id).all(|id| uuid(id)),
         "invalid native session or revision"
     );
     ensure!(
@@ -59,7 +69,14 @@ pub(in crate::gateway) async fn message(
             ..mobile::turn_context()
         }),
     };
-    Ok((session_id, req, revision))
+    Ok((
+        session_id,
+        req,
+        Base {
+            revision,
+            after_turn_id,
+        },
+    ))
 }
 
 /// Call only after acquiring the same session lease as a desktop submission.
@@ -83,18 +100,34 @@ pub(in crate::gateway) fn admit(
             .any(|c| c.turn_id.eq_ignore_ascii_case(token)),
         "turn already committed"
     );
-    if let Some(asked) = ctx
-        .mobile_workspace(id)
-        .and_then(|w| w.continuation_revision())
-    {
-        ensure!(Some(asked) == rev && uuid(token), "stale phone");
-        let cp = previous.context("no hosted session")?;
+    if let Some(base) = ctx.mobile_workspace(id).and_then(|w| w.continuation()) {
         ensure!(
-            blocked(&cp, saved, rev).is_none() && cp.provider == req.provider,
-            "not ready"
+            base.revision.as_deref() == rev && uuid(token),
+            "stale phone"
         );
+        let cp = previous.context("no hosted session")?;
+        ensure!(cp.provider == req.provider, "provider changed");
+        match base.after_turn_id.as_deref() {
+            Some(turn) => ensure!(stopped_attempt(&cp, saved) == Some(turn), "attempt changed"),
+            None => ensure!(blocked(&cp, saved, rev).is_none(), "not ready"),
+        }
         let current = req.context.as_mut().context("missing phone message")?;
+        // No failed prompt, partial answer, tool dispatch, or resume body.
+        // Before the first commit only the pre-turn history can exist.
+        let first_attempt = rev.is_none();
+        current.history = if !first_attempt {
+            saved
+                .context
+                .take()
+                .context("missing hosted history")?
+                .history
+        } else {
+            Vec::new()
+        };
         if let Some(prior) = cp.context {
+            if first_attempt {
+                current.history = prior.history;
+            }
             // Keep prior restrictions and account/model pins. Never import a
             // system override, a device binding, a callback or a workspace.
             current.tool_scope = prior.tool_scope;
@@ -104,11 +137,6 @@ pub(in crate::gateway) fn admit(
             current.allow_model_fallback = prior.allow_model_fallback;
             current.retry_recoverable_rate_limits = prior.retry_recoverable_rate_limits;
         }
-        current.history = saved
-            .context
-            .take()
-            .context("missing hosted history")?
-            .history;
         return Ok(None);
     }
     let returning = saved.native_commits.last().is_some_and(|c| c.mobile);

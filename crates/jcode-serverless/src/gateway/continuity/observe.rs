@@ -194,7 +194,7 @@ pub(in crate::gateway) fn lease_held(file: &std::fs::File) -> Result<bool> {
 // A dead executor cannot publish its final seal. Only a current-format,
 // non-queued attempt can be identified for review. This is NOT proof that a
 // tool did (or did not) run. In particular, never turn it into `failed`.
-fn review_candidate(cp: &TurnCheckpoint) -> Option<&str> {
+pub(super) fn review_candidate(cp: &TurnCheckpoint) -> Option<&str> {
     let turn = match (&cp.pending_turn_id, &cp.continuity) {
         (Some(turn), None) => turn,
         (None, Some(seal)) if seal.outcome == Outcome::Executing => &seal.turn_id,
@@ -308,6 +308,11 @@ fn snapshot(
     } else if let Some(reason) = blocked(&cp, &saved, revision) {
         reply["state"] = "blocked".into();
         reply["reason"] = reason.into();
+        if viewer.mobile
+            && let Some(turn) = stopped_attempt(&cp, &saved)
+        {
+            reply["after_turn_id"] = turn.into();
+        }
         if let Some(seal) = &cp.continuity
             && matches!(seal.outcome, Outcome::Failed | Outcome::UnknownOutcome)
         {

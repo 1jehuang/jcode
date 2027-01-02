@@ -792,7 +792,7 @@ pub(super) async fn handle_live_turn(
     }
     let native_phone = ctx
         .mobile_workspace(session_id)
-        .is_some_and(|w| w.continuation_revision().is_some());
+        .is_some_and(|w| w.continuation().is_some());
     let direct = ctx
         .mobile_workspace(session_id)
         .and_then(MobileWorkspace::handoff)

@@ -10,7 +10,7 @@ mod observe;
 pub(super) mod phone;
 pub(super) mod receipts;
 mod submit;
-pub(super) use submit::{admit, message};
+pub(super) use submit::{Base, admit, message};
 #[cfg(test)]
 mod tests;
 pub(super) use observe::{Viewer, lease_held, observe};
@@ -143,10 +143,12 @@ pub(super) fn prepare_attempt(
     if !worker && !native_id(id) && !super::valid_mobile_id(id) {
         return Ok((None, Vec::new()));
     }
-    let mut previous = checkpoint(ctx, id)?;
+    let previous = checkpoint(ctx, id)?;
     let mut ids = Vec::new();
-    if let Some(cp) = previous.as_mut() {
-        ids = std::mem::take(&mut cp.recent_attempt_ids);
+    if let Some(cp) = previous.as_ref() {
+        // Admission must still be able to check the latest attempted ID
+        // on the *old* checkpoint, before appending this request's ID.
+        ids.clone_from(&cp.recent_attempt_ids);
         ensure!(
             ids.len() <= MAX_ATTEMPTS && ids.iter().all(|id| uuid(id)),
             "invalid attempt history"
@@ -267,16 +269,57 @@ fn blocked(
         Outcome::Committed if Some(seal.turn_id.as_str()) == revision => (),
         _ => return Some("interrupted"),
     }
-    if !matches!(cp.provider.as_str(), "openai" | "anthropic")
-        || cp.context.as_ref().is_some_and(|c| {
+    if !phone_provider(cp) || saved.context.as_ref().is_none_or(|c| c.history.is_empty()) {
+        return Some("unsupported");
+    }
+    None
+}
+
+fn phone_provider(cp: &TurnCheckpoint) -> bool {
+    matches!(cp.provider.as_str(), "openai" | "anthropic")
+        && !cp.context.as_ref().is_some_and(|c| {
             c.inference_binding.is_some()
                 || c.worker_owns_loop
                 || c.worker_handles_tools
                 || c.jarvis.is_some()
         })
-        || saved.context.as_ref().is_none_or(|c| c.history.is_empty())
-    {
-        return Some("unsupported");
+}
+
+/// A stopped attempt can be the precondition for *new input*, never the
+/// history revision, a retry or an acknowledgement of a tool's effects.
+/// The observer excludes live owners and handoffs. Admission repeats this
+/// under the exclusive lease, after checking the handoff and replay fences.
+fn stopped_attempt<'a>(cp: &'a TurnCheckpoint, saved: &StoredTranscript) -> Option<&'a str> {
+    if !phone_provider(cp) || cp.pending_dispatch.is_some() || cp.grant_provider.is_some() {
+        return None;
     }
-    None
+    let turn = if cp.in_flight {
+        observe::review_candidate(cp)?
+    } else {
+        let seal = cp.continuity.as_ref()?;
+        if cp.pending_turn_id.is_some()
+            || !matches!(seal.outcome, Outcome::Failed | Outcome::UnknownOutcome)
+        {
+            return None;
+        }
+        &seal.turn_id
+    };
+    // A first attempt may have failed before there was any commit. Never
+    // confuse an incomplete or unanchored existing transcript with that case.
+    let history = if saved.turns.is_empty() {
+        saved.last_turn_id.is_none() && saved.context.is_none()
+    } else {
+        !saved.native_commits.is_empty()
+            && saved
+                .context
+                .as_ref()
+                .is_some_and(|c| !c.history.is_empty())
+    };
+    (history
+        && uuid(turn)
+        && !saved
+            .native_commits
+            .iter()
+            .any(|c| c.turn_id.eq_ignore_ascii_case(turn)))
+    .then_some(turn)
 }

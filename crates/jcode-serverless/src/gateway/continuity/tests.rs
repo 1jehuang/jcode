@@ -206,6 +206,9 @@ impl Fixture {
                             jcode_tool_types::UnknownToolOutcome::new("lost receipt"),
                         ));
                     }
+                    if request.prompt == "fail" {
+                        anyhow::bail!("ordinary failure");
+                    }
                     if request.prompt == "lost-inference" {
                         return Err(anyhow::anyhow!("execution worker disconnected")
                             .context("hosted turn outcome unknown: inference worker disconnected or silent")
@@ -304,6 +307,12 @@ impl Fixture {
             .json(&json!({"provider":"anthropic", "prompt":prompt, "context":{
                 "system":"desktop-private-policy", "submitting_client_env":"laptop", "tool_scope":{"only":[]}}}))
     }
+    fn fresh(&self, turn: &str, after: &str, revision: Option<&str>) -> RequestBuilder {
+        self.phone(turn, FIRST).json(&json!({
+            "session_id":ID, "revision":revision, "after_turn_id":after,
+            "content":if revision.is_some() {"phone"} else {"new question"}
+        }))
+    }
     async fn wait_for(&self, state: &str) -> Result<Value> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -348,9 +357,11 @@ async fn abandoned_desktop_attempt_requires_review_and_never_replays() -> Result
     let owner = std::fs::File::open(&lock)?;
     owner.try_lock()?;
     assert_eq!(view().await?["active_turn_id"], FIRST);
+    assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 409);
     owner.unlock()?;
     std::fs::write(&handoff, b"{}")?;
     assert_eq!(view().await?["reason"], "handoff");
+    assert!(f.wait_for("blocked").await?.get("after_turn_id").is_none());
     std::fs::remove_file(&handoff)?;
     for (key, value) in [
         ("pending_dispatch", json!(SECOND)),
@@ -369,6 +380,8 @@ async fn abandoned_desktop_attempt_requires_review_and_never_replays() -> Result
         let body = view().await?;
         assert_eq!(body["reason"], "interrupted", "{key}");
         assert!(body.get("failed_turn_id").is_none());
+        assert!(f.wait_for("blocked").await?.get("after_turn_id").is_none());
+        assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 409);
     }
     // Both native formats occur in production. An execution seal has
     // already consumed the queue slot; neither form is a result.
@@ -384,11 +397,63 @@ async fn abandoned_desktop_attempt_requires_review_and_never_replays() -> Result
             assert_eq!(body["failed_turn_id"], FIRST);
             assert_eq!(body["committed"], json!([]));
         }
-        assert_eq!(f.wait_for("blocked").await?["reason"], "interrupted");
+        let phone = f.wait_for("blocked").await?;
+        assert_eq!(phone["reason"], "interrupted");
+        assert_eq!(phone["after_turn_id"], FIRST);
         assert_eq!(std::fs::read_to_string(&path)?, record.to_string());
         assert_eq!(f.desktop(FIRST, "duplicate").send().await?.status(), 409);
     }
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 202);
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(ready["history"]["messages"][0]["content"], "new question");
+    assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_owner_after_a_commit_only_allows_new_input_on_the_exact_pair() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    assert_eq!(f.desktop(SECOND, "lost").send().await?.status(), 409);
+    // Simulate the process disappearing after dispatch, before it wrote a seal.
+    let path = f
+        ._root
+        .path()
+        .join(format!("tenants/owner/sessions/{ID}.checkpoint.json"));
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp.as_object_mut().unwrap().remove("continuity");
+    cp["unfinished"] = json!(true);
+    cp["pending_turn_id"] = json!(SECOND);
+    std::fs::write(&path, cp.to_string())?;
+    let phone = f.wait_for("blocked").await?;
+    assert_eq!(phone["reason"], "interrupted");
+    assert_eq!(phone["revision"], FIRST);
+    assert_eq!(phone["after_turn_id"], SECOND);
+    assert!(phone.get("failed_turn_id").is_none());
+    assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
+    assert_eq!(
+        f.fresh(THIRD, FIRST, Some(FIRST)).send().await?.status(),
+        409
+    );
+    assert_eq!(
+        f.fresh(SECOND, SECOND, Some(FIRST)).send().await?.status(),
+        409
+    );
+    assert_eq!(std::fs::read_to_string(&path)?, cp.to_string());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    // The fixture checks the prior committed pair and rejects any failed input.
+    assert_eq!(
+        f.fresh(THIRD, SECOND, Some(FIRST)).send().await?.status(),
+        202
+    );
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], THIRD);
+    assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(f.desktop(SECOND, "lost").send().await?.status(), 409);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
 
@@ -752,6 +817,60 @@ async fn scope_and_missing_receipt_never_promote_an_older_success() -> Result<()
     assert_eq!(data["revision"], FIRST);
     assert!(data.get("history").is_none());
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_phone_input_is_not_a_retry_of_a_stopped_turn() -> Result<()> {
+    for prompt in ["lost", "lost-inference", "fail"] {
+        let f = Fixture::start().await?;
+        f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+        assert!(
+            !f.desktop(SECOND, prompt)
+                .send()
+                .await?
+                .status()
+                .is_success()
+        );
+        let stopped = f.wait_for("blocked").await?;
+        assert_eq!(stopped["revision"], FIRST);
+        assert_eq!(stopped["after_turn_id"], SECOND);
+        assert_eq!(stopped["failed_turn_id"], SECOND);
+        assert_eq!(
+            f.fresh(SECOND, SECOND, Some(FIRST)).send().await?.status(),
+            409
+        );
+        assert_eq!(
+            f.fresh(THIRD, FIRST, Some(FIRST)).send().await?.status(),
+            409
+        );
+        assert_eq!(f.fresh(THIRD, SECOND, None).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            f.fresh(THIRD, SECOND, Some(FIRST)).send().await?.status(),
+            202
+        );
+        let ready = f.wait_for("ready").await?;
+        assert_eq!(ready["revision"], THIRD);
+        assert!(ready.get("after_turn_id").is_none());
+        assert_eq!(ready["history"]["messages"][2]["content"], "phone");
+        assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+        assert_eq!(f.desktop(SECOND, prompt).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_stopped_attempt_invalidates_a_fresh_send_with_the_same_parent() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.desktop(FIRST, "lost").send().await?.status(), 409);
+    assert_eq!(f.wait_for("blocked").await?["after_turn_id"], FIRST);
+    assert_eq!(f.desktop(SECOND, "lost").send().await?.status(), 409);
+    assert_eq!(f.fresh(THIRD, FIRST, None).send().await?.status(), 409);
+    assert_eq!(f.fresh(THIRD, SECOND, None).send().await?.status(), 202);
+    assert_eq!(f.wait_for("ready").await?["revision"], THIRD);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
 
