@@ -84,32 +84,74 @@ async fn hook_receives_complete_input_and_eof() {
 }
 
 #[cfg(unix)]
+const TARGET_HOOK: &str = "echo $$ > leader; (echo ready > target; i=0; while ! test -f release && [ $i -lt 1000 ]; do sleep .01; i=$((i+1)); done; touch leaked) & wait";
+#[cfg(unix)]
+const PEER_HOOK: &str =
+    "echo $$ > peer_pid; echo ready > peer; i=0; while ! test -f release && [ $i -lt 1000 ]; do sleep .01; i=$((i+1)); done; echo survived";
+
+/// Two hook shells that wait on a `release` file inside a tempdir.
+#[cfg(unix)]
+struct HookFixture {
+    dir: tempfile::TempDir,
+    target: tokio::task::JoinHandle<RemoteHookOutcome>,
+    peer: tokio::task::JoinHandle<RemoteHookOutcome>,
+}
+
+#[cfg(unix)]
+impl HookFixture {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |script: &'static str| {
+            tokio::spawn(execute_worker_hook(
+                script,
+                "",
+                Some(dir.path().into()),
+                10_000,
+            ))
+        };
+        let target = start(TARGET_HOOK);
+        let peer = start(PEER_HOOK);
+        let ready = dir.path().to_owned();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !(ready.join("target").exists() && ready.join("peer").exists()) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both hook groups started");
+        Self { dir, target, peer }
+    }
+
+    fn pid(&self, file: &str) -> i32 {
+        let pid: i32 = std::fs::read_to_string(self.dir.path().join(file))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid > 1);
+        pid
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HookFixture {
+    /// Runs on every exit, including a panic: let the bounded loops end and
+    /// abort both hooks so their own request groups stop the process groups.
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.dir.path().join("release"), "");
+        self.target.abort();
+        self.peer.abort();
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn hook_abort_stops_descendant_but_preserves_concurrent_peer() {
-    let dir = tempfile::tempdir().unwrap();
-    let start = |script: &'static str| {
-        tokio::spawn(execute_worker_hook(
-            script,
-            "",
-            Some(dir.path().into()),
-            10_000,
-        ))
-    };
-    let target = start(
-        "echo $$ > leader; (echo ready > target; while ! test -f release; do sleep .01; done; touch leaked) & wait",
-    );
-    let peer =
-        start("echo ready > peer; while ! test -f release; do sleep .01; done; echo survived");
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !(dir.path().join("target").exists() && dir.path().join("peer").exists()) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("both hook groups started");
-    target.abort();
-    assert!(target.await.unwrap_err().is_cancelled());
-    let leader = std::fs::read_to_string(dir.path().join("leader")).unwrap();
+    let mut fixture = HookFixture::start().await;
+    let dir = fixture.dir.path().to_owned();
+    fixture.target.abort();
+    assert!((&mut fixture.target).await.unwrap_err().is_cancelled());
+    let leader = std::fs::read_to_string(dir.join("leader")).unwrap();
     let pid: i32 = leader.trim().parse().unwrap();
     assert!(pid > 1);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -125,12 +167,31 @@ async fn hook_abort_stops_descendant_but_preserves_concurrent_peer() {
     })
     .await
     .expect("cancelled shell reaped before peer release");
-    std::fs::write(dir.path().join("release"), "").unwrap();
-    let result = peer.await.unwrap();
+    std::fs::write(dir.join("release"), "").unwrap();
+    let result = (&mut fixture.peer).await.unwrap();
     assert_eq!(result.exit_code, 0);
     assert_eq!(result.stdout, "survived\n");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(!dir.path().join("leaked").exists());
+    assert!(!dir.join("leaked").exists());
+}
+
+/// A test that panics before it releases the hooks must not leave the hook
+/// shells behind (#3222). Dropping the fixture stands in for that panic.
+#[cfg(unix)]
+#[tokio::test]
+async fn dropped_hook_fixture_leaves_no_spinning_shells() {
+    let fixture = HookFixture::start().await;
+    let pids = [fixture.pid("leader"), fixture.pid("peer_pid")];
+    drop(fixture);
+    let mut alive = pids.to_vec();
+    for _ in 0..200 {
+        alive.retain(|pid| jcode_sys::pid_exists(*pid));
+        if alive.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(alive.is_empty(), "hook shells outlived the test: {alive:?}");
 }
 
 async fn call(
