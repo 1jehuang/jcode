@@ -229,3 +229,69 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         "collapse badge click must fold the card back down"
     );
 }
+
+/// The hide badge must stay clickable at every width, and the wrapped sentence
+/// before it must still be copied without line breaks.
+#[test]
+fn test_expanded_file_activity_hide_badge_is_clickable_and_text_copies_unbroken() {
+    let summary = "parser.rs was edited by fox while this session was reading the same file and \
+                   more changes may still follow soon";
+    let collapsed =
+        jcode_tui_messages::encode_collapsible_swarm_content(summary, "Read it again first.");
+    let expanded = jcode_tui_messages::toggle_collapsible_swarm_content(&collapsed).unwrap();
+
+    with_temp_jcode_home(|| {
+        let _render_lock = scroll_render_test_lock();
+        let mut app = create_test_app();
+        app.is_processing = false;
+        app.status = ProcessingStatus::Idle;
+        app.session.short_name = Some("test".to_string());
+        let was_centered = app.centered;
+
+        for centered in [false, true] {
+            app.set_centered(centered);
+            for width in 40..90 {
+                app.display_messages = vec![
+                    DisplayMessage::user("hi"),
+                    DisplayMessage::swarm("File activity · fox", expanded.clone()),
+                ];
+                app.bump_display_messages_version();
+                let backend = ratatui::backend::TestBackend::new(width, 30);
+                let mut terminal = ratatui::Terminal::new(backend).unwrap();
+                let screen = render_and_snap(&app, &mut terminal);
+
+                let (_, rows) = visible_copy_message_rows(1);
+                let row_text = |row| crate::tui::ui::copy_viewport_line_text(row).unwrap();
+                let end = rows
+                    .clone()
+                    .find(|&row| row_text(row).contains("soon"))
+                    .unwrap();
+                let point = |abs_line, column| crate::tui::CopySelectionPoint {
+                    pane: crate::tui::CopySelectionPane::Chat,
+                    abs_line,
+                    column,
+                };
+                app.copy_selection_anchor = Some(point(rows.start, 0));
+                app.copy_selection_cursor = Some(point(
+                    end,
+                    unicode_width::UnicodeWidthStr::width(row_text(end).as_str()),
+                ));
+                let copied = app.current_copy_selection_text().unwrap();
+                assert!(copied.contains(summary), "{width}: {copied:?}");
+                app.copy_selection_anchor = None;
+                app.copy_selection_cursor = None;
+
+                let buffer = terminal.backend().buffer();
+                let (column, row) = (0..30)
+                    .flat_map(|row| (0..width).map(move |column| (column, row)))
+                    .find(|&(column, row)| buffer[(column, row)].symbol() == "▾")
+                    .expect("hide badge");
+                assert!(
+                    app.try_toggle_swarm_expand_at(column, row),
+                    "{width}, centered {centered}: {screen}"
+                );
+            }
+        }
+        app.set_centered(was_centered);
+    });
+}

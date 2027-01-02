@@ -3905,13 +3905,13 @@ fn render_compact_agent_notification(
             spans.push(Span::styled(notification.marker.clone(), body_style));
         }
         spans.extend(line.spans);
-        if index == 0
-            && let Some(badge) = badge
-        {
-            spans.push(Span::styled(
-                format!("  {badge}"),
-                Style::default().fg(text_color).dim(),
-            ));
+        if let Some(badge) = badge.filter(|_| index == 0) {
+            spans.push(Span::styled(format!("  {badge}"), body_style.dim()));
+            // Wrapping would split "▾ hide" at its space, but a click needs it whole.
+            if notification.file_activity && Line::from(spans.clone()).width() > width as usize {
+                let badge = spans.split_off(spans.len() - 1);
+                lines.push(Line::from(std::mem::replace(&mut spans, badge)));
+            }
         }
         lines.push(Line::from(spans));
     }
