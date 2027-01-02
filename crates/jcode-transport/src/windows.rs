@@ -451,7 +451,11 @@ pub fn is_socket_path(path: &Path) -> bool {
 pub fn remove_socket(path: &Path) {
     let pipe_name = path_to_pipe_name(path);
     if probe_pipe(&pipe_name).is_ok() {
-        eprintln!(
+        // The launcher drops its stderr reader once the server is ready.
+        // A broken pipe must not panic the shutdown task before process exit.
+        use std::io::Write;
+        let _ = writeln!(
+            io::stderr(),
             "[windows] Named pipe {} still open, will be replaced by new server",
             pipe_name
         );
@@ -486,6 +490,34 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     static BUSY_PIPE_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn remove_socket_survives_closed_stderr() {
+        use std::io::{Read, Write};
+        use std::process::{Command, Stdio};
+
+        const CHILD: &str = "JCODE_TEST_CLOSED_PIPE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // Wait until the parent has dropped the stderr reader.
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            let path =
+                std::env::temp_dir().join(format!("jcode-closed-{}.sock", std::process::id()));
+            let _listener = Listener::bind(&path).unwrap();
+            remove_socket(&path);
+            return;
+        }
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["remove_socket_survives_closed_stderr", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take());
+        child.stdin.take().unwrap().write_all(&[1]).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
 
     /// Jcode Desktop drives the SDK from plain `std::thread`s, where tokio's
     /// named-pipe client panics with "there is no reactor running". The two
