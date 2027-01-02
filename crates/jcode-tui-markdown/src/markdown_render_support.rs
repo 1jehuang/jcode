@@ -158,6 +158,24 @@ fn strip_blockquote_gutter(text: &str) -> &str {
     }
 }
 
+pub(super) fn extend_table_lines(
+    lines: &mut Vec<Line<'static>>,
+    rows: &[Vec<String>],
+    max_width: Option<usize>,
+    alignments: &[jcode_render_core::Alignment],
+    blockquote_depth: usize,
+) {
+    let gutter_depth = max_width.map_or(blockquote_depth, |width| {
+        blockquote_depth.min(width.saturating_sub(1) / 2)
+    });
+    let table_width = max_width.map(|width| width - gutter_depth * 2);
+    lines.extend(
+        render_table_aligned(rows, table_width, alignments)
+            .into_iter()
+            .map(|line| with_blockquote_prefix(line, gutter_depth)),
+    );
+}
+
 /// Render a table as ASCII-style lines, honouring the delimiter row's
 /// per-column alignment.
 ///
@@ -174,10 +192,18 @@ pub(super) fn render_table_aligned(
         return vec![];
     }
 
-    let mut lines = Vec::new();
-
-    // Calculate column widths
     let num_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let separator_space = num_cols.saturating_sub(1) * 3;
+    let available = max_width.map(|width| width.max(1).saturating_sub(separator_space));
+    if let Some(available) = available
+        && available < num_cols
+    {
+        // When the grid cannot give each column one cell, wrap each row as a single column.
+        let compact_rows: Vec<_> = rows.iter().map(|row| vec![row.join(" | ")]).collect();
+        return render_table_aligned(&compact_rows, max_width, &[]);
+    }
+
+    let mut lines = Vec::new();
     let mut col_widths: Vec<usize> = vec![0; num_cols];
 
     for row in rows {
@@ -189,30 +215,24 @@ pub(super) fn render_table_aligned(
     }
 
     // Apply max width constraint if specified
-    if let Some(max_w) = max_width {
-        // Account for separators: " │ " = 3 chars between each column
-        let separator_space = if num_cols > 1 { (num_cols - 1) * 3 } else { 0 };
-        let available = max_w.saturating_sub(separator_space);
+    if let Some(available) = available {
+        let total_width: usize = col_widths.iter().sum();
+        if total_width > available {
+            let min_col_width = (available / num_cols).clamp(1, 5);
+            for width in &mut col_widths {
+                *width = (*width).max(min_col_width);
+            }
 
-        if available > 0 && num_cols > 0 {
-            let total_width: usize = col_widths.iter().sum();
-            if total_width > available {
-                let min_col_width = (available / num_cols).clamp(1, 5);
-                for width in &mut col_widths {
-                    *width = (*width).max(min_col_width);
-                }
-
-                while col_widths.iter().sum::<usize>() > available {
-                    if let Some((idx, _)) = col_widths
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, width)| **width > min_col_width)
-                        .max_by_key(|(_, width)| **width)
-                    {
-                        col_widths[idx] -= 1;
-                    } else {
-                        break;
-                    }
+            while col_widths.iter().sum::<usize>() > available {
+                if let Some((idx, _)) = col_widths
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, width)| **width > min_col_width)
+                    .max_by_key(|(_, width)| **width)
+                {
+                    col_widths[idx] -= 1;
+                } else {
+                    break;
                 }
             }
         }
@@ -333,12 +353,14 @@ fn wrap_table_cell(cell: &str, width: usize) -> Vec<String> {
             current.push_str(word);
             current_width = word_width;
         } else {
-            for chunk in wrap_long_table_word(word, width) {
-                if UnicodeWidthStr::width(chunk.as_str()) == width {
+            let mut chunks = wrap_long_table_word(word, width).into_iter().peekable();
+            while let Some(chunk) = chunks.next() {
+                let chunk_width = UnicodeWidthStr::width(chunk.as_str());
+                if chunks.peek().is_some() || chunk_width >= width {
                     lines.push(chunk);
                 } else {
                     current = chunk;
-                    current_width = UnicodeWidthStr::width(current.as_str());
+                    current_width = chunk_width;
                 }
             }
         }
