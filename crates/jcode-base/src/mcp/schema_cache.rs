@@ -280,8 +280,9 @@ impl McpSchemaCache {
         };
         let mut cache = Self::load();
         let written = cache.update(server, config, tools.to_vec());
-        if written {
-            cache.save();
+        if written && !cache.save() {
+            // Not recorded as seen, so the next report tries again.
+            return false;
         }
         if let Ok(mut seen) = SEEN.lock() {
             seen.insert(server.to_string(), digest());
@@ -336,18 +337,20 @@ impl McpSchemaCache {
         self.servers.len() != before
     }
 
-    /// Persist the cache to disk (best effort). Errors are logged, not returned,
-    /// because a failed cache write must never break MCP functionality.
-    pub fn save(&self) {
+    /// Persist the cache to disk (best effort). Errors are logged and reported
+    /// as `false`, because a failed cache write must never break MCP functionality.
+    pub fn save(&self) -> bool {
         let Some(path) = cache_path() else {
-            return;
+            return false;
         };
         if let Err(err) = crate::storage::write_json_fast(&path, self) {
             crate::logging::error(&format!(
                 "MCP schema cache: failed to write {}: {err}",
                 path.display()
             ));
+            return false;
         }
+        true
     }
 
     /// Number of servers currently cached (for tests/diagnostics).

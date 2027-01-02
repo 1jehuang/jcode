@@ -201,6 +201,45 @@ fn load_save_roundtrip_via_temp_home() {
     jcode_env::remove_var("JCODE_HOME");
 }
 
+/// Shared stdio servers are checked against the file on every report. All other
+/// servers rely on the in-process memo alone, so it must not hold a failed save.
+#[cfg(unix)]
+#[test]
+fn sync_server_saves_again_after_a_failed_save() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root ignores the directory write bit, so the save would succeed anyway.
+    if jcode_sys::geteuid() == 0 {
+        return;
+    }
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let tmp = tempfile::tempdir().unwrap();
+    jcode_env::set_var("JCODE_HOME", tmp.path());
+    let mut config = cfg("node", &["failed-save.js"]);
+    config.shared = false;
+    let tools = vec![tool("alpha")];
+    let set_mode =
+        |mode| std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+
+    // The lock file already exists, so only the cache write itself fails.
+    drop(writer_lock().unwrap());
+    set_mode(0o555);
+    let first = McpSchemaCache::sync_server("failed-srv", &config, &tools);
+    set_mode(0o755);
+    McpSchemaCache::sync_server("failed-srv", &config, &tools);
+    let saved = McpSchemaCache::load()
+        .tools_for("failed-srv", &config)
+        .is_some();
+    match previous_home {
+        Some(home) => jcode_env::set_var("JCODE_HOME", home),
+        None => jcode_env::remove_var("JCODE_HOME"),
+    }
+
+    assert!(saved, "the next report must save the tools");
+    assert!(!first, "a failed save is not a write");
+}
+
 /// Every session reports each shared server's connection. Only the first
 /// report of a catalog should touch the file; identical repeats must be free,
 /// and an external rewrite of the file must not be masked by the memo.
