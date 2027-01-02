@@ -49,3 +49,25 @@ fn presumed_focus_expires_only_while_unconfirmed() {
     app.expire_presumed_focus();
     assert!(app.client_focused());
 }
+
+#[test]
+fn process_remote_followups_respects_disabled_auto_server_reload() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+
+    app.pending_server_reload = true;
+    app.auto_server_reload = false;
+
+    rt.block_on(process_remote_followups(&mut app, &mut remote));
+
+    assert!(!app.pending_server_reload);
+    let last = app.display_messages().last().expect("missing info message");
+    assert_eq!(last.role, "system");
+    assert!(
+        last.content
+            .contains("Auto-reload is disabled for this client")
+    );
+}

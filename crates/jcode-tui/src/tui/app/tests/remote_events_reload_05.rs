@@ -1146,3 +1146,6 @@ fn peer_user_prompt_renders_as_user_message() {
         );
     });
 }
+
+#[path = "client_reload_policy.rs"]
+mod client_reload_policy;

@@ -79,7 +79,7 @@ pub(super) async fn dispatch_pending_server_reload(
         }
     } else {
         app.push_display_message(DisplayMessage::system(
-            "ℹ Newer server binary detected. Auto-reload is disabled by `display.auto_server_reload = false`. Use `/reload` manually when you're ready.".to_string(),
+            "ℹ Newer server binary detected. Auto-reload is disabled for this client. Use `/reload` manually when you're ready.".to_string(),
         ));
         app.set_status_notice("Server update available - manual /reload recommended");
     }
