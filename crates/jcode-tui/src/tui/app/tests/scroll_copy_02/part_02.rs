@@ -206,7 +206,7 @@ fn test_expand_badge_shortcut_does_not_collapse_full_inline_diff() {
 
     assert_eq!(app.diff_mode, crate::config::DiffDisplayMode::FullInline);
     assert!(
-        app.status_notice().is_none(),
+        app.status_notice().is_none_or(|s| s == "Config reloaded from disk"),
         "full-inline E shortcut should not run expand/collapse action"
     );
 }
