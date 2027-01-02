@@ -3,6 +3,8 @@
 
 pub(super) mod history;
 mod store;
+#[cfg(target_os = "linux")]
+pub(super) use store::remote_clock;
 #[cfg(test)]
 mod tests;
 
@@ -192,10 +194,17 @@ pub(super) fn request(
     } else {
         Settings::load(ctx, &id, provider)?
     };
-    let (active_id, start) = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
-        .then(|| active.active_turn_clock(ctx.tenant_id().as_key(), &id))
-        .flatten()
-        .map_or((None, None), |(id, start)| (Some(id), start));
+    let clock = if matches!(input, A::AttachSession { .. } | A::GetHistory { .. }) {
+        store::active_clock(ctx.store(), active, &id)?
+    } else {
+        None
+    };
+    let remote = clock.as_ref().is_some_and(|(turn, _)| {
+        active
+            .live_progress(ctx.tenant_id().as_key(), &id, turn)
+            .is_none()
+    });
+    let (active_id, start) = clock.map_or((None, None), |(id, start)| (Some(id), start));
     let environment_id = matches!(
         input,
         A::AttachSession { .. } | A::GetHistory { .. } | A::GetRuntimeInfo { .. } | A::Clear { .. }
@@ -298,7 +307,11 @@ pub(super) fn request(
     if let Some(ms) = start {
         output["active_turn_started_at_ms"] = ms.into();
     }
-    if let Some(id) = environment_id {
+    // The owner reports live presence and usage through /result. This
+    // generation's device registry would incorrectly paint it offline.
+    if let Some(id) = environment_id
+        && !remote
+    {
         output["execution_environments"] =
             serde_json::json!(super::environments::mobile_snapshot(ctx, &id));
         super::session_cost::mobile_snapshot(

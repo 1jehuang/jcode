@@ -29,6 +29,30 @@ pub(crate) fn selected(session: &str) -> bool {
             .is_some_and(|entry| entry.active_slot() == Some(SLOT))
 }
 
+/// `selected()` describes the private dispatch path on phones, not whether
+/// the user has actually selected a device. Never silently clear either a
+/// live selection or a disconnected slot on a continuation.
+pub(crate) fn mobile_checkpoint_ready(session: &str) -> bool {
+    managed(session)
+        && SESSION_ENVS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session)
+            .is_some_and(|entry| {
+                entry.active.is_none()
+                    && entry.shared.is_none()
+                    && entry
+                        .sandbox_turn
+                        .upgrade()
+                        .and_then(|p| p.workspace.clone())
+                        .is_some_and(|w| {
+                            w.mobile_id().is_some()
+                                && w.session() == session
+                                && w.device_authorized()
+                        })
+            })
+}
+
 /// Only the live authenticated turn owns this permit. Retaining a session
 /// selection across reconnects does not grant a legacy caller access to it.
 #[must_use]
@@ -39,6 +63,9 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // Retention only, never authority or a device selection. A turn can
+    // outlive a socket and see a replacement from this same gateway.
+    pub(super) roll_pool: std::sync::Weak<mobile_device::Pool>,
     // Only weak references to the request credentials. The pointer identity,
     // not the public session ID, distinguishes two turns of the same chat.
     pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
@@ -80,6 +107,7 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
         authorized,
         Permit {
             env_allowed,
+            roll_pool: Default::default(),
             workspace: None,
         },
     )
@@ -87,6 +115,7 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
 
 pub(crate) fn enter_workspace(
     workspace: &jcode_serverless::gateway::MobileWorkspace,
+    devices: &Arc<mobile_device::Pool>,
     selected: bool,
     env_allowed: bool,
 ) -> Turn {
@@ -96,14 +125,19 @@ pub(crate) fn enter_workspace(
         true,
         Permit {
             env_allowed,
+            roll_pool: Arc::downgrade(devices),
             workspace: Some(workspace.clone()),
         },
     )
 }
 
-fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
-    let permit = Arc::new(permit);
+fn install(session: &str, selected: bool, authorized: bool, mut permit: Permit) -> Turn {
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    // Serialize the cutoff and publication with the drain-side permit check.
+    if !permit.env_allowed || !jcode_serverless::gateway::handoff::before_drain() {
+        permit.roll_pool = Default::default();
+    }
+    let permit = Arc::new(permit);
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {
         Arc::downgrade(&permit)
@@ -231,6 +265,13 @@ pub(super) fn not_run(session: &str, entry: Option<&SessionEnvs>) -> anyhow::Err
     };
     let hint = match (permit.is_some_and(|p| p.env_allowed), active) {
         (true, Some(SLOT)) => SANDBOX_RECOVERY,
+        (true, _)
+            if entry
+                .and_then(|e| e.shared.as_ref())
+                .is_some_and(mobile_device::Selection::lost_owner) =>
+        {
+            "For work on that computer, use env action=list now. If needed, use env action=wait for its exact name. Once listed as owner-enrolled, use env action=switch separately and verify the checkout. No new user message is needed for a reconnect. Only for portable work, call env action=sandbox next. Device files are not copied."
+        }
         (true, _) => DEVICE_RECOVERY,
         (false, _) => {
             "Wait for the original environment to reconnect. Do not substitute another workspace."
@@ -252,6 +293,18 @@ pub(crate) fn allowed(name: &str) -> bool {
 
 pub(crate) fn check(session: &str, name: &str) -> Result<()> {
     if managed(session) && !allowed(name) {
+        // Never retain a host tool named `speak` in the base registry. The
+        // gateway installs its own sink after filtering, for this turn only.
+        if name == "speak"
+            && SESSION_ENVS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(session)
+                .and_then(|entry| entry.sandbox_turn.upgrade())
+                .is_some_and(|p| p.workspace.as_ref().is_some_and(|w| w.spoken_replies()))
+        {
+            return Ok(());
+        }
         anyhow::bail!(
             "Tool '{name}' is unavailable in Cloud chat. For shell or file operations use env action=sandbox and a supported workspace tool."
         );

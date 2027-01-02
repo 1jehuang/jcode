@@ -12,6 +12,10 @@ pub fn active(live: bool, remote: bool, before_expiry: bool) -> bool {
     live && remote && before_expiry
 }
 
+pub fn renew(active: bool, authenticated: bool, extends: bool) -> bool {
+    active && authenticated && extends
+}
+
 pub fn selection(active: bool, env: bool, current: bool) -> bool {
     active && env && current
 }

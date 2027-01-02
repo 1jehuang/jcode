@@ -93,6 +93,21 @@ async fn live_worker(
     Ok((gateway, Arc::new(provider), scoped))
 }
 
+// The connection identity is a single display event, not model output.
+// Check it explicitly rather than ignoring arbitrary status or worker frames.
+async fn expect_runtime(stream: &mut EventStream) -> Result<()> {
+    let event = tokio::time::timeout(Duration::from_secs(15), stream.next())
+        .await?
+        .context("missing runtime identity")??;
+    assert!(
+        matches!(event, StreamEvent::StatusDetail { ref detail }
+        if detail.starts_with(&format!("Cloud v{} (", jcode_build_meta::semver()))
+            && detail.ends_with(" · protocol v2")),
+        "unexpected first event: {event:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn execution_machine_follows_selected_worker_during_a_quiet_turn() -> Result<()> {
     use crate::tool::remote_exec;
@@ -124,6 +139,7 @@ async fn execution_machine_follows_selected_worker_during_a_quiet_turn() -> Resu
     let mut stream = provider
         .complete(&[Message::user("start")], &[], "", None)
         .await?;
+    expect_runtime(&mut stream).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         for expected in [Some("desk"), Some("jcode-cloud"), None] {
             while provider.execution_machine().as_deref() != expected {
@@ -187,6 +203,7 @@ async fn a_reconnected_native_device_updates_only_previously_visited_rows() -> R
     let mut stream = provider
         .complete(&[Message::user("start")], &[], "", None)
         .await?;
+    expect_runtime(&mut stream).await?;
     let rows = || provider.execution_environments(session);
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut first = Some(desk);
@@ -277,6 +294,7 @@ async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Resu
     let mut stream = provider
         .complete(&[Message::user("colors?")], &[], "", None)
         .await?;
+    expect_runtime(&mut stream).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         let first = stream.next().await.context("missing preview notice")??;
         assert!(matches!(first, StreamEvent::StatusDetail { detail } if detail == PREVIEW));
@@ -330,6 +348,7 @@ async fn gateway_lane_status_reaches_relay_during_a_quiet_coordinator_turn() -> 
     let mut stream = provider
         .complete(&[Message::user("start")], &[], "", None)
         .await?;
+    expect_runtime(&mut stream).await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let workers = crate::serverless_todos::workers(session);

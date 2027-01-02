@@ -1,5 +1,6 @@
 use super::*;
 use crate::background::{BackgroundTaskManager, TaskResult};
+use crate::tool::remote_exec::UnknownToolOutcome;
 use crate::wait_registry;
 use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource};
 
@@ -119,7 +120,7 @@ async fn early_results_coalesce_without_trusting_output_or_rearming() -> Result<
 }
 
 #[tokio::test]
-async fn unknown_or_foreign_receipt_fails_closed() -> Result<()> {
+async fn unknown_or_foreign_receipt_gives_one_unverified_notice_without_details() -> Result<()> {
     let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let manager = BackgroundTaskManager::with_output_dir(home.root().join("tasks"));
     let sid = "listener::owner";
@@ -140,13 +141,18 @@ async fn unknown_or_foreign_receipt_fails_closed() -> Result<()> {
         CURRENT
             .scope(watches.clone(), async {
                 assert!(committed(&[], &[], &todos, &[]));
-                let err = listen(&manager, &watches, session, &SoftInterruptQueue::default())
-                    .await
-                    .unwrap_err();
-                assert!(err.is::<UnknownToolOutcome>());
-                assert!(!err.to_string().contains("private device detail"));
+                let queue = SoftInterruptQueue::default();
+                let notice = listen(&manager, &watches, session, &queue).await?.unwrap();
+                assert!(notice.contains(&task.task_id) && notice.contains("outcome unknown"));
+                assert!(notice.contains("Do not rerun automatically"));
+                assert!(!notice.contains("private device detail") && !notice.contains("finished"));
+                assert_eq!(todo::load_todos(session)?, todos);
+                assert!(!armed());
+                assert!(!committed(&[], &[], &todos, &[]));
+                assert!(listen(&manager, &watches, session, &queue).await?.is_none());
+                Ok::<_, anyhow::Error>(())
             })
-            .await;
+            .await?;
     }
     Ok(())
 }

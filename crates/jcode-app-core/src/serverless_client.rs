@@ -28,6 +28,7 @@ pub use continuity::{
 pub mod conversation;
 mod credential_lifecycle;
 pub mod daemon_pool;
+mod desktop_routes;
 use credential_lifecycle::reupload_local_vault;
 pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
@@ -42,7 +43,9 @@ mod routing_catalog;
 mod routing_consent;
 mod routing_manifest;
 mod turn_events;
+mod upgrade;
 use turn_events::read_turn_events;
+pub(crate) use upgrade::protocol_still_required;
 mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
@@ -131,6 +134,16 @@ pub async fn bootstrap_serverless_tui_env(
     gateway_url: &str,
     provider_arg: &str,
 ) -> Result<GrantExchange> {
+    bootstrap_serverless_launch(gateway_url, provider_arg, false).await
+}
+
+/// Only a fresh launch without a profile, model or saved turn may opt into
+/// discovering an existing Cloud login. Existing API callers retain their pin.
+pub async fn bootstrap_serverless_launch(
+    gateway_url: &str,
+    provider_arg: &str,
+    unpinned: bool,
+) -> Result<GrantExchange> {
     crate::env::remove_var(mobile_relay::READ_ONLY);
     let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
         anyhow::anyhow!(
@@ -145,6 +158,38 @@ pub async fn bootstrap_serverless_tui_env(
     if provider == "worker" {
         conversation::require_context_support(gateway_url, None, true).await?;
         let ex = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
+        let config = &crate::config::config().provider;
+        if gateway_url == DEFAULT_SERVERLESS_URL
+            && unpinned
+            && creds.is_empty()
+            && matches!(norm.as_str(), "" | "auto")
+            && config.default_provider.is_none()
+            && config.default_model.is_none()
+            && ![
+                "JCODE_PROVIDER_PROFILE_NAME",
+                "JCODE_RUNTIME_PROVIDER",
+                "OPENAI_BASE_URL",
+                "ANTHROPIC_BASE_URL",
+                "JCODE_EXECUTION_ACCOUNT_SHA256",
+            ]
+            .iter()
+            .any(|key| jcode_env::var_os(key).is_some())
+            && let Some(native) = inference::stored_primary(&ex, &config.hidden_providers)
+        {
+            // Reuse the read-only exchange, never relabel a worker grant or
+            // replace a different computer's vault with an empty local snapshot.
+            let mut cloud = mobile_relay::relay_grant(gateway_url, &account_token, native).await?;
+            anyhow::ensure!(
+                cloud.tenant_id == ex.tenant_id,
+                "Cloud account changed during sign-in"
+            );
+            cloud
+                .stored_providers
+                .retain(|key| !provider_hidden(key, &config.hidden_providers));
+            crate::env::set_var(mobile_relay::READ_ONLY, "1");
+            install_grant(gateway_url, &cloud, &[]);
+            return Ok(cloud);
+        }
         install_grant(gateway_url, &ex, &[]);
         return Ok(ex);
     }
@@ -299,12 +344,12 @@ mod preflight;
 mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
-pub(crate) use inference::bound_inference_provider;
+pub(crate) use inference::{bound_inference_provider, inference_lifetime};
 
 /// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
 /// local Jcode TUI can run turns seamlessly over HTTPS using `X-Jcode-Tenant-Grant`.
 pub struct ServerlessGatewayProvider {
-    inference: Option<std::sync::Arc<dyn crate::provider::Provider>>,
+    inference: Option<inference::Local>,
     gateway_url: String,
     grant: String,
     grant_lifecycle: Option<credential_lifecycle::GrantLifecycle>,
@@ -342,8 +387,8 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
 
 impl ServerlessGatewayProvider {
     /// Return the uploaded provider keys for this session from the environment.
-    /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
-    /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
+    /// Each entry is a native pool key like `claude:label`, `openai:label`,
+    /// `anthropic-api` or `openai-api`. Desktop-only credentials stay local.
     pub(crate) fn vault_provider_keys() -> Vec<String> {
         optional_serverless_env(SERVERLESS_VAULT_KEYS_ENV)
             .as_deref()
@@ -371,8 +416,6 @@ impl ServerlessGatewayProvider {
                 |label| format!("openai-oauth@{label}"),
             ),
             "openai-api" => "openai-api-key".to_string(),
-            "openrouter" => "openrouter".to_string(),
-            "gemini" => "gemini".to_string(),
             other => other.to_string(),
         }
     }
@@ -415,7 +458,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn supports_video_input(&self) -> bool {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.supports_video_input();
         }
         let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
@@ -426,28 +469,60 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 .is_none_or(|route| crate::message::video::astra(&route.model))
     }
 
-    /// A login added or replaced a local account: push the new snapshot to the
-    /// cloud vault now so the next turn does not hit a stale vault.
+    fn supports_image_input(&self) -> bool {
+        self.active_inference()
+            .is_some_and(|local| local.supports_image_input())
+    }
+
+    fn explicit_provider_pin_for_current_model(&self) -> Option<String> {
+        self.active_inference()?
+            .explicit_provider_pin_for_current_model()
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        self.active_inference()
+            .is_some_and(|local| local.catalog_default_pending())
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if let Some(local) = self.active_inference() {
+            local.mark_catalog_default_for(model);
+        }
+    }
+
     fn on_auth_changed(&self) {
+        self.on_provider_login(None);
+    }
+
+    fn on_provider_login(&self, provider_id: Option<&str>) {
         self.execution.clear_display();
         if mobile_relay::read_only() {
             return;
         }
-        if let Some(local) = &self.inference {
-            return local.on_auth_changed();
+        if let Some(local) = self.dedicated() {
+            return local.on_provider_login(provider_id);
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let gateway_url = self.gateway_url.clone();
-        let provider = self.lock_selection().provider.clone();
-        handle.spawn(async move {
-            if let Err(error) = reupload_local_vault(&gateway_url, &provider, None).await {
-                crate::logging::warn(&format!(
-                    "serverless: vault re-upload after login failed: {error:#}"
-                ));
-            }
-        });
+        if let Some(desktop) = self.desktop() {
+            let native =
+                provider_id.is_none_or(|id| jcode_provider_core::AuthRoute::parse(id).is_some());
+            desktop.reload(self, native);
+        }
+    }
+
+    fn on_auth_changed_preserve_current_provider(&self) {
+        if let Some(local) = self.dedicated() {
+            local.on_auth_changed_preserve_current_provider();
+        } else if let Some(desktop) = self.desktop() {
+            // Includes retrying a failed switch. A disk recheck is never an
+            // instruction to replace this tenant's vault.
+            desktop.reload(self, false);
+        }
+    }
+
+    fn auth_model_refresh_pending(&self) -> bool {
+        self.dedicated()
+            .is_some_and(|p| p.auth_model_refresh_pending())
+            || self.desktop().is_some_and(|d| d.pending())
     }
 
     async fn complete(
@@ -459,18 +534,24 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
-        if let Some(local) = &self.inference {
-            context.route = Some(inference::worker_turn_route(local.as_ref())?);
-        }
         // Bind the stream to the selected route before any await. A later call
         // or route switch can invalidate it even during grant/worker setup.
         use live_relay::RelayItem;
         let (tx, rx) = tokio::sync::mpsc::channel::<RelayItem>(128);
         let (mut selection, stream, worker) = {
             let mut selected = self.lock_selection();
-            if let Some(local) = &self.inference {
+            if let Some(local) = self.dedicated().or(selected.bound.as_ref()) {
+                let mut route = inference::worker_turn_route(local.as_ref())?;
+                if let Some(choice) = &selected.route {
+                    route.api_method.clone_from(&choice.api_method);
+                }
+                context.route = Some(route);
                 let (stream, models, measured) = live_relay::worker_stream(self, rx);
-                (selected.clone(), stream, Some((local, models, measured)))
+                (
+                    selected.clone(),
+                    stream,
+                    Some((local.clone(), models, measured)),
+                )
             } else {
                 // Commit the automatic model before taking the turn snapshot.
                 // A turn-local promotion would revert on the next message.
@@ -491,16 +572,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         };
         context.feedback_enabled = crate::telemetry::is_enabled();
         context.submitting_client_env = Some(self.execution.client_env.to_string());
-        context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
-        context.worker_handles_tools = self
-            .inference
-            .as_ref()
-            .is_some_and(|p| p.handles_tools_internally());
+        let local = worker.as_ref().map(|(p, _, _)| p.as_ref());
+        context.worker_owns_loop = local.is_some_and(|p| p.owns_agent_loop());
+        context.worker_handles_tools = local.is_some_and(|p| p.handles_tools_internally());
         context.allow_account_failover = selection.allow_account_failover
             && crate::config::Config::load()
                 .provider
                 .same_provider_account_failover;
-        if self.inference.is_none() && selection.provider == "openai" {
+        if local.is_none() && selection.provider == "openai" {
             context.allow_model_fallback = Some(selection.allow_model_fallback);
         }
         context.retry_recoverable_rate_limits = selection.provider == "openai"
@@ -516,15 +595,16 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let (sid, generation, observation) = execution.observe_turn();
         let local_input = continuity::Tracking::current();
         // The gateway builds its own definitions. Only forward restrictions and the renderer marker.
-        conversation::apply_tool_scope(&mut context, &sid, self.inference.as_deref())?;
+        conversation::apply_tool_scope(&mut context, &sid, local)?;
         context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
             && tools
                 .iter()
                 .any(|tool| tool.name == crate::tool::inline_html::NAME);
         let binding = worker.map(|(local, models, measured)| {
-            (inference::Binding::new(&sid, local, models), measured)
+            (inference::Binding::new(&sid, &local, models), measured)
         });
         context.inference_binding = binding.as_ref().map(|(b, _)| b.0.clone());
+        let keys = self.current_keys();
         // Stream turn events, with progress snapshots only for legacy gateways.
         let gateway_url = self.gateway_url.clone();
         let interleaves = self
@@ -541,8 +621,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
             let local_session = sid.clone();
+            let official = gateway_url == DEFAULT_SERVERLESS_URL;
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
+                    if official
+                        && let Progress::Delta { frame, .. } = &p
+                        && let Some(notice) = &frame.runtime
+                    {
+                        upgrade::live(notice);
+                    }
                     observation.progress(&p);
                     if matches!(p, Progress::Handoff)
                         && forward_tx.send(RelayItem::Reset).await.is_err()
@@ -579,16 +666,12 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     routing_catalog::repair_openai_default(&mut selection);
                     if context.allow_account_failover
                         && !mobile_relay::read_only()
-                        && routing_catalog::restrict_model_denials(
-                            &mut selection,
-                            &Self::vault_provider_keys(),
-                        )
+                        && routing_catalog::restrict_model_denials(&mut selection, &keys)
                     {
                         context.allow_account_failover = false;
                     }
                     if selection.provider == "openai" && !mobile_relay::read_only() {
-                        context.account_quota =
-                            routing_manifest::turn_quota(&Self::vault_provider_keys());
+                        context.account_quota = routing_manifest::turn_quota(&keys);
                     }
                     context.route = selection.route.take();
                 }
@@ -628,7 +711,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
-                        reupload_local_vault(&gateway_url, &selection.provider, Some((&context, &grant)))
+                        reupload_local_vault(&gateway_url, &selection.provider, &grant, Some(&context), grant_lifecycle.as_ref())
                             .await
                             .map_err(|reupload| {
                                 if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT || is_missing_vault_account(&reupload) {
@@ -700,7 +783,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_session_id(&self, session_id: &str) {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             local.set_session_id(session_id);
         }
         // /clear and restore can reuse the provider. Preserve the user's
@@ -715,7 +798,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_working_dir(&self, dir: &std::path::Path) {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             local.set_working_dir(dir);
         }
         self.execution.set_working_dir(dir);
@@ -751,14 +834,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn session_api_cost(&self, session_id: &str) -> Option<SessionApiCost> {
         // Delegated inference has local receipt evidence, never a gateway bill.
-        if self.inference.is_some() {
+        if self.active_inference().is_some() {
             return None;
         }
         self.execution.session_api_cost(session_id)
     }
 
     fn model(&self) -> String {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.model();
         }
         let host = self
@@ -785,7 +868,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn serving_provider(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return Some(local.display_name());
         }
         let selected = self.lock_selection();
@@ -794,47 +877,43 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             local.set_model(model)?;
             self.lock_serving().reset();
             return Ok(());
         }
-        let mut selection = self.lock_selection();
-        let next = selection.select(model, &self.gateway_url)?;
-        if selection.provider != next.provider
-            || selection.route != next.route
-            || selection.allow_account_failover != next.allow_account_failover
-            || selection.allow_model_fallback != next.allow_model_fallback
-        {
+        self.select_route(model, None, false)
+    }
+
+    fn set_route_selection(&self, selection: &crate::provider::RouteSelection) -> Result<()> {
+        if let Some(local) = self.dedicated() {
+            local.set_route_selection(selection)?;
             self.lock_serving().reset();
+            return Ok(());
         }
-        *selection = next;
-        Ok(())
+        self.select_route(&selection.routed_model_spec(), Some(selection), false)
     }
 
     fn set_onboarding_route(&self, selection: &crate::provider::RouteSelection) -> Result<()> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             // Routing through set_model would pin the login-time default before
             // the worker has finished discovering models for this account.
             local.set_onboarding_route(selection)?;
             self.lock_serving().reset();
-        } else {
-            let mut current = self.lock_selection();
-            *current = current.select_onboarding(selection, &self.gateway_url)?;
-            self.lock_serving().reset();
+            return Ok(());
         }
-        Ok(())
+        self.select_route(&selection.routed_model_spec(), Some(selection), true)
     }
 
     fn oauth_account_label(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.oauth_account_label();
         }
         self.lock_selection().account_label()
     }
 
     fn serving_account_key(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.serving_account_key();
         }
         self.lock_serving().account.clone()
@@ -843,7 +922,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// The cloud may fail over to another vault account, so report the one
     /// that actually served the last turn rather than the local active login.
     fn serving_oauth_account_label(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.serving_oauth_account_label();
         }
         let served = self.serving_account_key();
@@ -855,7 +934,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn active_route_api_method(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             return local.active_route_api_method();
         }
         self.lock_selection()
@@ -865,18 +944,18 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn automatic_account_failover(&self) -> bool {
-        self.inference.is_none() && self.lock_selection().allow_account_failover
+        self.dedicated().is_none() && self.lock_selection().allow_account_failover
     }
 
     fn automatic_model_fallback(&self) -> bool {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.automatic_model_fallback();
         }
         self.lock_selection().allow_model_fallback
     }
 
     fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.set_automatic_model_fallback_for(model, method);
         }
         self.lock_selection()
@@ -884,13 +963,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
-        if self.inference.is_some() {
+        if self.dedicated().is_some() {
             return false;
         }
         let mut selected = self.lock_selection();
-        if !selected.route.as_ref().is_some_and(|route| {
-            route.model == model && route.api_method.as_deref() == Some(method)
-        }) {
+        if selected.bound.is_some()
+            || !selected.route.as_ref().is_some_and(|route| {
+                route.model == model && route.api_method.as_deref() == Some(method)
+            })
+        {
             return false;
         }
         selected.allow_account_failover = enabled;
@@ -898,14 +979,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.reasoning_effort();
         }
         self.lock_selection().effective_effort()
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.set_reasoning_effort(effort);
         }
         let normalized = effort.trim().to_ascii_lowercase();
@@ -921,21 +1002,21 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.available_efforts();
         }
         self.lock_selection().available_efforts()
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.active_explicit_credential();
         }
         self.lock_selection().explicit_credential()
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.active_inference() {
             return local.active_resolved_credential();
         }
         use jcode_provider_core::ResolvedCredential;
@@ -951,46 +1032,67 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             return local.available_models_display();
         }
-        let mut seen = std::collections::HashSet::new();
-        self.model_routes()
-            .into_iter()
-            .map(|route| route.model)
-            .filter(|model| seen.insert(model.clone()))
-            .collect()
+        crate::provider::listable_model_names_from_routes(&self.model_routes())
+    }
+
+    fn model_catalog_snapshot(&self) -> jcode_provider_core::ModelCatalogSnapshot {
+        // Discovery can finish between two reads. Derive names and picker
+        // identities from the very same inventory, preserving the relay name.
+        let routes = self.model_routes();
+        let models = self.dedicated().map_or_else(
+            || crate::provider::listable_model_names_from_routes(&routes),
+            |local| local.available_models_display(),
+        );
+        jcode_provider_core::ModelCatalogSnapshot::new(
+            Some(self.display_name()),
+            Some(self.model()),
+            models,
+            routes,
+        )
     }
 
     fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             return local.model_routes();
         }
         if mobile_relay::read_only() {
             return mobile_relay::routes();
         }
+        if let Some(desktop) = self.desktop() {
+            return desktop.routes(&self.current_keys());
+        }
         routing_catalog::routes(&Self::vault_provider_keys())
     }
 
     async fn prefetch_models(&self) -> Result<()> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             return local.prefetch_models().await;
+        }
+        if let Some(desktop) = self.desktop() {
+            return desktop.refresh(self, false).await;
         }
         routing_catalog::refresh(&Self::vault_provider_keys(), false).await
     }
 
     async fn refresh_model_catalog(&self) -> Result<crate::provider::ModelCatalogRefreshSummary> {
-        if let Some(local) = &self.inference {
+        if let Some(local) = self.dedicated() {
             return local.refresh_model_catalog().await;
         }
-        let before_models = self.available_models_display();
-        let before_routes = self.model_routes();
-        routing_catalog::refresh(&Self::vault_provider_keys(), true).await?;
+        let before = self.model_catalog_snapshot();
+        if let Some(desktop) = self.desktop() {
+            desktop.refresh(self, true).await?;
+        } else {
+            routing_catalog::refresh(&Self::vault_provider_keys(), true).await?;
+        }
+        let after = self.model_catalog_snapshot();
         Ok(crate::provider::summarize_model_catalog_refresh(
-            before_models,
-            self.available_models_display(),
-            before_routes,
-            self.model_routes(),
+            before.available_models,
+            after.available_models,
+            before.model_routes,
+            after.model_routes,
         ))
     }
 
@@ -1009,22 +1111,25 @@ impl ServerlessGatewayProvider {
         // configured defaults. Only a new session should reselect. Resumes,
         // active turns and helper forks must keep their exact account pin.
         let selection = if fresh
-            && self.inference.is_none()
+            && self.dedicated().is_none()
             && let Some(provider) = optional_serverless_env(SERVERLESS_PROVIDER_ENV)
         {
-            routing_catalog::initial_selection(&provider, &Self::vault_provider_keys())
+            routing_catalog::initial_selection(&provider, &self.current_keys())
         } else {
-            self.lock_selection().clone()
+            let mut fork = self.lock_selection().clone();
+            fork.bound = fork.bound.map(|runtime| runtime.fork());
+            fork
         };
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
-            inference: self.inference.as_ref().map(|p| {
-                if fresh {
+            inference: self.inference.as_ref().map(|source| match source {
+                inference::Local::Dedicated(p) => inference::Local::Dedicated(if fresh {
                     p.fork_for_new_session()
                 } else {
                     p.fork()
-                }
+                }),
+                inference::Local::Desktop(d) => inference::Local::Desktop(d.clone()),
             }),
             grant_lifecycle: self.grant_lifecycle.clone(),
             selection: std::sync::Mutex::new(selection),
@@ -1246,17 +1351,11 @@ fn collect_local_byok_upload() -> (
         creds.insert("openai".to_string(), c.access_token);
         keys.insert("openai".to_string(), "openai".to_string());
     }
-    if !creds.contains_key("gemini")
-        && let Ok(t) = crate::auth::gemini::load_tokens()
-        && !t.access_token.trim().is_empty()
-    {
-        creds.insert("gemini".to_string(), t.access_token);
-    }
+    // Only the two native transports have a vault consumer. Desktop provider
+    // credentials (including Gemini OAuth) must stay with the worker even
+    // when a native account is also configured on the same machine.
     for (provider, key) in api_keys {
-        let pool_key = match provider.as_str() {
-            "anthropic" | "openai" => format!("{provider}-api"),
-            other => other.to_string(),
-        };
+        let pool_key = format!("{provider}-api");
         let slot = append_slot(&mut creds, &mut keys, &provider, key, pool_key);
         api_slots.insert(slot);
     }
@@ -1280,24 +1379,17 @@ fn collect_local_byok_upload() -> (
 /// Use the same saved-key resolver as local providers, not just the process
 /// environment. `/login` stores keys in config files without exporting them.
 fn local_byok_api_keys() -> Vec<(String, String)> {
-    [
-        ("anthropic", "ANTHROPIC_API_KEY", "anthropic.env"),
-        ("openrouter", "OPENROUTER_API_KEY", "openrouter.env"),
-        ("gemini", "GEMINI_API_KEY", "gemini.env"),
-    ]
-    .into_iter()
-    .filter_map(|(provider, env_key, file)| {
-        crate::provider_catalog::load_api_key_from_env_or_config(env_key, file)
-            .map(|key| (provider.to_string(), key))
-    })
-    // Resolve a single OpenAI key from the environment, /login, or a
-    // consented Codex auth.json, always through the metered slot path.
-    .chain(
-        crate::auth::codex::load_api_key_credentials()
-            .ok()
-            .map(|c| ("openai".to_string(), c.access_token)),
-    )
-    .collect()
+    crate::provider_catalog::load_api_key_from_env_or_config("ANTHROPIC_API_KEY", "anthropic.env")
+        .map(|key| ("anthropic".to_string(), key))
+        .into_iter()
+        // Resolve a single OpenAI key from the environment, /login, or a
+        // consented Codex auth.json, always through the metered slot path.
+        .chain(
+            crate::auth::codex::load_api_key_credentials()
+                .ok()
+                .map(|c| ("openai".to_string(), c.access_token)),
+        )
+        .collect()
 }
 
 /// Sort key: provider name, then slot index (primary = 1, `#N` = N).
@@ -1769,6 +1861,9 @@ pub use interactive::run_interactive_session;
 #[cfg(test)]
 #[path = "serverless_client_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod mixed_turn_tests;
 
 #[cfg(test)]
 #[path = "served_account_tests.rs"]

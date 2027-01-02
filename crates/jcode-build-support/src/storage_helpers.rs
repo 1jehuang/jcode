@@ -5,14 +5,19 @@ use std::path::PathBuf;
 
 /// Get path to builds directory
 pub fn builds_dir() -> Result<PathBuf> {
-    let dir = resolve_builds_dir(
+    let dir = builds_dir_path()?;
+    storage::ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+/// Read-only discovery for clients that may not be managed installations.
+pub fn builds_dir_path() -> Result<PathBuf> {
+    Ok(resolve_builds_dir(
         jcode_env::var_os("JCODE_HOME").map(PathBuf::from),
         jcode_env::var_os("LOCALAPPDATA").map(PathBuf::from),
         storage::jcode_dir()?,
         cfg!(windows),
-    );
-    storage::ensure_dir(&dir)?;
-    Ok(dir)
+    ))
 }
 
 fn resolve_builds_dir(

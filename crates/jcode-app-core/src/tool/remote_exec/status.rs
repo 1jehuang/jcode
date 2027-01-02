@@ -157,14 +157,14 @@ impl Target {
             .as_ref()
             .filter(|c| c.online() && c.link.ping.get().is_some())?;
         let snapshot = async {
-            let mut request = client
-                .submit(Frame::EnvResources {
-                    id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-                    session_id: self.session_id.clone(),
-                })
-                .ok()?;
-            match request.recv(DEADLINE).await.ok()? {
-                Frame::EnvResourcesInfo { resources, .. } => Some(resources),
+            let Ok(mut request) = client.submit(Frame::EnvResources {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                session_id: self.session_id.clone(),
+            }) else {
+                return None;
+            };
+            match request.recv(DEADLINE).await {
+                Ok(Frame::EnvResourcesInfo { resources, .. }) => Some(resources),
                 _ => None,
             }
         };

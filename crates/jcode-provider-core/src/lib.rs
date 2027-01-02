@@ -497,6 +497,12 @@ pub trait Provider: Send + Sync {
     /// Called when auth credentials change (e.g., after login).
     fn on_auth_changed(&self) {}
 
+    /// A login with a known identity need not refresh unrelated credential
+    /// stores. Legacy notifications can still request a full reconciliation.
+    fn on_provider_login(&self, _provider_id: Option<&str>) {
+        self.on_auth_changed();
+    }
+
     /// Called when auth credentials change for an already-open session that
     /// should learn about refreshed credentials without being silently moved to
     /// a newly activated provider/profile.

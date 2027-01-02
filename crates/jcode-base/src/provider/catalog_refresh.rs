@@ -10,7 +10,10 @@ async fn refresh_child_catalog(provider: &dyn Provider, force: bool) -> Result<(
 }
 
 impl MultiProvider {
-    pub(super) async fn refresh_catalogs(&self, force: bool) -> Result<()> {
+    /// A shared desktop inventory has no single active provider. A relay may
+    /// supply the session's route pool key for error attribution only, without
+    /// switching any shared runtime. Local providers use their own selection.
+    pub async fn refresh_catalogs(&self, force: bool, worker_key: Option<&str>) -> Result<()> {
         let anthropic = self.anthropic_provider();
         let openai = self.openai_provider();
         let openrouter = self.openrouter_provider();
@@ -107,7 +110,19 @@ impl MultiProvider {
             )),
         );
 
-        let active_provider = self.active_provider();
+        let (active_provider, active_profile) = match worker_key {
+            Some(key) => (
+                Self::parse_provider_hint(key).unwrap_or(ActiveProvider::OpenRouter),
+                compatible_results
+                    .iter()
+                    .find(|(id, _)| id == key)
+                    .map(|(id, _)| id.clone()),
+            ),
+            None => (
+                self.active_provider(),
+                ProviderRegistry::new(self).active_compatible_profile_id(),
+            ),
+        };
         // Cursor ACP is selected through the external active-provider slot,
         // not the `ActiveProvider` enum, so the match below would misclassify
         // its refresh failure as an optional-provider error and a forced
@@ -116,7 +131,6 @@ impl MultiProvider {
             self.active_external_provider().as_deref() == Some(external::CURSOR_ACP_RUNTIME);
         let mut errors = Vec::new();
         let mut optional_errors = Vec::new();
-        let active_profile = ProviderRegistry::new(self).active_compatible_profile_id();
         for (id, result) in compatible_results {
             if let Err(err) = result {
                 let message = format!("{id}: {err}");

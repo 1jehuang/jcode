@@ -31,6 +31,7 @@ pub(super) struct Emitter {
     format: Format,
     progress: Arc<LiveProgress>,
     seq: u64,
+    runtime: Option<Box<super::upgrade::Notice>>,
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
@@ -58,6 +59,7 @@ impl Emitter {
             format,
             progress,
             seq: 0,
+            runtime: None,
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
@@ -108,7 +110,10 @@ impl Emitter {
                 _ = sleep_until(heartbeat), if !self.dead => {
                     match self.format {
                         Format::Sse => self.write(stream, b": keepalive\n\n").await,
-                        Format::Form => self.write(stream, &wire::encode_header(Tag::Heartbeat, 0).expect("heartbeat has no payload")).await,
+                        Format::Form => match wire::encode_header(Tag::Heartbeat, 0) {
+                            Ok(header) => self.write(stream, &header).await,
+                            Err(_) => self.fail_delivery(stream).await,
+                        },
                     }
                     heartbeat = Instant::now() + KEEPALIVE;
                 }
@@ -176,7 +181,9 @@ impl Emitter {
             committed,
             preview,
             omission,
+            speech,
             mut identities,
+            runtime_changed,
             machine_changed,
             environments_changed,
         ) = {
@@ -185,6 +192,10 @@ impl Emitter {
                 return Ok(None);
             }
             self.seq = p.seq;
+            let runtime_changed = p.runtime != self.runtime;
+            if runtime_changed {
+                self.runtime.clone_from(&p.runtime);
+            }
             let delta = p.text.get(self.sent_text..).unwrap_or_default().to_string();
             self.sent_text = p.text.len().max(self.sent_text);
             let events = p
@@ -217,7 +228,9 @@ impl Emitter {
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
                 p.video_preview_omitted && !self.sent_omission,
+                std::mem::take(&mut p.pending_speech),
                 identities,
+                runtime_changed,
                 machine_changed,
                 environments_changed,
             )
@@ -231,7 +244,9 @@ impl Emitter {
             && !committed
             && !preview
             && !omission
+            && speech.is_empty()
             && identities.is_empty()
+            && !runtime_changed
             && !machine_changed
             && !environments_changed;
         if sparse && delta.is_empty() && events.is_empty() && !tokens_changed {
@@ -262,12 +277,20 @@ impl Emitter {
             serde_json::json!({})
         };
         event["type"] = "progress".into();
+        if !speech.is_empty() {
+            event["mobile_speech"] = speech.into();
+            event["seq"] = self.seq.into();
+        }
         if let Some(cost) = changed_cost {
             event["session_api_cost"] = serde_json::json!(cost);
             event["seq"] = self.seq.into();
         }
         if environments_changed {
             event["execution_environments"] = serde_json::json!(&self.environments);
+            event["seq"] = self.seq.into();
+        }
+        if runtime_changed {
+            event["runtime"] = serde_json::json!(&self.runtime);
             event["seq"] = self.seq.into();
         }
         if machine_changed {
@@ -407,6 +430,48 @@ mod tests {
     };
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpStream;
+
+    #[test]
+    fn mobile_speech_is_ordered_bounded_and_never_replayed() {
+        for format in [Format::Sse, Format::Form] {
+            let p = Arc::new(LiveProgress::default());
+            let mut emitter = Emitter::with_format(p.clone(), format);
+            p.update(|snapshot| {
+                for text in ["", " \n", "x\0y", &"a".repeat(2001), &"界".repeat(1500)] {
+                    assert!(!snapshot.queue_speech(text));
+                }
+                for i in 0..16 {
+                    assert!(snapshot.queue_speech(&format!("Reply {i}")));
+                }
+                assert!(!snapshot.queue_speech("over capacity"));
+                assert!(!serde_json::to_string(snapshot).unwrap().contains("Reply"));
+            });
+            let frames = emitter.progress_frames().unwrap().unwrap();
+            let body = match format {
+                Format::Sse => frames.strip_prefix(b"data: ").unwrap(),
+                Format::Form => {
+                    let (tag, len) = wire::decode_header(
+                        frames[..wire::HEADER_LEN].try_into().unwrap(),
+                        wire::Channel::Turn,
+                        frames.len(),
+                    )
+                    .unwrap();
+                    assert_eq!(tag, Tag::Progress);
+                    assert_eq!(len, frames.len() - wire::HEADER_LEN);
+                    &frames[wire::HEADER_LEN..]
+                }
+            };
+            let frame: serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(frame["seq"], 16);
+            assert_eq!(frame["mobile_speech"][0], "Reply 0");
+            assert_eq!(frame["mobile_speech"][15], "Reply 15");
+            assert!(frame.get("events").is_none());
+            assert!(emitter.progress_frames().unwrap().is_none());
+            assert!(Emitter::new(p.clone()).progress_frames().unwrap().is_none());
+            p.response_failed();
+            assert!(!p.snapshot().queue_speech("late"));
+        }
+    }
 
     #[tokio::test]
     async fn preview_notices_are_independent_and_coalesce_on_reconnect() {

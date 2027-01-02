@@ -9,8 +9,12 @@ pub(super) const METHOD: &str = "__jarvis_speak";
 struct Speech {
     definition: SessionToolDefinition,
     scoped: String,
-    session: String,
-    origin: String,
+    target: Target,
+}
+
+enum Target {
+    Worker { session: String, origin: String },
+    Phone(Box<dyn Fn(&str) -> bool + Send + Sync>),
 }
 
 pub(crate) async fn register_speech(
@@ -20,16 +24,35 @@ pub(crate) async fn register_speech(
     origin: &str,
 ) -> Result<()> {
     uuid::Uuid::parse_str(origin).context("Invalid Jarvis submitting client")?;
+    register(
+        registry,
+        scoped,
+        Target::Worker {
+            session: session.into(),
+            origin: origin.into(),
+        },
+    )
+    .await;
+    Ok(())
+}
+
+pub(crate) async fn register_mobile_speech(
+    registry: &Registry,
+    scoped: &str,
+    sink: impl Fn(&str) -> bool + Send + Sync + 'static,
+) {
+    register(registry, scoped, Target::Phone(Box::new(sink))).await;
+}
+
+async fn register(registry: &Registry, scoped: &str, target: Target) {
     let speech = Speech {
         definition: crate::jarvis_voice::speech_tool(),
         scoped: scoped.into(),
-        session: session.into(),
-        origin: origin.into(),
+        target,
     };
     registry
         .register(speech.name().into(), Arc::new(speech))
         .await;
-    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -48,14 +71,25 @@ impl Tool for Speech {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         anyhow::ensure!(ctx.session_id == self.scoped, "Jarvis session changed");
-        let client = submitting_worker(&self.scoped, &self.origin)?
-            .context("Jarvis client is not connected")?;
+        let (session, origin) = match &self.target {
+            Target::Worker { session, origin } => (session, origin),
+            Target::Phone(enqueue) => {
+                let text = crate::jarvis_voice::speech_text(input)?;
+                anyhow::ensure!(
+                    enqueue(&text),
+                    "Mobile speech unavailable. Respond on screen instead."
+                );
+                return Ok(ToolOutput::new(crate::jarvis_voice::speech_receipt(&text)));
+            }
+        };
+        let client =
+            submitting_worker(&self.scoped, origin)?.context("Jarvis client is not connected")?;
         let mut request = client.submit(Frame::Call {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: METHOD.into(),
             bash_terminal_v1: None,
             input,
-            session_id: self.session.clone(),
+            session_id: session.clone(),
             message_id: ctx.message_id,
             tool_call_id: ctx.tool_call_id,
             working_dir: None,

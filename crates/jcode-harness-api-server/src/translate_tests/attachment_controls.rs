@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn scoped_context_rejection_replies_once_without_ending_a_turn() {
+    for active in [false, true] {
+        let mut state = state_with_session();
+        state.legacy_event_to_api(&json!({
+            "type":"turn_state", "session_id":"s1", "runtime_generation":"runtime",
+            "latest_turn_id":1, "turn_id":active.then_some(1),
+        }));
+        let out = state.api_request_to_legacy(&json!({
+            "req":"send_message", "id":28, "session_id":"s1",
+            "content":"context", "no_reply":true,
+        }));
+        let id = legacy_out(&out)["id"].as_u64().unwrap();
+        let rejected =
+            json!({"type":"error", "id":id, "message":"agent busy", "retry_after_secs":1});
+        for unrelated in [
+            json!({"type":"ack", "id":id}),
+            json!({"type":"error", "id":id+1, "message":"other request"}),
+            json!({"type":"done", "id":id}),
+        ] {
+            assert!(state.legacy_event_to_api(&unrelated).is_empty());
+        }
+        assert_eq!(
+            state.legacy_event_to_api(&rejected),
+            [ServerFrame::reply(
+                28,
+                ApiEvent::Error {
+                    code: ErrorCode::Internal,
+                    message: "agent busy".into(),
+                }
+            )]
+        );
+        assert!(state.legacy_event_to_api(&rejected).is_empty());
+        assert!(
+            state
+                .legacy_event_to_api(&json!({"type":"context_message_added", "id":id}))
+                .is_empty()
+        );
+        assert!(state.pending_no_reply_message_id.is_none());
+        assert_eq!(state.observed_turn_active, active);
+        assert_eq!(state.turn_fence.active(), active);
+    }
+}
+
+#[test]
 fn mobile_close_requires_an_idle_current_attachment_and_short_deadline() {
     let expires_at_ms = BridgeState::now_ms() + 5_000;
     let close = json!({"type":"mobile_session_close_requested", "session_id":"s1", "expires_at_ms":expires_at_ms});

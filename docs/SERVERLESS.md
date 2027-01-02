@@ -9,6 +9,21 @@ design below give historical context and the direction for the managed service.
 If a laptop goes offline, see [Keeping the original serverless chat](SERVERLESS_CONTINUITY.md)
 for phone follow-ups, workspace loss, uncertain writes and desktop recovery.
 
+## Switching providers on a desktop
+
+In a desktop serverless chat, use `/login` and then `/model` to choose the new
+provider. The picker combines the uploaded OpenAI and Anthropic accounts with
+the desktop's local provider catalog. Login updates the catalog in other open
+chats too, but does not change their selections. You can switch back to a
+specific saved account without starting a new chat.
+
+Native turns use the hosted vault. For a desktop provider such as Grok Build
+or a private OpenAI-compatible endpoint, the gateway delegates inference to
+the connected desktop for that turn. The provider credentials stay there.
+The desktop must stay connected, and a missing saved endpoint cannot silently
+fall back to a native account with the same model name. Mobile and read-only
+relays do not acquire desktop logins.
+
 ## Choosing an execution environment
 
 The agent runs on the serverless gateway, with or without a workspace. Opening
@@ -252,6 +267,54 @@ After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
 The separate phone progress endpoint still returns only injection receipts.
 
+#### Send before history or a previous reply is ready (`native.inbox.v1`)
+
+An eligible Mobile client can hand a new message to the original hosted
+chat without first loading its history. Advertise `native.inbox.v1` alongside
+`native.continuity.v1`. Require both the hosted tenant grant and matching
+account bearer, `X-Jcode-Capabilities: native.inbox.v1` and a fresh canonical
+UUID in `X-Jcode-Turn-Id`. `POST /v1/mobile/native-inbox` accepts just
+`session_id`, `content` and optional `images` using the native media limits.
+The client cannot choose history, provider, revision or active turn. This is
+not an injection into a running turn and never creates a new session.
+
+`202` acknowledges durable receipt, **not** execution. The response identifies
+`tenant_id`, `session_id`, `turn_id` and `state`. The gateway saves the payload
+and ordered manifest under the tenant's `native-inbox/` before responding.
+It owns the wait even if the phone disconnects. Each chat holds at most eight
+outstanding messages and 64 MiB of queued payloads. A duplicate ID and the
+same message bytes return the existing receipt. Changed bytes conflict.
+Keep only the latest 64 completed inbox receipts. Never reuse an old ID.
+
+After a lost acknowledgement use the tenant grant and
+`X-Jcode-Continuity-View: mobile` on the read-only, uncached
+`GET /v1/sessions/<session>/inbox/<turn>`. Only the exact identity counts.
+`queued` and `running` are pending. `committed` means the saved turn won.
+`blocked` or `failed` requires review. A missing receipt, timeout or malformed
+response is **not** permission to resend. Only an unsupported capability or
+a definite missing checkpoint on the original POST permits legacy routing.
+
+The gateway checks account eligibility, the saved provider and pending
+computer delivery, checking again after a wait. It revalidates the exact
+committed predecessor under the existing turn lease. A stopped, uncertain or
+superseded predecessor cannot release a dependent turn onto a different base.
+Queueing never extends the submitting grant. Live tasks hold their own payload
+lock and count toward drain. A new generation may adopt only unlocked entries.
+An already attempted turn is reconciled, never submitted again. Without the
+original in-memory authorization, only an unattempted entry with an unexpired
+grant and clearance less than five seconds old can start. No account bearer,
+GitHub permission or device authority is restored from the queue.
+
+Roll the gateway first and verify its revision and both capabilities before
+enabling the phone path. No relay migration or auth proxy upgrade is required.
+To test locally, build both library test binaries with `justrust test --lib
+--no-run` for `-p jcode-mobile-core` and `-p jcode-serverless` in their own
+checkouts. Run the latter with `JCODE_TEST_SESSION=1`, isolated `JCODE_HOME`
+and `TMPDIR`, `JCODE_INBOX_CLIENT` pointing to the first executable and
+`--ignored --exact gateway::continuity::tests::native_inbox::paired_mobile_process`.
+The phone process exits before the busy turn releases. The test checks both
+commits by UUID and their order without any further client request.
+
 #### Follow up during an active native reply
 
 An active continuity snapshot is not a writable inbox. A phone must check
@@ -350,7 +413,13 @@ worker does **not** give Cloud access to the computer. On a gateway with
 
 The foreground client connects outbound over HTTPS. The dedicated
 `POST /v1/mobile/device` upgrade requires a signed worker grant and a matching
-account bearer. Each connection expires with the grant (at most one hour).
+account bearer. A grant lasts at most one hour, not the lifetime of the socket.
+When both sides acknowledge `x-jcode-device-lease: v1`, they independently
+reverify the original login two minutes before expiry. A successful check
+extends the live permission, not the connection or any command's timeout.
+It does not require another enrollment or switch. Temporary verification
+failures retry only inside the existing permission. A denial or actual expiry
+ends access. If either side lacks this feature the old fixed expiry applies.
 The client obtains a fresh grant when reconnecting and stops if the saved
 login is removed or changes. Device names are unique per account (up to
 8 simultaneous shares). A replacement connection needs a new explicit switch.
@@ -404,10 +473,67 @@ chat ID, old receipt or matching directory cannot authorize a call.
 
 The gateway checks the independently verified account against the signed
 grant on both connections. Only the current authorized workspace can select
-or use its account's device. The laptop checks the pinned account, login,
+or use its account's device. During an admitted turn with `env` access,
+the gateway rechecks the original account 45 seconds before the turn's
+computer permission expires, or immediately if a cached grant is already
+in that window. A matching response **before** expiry renews that permission
+for one hour from confirmation without a phone prompt. Timeouts and transient
+failures retry with bounded backoff inside the old lease. A denial or changed
+identity closes access. The check starts only after the first usage reservation.
+It continues during a passive todo wait without polling the executor or
+waiving the next reservation. There is no grace period, replay or renewal after
+the executor stops, and no credentials are saved for restart. This does not
+renew GitHub, handoff, inference or the laptop connection. If the laptop
+reconnects on the same gateway, the agent can list, wait and explicitly
+switch again in the same turn. A connection on a different gateway is not
+automatically visible to the old turn.
+
+The laptop checks the pinned account, login,
 local enrollment, grant lifetime, private worker namespace and directory on
 every call. Neither the service file nor the enrollment stores a bearer token.
 See `verification/hosted/README.md` for the exact bounded policy checks.
+
+During a rolling upgrade, the **old** gateway and the laptop must both
+negotiate `x-jcode-owner-drain: v1` on the authenticated owner connection.
+A drain notice carries only a boolean. The laptop requests a fresh grant and
+registers through the usual public endpoint while the old link finishes its
+work. The two links share no receipts or selection. New turns must still
+select the device. No command is replayed or moved. A restored link can
+serve again on rollback. Up to eight registrations can overlap. At the
+limit the laptop waits for a free slot instead of evicting a busy link.
+
+Older peers and explicit shares keep their single-link behavior. In particular,
+**the first upgrade from a legacy gateway cannot signal a busy laptop**.
+Check device availability from a new turn, not only the laptop service status.
+Do not restart a busy worker or resubmit its command to force a reconnect.
+
+If Wi-Fi drops, an upgraded owner laptop can return a completed Bash result
+to the original turn. When both upgrades also negotiate `x-jcode-owner-jobs: v1`,
+the enrollment can keep up to 16 **running** commands per connection. An I/O
+loss gives the same gateway up to 10 seconds to reconnect and claim the job,
+not 10 seconds to finish it. A claim waits for the original process within
+its original deadline and the issuing grant. It asks only for the original
+request ID in the original chat. It never sends the command again or selects
+the reconnected laptop for later work.
+
+Stop cancels the job, including a resumed wait. While offline no control can
+be delivered. A cancelled waiter can send a cancellation to the verified
+successor, and the worker independently stops unclaimed jobs at the earlier
+of the reconnect cutoff and grant expiry. A second link loss ends a resumed
+wait. Logout, suspension, a changed enrollment, malformed requests and
+revocation clear retained work. Ordinary shares, older clients, other tools
+and excess calls retain socket-scoped cancellation. This is not a durable
+queue and does not survive a worker restart.
+
+The device keeps up to 16 small Bash replies per connection in memory
+(64 KiB each, available for 60 seconds). Only the immediately preceding
+connection is eligible. The `x-jcode-owner-receipts` upgrade header offers
+`v1` or `v1:<previous socket UUID>`. A fresh UUID in the authenticated 101
+enables this path. The gateway checks both device grants, the turn, owner,
+directory, name and socket identities. Logout, sleep, a changed enrollment,
+or an absent or incomplete result cannot authorize recovery. If the outcome
+remains unknown, the live agent gets a tool error and can check the original
+workspace. If the whole turn stopped, [review the original chat](DESKTOP_RECONNECT.md#acknowledging-a-tool-with-an-unknown-outcome).
 
 To revoke, run `jcode server laptop disable` on the laptop. With an older
 launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes
@@ -662,6 +788,15 @@ the roll. A failed second check removes only the unexposed candidate. Wait
 for the older processes to drain or add capacity. Never stop a live owner to
 make room for a rollout.
 
+On Linux, `jcode server serverless-gateway` checks for freed heap pages once
+a minute, including while draining. The default threshold is 64 MiB of
+retention growth above the post-trim baseline. Set `JCODE_HEAP_RETENTION_TRIM_MB=0`
+to disable these checks. They neither close workers nor release live data.
+Only newly started binaries pick up this change. The rollout checks above
+still apply. To exercise a draining glibc build with synthetic sessions, run
+`python3 scripts/serverless/test_gateway_heap.py --binary /path/to/jcode`.
+Repeat with `--disabled` for a control.
+
 ### Last error in the Sessions dashboard
 
 **Last error** shows when the gateway last sent a turn error for that session,
@@ -738,7 +873,7 @@ Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and re
 Link a session-owned background verifier to a coordinator todo using [waiting_on](HARNESS.md#resume-when-a-user-or-device-takes-an-observable-step). The hosted request streams its reply and can then wait for completion without another user message. The model is idle during the wait. The gateway releases the coordinator's session-hour reservation while parked and rechecks the allowance before resuming. Tool execution, explicit `bg wait`, active workers and continuation remain subject to normal metering.
 
 * Only dependencies newly activated in this request count. An old card, an auth-only pause, an ordinary `wake` flag or a hosted swarm wait ID cannot open a turn. Completed, cancelled and impossible work does not subscribe.
-* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. Unknown remote outcomes stop execution rather than prompting a retry.
+* The coordinator subscribes before reading status. It rechecks task ownership and the stored receipt even when completion races the reply. Tasks ready together share one background notice. Each task ID can trigger once, even if linked to multiple todos. If a result is unavailable, the live coordinator receives an unverified notice, not a completion or an automatic retry.
 * User input can interrupt the wait. Stop drops the listener with the original request, not necessarily the device process. A single one-hour window from the first parked reply bounds the request's listeners. Expiry reports an unverified result, not success. The verifier or device may have a shorter runtime limit.
 * This is not a durable scheduler. It preserves the current session lease during rolling drain, never persists credentials for a future call, and does not restart a finished, stopped or lost turn.
 
@@ -760,8 +895,9 @@ before creating a todo lane. Todo lanes use the normal worker link and mirror.
 
 If `Promise.all` rejects in `codemode`, already dispatched calls can still
 finish. The sandbox waits for their receipts within the original script
-deadline. Check their effects before retrying a failed group. A genuinely
-missing receipt still stops the turn rather than replaying the work.
+deadline. A missing result ends the group, not the hosted turn. The agent
+receives the uncertainty and any available partial results. Check the original
+effects before retrying anything. Do not repeat the whole group.
 
 While a coordinator turn is attached, the gateway checks `owner: "worker"`
 lanes on attachment, todo updates (including `codemode` and worker mirrors)
@@ -992,7 +1128,7 @@ an Anthropic/OpenAI credential, the CLI exchanges an empty grant request and
 uses the same provider factory as local mode. The agent runs on the gateway
 and streams inference through the submitting worker. Agent-native providers
 keep ownership of their own loop. Provider secrets and private endpoint
-configuration stay on that client, which must remain connected. Changing the
+configuration stay on that client, which must keep running. Changing the
 active tool workspace does not move inference to that workspace.
 
 Upgrade the gateway before the client. Old clients cannot delegate inference.
@@ -1000,6 +1136,64 @@ A Gemini-only upload from a legacy client is rejected at exchange rather than
 issuing an unusable Anthropic grant. Run `python scripts/serverless_inference_canary.py
 target/selfdev/jcode` to exercise the real CLI, gateway and reverse worker with
 fixture account, Gemini and OpenAI-compatible HTTP endpoints.
+
+A fresh, unpinned launch can use the already authorized Cloud OpenAI or
+Anthropic primary without importing a device login. Explicit provider choices,
+private endpoints and existing sessions keep their original routing.
+
+### Rejoining a running worker inference (`inference.jobs.v1`)
+
+When both sides opt in, the submitting device runs a model request independently
+of its worker socket. On transport loss it retains the job for up to 30 seconds.
+The desktop verifies the original turn is still live and reattaches with its
+current authenticated grant. The gateway requires the pinned tenant, session,
+turn, provider, workspace and device offer. A fresh attachment, even from the
+same device, cannot take over. An older peer keeps the original stream protocol.
+
+The gateway sends the job ID and last contiguous event number, not another
+model request. The worker replays only the missing suffix. If an SDK callback
+was already handled, only its answer can be sent again. The gateway continues
+watching the connection while the tool runs. Stop, an expired job, a changed
+binding, a sequence gap or a full journal cannot start a replacement request.
+One attachment retains at most 16 jobs, 8,192 events and 8 MiB per job, with
+32 MiB total for serialized events.
+
+The tenant's turn checkpoint fences repeat attempts. `inference/<session>.json`
+records the latest negotiated turn, bounded job cursors and counts, without
+prompts, callback data or credentials. Neither file authorizes a fresh provider
+request. A process restart is not a socket repair. If the result is unknown,
+check the original workspace before continuing.
+
+Use `python3 -B scripts/serverless_inference_canary.py /path/to/jcode
+--expected-revision <short-sha> --disconnect-worker` to cut a real loopback
+worker socket after Gemini accepts the first request. The canary verifies the
+provider call count and the durable reattachment. Add `--worker-outage-seconds 18`
+to keep rejecting worker upgrades after the cut. The submitting client keeps
+checking while the original turn is live, with retry sleeps capped at two
+seconds for worker inference. Use `--client-binary <path>`
+without fault injection to exercise an older client or gateway.
+
+## Runtime identity and planned upgrades
+
+`GET /health` with `runtime.upgrade.v1` separates the deployed `revision` and
+`semver` from the inclusive `min_protocol` to `protocol` range and the
+`checkpoint` format. Clients offer their highest connection protocol in
+`X-Jcode-Connection-Protocol`. Missing means v1. The v2 gateway still accepts
+v1. A different build, including a rollback, is not a reason to update a client.
+
+During a roll the status line shows the current and target builds, the target
+minimum and what the turn is waiting for. These notices are not transcript
+messages, execution evidence or authorization to retry. A turn moves after a
+settled tool round, not during a model stream or a running command. Temporary
+blockers are checked again at later boundaries. A lost tool receipt, incompatible
+checkpoint, insufficient grant lifetime or missing resume route leaves the work
+on the existing owner. Do not resubmit an uncertain turn. Check the original
+session and its result instead.
+
+A client below the required protocol gets upgrade or rebuild instructions at
+preflight or a direct **426 Upgrade Required** before new execution. Stop and
+result lookup remain available. See [Cloud client updates](UPDATE_CHANNELS.md#cloud-protocol-updates)
+for eligibility and how to opt out.
 
 ## Mid-turn handoff (`handoff.v1`)
 
@@ -1026,10 +1220,26 @@ Older clients and servers drain naturally. A model stream or tool in progress
 is not interrupted. Only turns admitted before the drain can yield. If a
 fallback route sends a new turn or resume to an already draining gateway,
 that leg finishes there instead of handing itself back after each tool round.
-A switched workspace, active swarm, pending wait, live
-background task or queued interrupt defers migration. A turn also stays on its
-current generation if the client grant no longer covers the two-minute
-reconnection window, even if the gateway can still run inference. If the client
+A selected workspace that cannot move, active swarm, pending wait, live
+background task or queued interrupt defers migration. The old gateway keeps
+enrolled laptops available to eligible pre-drain turns while a separate link
+serves the new front. A negotiated `handoff.workspace.v1` continuation uses
+`workspace-resume` or `scoped-workspace-resume` with fresh account verification
+and the original grant, scope and expiry. A checkpoint never selects a laptop
+or transfers credentials. Claimed tool IDs remain claimed across generations.
+
+Direct phone streams can opt into `handoff.mobile.v1` on protocol v2. A complete
+terminal receipt authorizes one `/v1/mobile/resume` with identical message bytes,
+turn ID, account and grant. The successor verifies the session directory and
+executes the original prepared request with the original clock. Each later roll
+requires a different receipt. A truncated stream or repeated receipt permits
+only result lookup. A linked GitHub envelope, voice request, detached 202 turn
+or inbox submission stays on its owner. A phone app upgrade uses the app store
+or TestFlight, never a binary supplied by a gateway.
+
+A turn also stays on its current generation if the client grant no longer
+covers the two-minute reconnection window, even if the gateway can still
+run inference. If the client
 disconnects or a continuation fails, do not retry the original prompt
 automatically. Receipts expire after two minutes. An accepted continuation is
 not crash-replayed from the original prompt. This is planned migration, not
@@ -1083,6 +1293,14 @@ the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
 
 ## Why a hosted turn stopped
+
+An empty output is a valid tool result. A lost connection or an expired wait
+after dispatch is different: the gateway may not know if the tool ran. In a
+live hosted turn that is a tool error, not a turn failure. The agent gets the
+error under the original call ID. Calls not yet started in the same response
+are marked **not run** so the agent can reconsider them. The gateway neither
+reissues the command nor restarts the turn. A stopped agent or a closed
+inference callback cannot use this path.
 
 A **cause** explains what failed. A **receipt** tells you whether an action
 might already have run. For example, a video preview can fail after a file
@@ -1145,6 +1363,19 @@ On automatic restarts, systemd can start the switch before the gateway binds.
 The switch waits for its own private health endpoint with bounded retries,
 then runs the original generation checks before changing the route.
 
+`After=` only orders units started together. A previously drained gateway can
+restart by itself. Its switch must rejoin **below** newer redirects, never
+prepend itself. Rolls allocate increasing private ports. `ordered_switch` in
+the roller preserves this descending fallback order under a separate switch
+lock shared by start and stop. It refuses unfamiliar or unordered redirects.
+When upgrading a host, apply `ordered_switch(script, port)` to **each** reviewed
+retained switch under the roll lock, not just the newest template. Validate
+with `sh -n` and atomically replace only the scripts, preserving root ownership
+and mode. No gateway restart is needed. If the wrong generation already leads,
+verify the last approved revision and its health first, then remove only the
+misplaced switch and start it again with the ordered script. Check the first
+8788 redirect, both original PIDs and public revision before and after rejoin.
+
 Install once as root on the gateway, from the repository root. Replace
 `GATEWAY_GROUP` with a dedicated group of the gateway service. The gateway
 needs write access to the request file only, including under systemd sandboxing.
@@ -1194,9 +1425,15 @@ zero resumed turns, retained capabilities plus `handoff.v1`, `handoff.guarded.v1
 and `handoff.delivery.v1`, anonymous admin denial and authenticated revision.
 Only **new TCP connections** switch. Install the updated roll tool before the
 first guarded upgrade. After verifying the active redirect, the tool sends an
-authenticated empty `POST /v1/admin/drain` only if the old gateway also
-advertises all three capabilities. Older gateways finish their existing turns in
-place. The tool rechecks the route and never restarts the old gateway. Install the
+authenticated `POST /v1/admin/drain` only if the old gateway also advertises all
+three capabilities. For a versioned pair the controller verifies overlapping
+protocols, matching checkpoints and runtime identity against authenticated
+status. It includes only the resume routes advertised by the verified front in
+the target and requires an exact echo. Never infer mobile or workspace support
+from v2 alone. On failure, undrain the predecessor and verify the restored front
+before reversing the target. Legacy drains have an empty body and require a v1
+bridge. Unguarded senders finish in place. The tool rechecks the route and never
+restarts the old gateway. Install the
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.
 
@@ -1234,7 +1471,12 @@ roll helper **before** the first upgraded gateway. On Linux it rebuilds
 (PID, process start, loopback port, listener descriptor and socket inode).
 Don't copy old pins or configure client addresses. This route requires a
 loopback gateway with recovery off, shared tenant storage and read access
-to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. Unverified peers are omitted.
+to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. For a Mobile front the helper
+requires `mobile.owner.v1` on the candidate, plus every retained capability.
+It must pin the current listener and all live `genroll` predecessors, including
+draining ones, and verify the same set again before switching. If a live
+owner is unverifiable or the set changes, stop and inspect the units. Do not
+restart an owner or discard a pin to force the switch.
 
 Only the exact exclusive session lock holder is eligible. Its identity and
 lock are checked again after connecting and before any grant or input is
@@ -1243,15 +1485,57 @@ owners can finish without upgrades. The front filters their progress
 responses too. A missing pin, lock or executor leaves the draft on the
 phone. This route never attaches a worker or recovers an abandoned turn.
 
-Failed checks before exposure remove the candidate. After exposure, rollback
-first undrains the old port if necessary, verifies health, disables only the
-new switch and verifies the original route. Both processes stay up for their
-connections. If rollback itself fails, inspect the top 8788 rule and both
+For Direct Cloud (`session_exec-`), the session list, attach and history
+use the unfinished, tenant-scoped checkpoint only while the session lease
+is held. A new front can read live progress and forward a follow-up once to
+the original executor. An unavailable owner is not a missing turn. Do not
+replay a POST after a lost acknowledgment. Completed results still require
+the matching turn ID on the shared transcript. To rehearse with two actual
+Linux binaries and a loopback-only model, run:
+
+```sh
+python3 -B scripts/serverless/mobile_owner_canary.py NEW_BIN NEW_REV --previous OLD_BIN OLD_REV
+```
+
+The default simulates a lost phone stream. The original owner finishes the
+turn while the new front forwards a follow-up. A targetless drain uses an
+empty POST body, not `{}`. When both binaries advertise `handoff.mobile.v1`
+and compatible checkpoints, also run the same command with `--round-trip`.
+It holds each model call until the phone observes the runtime notices, moves
+the turn to the candidate and back, and checks that altered requests and stale
+receipts cannot replay work. It verifies the original turn clock, model history
+and final transcript. Both modes use disposable local stores and never change
+production routing.
+
+Before exposure the private service has a temporary restart guard. Disabling
+checkpoint recovery does not disable the native inbox scan. A failed start
+or probe can leave work running even if no turns were resumed at boot.
+The helper only stops a started candidate when it verified an idle non-inbox
+process and rechecked the original route, listener and PID. Otherwise it
+keeps the private unit disabled for boot, with `Restart=no` and no forced
+restart statuses. It removes the unused switch artifacts, not the worker.
+
+For a retained candidate, pause further rolls. Check the original public
+route, the private unit's PID, listener, journal, `DropInPaths` and effective
+restart policy. Under the rollout lock, confirm inbox recovery has settled,
+no established clients or pinned rooms remain and authenticated status
+shows zero active turns and an empty `active_workers`. Treat missing evidence
+as busy. Let normal retirement finish or stop only that verified idle unit.
+Once inactive and unreferenced, remove only its leftover service file and
+`<unit>.service.d/roll-private.conf`, run `systemctl daemon-reload` and
+recheck the route before retrying. Do not delete tenant data or other drop-ins.
+
+After exposure, rollback undrains the old port if necessary, verifies health,
+disables the new switch and verifies the original route. Both processes stay
+up for their connections. Only after verifying guarded handoff on the restored
+front and rechecking the PIDs, listener and route does the helper request a
+cooperative drain of the rejected gateway. If the reply is lost, inspect both
+statuses rather than repeating the request. If rollback fails, inspect the top 8788 rule and both
 services immediately. For manual reversal while the old gateway still exists,
 authenticate an empty `POST /v1/admin/undrain` on its private port (unless
 legacy), verify status, then `systemctl disable --now <new-unit>-switch`
 and recheck authenticated status via the public gateway. Do not remove or reuse a generation
-until its connections and turns have finished.
+until its connections, turns, workers and pinned rooms have finished.
 
 Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
 units and simulated processes, HTTP responses, systemd and firewall rules.

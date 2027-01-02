@@ -107,7 +107,7 @@ impl Admission {
         };
         access
             .owner
-            .authority()
+            .git_authority()
             .permits_git(guest, self.source, same_command, now_unix_s())
             .then_some(access)
     }
@@ -187,7 +187,7 @@ fn valid_login(login: &str) -> bool {
 
 impl MobileWorkspace {
     pub fn github_enabled(&self) -> bool {
-        self.device_authorized()
+        self.git_authority().active(now_unix_s())
             && self.github.upgrade().is_some_and(|access| {
                 self.same_turn(&access.owner) && access.credentials().is_some()
             })
@@ -225,7 +225,7 @@ impl Access {
         command: &mut String,
         origin: &str,
     ) -> Option<GitHubCommand> {
-        if !self.owner.authority().permits_guest(
+        if !self.owner.git_authority().permits_guest(
             guest.tenant.as_key(),
             &guest.session,
             now_unix_s(),

@@ -24,6 +24,25 @@ fn open_leaf(
     Ok(File::from(fd))
 }
 
+fn private_leaf(snapshot: bool, mut open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
+    let mut file = open()?;
+    let mut metadata = file.metadata()?;
+    // A draining executor can publish its next checkpoint or inbox receipt
+    // between openat and fstat. Discard the now-unlinked snapshot. Reopen
+    // once on the same pinned directory, never retry a write or lock open.
+    if snapshot && metadata.is_file() && metadata.nlink() == 0 {
+        file = open()?;
+        metadata = file.metadata()?;
+    }
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "expected private regular file",
+        ));
+    }
+    Ok(file)
+}
+
 impl TenantStore {
     /// `path` has already passed `resolve`. Pin each directory and check the
     /// opened leaf before reading or truncating, never reopen it by pathname.
@@ -85,17 +104,12 @@ impl TenantStore {
         } else {
             OFlags::RDONLY
         };
-        let file = open_leaf(access | OFlags::NONBLOCK, |flags, mode| {
-            openat(&dir, leaf, flags, mode)
-        })?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "expected private regular file",
-            ));
-        }
-        Ok(file)
+        let snapshot = !write && path.extension() == Some(OsStr::new("json"));
+        private_leaf(snapshot, || {
+            open_leaf(access | OFlags::NONBLOCK, |flags, mode| {
+                openat(&dir, leaf, flags, mode)
+            })
+        })
     }
 
     pub(super) fn unlink_hosted(&self, path: &Path) -> io::Result<()> {
@@ -136,6 +150,42 @@ mod tests {
     use crate::TenantId;
     use rustix::io::Errno;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn snapshot_reopens_once_only_when_publication_unlinked_the_reader() -> io::Result<()> {
+        use std::io::Read;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("receipt.json");
+        let next = root.path().join("next");
+        std::fs::write(&path, "old")?;
+        let mut attempts = 0;
+        let mut current = private_leaf(true, || {
+            let file = File::open(&path)?;
+            attempts += 1;
+            if attempts == 1 {
+                std::fs::write(&next, "new")?;
+                std::fs::rename(&next, &path)?;
+            }
+            Ok(file)
+        })?;
+        let mut value = String::new();
+        current.read_to_string(&mut value)?;
+        assert_eq!((attempts, value.as_str()), (2, "new"));
+        for (snapshot, expected) in [(true, 2), (false, 1)] {
+            let mut attempts = 0;
+            let error = private_leaf(snapshot, || {
+                attempts += 1;
+                std::fs::write(&path, "pending")?;
+                let file = File::open(&path)?;
+                std::fs::remove_file(&path)?;
+                Ok(file)
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidData);
+            assert_eq!(attempts, expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn leaf_create_retries_transient_enoent_without_changing_flags() {

@@ -326,8 +326,12 @@ impl Watch {
 fn confirmed_completion(row: &TaskStatusFile) -> Option<()> {
     use BackgroundTaskEventKind::{Checkpoint, Completed, Progress};
     use chrono::DateTime;
-    let done = DateTime::parse_from_rfc3339(row.completed_at.as_deref()?).ok()?;
-    let started = DateTime::parse_from_rfc3339(&row.started_at).ok()?;
+    let (Ok(done), Ok(started)) = (
+        DateTime::parse_from_rfc3339(row.completed_at.as_deref()?),
+        DateTime::parse_from_rfc3339(&row.started_at),
+    ) else {
+        return None;
+    };
     if done < started {
         return None;
     }
@@ -335,13 +339,18 @@ fn confirmed_completion(row: &TaskStatusFile) -> Option<()> {
     let terminal = if matches!(last.kind, Progress | Checkpoint) {
         let progress = last.progress.as_ref()?;
         let (terminal, _) = earlier.split_last()?;
-        let appended = DateTime::parse_from_rfc3339(&last.timestamp).ok()?;
-        let recorded = DateTime::parse_from_rfc3339(&terminal.timestamp).ok()?;
+        let (Ok(appended), Ok(recorded), Ok(measured)) = (
+            DateTime::parse_from_rfc3339(&last.timestamp),
+            DateTime::parse_from_rfc3339(&terminal.timestamp),
+            DateTime::parse_from_rfc3339(&progress.updated_at),
+        ) else {
+            return None;
+        };
         if last.status != Some(BackgroundTaskStatus::Running)
             || last.exit_code.is_some()
             || last.message != progress.message
             || row.progress.as_ref() != Some(progress)
-            || DateTime::parse_from_rfc3339(&progress.updated_at).ok()? > started
+            || measured > started
             || recorded < done
             || appended < recorded
         {

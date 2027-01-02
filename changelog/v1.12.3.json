@@ -1,0 +1,17 @@
+{
+  "version": "1.12.3",
+  "date": "2027-01-01",
+  "title": "Keep the right account signed in",
+  "highlights": [
+    "Jcode checks your subscription with the account you just approved, even if your shell still has an older API key",
+    "Switching providers in one session no longer changes which credentials another session uses"
+  ],
+  "improvements": [
+    "After a successful account login, Jcode asks the running server to reload your saved credentials",
+    "If JCODE_API_KEY would override your saved login on the next launch, Jcode tells you how to unset it"
+  ],
+  "fixes": [
+    "A rejected shell key or a late response from an earlier login no longer clears a different saved account",
+    "Canceling sign-in before approval no longer signals a successful login to the running server"
+  ]
+}

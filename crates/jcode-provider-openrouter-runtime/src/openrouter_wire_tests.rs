@@ -234,6 +234,79 @@ fn spawn_header_capturing_server() -> (std::net::SocketAddr, std::sync::mpsc::Re
     (addr, rx)
 }
 
+#[tokio::test]
+async fn jcode_subscription_keeps_its_auth_source_across_profile_switches() {
+    use jcode_base::subscription_catalog as account;
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_openrouter_autodetect_env();
+    let home = TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let _base = EnvVarGuard::set("JCODE_OPENROUTER_API_BASE", account::DEFAULT_JCODE_API_BASE);
+    let _key_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", account::JCODE_API_KEY_ENV);
+    let _file = EnvVarGuard::set("JCODE_OPENROUTER_ENV_FILE", account::JCODE_ENV_FILE);
+    let _features = EnvVarGuard::set("JCODE_OPENROUTER_PROVIDER_FEATURES", "0");
+    let _catalog = EnvVarGuard::set("JCODE_OPENROUTER_MODEL_CATALOG", "0");
+    let _key = EnvVarGuard::set(account::JCODE_API_KEY_ENV, "original-fixture");
+    let _old_header = EnvVarGuard::set("JCODE_OPENROUTER_AUTH_HEADER", "api-key");
+    let mut provider = OpenRouterProvider::new().unwrap();
+    assert!(provider.is_jcode_subscription_runtime());
+
+    // Another session changes the shared compatible profile while the account rotates its key.
+    let _other_key = EnvVarGuard::set("OTHER_FIXTURE_KEY", "other-fixture");
+    let _other_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", "OTHER_FIXTURE_KEY");
+    let _other_file = EnvVarGuard::set("JCODE_OPENROUTER_ENV_FILE", "other.env");
+    let _header = EnvVarGuard::set("JCODE_OPENROUTER_AUTH_HEADER", "api-key");
+    let _rotated = EnvVarGuard::set(account::JCODE_API_KEY_ENV, "rotated-fixture");
+    let still_managed = provider.is_jcode_subscription_runtime();
+
+    // Swap only the destination for the test. No request leaves loopback.
+    let (addr, rx) = spawn_header_capturing_server();
+    provider.api_base = format!("http://{addr}/v1");
+    provider.client = Client::builder().no_proxy().build().unwrap();
+    provider.set_model("gpt-6.1-sol").unwrap();
+    let events = provider
+        .complete(&[Message::user("test")], &[], "", None)
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    assert!(events.iter().all(Result::is_ok));
+    let request = rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(request.contains("authorization: bearer rotated-fixture\r\n"));
+    assert!(!request.contains("other-fixture"));
+    assert!(!request.contains("original-fixture"));
+    assert!(still_managed);
+    let _logout = EnvVarGuard::remove(account::JCODE_API_KEY_ENV);
+    assert!((provider.auth)().is_err());
+}
+
+#[test]
+fn compatible_profile_keeps_its_header_and_source_when_jcode_subscription_is_selected() {
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_openrouter_autodetect_env();
+    let home = TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let _base = EnvVarGuard::set("JCODE_OPENROUTER_API_BASE", "https://example.invalid/v1");
+    let _key_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", "OTHER_FIXTURE_KEY");
+    let _key = EnvVarGuard::set("OTHER_FIXTURE_KEY", "other-fixture");
+    let _header = EnvVarGuard::set("JCODE_OPENROUTER_AUTH_HEADER", "api-key");
+    let _name = EnvVarGuard::set("JCODE_OPENROUTER_AUTH_HEADER_NAME", "x-fixture-key");
+    let other = OpenRouterProvider::new().unwrap();
+
+    let _selected = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", "JCODE_API_KEY");
+    let _jcode_key = EnvVarGuard::set("JCODE_API_KEY", "account-fixture");
+    let _mode = EnvVarGuard::remove("JCODE_OPENROUTER_AUTH_HEADER");
+    let _field = EnvVarGuard::remove("JCODE_OPENROUTER_AUTH_HEADER_NAME");
+    let _rotated = EnvVarGuard::set("OTHER_FIXTURE_KEY", "rotated-other");
+    assert!(
+        matches!((other.auth)().unwrap(), ProviderAuth::HeaderValue { header_name, value, label }
+        if header_name == "x-fixture-key" && value == "rotated-other" && label == "OTHER_FIXTURE_KEY")
+    );
+}
+
 fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

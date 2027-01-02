@@ -1496,12 +1496,13 @@ impl BridgeState {
                     }
                 }
                 if event["type"] == "error"
-                    && let Some(index) = self
-                        .pending_simple
-                        .iter()
-                        .position(|(pending_id, _, _)| *pending_id == id)
+                    && let Some(api_id) = self.take_context_request(id).or_else(|| {
+                        self.pending_simple
+                            .iter()
+                            .position(|(pending_id, _, _)| *pending_id == id)
+                            .map(|index| self.pending_simple.remove(index).1)
+                    })
                 {
-                    let (_, api_id, _) = self.pending_simple.remove(index);
                     self.pending_control_done_ids.remove(&id);
                     self.pending_activity_snapshots.remove(&id);
                     return vec![ServerFrame::reply(
@@ -2071,11 +2072,7 @@ impl BridgeState {
             })],
             "context_message_added" => {
                 let id = event["id"].as_u64().unwrap_or(0);
-                if self
-                    .pending_no_reply_message_id
-                    .is_some_and(|(legacy_id, _)| legacy_id == id)
-                {
-                    let (_, api_id) = self.pending_no_reply_message_id.take().unwrap();
+                if let Some(api_id) = self.take_context_request(id) {
                     vec![ServerFrame::reply(api_id, ApiEvent::Ok)]
                 } else {
                     vec![]
@@ -2549,13 +2546,7 @@ impl BridgeState {
                 if failed_message {
                     self.pending_message_id = None;
                 }
-                let no_reply_api_id = self
-                    .pending_no_reply_message_id
-                    .filter(|(legacy_id, _)| *legacy_id == id)
-                    .map(|(_, api_id)| api_id);
-                if no_reply_api_id.is_some() {
-                    self.pending_no_reply_message_id = None;
-                }
+                let no_reply_api_id = self.take_context_request(id);
                 let fork_api_id = self
                     .pending_fork_id
                     .filter(|(legacy_id, _)| *legacy_id == id)

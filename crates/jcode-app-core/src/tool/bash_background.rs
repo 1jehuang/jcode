@@ -158,12 +158,16 @@ impl Process {
     fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.id() {
-            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
+            if let Err(error) = crate::platform::signal_detached_process_group(pid, libc::SIGKILL) {
+                crate::logging::warn(&format!("Background process group kill failed: {error}"));
+            }
         }
         #[cfg(not(unix))]
         {
             let Self::Started(child) = self;
-            let _ = child.start_kill();
+            if let Err(error) = child.start_kill() {
+                crate::logging::warn(&format!("Background child kill failed: {error}"));
+            }
         }
     }
 }
@@ -176,7 +180,7 @@ struct Deadline {
 enum Event {
     Output(Option<String>, bool),
     Exited(Result<Option<i32>>),
-    TimedOut,
+    TimedOut(u64),
     Reload,
 }
 
@@ -279,14 +283,12 @@ async fn resume(
 impl Supervisor {
     async fn next_event(&mut self) -> Event {
         let draining = self.stdout.is_some() || self.stderr.is_some();
-        let deadline = self.deadline.as_ref().map(|deadline| deadline.at);
         tokio::select! {
-            () = async {
-                match deadline {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            } => Event::TimedOut,
+            timeout_ms = async {
+                let Some(deadline) = &self.deadline else { return std::future::pending().await; };
+                tokio::time::sleep_until(deadline.at).await;
+                deadline.timeout_ms
+            } => Event::TimedOut(timeout_ms),
             () = async {
                 match self.offer.as_mut() {
                     Some(offer) => offer.requested().await,
@@ -309,12 +311,7 @@ impl Supervisor {
                 }
                 Event::Output(None, _) => {}
                 Event::Exited(exit) => break exit?,
-                Event::TimedOut => {
-                    let timeout_ms = self
-                        .deadline
-                        .take()
-                        .map(|deadline| deadline.timeout_ms)
-                        .unwrap_or_default();
+                Event::TimedOut(timeout_ms) => {
                     self.process.kill();
                     self.process.wait().await?;
                     #[cfg(unix)]

@@ -324,7 +324,9 @@ pub async fn park_for_todo_event<T: Send + 'static>(
     let (done, result) = tokio::sync::oneshot::channel();
     sender
         .send(Box::pin(async move {
-            let _ = done.send(listener.await);
+            if done.send(listener.await).is_err() {
+                oplog::log("gateway todo receiver closed before delivery");
+            }
         }))
         .map_err(|_| anyhow::anyhow!("todo listener lost its turn"))?;
     result.await.context("todo listener was dropped")?
@@ -339,7 +341,23 @@ pub async fn meter<T>(
     if ctx.tenant_id().is_local() {
         return future.await;
     }
-    let mut reservation = Reservation::acquire(ctx)?;
+    reserved(ctx, future)?.await
+}
+
+/// Acquire the first slice before starting any live-turn maintenance. Keep
+/// the executor pinned inside the meter, including across passive listeners.
+pub(super) fn reserved<T>(
+    ctx: &TenantContext,
+    future: impl std::future::Future<Output = Result<T>>,
+) -> Result<impl std::future::Future<Output = Result<T>>> {
+    Ok(run_reserved(ctx, Reservation::acquire(ctx)?, future))
+}
+
+async fn run_reserved<T>(
+    ctx: &TenantContext,
+    mut reservation: Reservation,
+    future: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
     let (sender, mut idle) = tokio::sync::mpsc::unbounded_channel();
     let future = TODO_IDLE.scope(sender, future);
     tokio::pin!(future);

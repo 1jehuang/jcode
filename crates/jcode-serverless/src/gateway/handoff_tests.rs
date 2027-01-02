@@ -102,9 +102,28 @@ impl Fixture {
                     tokio::time::timeout(Duration::from_secs(5), gate.notified())
                         .await
                         .unwrap();
-                    assert_eq!(requested(), yield_state(json!({"completed": 1})));
+                    if request.prompt == "uncertain" {
+                        uncertain();
+                    }
+                    if request.prompt == "guarded workspace" {
+                        assert!(can_reverify_workspace());
+                        assert!(yield_with_claims(
+                            json!({"completed": 1}),
+                            &HashSet::from(["claimed-tool".into()])
+                        ));
+                    } else {
+                        assert_eq!(requested(), yield_state(json!({"completed": 1})));
+                    }
                 }
                 let response = if let Some(state) = resume {
+                    if request.prompt == "guarded workspace" {
+                        assert!(
+                            ctx.sandbox_workspace("session")
+                                .is_some_and(MobileWorkspace::is_live)
+                        );
+                        assert_eq!(take_claims(), HashSet::from(["claimed-tool".into()]));
+                        assert!(take_claims().is_empty());
+                    }
                     assert_eq!(state, json!({"completed": 1}));
                     if request.prompt == "missing after handoff" {
                         assert!(LiveVaultSync::capture().request());
@@ -137,6 +156,16 @@ impl Fixture {
             "http://unused".into(),
             signer,
             GatewayHandlers {
+                account_verifier: Some(Arc::new(|key| {
+                    Box::pin(async move {
+                        TenantId::remote(if key == "test-account-only" {
+                            "rolling"
+                        } else {
+                            "foreign"
+                        })
+                    })
+                })),
+                mobile_models: Some(|_| vec![]),
                 turn_executor: Some(executor),
                 admin_token: Some(SecretString::new("drain-test")),
                 ..Default::default()
@@ -1047,3 +1076,6 @@ async fn recovery_poll_before_tool_boundary_finishes_without_stranding_a_receipt
     );
     assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
 }
+
+#[path = "handoff_upgrade_tests.rs"]
+mod upgrade_tests;

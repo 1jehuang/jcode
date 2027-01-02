@@ -194,15 +194,14 @@ fn serve_laptop(
     }).abort_handle()
 }
 
-// Contrast with foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict:
-// here every laptop dispatch has a receipt before the connection goes away.
+// Here every laptop dispatch has a receipt before the connection goes away.
 #[tokio::test]
 async fn losing_both_streams_between_tools_keeps_the_same_authorized_turn() -> Result<()> {
     disconnect(false).await
 }
 
 #[tokio::test]
-async fn missing_nested_write_receipt_stops_even_a_sandbox_authorized_turn() -> Result<()> {
+async fn missing_nested_write_receipt_keeps_the_turn_and_phone_followup_live() -> Result<()> {
     disconnect(true).await
 }
 
@@ -225,7 +224,8 @@ async fn disconnect(lose_receipt: bool) -> Result<()> {
     });
     let gate = Arc::new(tokio::sync::Barrier::new(2));
     let driver = Arc::new(Driver {
-        pause_after_first: (!lose_receipt).then(|| gate.clone()),
+        pause_after_first: Some(gate.clone()),
+        capture_history: true,
         ..Default::default()
     });
     let first = if lose_receipt {
@@ -290,20 +290,18 @@ async fn disconnect(lose_receipt: bool) -> Result<()> {
             .send()
             .await?
             .error_for_status()?;
-        if lose_receipt {
-            use jcode_provider_core::recovery::{TurnStop, turn_stop};
-            let body = stream.text().await?;
-            assert!(body.contains("409 Conflict"), "{body}");
-            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown), "{body}");
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-            assert_eq!(driver.serial.load(Ordering::SeqCst), 1);
-            assert_eq!(connector.opens.load(Ordering::SeqCst), 0);
-            return Ok::<_, anyhow::Error>(());
+        tokio::select! {
+            _ = gate.wait() => (),
+            body = stream.text() => anyhow::bail!("turn ended before second inference: {}", body?),
         }
-        gate.wait().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(connector.opens.load(Ordering::SeqCst), 0);
-        drop(stream);
+        if lose_receipt {
+            let history: Value = serde_json::from_str(&driver.observed.lock().unwrap()[1])?;
+            let result = receipt(&history, "route_0");
+            assert!(result.contains("Missing batch receipts"), "{result}");
+            assert!(result.contains("Do not repeat the batch"), "{result}");
+        }
         device.abort();
         while remote_exec::list_envs(&scope).iter().any(|e| e.online) {
             tokio::task::yield_now().await;
@@ -339,7 +337,11 @@ async fn disconnect(lose_receipt: bool) -> Result<()> {
         assert_eq!(saved["last_turn_id"], turn);
         assert_eq!(saved["turns"].as_array().unwrap().len(), 1);
         let receipt = |id: &str| saved_receipt(&saved, id);
-        assert!(receipt("route_0").contains("device-output"));
+        if lose_receipt {
+            assert!(receipt("route_0").contains("outcome unknown"));
+        } else {
+            assert!(receipt("route_0").contains("device-output"));
+        }
         assert!(receipt("route_1").contains("laptop (active): offline"));
         assert!(receipt("route_1").contains("Environment lost"));
         assert!(receipt("route_1").contains("env action=sandbox"));

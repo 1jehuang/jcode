@@ -228,6 +228,8 @@ pub enum BackgroundTaskWaitReason {
     Finished,
     Progress,
     Checkpoint,
+    /// Time to reassess a long wait, even if the task is making progress.
+    ElapsedReview,
     /// The task's stall watchdog fired while this wait was blocked.
     Stalled,
     Timeout,

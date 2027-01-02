@@ -54,7 +54,8 @@ older commit or a distinct deployment branch is not a release check.
 | Production boundary | Checked behavior |
 | --- | --- |
 | `mobile_http.rs`, `turns.rs`, `mobile_device.rs` | A verified remote identity must match the signed tenant before preparing a workspace or registering a laptop. Missing, local or mismatched identity fails. |
-| `remote_exec/{sandbox,mobile_device}.rs`, `mobile_device/scope.rs` | The permit includes environment permission, tenant, session, live request identity, scope and both grant lifetimes. The selected connection is pinned, not resolved again by name. The device checks the scoped frame locally. |
+| `mobile_http/renewal.rs`, `workspace_access.rs` | Only the live executor can renew the turn's computer lease. A matching recheck must complete before expiry. The next deadline is a checked hour from confirmation, not added to the old deadline. This does not renew Git, handoff or the device socket. |
+| `remote_exec/{sandbox,mobile_device}.rs`, `mobile_device/scope.rs` | The permit includes environment permission, tenant, session, live request identity, scope and both lease lifetimes. The selected connection is pinned, not resolved again by name. The device checks the scoped frame locally. |
 | `serverless_runtime/sandbox/ssh.rs`, `gateway/github.rs` | Verified guest metadata belongs to the socket, not the caller. The tenant and scoped session must match. The Git envelope is bound only after authenticated session preparation. |
 | `gateway/github/http.rs` | Only the local ingress attests the guest's dedicated IPv4. The second authorization after upload rechecks membership, registration pointer, source and lifetime. Retaining an upload cannot keep a registration alive. |
 
@@ -64,7 +65,7 @@ result. Turn and guest comparisons use the four representative labels below
 and a local turn. Booleans, 64-bit time/deadline pairs, IPv4 and IPv6 socket
 peers and optional IPv4 observations are symbolic over their full domains.
 The assertions also require the permitted cases. The focused runner checks
-six harnesses including the two original scope proofs. Fifteen temporary
+seven harnesses including the two original scope proofs. Eighteen temporary
 source mutations must each refute the intended assertion. The [two lifecycle
 models](../tla/README.md) separately check revocation order, interleaved
 same-name tenants and nonvacuous completions. Neither is a compiler proof
@@ -74,6 +75,9 @@ The model starts with an authenticated binding. Pairing the phone receipt
 with a live computer message in `github/delivery.rs` is an upstream adapter,
 not a theorem about receipt delivery or the pairing timeout.
 
+The renewal predicate checks 64-bit addition, strict expiry and verified
+owner equality. Clock sampling, task cancellation, account API outcomes and
+atomic publication are tested adapters, not conclusions of the proof.
 The Rust tests use two simultaneous accounts, a warm sandbox and a laptop,
 loopback Git with synthetic OAuth and fine-grained tokens, and an upload
 paused across retirement and replacement of the same ID. They test redaction

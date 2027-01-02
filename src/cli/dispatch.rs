@@ -48,6 +48,15 @@ fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result
 }
 
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    // A pooled relay outlives its launcher. Carry the caller's policy into
+    // the child and the pool key, not just the startup update check.
+    if args.no_update
+        || !args.auto_update
+        || selfdev::client_selfdev_requested()
+        || matches!(args.command, Some(Command::SelfDev { .. }))
+    {
+        crate::env::set_var("JCODE_CLOUD_NO_UPDATE", "1");
+    }
     #[cfg(target_os = "linux")]
     if let Some(Command::Server {
         action: ServerCommand::Laptop { action },
@@ -173,15 +182,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
 
     // Serverless is opt-in until its onboarding flow is ready for everyone.
     // Opt in with --serverless or JCODE_SERVERLESS=1.
-    if should_default_to_serverless(
-        args.serverless,
-        args.no_serverless,
-        args.command.is_some(),
-        args.socket.is_some(),
-        serverless_default_enabled,
-    ) {
-        args.serverless = true;
-    }
+    args.serverless = super::startup::hosted_launch(&args);
     // Opting out has to clear inherited serverless state, not just skip the
     // opt-in above. `JCODE_SERVERLESS_*` is process-global and inherited, so a
     // client launched from a serverless session (or by the companion) still
@@ -316,6 +317,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 && (selfdev::client_selfdev_requested()
                     || args.command.is_some()
                     || (!args.no_selfdev && build::is_jcode_repo(&std::env::current_dir()?)));
+            if pool_selfdev {
+                crate::env::set_var("JCODE_CLOUD_NO_UPDATE", "1");
+            }
             if args.socket.is_none() {
                 args.socket = Some(server::use_per_run_socket());
             }
@@ -331,6 +335,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
+            let unpinned = args.resume.is_none()
+                && model.is_none()
+                && provider_profile.is_none()
+                && !args.jarvis
+                && matches!(args.command, None | Some(Command::SelfDev { build: false }));
             let startup = async move {
                 let started = std::time::Instant::now();
                 let attempt = || async {
@@ -340,9 +349,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                             crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
                                 .await
                         } else {
-                            crate::serverless_client::bootstrap_serverless_tui_env(
+                            crate::serverless_client::bootstrap_serverless_launch(
                                 &gateway_url,
                                 provider,
+                                unpinned,
                             )
                             .await
                         }
@@ -414,7 +424,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 ));
                 // Headless turns run through the gateway provider in-process.
                 // Do not boot a daemon unless a tool explicitly needs one.
-                if pool {
+                // A stored-login-only session must not reuse a daemon that
+                // could publish the local credential snapshot on /login.
+                if pool && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() != Some("1")
+                {
                     if pool_selfdev {
                         crate::env::set_var("JCODE_DEBUG_CONTROL", "1");
                     }
@@ -726,7 +739,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     "jcode serverless-gateway (agent runtime) listening on {}",
                     gw.addr()
                 );
-                tokio::signal::ctrl_c().await?;
+                server_lifecycle::wait_for_gateway_shutdown().await?;
             }
             ServerCommand::Keepalive => {
                 run_server_keepalive(
@@ -1201,7 +1214,7 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
     const LOCAL_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const REMOTE_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const WORKER_PORT: u16 = 19788;
-    const DEFAULT_HOST: &str = "ubuntu@18.234.83.103";
+    const DEFAULT_HOST: &str = "ubuntu@runtime.jcode.sh";
 
     // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
     if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
@@ -1351,18 +1364,11 @@ const SERVERLESS_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::fr
 /// Total time to wait out a network outage before falling back locally.
 const SERVERLESS_EXCHANGE_NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Transport-level failure (timeout, DNS, connect, reset), not a gateway answer.
-fn serverless_exchange_network_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause.to_string().starts_with("timed out reaching ")
-            || cause
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(|e| e.status().is_none() && !e.is_builder())
-            || crate::network_retry::classify_network_interruption(cause).is_some()
-    })
-}
+#[path = "serverless_exchange.rs"]
+mod serverless_exchange;
+use serverless_exchange::serverless_exchange_network_error;
 
-fn serverless_default_enabled() -> bool {
+pub(super) fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
         Some(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
@@ -1372,20 +1378,5 @@ fn serverless_default_enabled() -> bool {
             .features
             .serverless
             .unwrap_or(false),
-    }
-}
-
-#[cfg(test)]
-mod serverless_exchange_network_tests {
-    use super::serverless_exchange_network_error;
-
-    #[test]
-    fn timeouts_are_network_errors_but_gateway_answers_are_not() {
-        let timeout = anyhow::anyhow!("timed out reaching https://runtime.jcode.sh")
-            .context("serverless grant exchange failed");
-        assert!(serverless_exchange_network_error(&timeout));
-        let denied = anyhow::anyhow!("401 Unauthorized: invalid token")
-            .context("serverless grant exchange failed");
-        assert!(!serverless_exchange_network_error(&denied));
     }
 }

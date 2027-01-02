@@ -120,6 +120,12 @@ fn rejection_hint(lower: &str) -> Option<&'static str> {
 /// is working (a response came back), so connectivity advice would mislead:
 /// point at the key, the account balance, or the model instead.
 fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'static str {
+    if status == 401
+        && api_base.trim_end_matches('/')
+            == jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE
+    {
+        return "Hint: Jcode rejected the account credential. Unset any stale JCODE_API_KEY in your shell, then run `jcode account login` and `jcode account status`. Do not share your key.";
+    }
     let lower = body.to_ascii_lowercase();
     if let Some(hint) = rejection_hint(&lower) {
         return hint;
@@ -1012,6 +1018,18 @@ mod tests {
             .to_lowercase();
             assert!(is_retryable_error(&err), "{status} must be retried");
         }
+    }
+
+    #[test]
+    fn jcode_subscription_401_explains_overrides_only_for_the_account_endpoint() {
+        let base = jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE;
+        let body = "malformed API key";
+        let hint = http_status_hint(401, base, "m", body);
+        assert!(hint.contains("JCODE_API_KEY") && hint.contains("jcode account login"));
+        assert!(!http_status_hint(402, base, "m", body).contains("JCODE_API_KEY"));
+        assert!(
+            !http_status_hint(401, "https://other.invalid/v1", "m", body).contains("JCODE_API_KEY")
+        );
     }
 
     #[test]

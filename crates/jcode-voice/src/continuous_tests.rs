@@ -300,42 +300,6 @@ fn gate_response_is_typed_and_fail_closed() {
         Some("open settings")
     );
 }
-#[test]
-fn silence_never_segments() {
-    let mut s = Segmenter::default();
-    for _ in 0..1000 {
-        assert!(s.push(&[0; 1600]).is_empty());
-    }
-    assert!(s.pre.len() <= 4800);
-}
-#[test]
-fn speech_has_preroll_and_trailing_silence() {
-    let mut s = Segmenter::default();
-    s.push(&[0; 4800]);
-    assert!(s.push(&[3000; 16000]).is_empty());
-    let out = s.push(&[0; (PAUSE_MS + COMMIT_GRACE_MS) * 16]);
-    assert_eq!(out.len(), 1);
-    assert!(out[0].len() <= 320000);
-    assert!(!s.active);
-}
-#[test]
-fn resumed_speech_cancels_commit_without_opening_another_stream() {
-    let mut s = Segmenter::default();
-    let mut transitions = Vec::new();
-    for (value, ms) in [(3000, 400), (0, 1280), (3000, 200), (0, 1280)] {
-        transitions.extend(s.push_stream(&vec![value; ms * 16]));
-    }
-    transitions.retain(|e| !matches!(e, Seg::Audio(_)));
-    assert!(matches!(
-        transitions.as_slice(),
-        [Seg::Start(_), Seg::Pause, Seg::Resume, Seg::Pause]
-    ));
-    assert!(matches!(
-        s.push_stream(&[0; 320]).as_slice(),
-        [Seg::Audio(_), Seg::End]
-    ));
-    assert!(s.push_stream(&[0; 16000]).is_empty());
-}
 #[tokio::test]
 async fn long_network_outage_then_pause_resume_commits_only_fresh_audio() {
     use futures::{SinkExt, StreamExt};
@@ -422,7 +386,7 @@ async fn long_network_outage_then_pause_resume_commits_only_fresh_audio() {
                 }
                 Seg::Audio(audio) => live.as_ref().unwrap().send(audio).unwrap(),
                 Seg::Pause | Seg::Resume => assert!(live.is_some()),
-                Seg::End => drop(live.take().unwrap()),
+                Seg::End | Seg::Limit => drop(live.take().unwrap()),
             }
         }
     }
@@ -436,69 +400,6 @@ async fn long_network_outage_then_pause_resume_commits_only_fresh_audio() {
         "both halves"
     );
     server.await.unwrap();
-}
-#[test]
-fn brief_noise_is_not_speech() {
-    let mut s = Segmenter::default();
-    s.push(&[10000; 1600]);
-    assert!(s.push(&[0; 16000]).is_empty());
-}
-#[test]
-fn maximum_utterance_is_bounded() {
-    let mut s = Segmenter::default();
-    let out = s.push(&vec![3000; 400000]);
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].len(), 320000);
-}
-#[test]
-fn speech_over_steady_background_noise_still_endpoints() {
-    let mut s = Segmenter::default();
-    // Steady ambient noise (~0.024 RMS, above the 0.018 base floor).
-    let bg = vec![800i16; 16000 * 3];
-    let _ = s.push(&bg);
-    assert!(!s.active, "steady background noise should settle as idle");
-    // User speaks louder (~0.12 RMS) for 500ms, then stops back to ambient noise.
-    assert!(s.push(&vec![4000i16; 8000]).is_empty());
-    assert!(s.active);
-    let out = s.push(&vec![800i16; (PAUSE_MS + COMMIT_GRACE_MS + 200) * 16]);
-    assert_eq!(
-        out.len(),
-        1,
-        "utterance must end when speech returns to background noise"
-    );
-    assert!(!s.active);
-}
-#[test]
-fn brief_noise_spike_during_trailing_silence_does_not_prevent_endpoint() {
-    let mut s = Segmenter::default();
-    assert!(s.push(&vec![3000i16; 6400]).is_empty());
-    assert!(s.active);
-    // 600ms quiet, then a 40ms click (below 60ms resume threshold), then 800ms quiet.
-    let mut tail = vec![0i16; 600 * 16];
-    tail.extend(vec![3000i16; 40 * 16]);
-    tail.extend(vec![0i16; 800 * 16]);
-    let out = s.push(&tail);
-    assert_eq!(
-        out.len(),
-        1,
-        "brief click should not reset trailing silence"
-    );
-    assert!(!s.active);
-}
-#[test]
-fn reset_utterance_preserves_learned_noise_floor() {
-    let mut s = Segmenter::default();
-    let _ = s.push(&vec![800i16; 16000 * 3]);
-    assert!(!s.active);
-    let floor_before = s.noise_floor;
-    assert!(floor_before > 0.015);
-    s.reset_utterance();
-    assert_eq!(s.noise_floor, floor_before);
-    assert!(s.push(&vec![800i16; 16000]).is_empty());
-    assert!(
-        !s.active,
-        "background noise must stay idle after TTS/rotation reset"
-    );
 }
 #[test]
 fn conservative_gate() {

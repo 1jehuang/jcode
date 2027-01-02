@@ -1,6 +1,15 @@
 use super::*;
 use tokio::io::DuplexStream;
 
+#[test]
+fn ordinary_cloud_permits_cannot_grant_speech() {
+    let session = "sandbox-routing::mobile::without-voice";
+    assert!(!allowed("speak"));
+    assert!(check(session, "speak").is_err());
+    let _turn = enter(session, false, true, true);
+    assert!(check(session, "speak").is_err());
+}
+
 async fn device(session: &str, name: &str) -> DuplexStream {
     let (stream, peer) = tokio::io::duplex(1024);
     let (reader, writer) = tokio::io::split(stream);

@@ -198,7 +198,9 @@ pub fn hosted_turn_status(error: &str) -> Option<u16> {
 fn turn_response(error: &str) -> Option<(u16, &str)> {
     let (status, body) = error.strip_prefix("turn failed (")?.split_once("): ")?;
     let (code, reason) = status.split_once(' ')?;
-    let code = StatusCode::from_bytes(code.as_bytes()).ok()?;
+    let Ok(code) = StatusCode::from_bytes(code.as_bytes()) else {
+        return None;
+    };
     (code.canonical_reason() == Some(reason) && (code.is_client_error() || code.is_server_error()))
         .then_some((code.as_u16(), body))
 }
@@ -240,20 +242,20 @@ pub fn hosted_cause(error: &str) -> Option<HostedCause> {
     }
     // The worker fallback can include a provider status. Accept exactly the
     // generated sentence, never a status quoted in a nested diagnostic.
-    if let Some(code) = detail
+    if let Some(status) = detail
         .strip_prefix("The model provider returned HTTP ")
         .and_then(|s| s.strip_suffix(". Check the provider's service status."))
-        .and_then(|s| StatusCode::from_bytes(s.as_bytes()).ok())
+        && let Ok(code) = StatusCode::from_bytes(status.as_bytes())
         && code.is_server_error()
     {
         return Some(ProviderUnavailable(code.as_u16()));
     }
-    if let Some(code) = detail
+    if let Some(status) = detail
         .strip_prefix("The model provider rejected the request (HTTP ")
         .and_then(|s| {
             s.strip_suffix("). Check that the model accepts the supplied input and parameters.")
         })
-        .and_then(|s| StatusCode::from_bytes(s.as_bytes()).ok())
+        && let Ok(code) = StatusCode::from_bytes(status.as_bytes())
         && code.is_client_error()
     {
         return Some(ProviderRequest(code.as_u16()));

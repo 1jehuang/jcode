@@ -6,6 +6,7 @@ mod devices;
 mod github;
 mod native;
 mod owner;
+mod voice;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
 use jcode_serverless::SecretString;

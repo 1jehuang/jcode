@@ -3,6 +3,8 @@
 use crate::isolation::{owns_session, valid_remote};
 use std::net::{IpAddr, Ipv4Addr};
 
+pub(super) const GRANT_TTL_SECS: u64 = 3600;
+
 pub(super) fn authenticated(expected: &str, verified: Option<&str>) -> bool {
     valid_remote(expected.as_bytes()) && verified == Some(expected)
 }
@@ -17,6 +19,14 @@ pub(super) struct Turn<'a> {
 impl Turn<'_> {
     pub fn active(&self, now: u64) -> bool {
         self.live && now < self.expires && valid_remote(self.tenant.as_bytes())
+    }
+
+    /// Sample the current turn *after* the independent account check. Never
+    /// revive a lapsed lease or stack another hour on its unused lifetime.
+    pub fn renewed_device_expiry(&self, verified: Option<&str>, now: u64) -> Option<u64> {
+        let next = now.checked_add(GRANT_TTL_SECS)?;
+        (self.active(now) && authenticated(self.tenant, verified) && next > self.expires)
+            .then_some(next)
     }
 
     pub fn same(&self, other: &Self, same_request: bool) -> bool {

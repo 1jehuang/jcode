@@ -18,6 +18,7 @@ mod delta;
 
 #[derive(Default)]
 pub(in crate::gateway) struct Viewer {
+    pub(in crate::gateway) desktop_anchor: Option<String>,
     pub(in crate::gateway) mobile: bool,
     pub(in crate::gateway) tool_intents: bool,
     pub(in crate::gateway) tool_metrics: bool,
@@ -30,6 +31,11 @@ pub(in crate::gateway) struct Viewer {
 impl Viewer {
     pub(in crate::gateway) fn record(&mut self, name: &str, value: &str) -> bool {
         match name {
+            // Old gateways ignore this optional read hint. It is never a
+            // revision, submission receipt, or permission to continue.
+            "x-jcode-desktop-anchor" if self.desktop_anchor.is_none() && uuid(value) => {
+                self.desktop_anchor = Some(value.to_owned());
+            }
             // A peer can only narrow routing, never authorize an operation.
             // Pre-upgrade owners ignore this non-continuity header.
             "x-jcode-phone-local" if !self.local_only && value == "1" => self.local_only = true,
@@ -200,6 +206,10 @@ async fn respond_snapshot(
 // file, write to it or hold it while reading history.
 pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     let file = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
+    lease_held(&file)
+}
+
+pub(in crate::gateway) fn lease_held(file: &std::fs::File) -> Result<bool> {
     match file.try_lock_shared() {
         Ok(()) => {
             file.unlock()?;
@@ -343,8 +353,15 @@ fn snapshot(
     if !viewer.mobile {
         // No preview matching: a desktop can restore a suffix only if it has
         // a durable identity in this exact chain. Never send partial pairs.
-        let start = saved.turns.len() - saved.native_commits.len();
-        reply["committed"] = Value::Array(saved.native_commits.iter().zip(&saved.turns[start..]).map(|(c,turn)|
+        let chain = &saved.native_commits;
+        let from = viewer
+            .desktop_anchor
+            .as_ref()
+            .and_then(|id| chain.iter().position(|c| c.turn_id == *id))
+            .unwrap_or_else(|| chain.len().saturating_sub(LEGACY_WINDOW));
+        let receipts = &chain[from..];
+        let start = saved.turns.len() - receipts.len();
+        reply["committed"] = Value::Array(receipts.iter().zip(&saved.turns[start..]).map(|(c,turn)|
             json!({"turn_id":c.turn_id,"mobile":c.mobile,"prompt":turn.prompt,"response":turn.response})).collect());
     } else if reply["state"] != "blocked" {
         // A status-only change must refresh the cards. Private reasoning and
@@ -436,7 +453,9 @@ fn attach_intent(row: &mut HistoryMessage, input: &str) {
             {
                 return None;
             }
-            let search = serde_json::from_str::<SearchInput>(input).ok()?;
+            let Ok(search) = serde_json::from_str::<SearchInput>(input) else {
+                return None;
+            };
             mobile::history::search_subject(&search.query)
         });
     if let Some(intent) = intent {
