@@ -92,8 +92,6 @@ fn buffered_theme_reply_sets_first_frame_and_preserves_paste() {
 fn run_theme_pty(scenario: &str) {
     let mut master = -1;
     let mut slave = -1;
-    // libc declares openpty's termios and winsize parameters as `*mut` on
-    // macOS and `*const` on Linux. Mutable pointers satisfy both.
     let mut size = libc::winsize {
         ws_row: 24,
         ws_col: 80,
