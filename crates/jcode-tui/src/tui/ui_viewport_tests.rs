@@ -159,6 +159,34 @@ fn expand_badge_uses_footer_for_inline_and_tool_row_for_hidden_diffs() {
 }
 
 #[test]
+fn expand_badge_reserves_right_margin_on_its_own_row() {
+    use unicode_width::UnicodeWidthStr;
+
+    let _env = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut line = ratatui::text::Line::from("edit");
+    let mut margins = super::info_widget::Margins {
+        right_widths: vec![40; 4],
+        ..Default::default()
+    };
+    super::copy_badge_layout::append_expand_badge(
+        &mut line,
+        &mut margins,
+        1,
+        1,
+        &Default::default(),
+        std::time::Instant::now(),
+        false,
+    );
+
+    let badge = format!(" [{}⇧E] expand", super::copy_badge_alt_label());
+    assert_eq!(line.to_string(), format!("edit{badge}"));
+    let expected = 40 - badge.width() as u16;
+    assert_eq!(margins.right_widths, [40, 40, expected, 40]);
+}
+
+#[test]
 fn compact_expand_badge_reserves_exact_display_cells() {
     use unicode_width::UnicodeWidthStr;
     for suffix in [" expand", " ✓ Expanded"] {
