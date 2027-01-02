@@ -337,7 +337,14 @@ impl App {
             }
             let settled = matches!(
                 member.status.as_str(),
-                "completed" | "done" | "failed" | "crashed" | "blocked" | "waiting_network" | "stopped"
+                "completed"
+                    | "done"
+                    | "ready"
+                    | "failed"
+                    | "crashed"
+                    | "blocked"
+                    | "waiting_network"
+                    | "stopped"
             );
             if !settled {
                 continue;
@@ -360,7 +367,7 @@ impl App {
                 format!("worker {}", member.status),
                 details,
                 Some(match member.status.as_str() {
-                    "completed" | "done" => "review its report and integrate the work",
+                    "completed" | "done" | "ready" => "review its report and integrate the work",
                     "failed" | "crashed" => "inspect the failure before retrying",
                     "blocked" | "waiting_network" => "unblock it or reassign the task",
                     _ => "decide whether the remaining work needs another worker",
@@ -579,12 +586,32 @@ mod command_tests {
         }
 
         let mut app = create_test_app();
-        let prev = vec![member("a", "running"), member("b", "running")];
-        let next = vec![member("a", "completed"), member("b", "thinking")];
+        let prev = vec![
+            member("a", "running"),
+            member("b", "running"),
+            member("c", "thinking"),
+        ];
+        let next = vec![
+            member("a", "completed"),
+            member("b", "thinking"),
+            member("c", "ready"),
+        ];
         app.record_inbox_swarm_transitions(&prev, &next);
-        assert_eq!(app.completion_inbox().len(), 1);
-        assert_eq!(app.completion_inbox().get(1).unwrap().title, "a-name");
+        assert_eq!(app.completion_inbox().len(), 2);
+        let completed = app.completion_inbox().get(1).unwrap();
+        assert_eq!(completed.title, "a-name");
+        // A worker that finished successfully is published as `ready`.
+        let ready = app.completion_inbox().get(2).unwrap();
+        assert_eq!(ready.title, "c-name");
+        assert!(
+            ready
+                .next_action
+                .as_deref()
+                .is_some_and(|hint| hint.contains("review its report")),
+            "ready workers should get the success next-action hint: {:?}",
+            ready.next_action
+        );
         // Active churn stays out of the inbox.
-        assert_eq!(app.completion_inbox().unread_count(), 1);
+        assert_eq!(app.completion_inbox().unread_count(), 2);
     }
 }
