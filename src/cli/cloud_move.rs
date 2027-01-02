@@ -972,7 +972,7 @@ pub(crate) fn run_return(
     sess.migration_epoch = epoch;
     let merge_note = match &merge {
         MergeOutcome::Conflicts { files, .. } => format!(
-            " Git merge of the cloud work into the local checkout left conflicts in: {}. Resolve them (the cloud side is `{SNAPSHOT_REF_PREFIX}/{session_id}/cloud`) before continuing.",
+            " The cloud work was NOT merged: it conflicts with the local checkout in: {}. The local files are unchanged and contain no conflict markers. The cloud side is `{SNAPSHOT_REF_PREFIX}/{session_id}/cloud`. Merge it before continuing.",
             files.join(", ")
         ),
         MergeOutcome::RefsOnly { cloud_snapshot } => format!(
