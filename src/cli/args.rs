@@ -589,7 +589,7 @@ pub(crate) enum Command {
         export: bool,
 
         /// Playback speed multiplier (default: 1.0)
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = parse_replay_speed)]
         speed: f64,
 
         /// Path to an edited timeline JSON file (overrides session timing)
@@ -1106,6 +1106,20 @@ pub(crate) struct CloudMoveTarget {
     /// Also read from $JCODE_CLOUD_TRANSPORT.
     #[arg(long, hide = true)]
     pub(crate) transport: Option<String>,
+}
+
+/// Replay runs on a timer divided by the speed, so zero, negative and
+/// non-finite multipliers never advance at a usable interval (#2865).
+fn parse_replay_speed(value: &str) -> std::result::Result<f64, String> {
+    let speed: f64 = value
+        .parse()
+        .map_err(|_| format!("--speed must be a number, got '{value}'"))?;
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err(
+            "--speed must be a finite positive multiplier, such as 0.5, 1.0 or 2.0".to_string(),
+        );
+    }
+    Ok(speed)
 }
 
 mod cloud_sessions;
