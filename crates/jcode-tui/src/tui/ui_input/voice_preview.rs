@@ -28,19 +28,20 @@ fn dim_color_of(color: Color) -> Color {
 
 /// Truncate to `width` terminal cells, ending in `…` when cut.
 pub(super) fn truncate_cells(text: &str, width: usize) -> String {
-    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
     if text.width() <= width {
         return text.to_string();
     }
     let mut out = String::new();
     let mut used = 0;
-    for ch in text.chars() {
-        let w = ch.width().unwrap_or(0);
+    for grapheme in text.graphemes(true) {
+        let w = grapheme.width();
         if used + w + 1 > width {
             break;
         }
         used += w;
-        out.push(ch);
+        out.push_str(grapheme);
     }
     if width > 0 {
         out.push('…');

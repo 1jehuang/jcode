@@ -58,6 +58,29 @@ fn background_status_fits_unicode_cells_and_keeps_background_visible() {
 }
 
 #[test]
+fn overscroll_git_branch_is_cut_by_terminal_cells() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = crate::env::EnvVarGuard::set("JCODE_HOME", home.path());
+    use crate::tui::info_widget::{GitInfo, InfoWidgetData};
+    for (branch, expected) in [
+        ("界".repeat(30), format!("{}…", "界".repeat(12))),
+        ("❤️".repeat(13), format!("{}…", "❤️".repeat(12))),
+        ("b".repeat(30), format!("{}…", "b".repeat(24))),
+        ("b".repeat(25), "b".repeat(25)),
+    ] {
+        let data = InfoWidgetData {
+            git_info: Some(GitInfo {
+                branch,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(overscroll_git_branch(&data), Some(expected));
+    }
+}
+
+#[test]
 fn overscroll_directory_transition_only_shows_real_moves() {
     assert_eq!(
         overscroll_directory_transition(None, Some("/a/start")),
