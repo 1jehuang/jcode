@@ -2652,4 +2652,4 @@ impl App {
 use crate::message::{cache_relevant_message_value, cache_relevant_messages};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
