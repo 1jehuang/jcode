@@ -893,7 +893,7 @@ fn admin_token_requires_https_or_loopback() {
 #[test]
 fn fetch_status_refuses_remote_plaintext_token() {
     let mut body = Vec::new();
-    let err = fetch_status("gateway.example.com:8080", Some("ops-secret"), &mut body)
+    let err = admin::fetch_status("gateway.example.com:8080", Some("ops-secret"), &mut body)
         .unwrap_err()
         .to_string();
     assert!(err.contains("plaintext HTTP"), "{err}");

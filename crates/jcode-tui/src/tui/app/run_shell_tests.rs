@@ -482,7 +482,7 @@ fn chrome_refresh_deadline_does_not_drop_idle_animation_cadence() {
     crate::tui::ui::record_idle_animation_area(Some(Rect::new(0, 3, 40, 10)));
 
     let renderer = StatusSpinnerRenderer {
-        last_frame: Some(Buffer::empty(Rect::new(0, 0, 80, 24))),
+        last_frame_area: Some(Rect::new(0, 0, 80, 24)),
         last_theme: jcode_tui_style::theme_mode(),
         last_full_frame_at: Some(Instant::now() - Duration::from_secs(1)),
         ..Default::default()
@@ -521,7 +521,7 @@ fn open_command_palette_drops_idle_animation_cadence() {
     crate::tui::ui::record_idle_animation_area(Some(Rect::new(0, 3, 40, 10)));
 
     let mut renderer = StatusSpinnerRenderer {
-        last_frame: Some(Buffer::empty(Rect::new(0, 0, 80, 24))),
+        last_frame_area: Some(Rect::new(0, 0, 80, 24)),
         last_theme: jcode_tui_style::theme_mode(),
         last_full_frame_at: Some(Instant::now()),
         last_full_frame_input: "/".to_string(),
