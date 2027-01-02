@@ -46,6 +46,7 @@ fn reload_replay_history(
         service_tier: None,
         available_service_tiers: None,
         compaction_mode: crate::config::CompactionMode::Reactive,
+        supports_compaction: None,
         activity: None,
         side_panel: Default::default(),
         applets: Default::default(),

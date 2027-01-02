@@ -71,7 +71,9 @@ mod history_provider_label;
 use history_provider_label::*;
 #[path = "history_serving.rs"]
 mod history_serving;
-use history_serving::{busy_provider, snapshot_model, write_history_snapshot};
+use history_serving::{
+    busy_provider, busy_supports_compaction, snapshot_model, write_history_snapshot,
+};
 
 pub(super) async fn handle_get_state(
     id: u64,
@@ -218,6 +220,7 @@ async fn build_model_catalog(
                     .map(str::to_string)
                     .collect(),
             ),
+            Some(provider.supports_compaction()),
             provider.reasoning_effort(),
             provider_oauth_email(provider.as_ref()),
             provider.serving_oauth_account_label(),
@@ -232,13 +235,17 @@ async fn build_model_catalog(
         resolved_credential,
         service_tier,
         available_service_tiers,
+        supports_compaction,
         reasoning_effort,
         source,
         provider_oauth_email,
         provider_oauth_account_label,
     ) = {
         match live {
-            Some((catalog, (credential, tier, tiers, effort, email, account_label))) => {
+            Some((
+                catalog,
+                (credential, tier, tiers, compaction, effort, email, account_label),
+            )) => {
                 let catalog = catalog.snapshot();
                 (
                     catalog.provider_name,
@@ -248,6 +255,7 @@ async fn build_model_catalog(
                     credential,
                     tier,
                     tiers,
+                    compaction,
                     effort,
                     "live",
                     email,
@@ -288,6 +296,7 @@ async fn build_model_catalog(
                                 .map(str::to_string)
                                 .collect(),
                         ),
+                        busy_supports_compaction(&session_id, None),
                         provider.reasoning_effort(),
                         "fallback",
                         provider_oauth_email(provider.as_ref()),
@@ -340,6 +349,7 @@ async fn build_model_catalog(
         autoreview_enabled: None,
         autojudge_enabled: None,
         compaction_mode: Default::default(),
+        supports_compaction,
         activity: None,
         side_panel: Default::default(),
         applets: Default::default(),
@@ -868,6 +878,7 @@ async fn send_history_from_persisted_session(
         // can be read without waiting for the busy agent's mutex.
         service_tier: provider.service_tier(),
         compaction_mode: crate::config::config().compaction.mode.clone(),
+        supports_compaction: busy_supports_compaction(session_id, Some(sessions)),
         activity,
         side_panel,
         applets: crate::applets::snapshot_for_session(session_id).unwrap_or_default(),
@@ -1050,6 +1061,7 @@ async fn send_history_with_guard(
             .map(str::to_string)
             .collect(),
     );
+    let supports_compaction = Some(agent_guard.provider_handle().supports_compaction());
     let provider_oauth_email = provider_oauth_email(agent_guard.provider_handle().as_ref());
     let provider_oauth_account_label = agent_guard.provider_handle().serving_oauth_account_label();
     let hosted = agent_guard.session_for_history().has_serverless_route()
@@ -1200,6 +1212,7 @@ async fn send_history_with_guard(
         reasoning_effort,
         service_tier,
         compaction_mode,
+        supports_compaction,
         activity,
         side_panel,
         applets,

@@ -28,6 +28,7 @@ include!("tests/remote_startup_input_03/part_02.rs");
 include!("tests/remote_startup_input_04.rs");
 include!("tests/image_placeholder_commands.rs");
 include!("tests/interleave_images_guard.rs");
+include!("tests/context_display_fallbacks.rs");
 include!("tests/queued_commands.rs");
 include!("tests/remote_events_reload_01/part_01.rs");
 include!("tests/remote_events_reload_01/part_02.rs");
@@ -1384,6 +1385,7 @@ fn stale_server_history_is_deferred_before_remote_state_is_applied() {
             service_tier: Some("stale-tier".to_string()),
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),
@@ -1484,6 +1486,7 @@ fn deferred_stale_server_history_captures_session_id_for_reload_handoff() {
             service_tier: None,
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),
@@ -1574,6 +1577,7 @@ fn ancient_server_history_is_deferred_via_client_side_release_check() {
             service_tier: Some("ancient-tier".to_string()),
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),
@@ -1663,6 +1667,7 @@ fn older_server_reporting_no_update_is_still_deferred_via_client_check() {
             service_tier: None,
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),
@@ -1772,6 +1777,7 @@ fn older_server_history_repairs_stale_shared_server_channel_end_to_end() {
             service_tier: None,
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),
@@ -1855,6 +1861,7 @@ fn current_release_server_history_is_not_deferred_by_client_check() {
             service_tier: None,
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),

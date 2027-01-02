@@ -1313,18 +1313,11 @@ impl crate::tui::TuiState for App {
             }
         }
 
-        // Use the last exact tool-definition measurement if available.
-        // Fall back to the older rough estimate only before the first tool fetch.
-        let tool_defs_count = if info.tool_defs_count > 0 {
-            info.tool_defs_count
-        } else {
-            25
-        };
-        let tool_defs_chars = if info.tool_defs_chars > 0 {
-            info.tool_defs_chars
-        } else {
-            tool_defs_count * 500
-        };
+        // Tool-definition totals come from live measurements only. Keep them at 0
+        // before the first tool-fetch instead of fabricating a rough estimate that
+        // shows up in /context as if it were measured.
+        let tool_defs_count = info.tool_defs_count;
+        let tool_defs_chars = info.tool_defs_chars;
 
         info.user_messages_chars = user_chars;
         info.user_messages_count = user_count;

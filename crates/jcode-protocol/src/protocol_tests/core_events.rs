@@ -694,6 +694,7 @@ fn test_history_event_decodes_without_compaction_mode_for_older_servers() -> Res
         available_models,
         connection_type,
         compaction_mode,
+        supports_compaction,
         side_panel,
         agent_model_overrides,
         provider_oauth_email,
@@ -716,6 +717,26 @@ fn test_history_event_decodes_without_compaction_mode_for_older_servers() -> Res
     assert!(provider_oauth_email.is_none());
     assert!(available_service_tiers.is_none());
     assert!(!encode_event(&parse_event_json(json)?).contains("available_service_tiers"));
+    assert!(supports_compaction.is_none());
+    assert!(!encode_event(&parse_event_json(json)?).contains("supports_compaction"));
+    Ok(())
+}
+
+#[test]
+fn test_history_supports_compaction_roundtrip() -> Result<()> {
+    for supported in [true, false] {
+        let wire = encode_event(&parse_event_json(&format!(
+            r#"{{"type":"history","id":1,"session_id":"test","messages":[],"supports_compaction":{supported}}}"#
+        ))?);
+        let ServerEvent::History {
+            supports_compaction,
+            ..
+        } = parse_event_json(wire.trim())?
+        else {
+            return Err(anyhow!("wrong event type"));
+        };
+        assert_eq!(supports_compaction, Some(supported));
+    }
     Ok(())
 }
 
@@ -822,6 +843,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         autoreview_enabled: None,
         autojudge_enabled: None,
         compaction_mode: jcode_config_types::CompactionMode::Reactive,
+        supports_compaction: None,
         activity: None,
         applets: Default::default(),
         side_panel: jcode_side_panel_types::SidePanelSnapshot {

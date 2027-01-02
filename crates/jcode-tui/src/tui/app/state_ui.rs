@@ -1852,19 +1852,26 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                 )
             };
 
-        let compaction_summary = if app.provider.supports_compaction() {
+        // In remote/shared-server mode the local provider is InertRuntimeProvider,
+        // whose supports_compaction() is always false. Report the capability the server
+        // sent. remote_compaction_mode is only a setting, present even when unsupported.
+        let compaction_summary = if app.is_remote {
+            match app.remote_supports_compaction {
+                Some(true) => format!(
+                    "- supported: yes\n- mode: {}\n- jcode-managed: server-authoritative",
+                    app.remote_compaction_mode
+                        .as_ref()
+                        .map_or("unknown", |mode| mode.as_str())
+                ),
+                Some(false) => "- supported: no".to_string(),
+                None => "- supported: unknown".to_string(),
+            }
+        } else if app.provider.supports_compaction() {
             let manager = app.registry.compaction();
             if let Ok(manager) = manager.try_read() {
                 let provider_messages = app.materialized_provider_messages();
                 let stats = manager.stats_with(&provider_messages);
-                let mode = if app.is_remote {
-                    app.remote_compaction_mode
-                        .as_ref()
-                        .map(|mode| mode.as_str().to_string())
-                        .unwrap_or_else(|| "unknown".to_string())
-                } else {
-                    manager.mode().as_str().to_string()
-                };
+                let mode = manager.mode().as_str().to_string();
                 let summary_kind = match app.session.compaction.as_ref() {
                     Some(state) if state.openai_encrypted_content.is_some() => {
                         "native/openai-encrypted"

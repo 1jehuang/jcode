@@ -149,6 +149,7 @@ impl App {
         self.cloud_environment_session_changed(session_id);
         if self.remote_session_id.as_deref() != Some(session_id) {
             self.remote_available_service_tiers = None;
+            self.remote_supports_compaction = None;
             // A loop can be submitted before the first SessionId or History.
             // Only that initial attach may adopt a pending draft, never a switch.
             if let Some(target) = &mut self.pending_improve_mode_session {
