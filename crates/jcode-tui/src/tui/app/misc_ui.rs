@@ -512,7 +512,8 @@ impl App {
     }
 
     pub(super) fn handle_model_status_key(&mut self, code: KeyCode) -> Result<()> {
-        let scroll = self.model_status_scroll.unwrap_or(0);
+        let scroll =
+            crate::tui::ui::clamp_model_status_scroll(self.model_status_scroll.unwrap_or(0));
         match code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.model_status_scroll = None;

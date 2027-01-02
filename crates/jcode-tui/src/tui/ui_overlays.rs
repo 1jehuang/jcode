@@ -9,6 +9,8 @@ use ratatui::{
     prelude::*,
     widgets::{Block, Borders, Paragraph},
 };
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::selection_highlight::highlight_line_selection;
 
@@ -760,6 +762,31 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     frame.render_widget(paragraph, area);
 }
 
+/// Largest scroll the last model status frame allowed. `usize::MAX` until one is drawn.
+#[cfg(not(test))]
+static MODEL_STATUS_MAX_SCROLL: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(test)]
+thread_local! {
+    static TEST_MODEL_STATUS_MAX_SCROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+fn set_model_status_max_scroll(max_scroll: usize) {
+    #[cfg(test)]
+    TEST_MODEL_STATUS_MAX_SCROLL.set(max_scroll);
+    #[cfg(not(test))]
+    MODEL_STATUS_MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
+}
+
+/// Scroll handlers start from this, so an offset past the end (End stores
+/// `usize::MAX`) cannot swallow the next scroll up.
+pub(crate) fn clamp_model_status_scroll(scroll: usize) -> usize {
+    #[cfg(test)]
+    let max_scroll = TEST_MODEL_STATUS_MAX_SCROLL.get();
+    #[cfg(not(test))]
+    let max_scroll = MODEL_STATUS_MAX_SCROLL.load(Ordering::Relaxed);
+    scroll.min(max_scroll)
+}
+
 pub(super) fn draw_model_status_overlay(
     frame: &mut Frame,
     area: Rect,
@@ -802,6 +829,11 @@ pub(super) fn draw_model_status_overlay(
         "  ↑/↓ scroll, PgUp/PgDn page, c copy report, q/Esc close",
         dim_style,
     )));
+
+    let visible_height = area.height.saturating_sub(2) as usize;
+    let max_scroll = lines.len().saturating_sub(visible_height);
+    set_model_status_max_scroll(max_scroll);
+    let scroll = scroll.min(max_scroll);
 
     let paragraph = Paragraph::new(lines)
         .block(
