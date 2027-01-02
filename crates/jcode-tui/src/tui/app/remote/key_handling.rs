@@ -1299,6 +1299,14 @@ async fn dispatch_prepared(
             return Ok(());
         }
 
+        // `/sessions <query>` (and aliases) opens the picker pre-filtered
+        // with the search bar active.
+        if let Some(query) = super::super::commands::parse_session_picker_query(trimmed) {
+            app.open_session_picker_with_query(Some(query));
+            app.record_keybinding_slow(crate::tui::app::shortcut_hints::LearnableAction::Resume);
+            return Ok(());
+        }
+
         if trimmed == "/resume" || trimmed == "/sessions" || trimmed == "/session" {
             app.open_session_picker();
             app.record_keybinding_slow(crate::tui::app::shortcut_hints::LearnableAction::Resume);
