@@ -21,6 +21,7 @@ pub(crate) struct ModelCatalogService {
     retry_interval: Duration,
     runtime_unavailable_ttl: Duration,
     available_models: RwLock<HashMap<String, HashSet<String>>>,
+    context_limits: RwLock<HashMap<String, HashMap<String, usize>>>,
     fetched_at: RwLock<HashMap<String, Instant>>,
     observed_at: RwLock<HashMap<String, SystemTime>>,
     last_attempt: RwLock<HashMap<String, Instant>>,
@@ -47,6 +48,7 @@ impl ModelCatalogService {
             retry_interval,
             runtime_unavailable_ttl,
             available_models: RwLock::new(HashMap::new()),
+            context_limits: RwLock::new(HashMap::new()),
             fetched_at: RwLock::new(HashMap::new()),
             observed_at: RwLock::new(HashMap::new()),
             last_attempt: RwLock::new(HashMap::new()),
@@ -54,6 +56,32 @@ impl ModelCatalogService {
             runtime_unavailable_models: RwLock::new(HashMap::new()),
             revision: RwLock::new(0),
         }
+    }
+
+    pub(crate) fn replace_context_limits(&self, scope: &str, limits: &HashMap<String, usize>) {
+        let limits = limits
+            .iter()
+            .filter(|(_, limit)| **limit > 0)
+            .map(|(model, &limit)| (jcode_provider_core::model_id::canonical(model), limit))
+            .collect::<HashMap<_, _>>();
+        if let Ok(mut cache) = self.context_limits.write() {
+            cache.insert(scope.to_string(), limits);
+        }
+    }
+
+    pub(crate) fn context_limit(&self, scope: &str, model: &str) -> Option<usize> {
+        self.context_limits
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(scope)?
+            .get(model)
+            .copied()
+    }
+
+    pub(crate) fn has_context_limit(&self, model: &str) -> bool {
+        self.context_limits
+            .read()
+            .is_ok_and(|cache| cache.values().any(|limits| limits.contains_key(model)))
     }
 
     pub(crate) fn model_ids(&self, scope: &str) -> Option<Vec<String>> {
@@ -301,6 +329,9 @@ impl ModelCatalogService {
     /// later test in the same process, breaking model-validation assertions.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn reset_for_tests(&self) {
+        if let Ok(mut limits) = self.context_limits.write() {
+            limits.clear();
+        }
         if let Ok(mut models) = self.available_models.write() {
             models.clear();
         }

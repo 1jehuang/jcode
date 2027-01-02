@@ -83,16 +83,45 @@ impl OpenAIProvider {
             .unwrap_or_else(|p| p.into_inner()) = catalog.service_tiers.clone();
         self.warn_unsupported_service_tier();
         self.revalidate_reasoning_effort();
-        jcode_base::provider::persist_openai_model_catalog_for_scope(&scope, &catalog);
-        if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits);
-        }
-        if !catalog.available_models.is_empty() {
-            jcode_base::provider::populate_account_models_for_scope(
-                &scope,
-                catalog.available_models,
-            );
-        }
+        publish_catalog(&scope, catalog);
         Ok(())
+    }
+}
+
+fn publish_catalog(scope: &str, catalog: jcode_base::provider::OpenAIModelCatalog) {
+    jcode_base::provider::persist_openai_model_catalog_for_scope(scope, &catalog);
+    if !catalog.available_models.is_empty() {
+        jcode_base::provider::populate_account_models_for_scope(scope, catalog.available_models);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::publish_catalog;
+    use jcode_base::provider::{
+        OpenAIModelCatalog, cached_context_limit_for_model, cached_openai_model_ids_for_scope,
+    };
+
+    #[test]
+    fn catalog_refresh_drops_omitted_limits_across_accounts() {
+        let _lock = jcode_base::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let model = "gpt-future-refresh";
+        let other = "gpt-future-small";
+        let catalog = |limits| OpenAIModelCatalog {
+            available_models: vec![model.into(), other.into()],
+            context_limits: limits,
+            ..Default::default()
+        };
+        let ids = |scope| cached_openai_model_ids_for_scope(scope).unwrap();
+        publish_catalog("refresh-wide", catalog([(model.into(), 1_000_000)].into()));
+        assert!(ids("refresh-wide").contains(&format!("{model}[1m]")));
+        publish_catalog("refresh-wide", catalog([(other.into(), 64_000)].into()));
+        publish_catalog("refresh-other", catalog(Default::default()));
+        assert_eq!(ids("refresh-other"), [model, other]);
+        assert_eq!(ids("refresh-wide"), [model, other]);
+        assert_eq!(cached_context_limit_for_model(model), None);
+        assert_eq!(cached_context_limit_for_model(other), None);
     }
 }

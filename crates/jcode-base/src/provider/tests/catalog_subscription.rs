@@ -171,6 +171,74 @@ fn test_anthropic_live_catalog_replaces_static_fallback_list() {
 }
 
 #[test]
+fn context_limits_and_aliases_follow_the_selected_catalog() {
+    with_clean_provider_test_env(|| {
+        let model = "gpt-future-scope-fixture";
+        for (scope, limit) in [("wide", 1_000_000), ("small", 64_000)] {
+            persist_openai_model_catalog_for_scope(
+                scope,
+                &OpenAIModelCatalog {
+                    available_models: vec![model.into()],
+                    context_limits: [(model.into(), limit)].into(),
+                    ..Default::default()
+                },
+            );
+            cached_openai_model_ids_for_scope(scope).unwrap();
+        }
+        crate::auth::codex::set_active_account_override(Some("wide".into()));
+        assert_eq!(context_limit_for_model(model), Some(1_000_000));
+        assert_eq!(
+            cached_openai_model_ids_for_scope("wide").unwrap(),
+            [model, "gpt-future-scope-fixture[1m]"]
+        );
+        crate::auth::codex::set_active_account_override(Some("small".into()));
+        assert_eq!(context_limit_for_model(model), Some(64_000));
+        assert_eq!(cached_openai_model_ids_for_scope("small").unwrap(), [model]);
+        crate::auth::codex::set_active_account_override(None);
+        assert_eq!(cached_context_limit_for_model(model), None);
+    });
+}
+
+#[test]
+fn configured_context_window_survives_a_catalog_limit_for_the_same_id() {
+    with_clean_provider_test_env(|| {
+        let model = "gpt-future-configured-fixture";
+        populate_context_limits([(model.to_string(), 32_000)].into());
+        persist_openai_model_catalog(&OpenAIModelCatalog {
+            available_models: vec![model.into()],
+            context_limits: [(model.into(), 272_000)].into(),
+            ..Default::default()
+        });
+        let limit = |hint| context_limit_for_model_with_provider(model, Some(hint));
+        assert_eq!(limit("my-endpoint"), Some(32_000));
+        assert_eq!(cached_context_limit_for_model(model), Some(32_000));
+        assert_eq!(limit("openai"), Some(272_000));
+        // The Claude catalog does not list this id, so the setting still applies.
+        assert_eq!(limit("claude"), Some(32_000));
+    });
+}
+
+#[test]
+fn anthropic_catalog_refresh_replaces_limits_only_for_nonempty_models() {
+    with_clean_provider_test_env(|| {
+        let scope = anthropic_catalog_scope_for_route(true);
+        let model = "claude-future-refresh";
+        let ids = || cached_anthropic_model_ids_for_scope(&scope).unwrap();
+        let mut catalog = AnthropicModelCatalog {
+            available_models: vec![model.into()],
+            context_limits: [(model.into(), 1_000_000)].into(),
+        };
+        persist_anthropic_model_catalog_for_scope(&scope, &catalog);
+        assert_eq!(ids(), [model, "claude-future-refresh[1m]"]);
+        persist_anthropic_model_catalog_for_scope(&scope, &AnthropicModelCatalog::default());
+        assert_eq!(ids(), [model, "claude-future-refresh[1m]"]);
+        catalog.context_limits.clear();
+        persist_anthropic_model_catalog_for_scope(&scope, &catalog);
+        assert_eq!(ids(), [model]);
+    });
+}
+
+#[test]
 fn test_openai_model_catalog_hydrates_from_disk_cache() {
     with_clean_provider_test_env(|| {
         crate::auth::codex::set_active_account_override(Some("disk-openai".to_string()));
