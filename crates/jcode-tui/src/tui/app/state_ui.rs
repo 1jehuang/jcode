@@ -17,6 +17,9 @@ pub(super) struct RestoredReloadInput {
     pub input: String,
     pub cursor: usize,
     pub pending_images: Vec<(String, String)>,
+    pub pasted_contents: Vec<String>,
+    // Set only with a resent prompt, which a skill may have shaped.
+    pub active_skill: Option<String>,
     pub submit_on_restore: bool,
     pub review_if_hosted: bool,
     // None distinguishes legacy snapshots which mixed sent and unsent input.
@@ -514,6 +517,14 @@ impl App {
                 input,
                 cursor,
                 pending_images,
+                pasted_contents: value
+                    .get("pasted_contents")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
+                active_skill: value
+                    .get("active_skill")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
                 submit_on_restore,
                 review_if_hosted: value.get("review_if_hosted").and_then(|v| v.as_bool())
                     == Some(true),

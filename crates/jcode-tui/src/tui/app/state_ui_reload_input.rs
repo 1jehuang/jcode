@@ -4,6 +4,21 @@ use super::*;
 
 impl App {
     pub(in super::super) fn save_input_for_reload(&self, session_id: &str) {
+        // During history search the composer holds a preview, not the draft.
+        let (input, cursor, images, pasted) = match &self.prompt_history_search {
+            Some(search) => (
+                &search.original.input,
+                search.original.cursor_pos,
+                &search.original.pending_images,
+                &search.original.pasted_contents,
+            ),
+            None => (
+                &self.input,
+                self.cursor_pos,
+                &self.pending_images,
+                &self.pasted_contents,
+            ),
+        };
         let hosted = self.hosted_input_guard();
         let hold_turn = self.hosted_send_in_flight();
         let resumable = self
@@ -26,8 +41,8 @@ impl App {
                 && self.rate_limit_reset.is_none()
                 && (!pending.content.trim().is_empty() || pending.system_reminder.is_some())
         });
-        if self.input.is_empty()
-            && self.pending_images.is_empty()
+        if input.is_empty()
+            && images.is_empty()
             && self.queued_messages.is_empty()
             && self.queued_commands.is_empty()
             && self.hidden_queued_system_messages.is_empty()
@@ -159,9 +174,12 @@ impl App {
             let rate_limit_reset_in_ms =
                 rate_limit_reset_in_ms.or_else(|| resume_prompt.map(|_| 0));
             let data = serde_json::json!({
-                "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
-                "input": resume_input.unwrap_or(self.input.as_str()),
-                "pending_images": resume_images.unwrap_or(self.pending_images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({
+                "cursor": resume_input.map(|input| input.len()).unwrap_or(cursor),
+                "input": resume_input.unwrap_or(input.as_str()),
+                // A resent prompt is already expanded.
+                "pasted_contents": if resume_prompt.is_some() { &[][..] } else { pasted.as_slice() },
+                "active_skill": resume_prompt.and(self.active_skill.as_ref()),
+                "pending_images": resume_images.unwrap_or(images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({
                     "media_type": media_type,
                     "data": data,
                 })).collect::<Vec<_>>(),
