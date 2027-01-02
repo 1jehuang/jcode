@@ -1046,7 +1046,6 @@ fn refreshable_token_state_covers_the_full_expiry_state_space() {
         assert_eq!(observed, expected, "{case}");
     }
 }
-
 #[test]
 fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     let _sandbox = super::test_sandbox::AuthTestSandbox::new().unwrap();

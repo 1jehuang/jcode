@@ -306,6 +306,27 @@ impl Agent {
         } else {
             self.provider.set_route_selection(selection)?;
         }
+        self.record_route_selection(selection, source)
+    }
+
+    pub(crate) fn set_route_selection_verified(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        fingerprint: &str,
+    ) -> Result<()> {
+        self.provider
+            .set_route_selection_verified(selection, fingerprint)?;
+        self.record_route_selection(
+            selection,
+            crate::provider::ProviderModelSelectionSource::Auth,
+        )
+    }
+
+    fn record_route_selection(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        source: crate::provider::ProviderModelSelectionSource,
+    ) -> Result<()> {
         if let Some(receipts) = self.mobile_receipts.get() {
             receipts.clear_model();
         }
