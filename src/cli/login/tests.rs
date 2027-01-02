@@ -786,6 +786,23 @@ async fn muse_device_login_slow_down_accumulates_delay_challenge_loop() {
     set_or_clear_env(auth::muse::EXPERIMENTAL_ENV_VAR, prev_opt_in);
 }
 
+#[tokio::test]
+async fn failed_gemini_key_login_gives_the_next_step() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    std::fs::write(sandbox.root().join("no_telemetry"), "").unwrap();
+    let provider = crate::provider_catalog::resolve_login_provider("gemini").unwrap();
+    let options = LoginOptions {
+        openai_compatible_api_key: Some("  ".into()),
+        ..LoginOptions::default()
+    };
+    let error = run_login_provider(provider, None, options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("No API key provided"), "{error}");
+    assert!(error.contains("Next step:"), "{error}");
+}
+
 #[test]
 fn obtain_api_key_prefers_flag_then_env_var() {
     let options = LoginOptions {
