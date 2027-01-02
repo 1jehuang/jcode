@@ -5,10 +5,9 @@ mod scroll_delta;
 use scroll_delta::{key_scroll_delta, mouse_scroll_delta};
 
 use super::{
-    App, DisplayMessage, MAX_TURN_HOLD_SECS, PendingReloadReconnectStatus, ProcessingStatus,
-    RemoteResumeActivity, SendAction, auth::auth_muse_helpers, ctrl_bracket_fallback_to_esc, input,
-    parse_rate_limit_error, remote_notifications::present_swarm_notification,
-    spawn_in_new_terminal,
+    App, DisplayMessage, PendingReloadReconnectStatus, ProcessingStatus, RemoteResumeActivity,
+    SendAction, auth::auth_muse_helpers, ctrl_bracket_fallback_to_esc, input,
+    remote_notifications::present_swarm_notification, spawn_in_new_terminal,
 };
 #[path = "remote_followups.rs"]
 mod followups;
