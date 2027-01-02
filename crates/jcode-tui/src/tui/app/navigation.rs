@@ -4,7 +4,7 @@ use super::*;
 #[path = "navigation_repository_links.rs"]
 mod repository_links;
 
-use crate::tui::ui::input_ui;
+use crate::tui::ui::{clamp_overlay_scroll, input_ui};
 use ratatui::layout::Rect;
 
 #[path = "panel_controls.rs"]
@@ -920,7 +920,7 @@ impl App {
                 self.side_pane_scroll_by(if direction < 0 { -1 } else { 1 })
             }
             MouseScrollTarget::HelpOverlay => {
-                let Some(current) = self.help_scroll else {
+                let Some(current) = self.help_scroll.map(clamp_overlay_scroll) else {
                     return false;
                 };
                 self.help_scroll = Some(if direction < 0 {
@@ -931,7 +931,7 @@ impl App {
                 true
             }
             MouseScrollTarget::ChangelogOverlay => {
-                let Some(current) = self.changelog_scroll else {
+                let Some(current) = self.changelog_scroll.map(clamp_overlay_scroll) else {
                     return false;
                 };
                 self.changelog_scroll = Some(if direction < 0 {
