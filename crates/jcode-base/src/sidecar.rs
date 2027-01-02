@@ -2561,7 +2561,6 @@ mod tests {
 
     #[test]
     fn sidecar_memory_model_stays_on_the_session_provider() {
-        use crate::provider::Provider as _;
         /// Records every `set_model` request so the test can assert the
         /// routing spec the sidecar hands to the forked provider.
         struct RecordingRuntime {

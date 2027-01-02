@@ -4213,6 +4213,14 @@ impl App {
                     }
                 }
             }
+            // The pass committed: drop its undo journal now. `finish_turn`
+            // discards it too, but this loop can dispatch the next queued
+            // prompt first, and that prompt's failure would then undo the
+            // finished optimization's writes.
+            if self.memory_optimize.armed {
+                self.memory_optimize.armed = false;
+                crate::memory::discard();
+            }
             // Loop will check if more messages were queued during this turn
         }
     }
