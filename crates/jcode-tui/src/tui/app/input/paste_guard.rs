@@ -90,3 +90,48 @@ pub(super) fn load_dropped_image(path: &std::path::Path) -> Option<(String, Vec<
         }
     }
 }
+
+use super::*;
+
+pub(in crate::tui::app) fn handle_paste(app: &mut App, text: String) {
+    if app.dialog.is_some() {
+        app.close_dialog();
+    }
+    if app.append_ssh_login_input(&text) {
+        return;
+    }
+    note_paste();
+    if crate::tui::is_ssh_remote() {
+        // Text paths refer to the remote machine. Do not stat/read laptop
+        // files or download image URLs automatically while attached over SSH.
+        handle_text_paste(app, text);
+        app.set_status_notice("SSH paste: text only. File paths refer to the remote host; paste image bytes from the clipboard to attach an image.");
+        return;
+    }
+    // Note: clipboard_image() is NOT checked here. Bracketed paste events from the
+    // terminal always deliver text. Checking clipboard_image() here caused a bug where
+    // text pastes were misidentified as images when the clipboard also had image data
+    // (common on Wayland where apps advertise multiple MIME types). Image pasting is
+    // handled by explicit clipboard shortcuts instead (Ctrl+V/Alt+V/Cmd+V smart-paste).
+    if let Some(drop) = DroppedFiles::parse(&text, app.pending_images.len()) {
+        drop.insert(app);
+    } else if let Some(url) = super::super::extract_image_url(&text) {
+        crate::logging::info(&format!("Downloading image from pasted URL: {}", url));
+        app.set_status_notice("Downloading image...");
+        let session_id = begin_clipboard_paste(app);
+        spawn_blocking_or_thread(move || {
+            let content = download_image_url_content(&url).unwrap_or_else(|| {
+                ClipboardPasteContent::Error("Failed to download image".to_string())
+            });
+            publish_clipboard_result(
+                session_id,
+                ClipboardPasteKind::ImageUrl {
+                    fallback_text: Some(text),
+                },
+                content,
+            );
+        });
+    } else {
+        handle_text_paste(app, text);
+    }
+}

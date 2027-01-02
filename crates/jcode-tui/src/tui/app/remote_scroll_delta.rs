@@ -10,7 +10,7 @@ pub(super) fn key_scroll_delta(key: &KeyEvent) -> Option<i32> {
     }
 }
 
-pub(super) fn mouse_scroll_delta(mouse: &MouseEvent) -> Option<i32> {
+pub(in crate::tui::app) fn mouse_scroll_delta(mouse: &MouseEvent) -> Option<i32> {
     match mouse.kind {
         MouseEventKind::ScrollUp => Some(-1),
         MouseEventKind::ScrollDown => Some(1),

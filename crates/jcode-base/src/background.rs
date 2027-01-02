@@ -1119,6 +1119,12 @@ impl BackgroundTaskManager {
         results
     }
 
+    /// Read ownership without settling a task or publishing completion.
+    pub async fn task_belongs_to_session(&self, task_id: &str, session_id: &str) -> bool {
+        let _guard = self.progress_updates.lock().await;
+        self.owned_by(session_id, task_id).await
+    }
+
     /// Get status of a specific task
     pub async fn status(&self, task_id: &str) -> Option<TaskStatusFile> {
         let status_path = self.status_path_for(task_id);

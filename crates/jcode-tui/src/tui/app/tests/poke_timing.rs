@@ -144,9 +144,12 @@ fn peer_poke_uses_only_finished_work_and_interrupt_discards_the_chain() {
     let _guard = rt.enter();
     let mut connection = RemoteConnection::dummy();
     app.is_remote = true;
+    let owner = app.session.id.clone();
+    app.set_remote_prompt_history_session(&owner);
     app.finish_visible_turn(Some(Duration::from_secs(65)), false);
     app.handle_server_event(
         ServerEvent::PeerUserMessage {
+            session_id: Some(owner),
             content: crate::todo::build_auto_poke_message(1),
         },
         &mut connection,

@@ -50,9 +50,13 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("CancelSoftInterrupts", Covered),
     ("Clear", Covered),
     ("ClientDebugResponse", ClientInternal),
+    // Window visibility controls this client's rendering/stream batching.
+    ("ClientFocus", ClientInternal),
     (
-        "ClientFocus",
-        Gap("clients cannot report a hidden window to reduce background stream updates"),
+        "CommStop",
+        Gap(
+            "clients cannot stop one owned managed-agent session while keeping its coordinator and sibling workers running",
+        ),
     ),
     ("Compact", Covered),
     ("ConfigureTools", Covered),
@@ -81,10 +85,8 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("RunSubagent", ClientInternal),
     // The same typed runtime-command gateway is exposed by ApiRequest.
     ("RuntimeCommand", Covered),
-    (
-        "ScreenContext",
-        Gap("clients cannot opt into the daemon's session-scoped screen context feed"),
-    ),
+    // Passive compositor observations belong to the collecting client's feed.
+    ("ScreenContext", ClientInternal),
     ("SetAgentModel", Covered),
     ("SetCompactionMode", ClientInternal),
     ("SetFeature", ClientInternal),
