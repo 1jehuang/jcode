@@ -344,6 +344,7 @@ mod tests {
             (SERVERLESS_TENANT_ENV, "other"),
             (SERVERLESS_PROVIDER_ENV, "worker"),
             ("JCODE_TOOL_PROFILE", "other"),
+            ("GROK_HOME", "other-grok-home"),
         ] {
             let _changed = Env::set(key, value);
             assert!(launch_provider(&handoff).is_err());
@@ -376,6 +377,8 @@ mod tests {
             )?;
             let _pin = Env::set(SOCKET_ENV, &socket);
             let _sock = Env::set("JCODE_SOCKET", &socket);
+            // Predecessors did not include local worker bindings in their keys.
+            let _local = Env::set("OLLAMA_HOST", "http://localhost:23456");
             assert_eq!(predecessor(&socket).unwrap().1.revision, prior.revision);
             for (key, value) in [
                 ("JCODE_RESUMING", "0"),
