@@ -5,6 +5,71 @@ use super::*;
     clippy::await_holding_lock,
     reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
 )]
+async fn serverless_startup_leaves_local_headless_workers_for_their_owner() -> Result<()> {
+    use super::super::reload_recovery;
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+        ServerlessGatewayProvider,
+    };
+
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let mut worker = crate::session::Session::create(None, Some("local".into()));
+    worker.save()?;
+    let mut pending = crate::session::Session::create(None, Some("pending".into()));
+    pending.save()?;
+    reload_recovery::persist_intent(
+        "reload-local",
+        &pending.id,
+        reload_recovery::ReloadRecoveryRole::Headless,
+        crate::tool::selfdev::ReloadRecoveryDirective {
+            reconnect_notice: None,
+            continuation_message: "Continue local work".into(),
+        },
+        "interrupted before shutdown",
+    )?;
+    let swarm_id = "swarm-local-workers";
+    // A load attempt on this missing transcript would mark it failed, even
+    // if the relay deferred publishing agents until after the hosted check.
+    let missing = crate::id::new_id("missing");
+    persist_swarm_state_snapshot(
+        swarm_id,
+        None,
+        None,
+        &[
+            persisted_headless_member(&worker.id, swarm_id, "running", "local work"),
+            persisted_headless_member(&pending.id, swarm_id, "ready", "aborted turn"),
+            persisted_headless_member(&missing, swarm_id, "running", "missing transcript"),
+        ],
+    );
+
+    let _relay_env = [
+        ScopedEnvVar::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+        ScopedEnvVar::set(SERVERLESS_TENANT_ENV, "test-relay"),
+        ScopedEnvVar::set(SERVERLESS_GRANT_ENV, "test-grant"),
+        ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "openai"),
+    ];
+    let relay = Server::new(Arc::new(ServerlessGatewayProvider::from_env()?));
+    relay.recover_headless_sessions_on_startup().await;
+
+    assert!(relay.sessions.read().await.is_empty());
+    assert!(relay.mcp_pool.get().is_none());
+    assert!(relay.shutdown_signals.read().await.is_empty());
+    assert!(relay.soft_interrupt_queues.read().await.is_empty());
+    assert!(reload_recovery::has_pending_for_session(&pending.id));
+    let members = relay.swarm_state.members.read().await;
+    assert_eq!(members[&worker.id].status, "crashed");
+    assert_eq!(members[&pending.id].status, "stopped");
+    assert_eq!(members[&missing].status, "crashed");
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
 async fn startup_recovery_resumes_interrupted_headless_sessions_after_reload() -> Result<()> {
     let _storage_guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new()?;
@@ -418,5 +483,99 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
     .await
     .expect("accept loops should observe runtime cancellation");
 
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn startup_recovery_never_duplicates_a_worker_of_another_live_server() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let mut theirs = crate::session::Session::create(None, Some("theirs".into()));
+    theirs.save()?;
+    let mut orphan = crate::session::Session::create(None, Some("orphan".into()));
+    orphan.save()?;
+    let swarm_id = "swarm-shared-files";
+    persist_swarm_state_snapshot(
+        swarm_id,
+        None,
+        None,
+        &[
+            persisted_headless_member(&theirs.id, swarm_id, "running", "their work"),
+            persisted_headless_member(&orphan.id, swarm_id, "running", "owner died"),
+        ],
+    );
+    let mut other_server = std::process::Command::new("sleep").arg("60").spawn()?;
+    let mut dead = std::process::Command::new("true").spawn()?;
+    dead.wait()?;
+    crate::storage::register_active_pid(&theirs.id, other_server.id());
+    crate::storage::register_active_pid(&orphan.id, dead.id());
+
+    let server = Server::new(Arc::new(StreamingMockProvider::default()));
+    server.recover_headless_sessions_on_startup().await;
+
+    let restored = server.sessions.read().await.contains_key(&theirs.id);
+    let recovered = server.sessions.read().await.contains_key(&orphan.id);
+    other_server.kill()?;
+    other_server.wait()?;
+    assert!(!restored, "the session would run in two servers at once");
+    assert!(recovered, "a dead owner must not block recovery");
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn startup_recovery_resumes_a_headless_session_missing_from_swarm_state() -> Result<()> {
+    use super::super::reload_recovery;
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("continued after reload".to_string()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let mut session = crate::session::Session::create(None, Some("solo".into()));
+    session.save()?;
+    reload_recovery::persist_intent(
+        "reload-solo",
+        &session.id,
+        reload_recovery::ReloadRecoveryRole::Headless,
+        crate::tool::selfdev::ReloadRecoveryDirective {
+            reconnect_notice: None,
+            continuation_message: "Continue exactly where you left off".into(),
+        },
+        "headless session running during reload",
+    )?;
+
+    let server = Server::new(provider);
+    assert!(server.swarm_state.members.read().await.is_empty());
+    server.recover_headless_sessions_on_startup().await;
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let agent = server.sessions.read().await.get(&session.id).cloned();
+            if let Some(agent) = agent
+                && agent.lock().await.messages().iter().any(|message| {
+                    message.role == Role::Assistant
+                        && message.content_preview().contains("continued after reload")
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the interrupted session should continue");
+    assert!(server.swarm_state.members.read().await[&session.id].is_headless);
+    assert!(!reload_recovery::has_pending_for_session(&session.id));
     Ok(())
 }

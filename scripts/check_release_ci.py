@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Authorize releases using exact-commit main-branch CI.
+"""Verify the exact-commit main-branch release validation run.
 
-Stable releases require successful CI. Explicit --preview mode tolerates only
-named formatting, warning-budget, size and dependency-hygiene step failures.
-It still requires all other steps and jobs to succeed, including Clippy, tests,
-safety ratchets and lockfile checks. Missing evidence is never a waiver.
+The platform matrix runs on demand. Stable tagging and publication require
+successful build and test jobs as well as separate artifact checks.
 
 Requires gh on PATH and an inherited GH_TOKEN with Actions read permission.
-Exit 0: authorized, 1: rejected/API error, 2: wait expired or invalid CLI input.
+Exit 0: verified or advisory, 1: rejected/API error, 2: expired or invalid input.
 This gate deliberately does not authorize historical-tag recovery releases.
 """
 import argparse
@@ -19,7 +17,6 @@ import sys
 import time
 
 MANDATORY_JOBS = (
-    "Quality Guardrails",
     "Build & Test (ubuntu-latest)",
     "Build & Test (macos-latest)",
     "Build & Test (windows-latest)",
@@ -31,8 +28,8 @@ PENDING = {"queued", "in_progress", "waiting", "pending", "requested"}
 SOURCE_EVENTS = {"push", "workflow_dispatch"}
 MAX_READ_FAILURES = 5
 
-# Preview-only maintenance debt. Compilation, Clippy, lockfile consistency,
-# safety ratchets, SDK parity and tests deliberately remain release-blocking.
+# Older commits can still have quality and formatting jobs. Interpret those
+# runs under their original policies without requiring retired jobs on new ones.
 PREVIEW_ADVISORY_STEPS = frozenset({
     "Check formatting",
     "Enforce warning budget",
@@ -47,6 +44,17 @@ PREVIEW_ADVISORY_JOBS = {
     "Build & Test (ubuntu-latest)": frozenset({"Enforce warning budget (Linux, macOS)"}),
     "Build & Test (macos-latest)": frozenset({"Enforce warning budget (Linux, macOS)"}),
 }
+
+# Historical --ignore-quality mode ignored more lint steps than --preview.
+RELEASE_ADVISORY_STEPS = PREVIEW_ADVISORY_STEPS | {
+    "Run clippy with warnings denied",
+    "Warning budget gate contract tests",
+    "Enforce panic-prone usage ratchet",
+    "Enforce unsafe-outside-jcode-sys ratchet",
+    "Enforce swallowed-error usage ratchet",
+    "Enforce crate dependency boundaries",
+}
+RELEASE_ADVISORY_JOBS = {**PREVIEW_ADVISORY_JOBS, "Quality Guardrails": RELEASE_ADVISORY_STEPS}
 
 # A failed advisory job still contains platform-inapplicable steps and a cache
 # save that GitHub skips on failure. Neither is missing correctness evidence.
@@ -70,8 +78,8 @@ PREVIEW_OPTIONAL_SKIPS = {
 }
 
 
-def preview_job_status(job, label):
-    if (job.get("name") not in PREVIEW_ADVISORY_JOBS
+def preview_job_status(job, label, advisory=PREVIEW_ADVISORY_JOBS):
+    if (job.get("name") not in advisory
             or job.get("status") != "completed" or job.get("conclusion") != "failure"):
         return status_reason(job, label)
     steps = job.get("steps")
@@ -85,7 +93,7 @@ def preview_job_status(job, label):
                 and step.get("name") in PREVIEW_OPTIONAL_SKIPS.get(job["name"], ())):
             continue
         if (step.get("status") == "completed" and step.get("conclusion") == "failure"
-                and step.get("name") in PREVIEW_ADVISORY_JOBS[job["name"]]):
+                and step.get("name") in advisory[job["name"]]):
             failures.append(step["name"])
         else:
             # Correctness skips, cancellations and timeouts are not waivers.
@@ -94,7 +102,7 @@ def preview_job_status(job, label):
                 raise Rejected(f"{label} has incomplete step evidence")
     if not failures:
         raise Rejected(f"{label} failed without an allowlisted advisory failure")
-    print(f"ADVISORY (preview only): {label}: {', '.join(failures)}")
+    print(f"ADVISORY (ignored): {label}: {', '.join(failures)}")
     return None
 
 
@@ -208,7 +216,9 @@ def latest_source_run(repository, sha, api, *, recent=False):
     return max(candidates, key=run_order, default=None)
 
 
-def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
+def check_once(repository, sha, api, preview=False, *, quality=False, observe=lambda _: None):
+    advisory = RELEASE_ADVISORY_JOBS if quality else PREVIEW_ADVISORY_JOBS
+    preview = preview or quality
     base = f"repos/{repository}/actions"
     latest = latest_source_run(repository, sha, api)
     if latest is None:
@@ -244,27 +254,21 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
         if (("run_id" in job and job["run_id"] != run["id"])
                 or ("head_sha" in job and job["head_sha"] != sha)):
             raise Rejected(f"Wrong run/SHA for mandatory job: {name}")
-        job_reason = preview_job_status(job, name) if preview else status_reason(job, name)
+        job_reason = preview_job_status(job, name, advisory) if preview else status_reason(job, name)
         if job_reason:
             pending.append(job_reason)
-    if not preview:
-        # A red Format or SDK job already rules out success, even when the
-        # workflow still says queued because macOS has not started. Do not
-        # waste the remaining platform build time before reporting the failure.
-        for job in jobs:
-            if (job.get("name") not in MANDATORY_JOBS
-                    and job.get("conclusion") not in (None, "success", "skipped", "neutral")):
-                raise Rejected(f"CI run {run['id']}: {job.get('name')} concluded {job.get('conclusion')}")
     if preview:
         if run.get("conclusion") == "failure" and not any(
                 job.get("conclusion") == "failure" for job in jobs):
             raise Rejected("Failed CI run has no failed-job evidence")
-        # Do not hide unrelated workflow failures behind an advisory quality job.
-        for job in jobs:
-            if job.get("name") not in MANDATORY_JOBS:
-                job_reason = preview_job_status(job, job.get("name", "unnamed job"))
-                if job_reason:
-                    pending.append(job_reason)
+    # An overall success cannot authorize a skipped job. Include any newly
+    # added platform or quality jobs even before the mandatory list is updated.
+    for job in jobs:
+        if job.get("name") not in MANDATORY_JOBS:
+            label = f"CI run {run['id']}: {job.get('name', 'unnamed job')}"
+            job_reason = preview_job_status(job, label, advisory) if preview else status_reason(job, label)
+            if job_reason:
+                pending.append(job_reason)
     if reason or pending:
         return "; ".join(([reason] if reason else []) + pending)
     # A concurrent rerun must not allow stale attempt success to authorize.
@@ -289,7 +293,7 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
 
 
 def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
-              clock=time.monotonic, sleep=time.sleep, emit=print, preview=False):
+              clock=time.monotonic, sleep=time.sleep, emit=print, preview=False, quality=False):
     validate_inputs(repository, sha, timeout, poll_interval)
     sha = sha.lower()
     deadline = clock() + timeout
@@ -308,7 +312,7 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
     reason = "no CI evidence yet"
     while not timeout or clock() < deadline:
         try:
-            reason = check_once(repository, sha, api, preview=preview, observe=observe)
+            reason = check_once(repository, sha, api, preview=preview, quality=quality, observe=observe)
         except ReadUnavailable as exc:
             # Only repeat reads. In particular, the final --timeout 0 gate in
             # quick-release.sh still rejects every API error immediately.
@@ -341,13 +345,25 @@ def main(argv=None):
     parser.add_argument("--poll-interval", type=float, default=30)
     parser.add_argument("--preview", action="store_true",
                         help="Allow explicitly named maintenance failures for previews only")
+    parser.add_argument("--ignore-quality", action="store_true",
+                        help="Historical diagnostics only: ignore lint and maintenance ratchet failures")
+    parser.add_argument("--advisory", action="store_true",
+                        help="Diagnostic only: report CI problems without authorizing a release")
     args = parser.parse_args(argv)
     if bool(args.sha) == bool(args.tag_sha):
         parser.error("provide exactly one positional SHA or --sha")
     try:
         options = {"preview": True} if args.preview else {}
+        if args.ignore_quality:
+            options["quality"] = True
         authorize(args.repository, args.sha or args.tag_sha, args.timeout, args.poll_interval, **options)
-    except (ValueError, WaitExpired) as exc:
+    except (ValueError, WaitExpired, Rejected) as exc:
+        if args.advisory and not isinstance(exc, ValueError):
+            print(f"WARNING (CI advisory, not blocking): {exc}", file=sys.stderr)
+            return 0
+        if isinstance(exc, Rejected):
+            print(f"REJECTED: {exc}", file=sys.stderr)
+            return 1
         print(str(exc), file=sys.stderr)
         return 2
     except Rejected as exc:

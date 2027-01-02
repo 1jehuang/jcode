@@ -224,7 +224,8 @@ pub(super) fn restore(
             .map(serde_json::from_value)
             .collect::<std::result::Result<Vec<Message>, _>>()
             .context("decode native conversation history")?;
-        if !messages.is_empty() {
+        // Direct phone history is already the exact durable native history.
+        if !messages.is_empty() && ctx.mobile_workspace(session_id).is_none() {
             let durable = load_history(ctx, session_id)?;
             if let Some(baseline) = &durable.relay_history
                 && let Some(consumed) = relay_prefix_len(&messages, baseline, &durable.messages)?
@@ -346,6 +347,7 @@ pub(super) async fn execute(
     let report_execution = jcode_serverless::gateway::live_execution_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
+    let coordinator = endpoint.clone();
     let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         let (Some(report), Some(report_workers)) = (report, report_workers) else {
             while rx.recv().await.is_some() {}
@@ -376,6 +378,7 @@ pub(super) async fn execute(
         // The submitting device is not necessarily the selected executor.
         // Follow env switches/reconnections, including during long tools.
         let sample_execution = || async {
+            super::remote_exec::refresh_activity(&session_id);
             if let Some(report) = &report_execution {
                 report(
                     super::remote_exec::selected_worker_usage(&session_id, None)
@@ -400,10 +403,13 @@ pub(super) async fn execute(
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
-                        && detail == crate::message::video::PREVIEW
                         && let Some(preview) = &preview
                     {
-                        preview();
+                        match detail.as_str() {
+                            crate::message::video::PREVIEW => preview(false),
+                            crate::message::video::PREVIEW_OMITTED => preview(true),
+                            _ => {}
+                        }
                     }
                     if let Some(event) = live_event(event) { report(event); }
                 }
@@ -432,11 +438,25 @@ pub(super) async fn execute(
         let session_id = agent.session_id().to_owned();
         pumps.spawn(async move {
             loop {
-                enqueue_interleaves(&session_id, &queue, inbox.recv().await);
+                inbox
+                    .deliver(|batch| enqueue_interleaves(&session_id, &queue, batch))
+                    .await;
             }
         });
     }
-    let result = agent.continue_turn_after_failover(&lease, None, tx).await;
+    // Keep the full agent and its tool receipt waiters out of the nested
+    // task-local futures. In debug builds their moves can exhaust the stack.
+    let work = Box::pin(agent.continue_turn_after_failover(&lease, None, tx));
+    let result = match &coordinator {
+        Some(root) => root.with_todo_events(work).await,
+        None => work.await,
+    };
+    // The gateway may stop polling us at either cleanup await below.
+    if let Err(error) = &result
+        && let Some(report) = jcode_serverless::gateway::LiveTurnProgress::failure_reporter()
+    {
+        report(error);
+    }
     if !pumps.is_empty() {
         pumps.shutdown().await;
         // Interleaves that arrived after the last safe point were not
@@ -473,28 +493,23 @@ pub(super) async fn execute(
         .rev()
         .find(|message| message.role == Role::Assistant && !prior_message_ids.contains(&message.id))
         .map_or_else(String::new, |message| {
-            message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+            crate::message::provider_native::visible_text_parts(&message.content).join("\n")
         });
     Ok(TurnResult {
         usage: None,
         served_account: None,
         response,
         context: Some(TurnContext {
+            tool_scope: None,
             jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -605,6 +620,8 @@ mod tests {
     struct ObservingProvider {
         requests: Arc<Mutex<Vec<(Vec<Message>, String)>>>,
         tool_first: bool,
+        html_first: bool,
+        html_offers: Arc<Mutex<Vec<bool>>>,
         reject_first: Option<&'static str>,
     }
 
@@ -626,6 +643,26 @@ mod tests {
                 && let Some(error) = self.reject_first
             {
                 anyhow::bail!(error);
+            }
+            self.html_offers
+                .lock()
+                .unwrap()
+                .push(_tools.iter().any(|t| t.name == "inline_html"));
+            if self.html_first && step == 1 {
+                return Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(StreamEvent::ToolUseStart {
+                        id: "card-1".into(),
+                        name: "inline_html".into(),
+                    }),
+                    Ok(StreamEvent::ToolInputDelta(
+                        serde_json::json!({"title":"XPS", "html":"<p>Two programs</p>"})
+                            .to_string(),
+                    )),
+                    Ok(StreamEvent::ToolUseEnd),
+                    Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("tool_use".into()),
+                    }),
+                ])));
             }
             if self.tool_first && step == 1 {
                 return Ok(Box::pin(futures::stream::iter(vec![
@@ -662,6 +699,68 @@ mod tests {
             }
             crate::config::Config::invalidate_cache();
         }
+    }
+
+    #[tokio::test]
+    async fn gateway_inline_html_is_executed_only_for_the_submitting_turn() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("preview-contract-test"));
+        let grant = signer.issue(&TenantId::remote("preview-phone").unwrap(), "anthropic", 60);
+        let observed = ObservingProvider {
+            html_first: true,
+            ..Default::default()
+        };
+        let provider = observed.clone();
+        let gateway = crate::serverless_runtime::start_agent_gateway(
+            "127.0.0.1:0".parse().unwrap(),
+            storage.path().to_owned(),
+            "http://127.0.0.1:1".into(),
+            signer,
+            Arc::new(move |_, _| Ok(Arc::new(provider.clone()))),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{}/v1/sessions/preview/turn", gateway.addr());
+        let store = jcode_serverless::TenantStore::for_tenant(
+            storage.path(),
+            TenantId::remote("preview-phone").unwrap(),
+        )
+        .unwrap();
+        let (prompt, mut context) = crate::serverless_client::conversation::prepare_turn(
+            &[Message::user("show a diagram")],
+            "",
+        )
+        .unwrap();
+        context.supports_inline_html = true;
+        for request in [
+            serde_json::json!({"provider":"anthropic", "prompt":prompt, "context":context}),
+            serde_json::json!({"provider":"anthropic", "prompt":"legacy follow-up"}),
+        ] {
+            let response = client
+                .post(&url)
+                .header(GRANT_HEADER, grant.expose())
+                .json(&request)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.text().await.unwrap();
+            assert!(status.is_success(), "{status}: {body}");
+            // The model sees a timing-decorated copy. UI clients replay the
+            // exact tool receipts in the durable native transcript instead.
+            let bytes = store.read_scoped("sessions/preview.json").unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(saved["context"].get("supports_inline_html").is_none());
+            let messages: Vec<Message> =
+                serde_json::from_value(saved["context"]["history"].clone()).unwrap();
+            assert!(messages.iter().flat_map(|m| &m.content).any(|b| matches!(b,
+                ContentBlock::ToolUse { id, name, input, .. } if id == "card-1" && name == "inline_html" && input["html"] == "<p>Two programs</p>")));
+            assert!(messages.iter().flat_map(|m| &m.content).any(|b| matches!(b,
+                ContentBlock::ToolResult { tool_use_id, content, .. } if tool_use_id == "card-1" && content == jcode_harness_api::inline_html::RECEIPT)));
+        }
+        assert_eq!(*observed.html_offers.lock().unwrap(), [true, true, false]);
     }
 
     #[tokio::test]
@@ -913,13 +1012,16 @@ mod tests {
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(session.messages.len(), 3);
         req.context = Some(TurnContext {
+            tool_scope: None,
             jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -959,13 +1061,16 @@ mod tests {
             )
             .unwrap();
         req.context = Some(TurnContext {
+            tool_scope: None,
             jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,

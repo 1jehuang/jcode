@@ -1,4 +1,5 @@
 use super::OpenRouterProvider;
+use super::tests::{ENV_LOCK, EnvVarGuard};
 use futures::StreamExt;
 use jcode_message_types::Message;
 use jcode_provider_core::Provider;
@@ -8,6 +9,8 @@ use std::sync::mpsc;
 
 #[test]
 fn mistral_models_use_their_configured_reasoning_defaults() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
     let profile: jcode_base::config::NamedProviderConfig = toml::from_str(
         r#"
 type = "openai-compatible"
@@ -39,6 +42,8 @@ reasoning_effort = "max"
 
 #[test]
 fn mistral_max_effort_is_sent_as_official_xhigh_value() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (request_tx, request_rx) = mpsc::channel();

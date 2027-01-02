@@ -44,7 +44,7 @@ def preflight():
                 print(f'FAILED: {failed[-1]}\n{error}', file=sys.stderr)
     if failed:
         raise ci.Rejected('Fix before pushing: ' + ', '.join(failed))
-    print('Preflight passed. Exact-SHA main-branch CI is still required.')
+    print('Local preflight passed. No hosted checks requested.')
 
 
 def progress(message):
@@ -121,6 +121,7 @@ def verify_publication(run_id, tag, sha):
         return evidence
 
     # An overall green workflow can still include skipped or advisory jobs.
+    require('Require exact-commit CI', 'Require successful exact-commit CI for unpatched source')
     require('Finalize release', 'Verify staged assets before publication', 'Publish completed release',
             'Verify public assets and exact source provenance',
             'Smoke test public Linux installer in an isolated home')
@@ -208,14 +209,14 @@ def publish(tag, sha, *, auto_patch=False):
 
     check_checkout()
     request_ci(sha)
-    progress(f'{tag}: waiting for exact-SHA CI on {sha}')
-    # A burst of pushes can leave native macOS queued for hours. This is
-    # only the outer wait. Failed jobs still stop it on the next poll.
-    ci.authorize(REPO, sha, timeout=8 * 3600, emit=progress)
-    check_checkout()
+    progress(f'{tag}: waiting for exact-commit CI on {sha}')
+    # Include indexing and queue time in addition to the 150-minute Windows job.
+    # Never invoke a tagging helper on rejection or an expired wait.
+    ci.authorize(REPO, sha, timeout=10800, emit=progress)
     check_tag(allow_new=True)
-    # The helper independently rechecks the gate, version, local and remote
-    # tags and source ancestry. It is idempotent after a monitor disconnect.
+    check_checkout()
+    # The helper independently rechecks CI, version, tags and the pinned
+    # checkout. It is idempotent after a monitor disconnect.
     subprocess.run(['bash', 'scripts/quick-release.sh', '--remote', '--source-commit', sha, tag],
                    cwd=ROOT, check=True)
     check_tag()
@@ -234,7 +235,7 @@ def main():
     subs.add_parser('preflight', help='Check the current tree without publishing or building')
     request = subs.add_parser('request-ci', help='Request missing CI for the master head without tagging')
     request.add_argument('--sha', required=True)
-    release = subs.add_parser('publish', help='Wait for CI, tag and verify publication, or resume the same release')
+    release = subs.add_parser('publish', help='Request platform CI, tag and verify publication, or resume the same release')
     release.add_argument('tag')
     release.add_argument('--sha', required=True)
     release.add_argument('--auto-patch', action='store_true', help='Recheck patch and draft reservations before tagging')

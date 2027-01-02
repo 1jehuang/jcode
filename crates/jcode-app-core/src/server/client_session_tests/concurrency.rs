@@ -66,6 +66,7 @@ async fn restore_for_concurrency_test(
     let result = handle_resume_session(
         1,
         target_id.to_owned(),
+        ResumeTarget::Normal,
         None,
         None,
         false,

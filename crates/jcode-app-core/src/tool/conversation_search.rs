@@ -36,11 +36,66 @@ struct TurnRange {
 
 pub struct ConversationSearchTool {
     compaction: Arc<RwLock<CompactionManager>>,
+    hosted: Option<HostedHistory>,
+}
+
+/// Immutable for the lifetime of this turn's registry. Message content is
+/// shared, not re-serialized. Never render the system prompt or tool inputs.
+struct HostedHistory {
+    owner: String,
+    messages: Vec<Message>,
+}
+
+impl super::Registry {
+    pub(crate) async fn bind_hosted_history(&self, session: &Session) -> Result<()> {
+        anyhow::ensure!(
+            super::remote_exec::reserved_worker_scope(&session.id),
+            "missing hosted history scope"
+        );
+        if !self.turn_allows("conversation_search")
+            || super::remote_exec::sandbox::managed(&session.id)
+        {
+            // Do not widen the Cloud tool list or retain a denied snapshot.
+            return Ok(());
+        }
+        let messages = session
+            .messages
+            .iter()
+            .filter(|msg| {
+                !msg.has_context_display_role()
+                    && !msg.content.iter().any(|block| {
+                        let crate::message::ContentBlock::Text { text, .. } = block else {
+                            return false;
+                        };
+                        text.trim_start().starts_with("<system-reminder>")
+                            || (msg.role == Role::User
+                                && msg.display_role.is_none()
+                                && crate::message::legacy_display_role(text).is_some())
+                    })
+            })
+            .map(|msg| msg.to_message())
+            .collect();
+        self.register(
+            "conversation_search".into(),
+            Arc::new(ConversationSearchTool {
+                compaction: self.compaction(),
+                hosted: Some(HostedHistory {
+                    owner: session.id.clone(),
+                    messages,
+                }),
+            }),
+        )
+        .await;
+        Ok(())
+    }
 }
 
 impl ConversationSearchTool {
     pub fn new(compaction: Arc<RwLock<CompactionManager>>) -> Self {
-        Self { compaction }
+        Self {
+            compaction,
+            hosted: None,
+        }
     }
 }
 
@@ -82,19 +137,34 @@ impl Tool for ConversationSearchTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let params: SearchInput = serde_json::from_value(input)?;
-        let manager = self.compaction.read().await;
-        let session_messages = load_session_messages(&ctx.session_id);
-        if session_messages.is_none() {
-            crate::logging::warn(&format!(
-                "[tool:conversation_search] failed to load session history for session {}",
-                ctx.session_id
-            ));
-        }
+        // Registry clones can share tools. Match the entire trusted scope,
+        // even for stats-only and nested calls. Missing bindings fail closed.
+        let local;
+        let session_messages = if let Some(hosted) = &self.hosted {
+            anyhow::ensure!(
+                hosted.owner == ctx.session_id,
+                "history unavailable for this session"
+            );
+            Some(hosted.messages.as_slice())
+        } else {
+            anyhow::ensure!(
+                !super::remote_exec::reserved_worker_scope(&ctx.session_id),
+                "hosted history is not bound"
+            );
+            local = load_session_messages(&ctx.session_id);
+            if local.is_none() {
+                crate::logging::warn(
+                    "[tool:conversation_search] failed to load local session history",
+                );
+            }
+            local.as_deref()
+        };
 
         let mut output = String::new();
 
         // Handle stats request
         if params.stats == Some(true) {
+            let manager = self.compaction.read().await;
             let stats = manager.stats();
             output.push_str(&format!(
                 "## Conversation Stats\n\n\
@@ -105,7 +175,7 @@ impl Tool for ConversationSearchTool {
                  - Estimated tokens: {}\n\
                  - Context usage: {:.1}%\n",
                 stats.total_turns,
-                stats.active_messages,
+                manager.active_messages_count(),
                 stats.has_summary,
                 stats.is_compacting,
                 stats.token_estimate,
@@ -116,8 +186,7 @@ impl Tool for ConversationSearchTool {
         // Handle keyword search
         if let Some(query) = params.query {
             let results = session_messages
-                .as_deref()
-                .map(|messages| search_messages(messages, &query))
+                .map(|messages| search_messages(messages, &query, self.hosted.is_some()))
                 .unwrap_or_default();
 
             if results.is_empty() {
@@ -144,12 +213,6 @@ impl Tool for ConversationSearchTool {
                 }
 
                 if results.len() > 10 {
-                    crate::logging::warn(&format!(
-                        "[tool:conversation_search] truncating displayed search results for session {} query={} total_results={}",
-                        ctx.session_id,
-                        query,
-                        results.len()
-                    ));
                     output.push_str(&format!("... and {} more results\n", results.len() - 10));
                 }
             }
@@ -157,7 +220,7 @@ impl Tool for ConversationSearchTool {
 
         // Handle turn range request
         if let Some(range) = params.turns {
-            let turns = session_messages.as_deref().map(|messages| {
+            let turns = session_messages.map(|messages| {
                 messages
                     .iter()
                     .skip(range.start)
@@ -231,6 +294,12 @@ impl Tool for ConversationSearchTool {
             output = "Please provide a 'query' to search, 'turns' range to retrieve, \
                       or 'stats': true to see conversation statistics."
                 .to_string();
+        } else if let Some(history) = &self.hosted {
+            output.push_str(&format!(
+                "\nSearch covers {} messages restored at the start of this hosted turn (zero-based, end exclusive). Earlier history may be compacted.\n",
+                history.messages.len()
+            ));
+            output = crate::message::redact_preview_secrets(&output);
         }
 
         Ok(ToolOutput::new(output).with_title("conversation_search"))
@@ -255,12 +324,23 @@ fn load_session_messages(session_id: &str) -> Option<Vec<Message>> {
     )
 }
 
-fn search_messages(messages: &[Message], query: &str) -> Vec<SearchResult> {
+fn search_messages(messages: &[Message], query: &str, hosted: bool) -> Vec<SearchResult> {
     let query_lower = query.to_lowercase();
     let mut results = Vec::new();
 
     for (idx, msg) in messages.iter().enumerate() {
         let text = message_to_text(msg);
+        // Windowing first can cut off a credential's identifying prefix.
+        // Limit redaction work to potential matches, then match again on
+        // the safe text so hidden values are not searchable either.
+        let text = if hosted {
+            if !text.to_lowercase().contains(&query_lower) {
+                continue;
+            }
+            crate::message::redact_preview_secrets(&text)
+        } else {
+            text
+        };
         let lower = text.to_lowercase();
         if lower.contains(&query_lower) {
             let snippet = snippet_from_lower(&text, &lower, &query_lower);
@@ -407,6 +487,136 @@ mod tests {
     fn test_tool_name() {
         let tool = create_test_tool();
         assert_eq!(tool.name(), "conversation_search");
+    }
+
+    #[test]
+    fn hosted_snippet_never_starts_inside_a_secret() {
+        let messages = [Message::user(&format!(
+            "DB_PASSWORD={}private_tail nearby",
+            "x".repeat(90)
+        ))];
+        assert!(search_messages(&messages, "private_tail", true).is_empty());
+        let hits = search_messages(&messages, "nearby", true);
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].snippet.contains("private_tail"));
+        assert!(hits[0].snippet.contains("[REDACTED_SECRET]"));
+    }
+
+    #[tokio::test]
+    async fn denied_and_mobile_registries_do_not_retain_history() -> Result<()> {
+        use crate::tool::{Registry, ToolScope};
+        let mut registry = Registry::empty();
+        let mut session = Session::create_with_id("tenant::mobile::chat".into(), None, None);
+        session.use_external_store();
+        registry.bind_hosted_history(&session).await?;
+        assert!(registry.tools.read().await.is_empty());
+        session.id = "tenant::chat".into();
+        registry.turn_scope =
+            ToolScope::from_selection(Some(Default::default()), Default::default())?.map(Arc::new);
+        assert!(!registry.turn_allows("conversation_search"));
+        registry.clone().bind_hosted_history(&session).await?;
+        assert!(registry.tools.read().await.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_history_is_bound_to_one_restored_turn_even_through_registry_clones()
+    -> Result<()> {
+        use crate::tool::Registry;
+        let _guard = env_lock();
+        let (local, base, previous_home) = setup_session(vec![Message::user("local-only")]);
+        let mut owner = local.clone();
+        owner.session_id = "owner-a::same-name".into();
+        let mut session = Session::create_with_id(owner.session_id.clone(), None, None);
+        session.use_external_store();
+        session.system_prompt = Some("system-private".into());
+        session.add_message(
+            Role::User,
+            Message::user("<system-reminder>private reminder</system-reminder>").content,
+        );
+        session.add_message(Role::User, Message::user("searchable note").content);
+        session.add_message(
+            Role::User,
+            Message::user("DM from fox: private note").content,
+        );
+        session.add_message_with_display_role(
+            Role::User,
+            Message::user("internal notice").content,
+            Some(crate::session::StoredDisplayRole::System),
+        );
+        session.add_message(
+            Role::Assistant,
+            Message::user("response with DB_PASSWORD=should_not_leak").content,
+        );
+        let shared = Registry::empty();
+        let agent = shared.clone();
+        agent.bind_hosted_history(&session).await?;
+        agent
+            .compaction()
+            .write()
+            .await
+            .seed_restored_stored_messages_with(&session.messages);
+        let search = json!({"query":"note", "turns":{"start":1,"end":2}, "stats":true});
+        let result = shared
+            .execute("conversation_search", search.clone(), owner.clone())
+            .await?
+            .output;
+        for expected in [
+            "Total turns: 5",
+            "Active messages in context: 5",
+            "Turn 0 (User)",
+            "searchable note",
+            "Turn 1 (Assistant)",
+            "response with",
+            "[REDACTED_SECRET]",
+            "covers 2 messages",
+        ] {
+            assert!(result.contains(expected), "{result}");
+        }
+        for hidden in [
+            "system-private",
+            "private reminder",
+            "private note",
+            "internal notice",
+            "should_not_leak",
+            "local-only",
+        ] {
+            assert!(!result.contains(hidden), "{result}");
+        }
+        for (id, expected) in [
+            ("owner-b::same-name", "history unavailable"),
+            ("owner-a::other", "history unavailable"),
+            ("owner-a::mobile::same-name", "unavailable in Cloud chat"),
+            (local.session_id.as_str(), "history unavailable"),
+        ] {
+            let mut other = owner.clone();
+            other.session_id = id.into();
+            for input in [search.clone(), json!({"stats":true})] {
+                let err = agent
+                    .execute("conversation_search", input, other.clone())
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains(expected), "{err}");
+            }
+        }
+        let normal = create_test_tool();
+        assert!(
+            normal
+                .execute(search, owner)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not bound")
+        );
+        assert!(
+            normal
+                .execute(json!({"query":"local"}), local)
+                .await?
+                .output
+                .contains("local-only")
+        );
+        restore_env(base, previous_home);
+        Ok(())
     }
 
     #[tokio::test]

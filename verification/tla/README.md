@@ -1,6 +1,9 @@
-# Local/serverless reload and pinned-account safety
+# Session and hosted tenant safety in TLA+
 
-This model directly covers the observed bug: a **Local** session launched with
+The runner checks reload and pinned-account safety, [shared hosted turns](#shared-hosted-turn-registry),
+and [owner device and GitHub command lifecycles](#owner-device-and-github-command-lifecycles).
+
+`ReloadRecovery.tla` directly covers the observed bug: a **Local** session launched with
 `--no-serverless` reloads without carrying that opt-out, and a serverless-enabled
 startup default routes the replacement client to **Serverless**. It does not
 model a remote-to-local provider escape or transcript/tool-stripping recovery.
@@ -166,3 +169,103 @@ prefix) on the real registry. It compares A's operation outcomes, signal,
 pending cancellation and entire progress snapshot including the private inbox.
 This differential check explores sequential operation interleavings, not
 thread races inside operations. Run `verification/tla/run.sh` for the models.
+
+## Owner device and GitHub command lifecycles
+
+These bounded protocol models use [Form-generated decisions](WorkspaceGates.tla)
+for the common turn/resource binding and Git checks. The transitions, reference
+grants, fault controls and expected traces remain separate. Run the
+[native Form check](../hosted/form/README.md) before TLC to reject stale gates.
+Neither model extracts Rust or verifies the deployed gateway. Each starts
+with live authenticated turns for A and B, one identical public session name
+and two non-wrapping turn generations per tenant. An operation by either tenant
+can interleave between any two steps. `Cancel`, `EndTurn` and `NewTurn` are
+distinct revocations, including replacement before the previous turn tears down.
+
+Each model keeps a reference `grant` separate from the implementation's
+lookup guards. Revocation clears the grant without removing stale handles
+from the inputs. At each successful check the `event` records what was used
+and what was authorized **at that instant**. A previously authorized effect
+may finish after revocation. Finishing it cannot grant another use.
+
+### Owner device
+
+`OwnerDevice.tla` starts with an online owner socket per tenant under the same
+device name, **no selection**, up to two socket generations and at most one
+outstanding dispatch per tenant. `Select` explicitly binds a live turn to a
+live socket. `Expire` takes the socket offline. `Replace` gives the same name
+a new identity, not the old selection. `OwnerDispatchAuthorized` checks the
+tenant, turn and socket of every `Dispatch` against the last still-valid
+explicit selection. The use point is authorization to enqueue, not presence,
+list, wait, or receipt of a result. The model deliberately retains stale picks
+even where normal cleanup would clear them.
+
+The corresponding boundaries are turn permits in `remote_exec/sandbox.rs`
+and pool selection, `with_current` and `submit` in `remote_exec/mobile_device.rs`
+under `crates/jcode-app-core/src/tool`. Owner scope and frame predicates are
+separate from the ordering modeled here.
+
+### Sandbox GitHub command
+
+`GitHubCommand.tla` allows up to two distinct command IDs per tenant, one
+open command per tenant, one upload and one already-authorized upstream
+effect across both tenants. `PrivateSandboxOnly` checks issuance to a verified
+private sandbox, not an unverified endpoint or owner device. Every issued
+ticket remains available for presentation, even after command drop or turn
+revocation. Any peer can present either tenant's ticket. `GitUseAuthorized`
+checks the original tenant, live turn, open command and guest egress at
+`BeginUpload` and again at `Forward` **after** the upload. Only a ticket and
+the immutable ingress observation cross the upload interval, not authority.
+`DropCommand` and turn revocation are independent of one another and may
+occur during that interval. An upload can also abort without forwarding.
+
+**Network premise:** the trusted sandbox broker identifies the dedicated
+guest IPv4 at issuance. Trusted ingress independently identifies the actual
+request peer, not a value supplied with the ticket. The two guest addresses
+(`192.0.2.1`, `192.0.2.2`) are distinct and not reassigned in the model.
+Ingress may also report `unknown`, which never matches. Shared NAT, spoofing,
+IP reuse, broker or ingress misidentification and deployment configuration are
+not verified. This is not process isolation within the same guest.
+
+The intended boundaries are sandbox-only ticket injection at `submit_sandbox`,
+command registration and drop in `crates/jcode-serverless/src/gateway/github.rs`,
+and the two lookups in `gateway/github/http.rs`. Authentication, UUID freshness,
+correct turn and socket identities, and atomic authorization decisions are
+premises. Neither model verifies lock or task races inside steps, timer accuracy,
+transport, external effects, or caller coverage. The models check ordering,
+not the production predicate implementations checked separately with Kani.
+No fairness or eventual completion is required. There is no state pruning.
+Deadlock checking is disabled because reaching a bound can be terminal.
+
+### Reproduction and required controls
+
+`verification/tla/run.sh` on December 27, 2026, OpenJDK 21.0.13.1, pinned
+TLC 2.19, one worker, seed 1, fingerprint polynomial 0:
+
+| Configuration | Generated | Distinct | Depth | Required result |
+| --- | ---: | ---: | ---: | --- |
+| `owner-fixed` | 186,537 | 31,860 | 15 | Pass, queue empty |
+| `github-fixed` | 215,521 | 39,603 | 17 | Pass, queue empty |
+| `owner-witness` | 67,384 | 15,069 | 9 | Reach `FinishAfterCancel` |
+| `github-witness` | 12,903 | 4,295 | 8 | Reach `FinishAfterEnd` |
+
+The witness configs retain the fixed protocol and safety invariants. They add
+the negation of a desired reachable state. TLC must violate `NoOwnerWitness`
+when A finishes after cancellation on turn 2 and socket 2 while B has a call
+running. It must violate `NoGitWitness` when A finishes after turn end while
+B has an upload pending. Thus denying every operation cannot pass. Witness
+counts stop at the first trace, not graph exhaustion.
+
+Every mutation below must produce TLC status 12, the named invariant and
+scenario-specific evidence in the trace. A parse failure, an unexpected
+success or a different invariant violation fails the runner.
+
+| Configurations (`.cfg`) | Required invariant violation | Fault shown |
+| --- | --- | --- |
+| `owner-tenant`, `owner-implicit` | `OwnerDispatchAuthorized` | B uses A's slot, or dispatch without any selection |
+| `owner-name`, `owner-expired` | `OwnerDispatchAuthorized` | Retarget by name after replacement, or ignore expiry |
+| `owner-cancelled`, `owner-ended`, `owner-inherit` | `OwnerDispatchAuthorized` | Reuse after cancel, end, or installation of a new turn |
+| `github-owner`, `github-unverified` | `PrivateSandboxOnly` | Issue to an owner device or unverified target |
+| `github-egress` | `GitUseAuthorized` | B's guest presents A's ticket |
+| `github-turn`, `github-command` | `GitUseAuthorized` | A new live turn or open command admits an old ticket |
+| `github-post-command`, `github-post-turn` | `GitUseAuthorized` | Forward despite command drop or cancellation during upload |

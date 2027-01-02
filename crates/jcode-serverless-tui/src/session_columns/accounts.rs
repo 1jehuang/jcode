@@ -1,5 +1,5 @@
 //! Layout and feedback for the Accounts page.
-use super::{Columns, GatewayStatusSnapshot};
+use super::{Columns, Snapshot};
 
 impl Columns {
     pub(super) fn accounts(width: usize) -> Self {
@@ -25,13 +25,8 @@ impl Columns {
     }
 }
 
-pub(super) fn feedback(snap: &GatewayStatusSnapshot, tenant: &str) -> Option<String> {
-    let rating = snap
-        .onboarding
-        .iter()
-        .find(|o| o.tenant_id == tenant)?
-        .feedback
-        .as_ref()?;
+pub(super) fn feedback(snap: &Snapshot, tenant: &str) -> Option<String> {
+    let rating = snap.person(tenant)?.feedback.as_ref()?;
     Some(match rating.rating {
         Some(score) => format!("{score}/5 {}", rating.comment),
         None => rating.comment.clone(),

@@ -9,6 +9,8 @@ use crate::tui::connection_type_icon;
 use ratatui::prelude::*;
 #[path = "ui_header/account_router.rs"]
 mod account_router;
+#[path = "ui_header/replay.rs"]
+mod replay;
 pub(in crate::tui) use account_router::limits as startup_limits;
 pub(in crate::tui) use account_router::poll_openai_key_budget;
 #[cfg(test)]
@@ -63,6 +65,36 @@ fn client_header_text(name: &str, icon: &str, connection: Option<&str>) -> Strin
     }
 }
 
+/// Versions belong to their respective endpoints, not necessarily this build.
+fn endpoint_line(
+    text: String,
+    version: Option<&str>,
+    peer: Option<&str>,
+    width: u16,
+) -> Line<'static> {
+    let dim = Style::default().fg(dim_color());
+    let mut line = Line::from(Span::styled(text, dim)).alignment(Alignment::Left);
+    if let Some(version) = version {
+        let mismatch = peer.is_some_and(|other| other.trim() != version.trim());
+        let include_hash = mismatch
+            && peer.is_some_and(|other| {
+                compact_version_label(other) == compact_version_label(version)
+            });
+        let suffix = Span::styled(
+            format!(" · {}", header_version_label(version, include_hash)),
+            if mismatch {
+                dim.fg(rgb(255, 200, 100))
+            } else {
+                dim
+            },
+        );
+        if line.width() + suffix.width() < usize::from(width) {
+            line.spans.push(suffix);
+        }
+    }
+    line
+}
+
 fn model_header_span(model: String) -> Span<'static> {
     Span::styled(model, Style::default().fg(rgb(255, 150, 200)).bold())
 }
@@ -75,26 +107,26 @@ fn model_is_placeholder(model: &str) -> bool {
         || trimmed.starts_with("connecting")
 }
 
-/// Shared live/preview model chrome. Measure terminal cells, not scalar values.
+/// Shared model chrome. Read-only replays show the route but cannot switch it.
 fn model_header_line(
     nice_model: &str,
     provider_label: &str,
     upstream: Option<&str>,
     width: usize,
-    placeholder: bool,
+    switchable: bool,
 ) -> Line<'static> {
     use unicode_width::UnicodeWidthStr;
     let mut spans = Vec::new();
     let mut used = nice_model.width();
     let budget = width.saturating_sub(4);
-    if !placeholder && !nice_model.is_empty() {
+    if switchable && !nice_model.is_empty() {
         let hint = "/model to switch · ";
         if used + hint.width() <= budget {
             used += hint.width();
             spans.push(Span::styled(hint, Style::default().fg(dim_color())));
         }
     }
-    if !provider_label.is_empty() && !placeholder {
+    if !provider_label.is_empty() {
         let prefix = format!("{provider_label} · ");
         if used + prefix.width() <= budget {
             used += prefix.width();
@@ -102,7 +134,7 @@ fn model_header_line(
         }
     }
     spans.push(model_header_span(nice_model.to_owned()));
-    if let Some(upstream) = upstream.filter(|_| !placeholder) {
+    if let Some(upstream) = upstream {
         let suffix = format!(" via {upstream}");
         if used + suffix.width() <= budget {
             spans.push(Span::styled(suffix, Style::default().fg(dim_color())));
@@ -155,14 +187,14 @@ pub(crate) fn build_preview_header(
         )));
     }
     if let Some(model) = session.model.as_deref().filter(|model| !model.is_empty()) {
-        let nice_model =
-            header_model_display_name(model, session.provider_key.as_deref().unwrap_or(""));
+        let provider = session.provider_key.as_deref().unwrap_or("");
+        let placeholder = model_is_placeholder(model);
         lines.push(model_header_line(
-            &nice_model,
-            session.provider_key.as_deref().unwrap_or(""),
+            &header_model_display_name(model, provider),
+            if placeholder { "" } else { provider },
             None,
             width as usize,
-            model_is_placeholder(model),
+            !placeholder,
         ));
     }
     // Resuming a local transcript runs in this client, so its version belongs
@@ -748,27 +780,6 @@ fn build_persistent_header_with_auth(
     let client_version_full = server_name
         .as_ref()
         .map(|_| jcode_build_meta::version().to_string());
-    let version_mismatch = matches!(
-        (&server_version_full, &client_version_full),
-        (Some(server), Some(client)) if server.trim() != client.trim()
-    );
-    let include_hash = version_mismatch
-        && matches!(
-            (&server_version_full, &client_version_full),
-            (Some(server), Some(client))
-                if compact_version_label(server) == compact_version_label(client)
-        );
-    let version_style = if version_mismatch {
-        Style::default().fg(rgb(255, 200, 100))
-    } else {
-        Style::default().fg(dim_color())
-    };
-    let server_version_label = server_version_full
-        .as_deref()
-        .map(|version| header_version_label(version, include_hash));
-    let client_version_label = client_version_full
-        .as_deref()
-        .map(|version| header_version_label(version, include_hash));
 
     // First line: `jcode` (+ `self-dev` when running a dev/canary build),
     // followed by any remaining status badges rendered dimly.
@@ -783,32 +794,21 @@ fn build_persistent_header_with_auth(
         } else {
             format!("server: {} {}", capitalize(server_name), server_icon)
         };
-        let mut spans = vec![Span::styled(
-            server_text.clone(),
-            Style::default().fg(dim_color()),
-        )];
-        if let Some(version) = server_version_label.as_deref() {
-            let suffix = format!(" · {}", version);
-            if server_text.chars().count() + suffix.chars().count() <= w {
-                spans.push(Span::styled(suffix, version_style));
-            }
-        }
-        lines.push(Line::from(spans).alignment(align));
+        lines.push(endpoint_line(
+            server_text,
+            server_version_full.as_deref(),
+            client_version_full.as_deref(),
+            width,
+        ));
     }
 
     if !session_name.is_empty() {
-        let client_text = client_header_text(&session_name, icon, connection_icon);
-        let mut spans = vec![Span::styled(
-            client_text.clone(),
-            Style::default().fg(dim_color()),
-        )];
-        if let Some(version) = client_version_label.as_deref() {
-            let suffix = format!(" · {}", version);
-            if client_text.chars().count() + suffix.chars().count() <= w {
-                spans.push(Span::styled(suffix, version_style));
-            }
-        }
-        lines.push(Line::from(spans).alignment(align));
+        lines.push(endpoint_line(
+            client_header_text(&session_name, icon, connection_icon),
+            client_version_full.as_deref(),
+            server_version_full.as_deref(),
+            width,
+        ));
     } else if is_remote && server_name.is_some() && app.remote_startup_phase_active() {
         // The session name arrives with the server's History event. Hold the
         // row now so the header does not grow by a line (and shove the whole
@@ -860,13 +860,13 @@ fn build_persistent_header_with_auth(
             &provider_label,
             upstream.as_deref(),
             w,
-            model_is_placeholder,
+            !model_is_placeholder,
         ));
     }
 
     // When there is no server/client version labeling (standalone mode),
     // still surface the running version on the jcode line's own row.
-    if client_version_label.is_none() {
+    if client_version_full.is_none() {
         lines.push(standalone_version_line());
     }
 
@@ -914,6 +914,10 @@ pub(super) fn inline_account_router_lines(
     width: u16,
     destination: Option<&str>,
 ) -> Vec<Line<'static>> {
+    // Historical notices are not permission to load the viewer's inventory.
+    if app.is_replay() {
+        return Vec::new();
+    }
     fit_header_lines(
         account_router_lines(
             app,
@@ -1130,10 +1134,13 @@ pub(in crate::tui) fn build_header_sections(
     app: &dyn TuiState,
     width: u16,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
-    // No historical startup/account-router snapshot was recorded. Do not
-    // manufacture one using today's version, authentication and update state.
+    // Only dashboard snapshots have startup facts. Never consult the viewer's
+    // credentials, local tools, version or environment to fill missing fields.
     if app.is_replay() {
-        return (Vec::new(), Vec::new());
+        return match app.replay_snapshot() {
+            Some(facts) if !facts.background => replay::sections(app, facts, width),
+            _ => Default::default(),
+        };
     }
     let start = std::time::Instant::now();
     let auth = app.auth_status();

@@ -781,13 +781,15 @@ impl crate::tui::TuiState for App {
     }
 
     fn streaming_tokens(&self) -> (u64, u64) {
-        (
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_output_tokens,
-        )
+        App::streaming_tokens(self)
     }
 
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>) {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+        {
+            return (None, None);
+        }
         (
             self.streaming.streaming_cache_read_tokens,
             self.streaming.streaming_cache_creation_tokens,
@@ -898,9 +900,12 @@ impl crate::tui::TuiState for App {
     }
 
     fn total_session_tokens(&self) -> Option<(u64, u64)> {
-        // In remote mode, use tokens from server
-        // Independent mode doesn't currently track total tokens
-        self.remote_total_tokens
+        let totals = self.checked_session_tokens()?;
+        (!self.cost.tokens_partial()
+            && (self.remote_total_tokens.is_some()
+                || self.cost.observed_tokens
+                || totals != (0, 0)))
+            .then_some(totals)
     }
 
     fn session_compaction_count(&self) -> usize {
@@ -929,6 +934,10 @@ impl crate::tui::TuiState for App {
 
     fn is_replay(&self) -> bool {
         self.is_replay
+    }
+
+    fn replay_snapshot(&self) -> Option<&super::ReplayFacts> {
+        self.replay_facts().filter(|f| self.is_replay && f.snapshot)
     }
 
     fn diff_mode(&self) -> crate::config::DiffDisplayMode {
@@ -1114,7 +1123,7 @@ impl crate::tui::TuiState for App {
     }
 
     fn has_stashed_input(&self) -> bool {
-        self.stashed_input.is_some()
+        self.stashed_input.is_some() || self.has_hosted_draft()
     }
 
     fn context_snapshot(&self) -> crate::tui::ContextSnapshot {
@@ -1410,6 +1419,9 @@ impl crate::tui::TuiState for App {
                     provider: crate::tui::info_widget::UsageProvider::CostBased,
                     available: true,
                     total_cost: cost as f32,
+                    tokens_partial: self
+                        .replay_facts()
+                        .is_none_or(|f| f.input_tokens.is_none() || f.output_tokens.is_none()),
                     input_tokens: self
                         .replay_facts()
                         .and_then(|f| f.input_tokens)
@@ -1419,6 +1431,22 @@ impl crate::tui::TuiState for App {
                         .and_then(|f| f.output_tokens)
                         .unwrap_or(0),
                     ..Default::default()
+                })
+                .or_else(|| {
+                    let (input_tokens, output_tokens) = self.observed_session_tokens();
+                    (self.cost.priced
+                        || input_tokens > 0
+                        || output_tokens > 0
+                        || self.session_tokens_partial())
+                    .then(|| crate::tui::info_widget::UsageInfo {
+                        provider: crate::tui::info_widget::UsageProvider::CostBased,
+                        available: self.cost.priced && self.cost.price_available(),
+                        total_cost: self.cost.total_cost as f32,
+                        tokens_partial: self.session_tokens_partial(),
+                        input_tokens,
+                        output_tokens,
+                        ..Default::default()
+                    })
                 });
             return crate::tui::info_widget::InfoWidgetData {
                 model: self.session.model.clone(),
@@ -1628,43 +1656,49 @@ impl crate::tui::TuiState for App {
         };
 
         let history_cache = self.remote_token_usage_totals;
-        let history_prompt = history_cache.map_or(Some(0), |usage| usage.cache_prompt_tokens);
+        let history_prompt = history_cache
+            .map_or(Some(0), |usage| usage.cache_prompt_tokens)
+            .filter(|_| !self.token_accounting.cache_prompt_incomplete);
         let history_read = history_cache.map_or(0, |usage| usage.cache_read_input_tokens);
         let history_write = history_cache.map_or(0, |usage| usage.cache_creation_input_tokens);
         let history_input = history_cache.map_or(0, |usage| usage.cache_reported_input_tokens);
         let cache_hit_info = (self.token_accounting.total_cache_prompt_tokens > 0
             || history_cache.is_some())
-        .then(|| crate::tui::info_widget::CacheHitInfo {
-            prompt_tokens: history_prompt.map(|prompt| {
-                prompt.saturating_add(self.token_accounting.total_cache_prompt_tokens)
-            }),
-            last_prompt_tokens: self.token_accounting.last_cache_prompt_tokens,
-            reported_input_tokens: history_input
-                .saturating_add(self.token_accounting.total_cache_reported_input_tokens),
-            read_tokens: history_read.saturating_add(self.token_accounting.total_cache_read_tokens),
-            creation_tokens: history_write
-                .saturating_add(self.token_accounting.total_cache_creation_tokens),
-            optimal_input_tokens: if history_read == 0 {
-                self.token_accounting.total_cache_optimal_input_tokens
-            } else {
-                0
-            },
-            last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
-            last_read_tokens: self.token_accounting.last_cache_read_tokens,
-            last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
-            last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
-            miss_attributions: self
-                .kv_cache
-                .kv_cache_miss_samples
-                .iter()
-                .rev()
-                .map(|sample| crate::tui::info_widget::CacheMissAttribution {
-                    turn_number: sample.turn_number,
-                    call_index: sample.call_index,
-                    missed_tokens: sample.missed_tokens,
-                    reason: sample.reason.label().to_string(),
-                })
-                .collect(),
+        .then_some(())
+        .and_then(|()| {
+            Some(crate::tui::info_widget::CacheHitInfo {
+                prompt_tokens: history_prompt.and_then(|prompt| {
+                    prompt.checked_add(self.token_accounting.total_cache_prompt_tokens)
+                }),
+                last_prompt_tokens: self.token_accounting.last_cache_prompt_tokens,
+                reported_input_tokens: history_input
+                    .checked_add(self.token_accounting.total_cache_reported_input_tokens)?,
+                read_tokens: history_read
+                    .checked_add(self.token_accounting.total_cache_read_tokens)?,
+                creation_tokens: history_write
+                    .checked_add(self.token_accounting.total_cache_creation_tokens)?,
+                optimal_input_tokens: if history_read == 0 && history_prompt.is_some() {
+                    self.token_accounting.total_cache_optimal_input_tokens
+                } else {
+                    0
+                },
+                last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
+                last_read_tokens: self.token_accounting.last_cache_read_tokens,
+                last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
+                last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
+                miss_attributions: self
+                    .kv_cache
+                    .kv_cache_miss_samples
+                    .iter()
+                    .rev()
+                    .map(|sample| crate::tui::info_widget::CacheMissAttribution {
+                        turn_number: sample.turn_number,
+                        call_index: sample.call_index,
+                        missed_tokens: sample.missed_tokens,
+                        reason: sample.reason.label().to_string(),
+                    })
+                    .collect(),
+            })
         });
 
         // Get active mermaid diagrams - only for margin mode (pinned mode uses dedicated pane)

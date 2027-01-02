@@ -195,6 +195,7 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
 #[derive(Default)]
 struct ServerlessRelayProvider {
     overflow: bool,
+    expected_preview: std::sync::atomic::AtomicBool,
     requests: Mutex<Vec<(Vec<Message>, String)>>,
 }
 
@@ -219,7 +220,13 @@ impl Provider for ServerlessRelayProvider {
         system: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
-        assert!(tools.is_empty());
+        if self.expected_preview.load(Ordering::SeqCst) {
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].name, crate::tool::inline_html::NAME);
+            assert!(!tools[0].defer_loading);
+        } else {
+            assert!(tools.is_empty());
+        }
         self.requests
             .lock()
             .unwrap()
@@ -235,6 +242,43 @@ impl Provider for ServerlessRelayProvider {
                 stop_reason: Some("end_turn".into()),
             }),
         ])))
+    }
+}
+
+#[tokio::test]
+async fn serverless_relay_forwards_only_an_authorized_inline_html_marker() {
+    use crate::tool::inline_html::{ISSUER, NAME};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = Arc::new(ServerlessRelayProvider::default());
+        let registry = Registry::empty();
+        register_fake_deferred_mcp_surface(&registry).await;
+        let mut agent = Agent::new(provider.clone(), registry);
+        let sid = agent.session.id.clone();
+        for (issuer, disabled, expected) in [
+            (None, false, false),
+            (Some(sid.clone()), false, true),
+            (None, false, false),
+            (Some("different-session".into()), false, false),
+            (Some(sid.clone()), true, false),
+        ] {
+            if disabled {
+                agent.disabled_tools.insert(NAME.to_owned());
+            }
+            provider.expected_preview.store(expected, Ordering::SeqCst);
+            agent.add_message(Role::User, user_text("latest task"));
+            ISSUER
+                .scope(issuer, async {
+                    if streaming {
+                        let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                        agent.run_turn_streaming_mpsc(tx).await.unwrap();
+                    } else {
+                        agent.run_turn(false).await.unwrap();
+                    }
+                })
+                .await;
+        }
+        assert_eq!(provider.requests.lock().unwrap().len(), 5);
     }
 }
 
@@ -263,7 +307,7 @@ async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
                     .write()
                     .await
                     .set_budget(1_000_000);
-                agent.update_compaction_usage_from_stream(usage, None, None);
+                agent.update_compaction_usage_from_stream(Some(usage)).await;
             }
             let result = if streaming {
                 let (tx, _rx) = tokio_mpsc::unbounded_channel();

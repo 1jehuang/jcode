@@ -1,0 +1,53 @@
+import TsoLogic
+
+# These are the policy decisions. Kani supplies the observations from Rust
+# strings, options, times and IP addresses. Its oracle is generated from these
+# functions, not from the production implementation or the lifecycle model.
+def wsAccount (present remote sameOwner : Bit) : Bit :=
+  andB present (andB remote sameOwner)
+def wsTurn (sameRequest sameOwner sameSession : Bit) : Bit :=
+  andB sameRequest (andB sameOwner sameSession)
+def wsActive (live remote beforeExpiry : Bit) : Bit :=
+  andB live (andB remote beforeExpiry)
+# Reobserve the live lease AFTER the account check. This only updates the
+# device deadline, never the original Git grant or a pinned socket.
+def wsRenew (active authenticated extends : Bit) : Bit :=
+  andB active (andB authenticated extends)
+def wsSelection (active env current : Bit) : Bit :=
+  andB active (andB env current)
+def wsDevice (active scope connected : Bit) : Bit :=
+  andB active (andB scope connected)
+def wsGuest (active sameOwner sameSession : Bit) : Bit :=
+  andB active (andB sameOwner sameSession)
+def wsSource (loopback present : Bit) : Bit := andB loopback present
+def wsGit (eligible sameCommand sameAddress : Bit) : Bit :=
+  andB eligible (andB sameCommand sameAddress)
+
+# Shared registry guard. TLC and Z3 supply their own independently modeled
+# turn, resource and live permission observations, not synthetic Rust pins.
+def wsBound (turnPin targetPin guard : Bit) : Bit :=
+  andB turnPin (andB targetPin guard)
+
+# Soundness AND acceptance: rejecting everything is not a valid policy.
+def WsRule (rule : Bit -> Bit -> Bit -> Bit) : Prop :=
+  And (forall (a b c : Bit), Holds (rule a b c) -> And (Holds a) (And (Holds b) (Holds c)))
+      (Holds (rule yes yes yes))
+theorem ws_required (a b c : Bit) (h : Holds (andB a (andB b c))) :
+    And (Holds a) (And (Holds b) (Holds c)) :=
+  and_intro (and_left (and_split a (andB b c) h))
+    (and_split b c (and_right (and_split a (andB b c) h)))
+theorem ws_rule : WsRule (fun (a b c : Bit) => andB a (andB b c)) :=
+  @and_intro (forall (a b c : Bit), Holds (andB a (andB b c)) -> And (Holds a) (And (Holds b) (Holds c)))
+    (Holds yes) ws_required decide
+
+theorem ws_account : WsRule wsAccount := ws_rule
+theorem ws_turn : WsRule wsTurn := ws_rule
+theorem ws_active : WsRule wsActive := ws_rule
+theorem ws_renew : WsRule wsRenew := ws_rule
+theorem ws_selection : WsRule wsSelection := ws_rule
+theorem ws_device : WsRule wsDevice := ws_rule
+theorem ws_guest : WsRule wsGuest := ws_rule
+theorem ws_git : WsRule wsGit := ws_rule
+theorem ws_bound : WsRule wsBound := ws_rule
+theorem ws_source (proxy present : Bit) :
+    Holds (wsSource proxy present) -> And (Holds proxy) (Holds present) := and_split proxy present

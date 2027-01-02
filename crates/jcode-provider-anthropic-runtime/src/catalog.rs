@@ -2,7 +2,66 @@
 
 use super::*;
 
+pub(super) fn local_scope_for_route(oauth: bool, account: Option<&str>) -> String {
+    if oauth && let Some(label) = account {
+        format!("oauth::{label}")
+    } else {
+        jcode_base::provider::anthropic_catalog_scope_for_route(oauth)
+    }
+}
+
+/// Predict the local request route without refreshing a credential or fetching
+/// a catalog. Auto tries OAuth first, even when an API key is also configured.
+pub(super) fn cached_default_model(mode: AnthropicCredentialMode) -> Option<String> {
+    let oauth = match mode {
+        AnthropicCredentialMode::OAuth => true,
+        AnthropicCredentialMode::ApiKey => false,
+        AnthropicCredentialMode::Auto => auth::claude::load_credentials().is_ok_and(|creds| {
+            let can_infer =
+                creds.scopes.is_empty() || oauth::claude_scopes_have_inference(&creds.scopes);
+            can_infer
+                && (creds.expires_at > chrono::Utc::now().timestamp_millis()
+                    || (!creds.refresh_token.is_empty()
+                        && !auth::refresh_state::refresh_token_is_known_rejected(
+                            "claude",
+                            &creds.refresh_token,
+                        )))
+        }),
+    };
+    cached_default_for_scope(&local_scope_for_route(oauth, None))
+}
+
+fn cached_default_for_scope(scope: &str) -> Option<String> {
+    let models = jcode_base::provider::cached_anthropic_model_ids_for_scope(scope)?;
+    // The cache includes synthetic, opt-in [1m] aliases. Never opt in implicitly.
+    let candidates: Vec<_> = models
+        .iter()
+        .map(String::as_str)
+        .filter(|model| !is_1m_model(model) && !anthropic_model_is_retired(model))
+        .collect();
+    auth::lifecycle::ranked_flagship_for_provider("claude", &candidates)
+}
+
 impl AnthropicProvider {
+    /// Construction can precede prefetch or credential resolution. Commit the
+    /// actual login's selection once, before either Messages request is built.
+    pub(super) fn model_for_submission(
+        &self,
+        oauth: bool,
+        messages: &[Message],
+        resume: Option<&str>,
+    ) -> String {
+        if !self.catalog_default.pending() {
+            return self.model();
+        }
+        let scope = self.catalog_scope_for_route(oauth);
+        let mut model = self.model.write().unwrap_or_else(|p| p.into_inner());
+        if self.catalog_default.take_first_turn(messages, resume) {
+            *model = cached_default_for_scope(&scope).unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+        }
+        model.clone()
+    }
+
     /// Fetch the live Anthropic model catalog using the resolved credential.
     ///
     /// Mirrors [`Provider::prefetch_models`] but returns the model ids to the

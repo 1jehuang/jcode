@@ -1,0 +1,40 @@
+[Unit]
+Description=Jcode Private Firefox (paired phone only)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/jcode-private-firefox/pairing.json
+
+[Service]
+Type=simple
+User=jcode-private
+Group=jcode-private
+StateDirectory=jcode-private-firefox
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/jcode-private-firefox
+ExecStart=/usr/local/bin/jcode-private-firefox serve
+UMask=0077
+KillMode=control-group
+LimitCORE=0
+StandardOutput=null
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateIPC=yes
+RemoveIPC=yes
+KeyringMode=private
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

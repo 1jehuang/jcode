@@ -214,6 +214,22 @@ fn per_run_replacement_keeps_ownership_after_local_fallback() {
     }
 }
 
+#[test]
+fn serverless_pool_replacements_are_never_owned_by_one_client() {
+    let path = std::path::Path::new("/tmp/jcode-sl-abcdef0123456789abcdef0123456789.sock");
+    for caller in [ServerLifetime::Shared, ServerLifetime::OwnedBy(42)] {
+        assert_eq!(caller.on_socket(path), ServerLifetime::ServerlessPool);
+        assert_eq!(
+            serve_subcommand_args(caller.on_socket(path)),
+            ["serve", "--temporary-server"]
+        );
+    }
+    assert!(daemon_pool::launch_provider(path).is_err());
+    assert!(!daemon_pool::is_pool_path(std::path::Path::new(
+        "jcode-sl-custom.sock"
+    )));
+}
+
 /// The shared daemon must keep its plain `serve` argv; an owned server must
 /// ask for the temporary lifecycle and name its owner, or the ephemeral server
 /// a headless `run` starts would outlive the run (#1748).
@@ -558,6 +574,44 @@ fn no_serverless_overrides_serverless_default() {
         true,
         || true
     ));
+}
+
+#[tokio::test]
+async fn serverless_terminal_bootstrap_keeps_the_reactor_and_propagates_failure() {
+    let caller = std::thread::current().id();
+    for pooled in [false, true] {
+        let error = server_lifecycle::terminal_startup(pooled, async move {
+            let isolated = pooled
+                && cfg!(all(
+                    target_os = "linux",
+                    target_env = "gnu",
+                    not(feature = "jemalloc")
+                ));
+            assert_eq!(std::thread::current().id() != caller, isolated);
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            anyhow::bail!("bootstrap failed")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "bootstrap failed");
+    }
+}
+
+#[tokio::test]
+async fn aborting_serverless_terminal_bootstrap_drops_the_exchange() {
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (guard, dropped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(server_lifecycle::terminal_startup(true, async move {
+        started.send(()).unwrap();
+        std::future::pending::<()>().await;
+        guard.send(()).unwrap();
+        Ok(())
+    }));
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, ready).await.unwrap().unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(tokio::time::timeout(limit, dropped).await.unwrap().is_err());
 }
 
 #[cfg(unix)]

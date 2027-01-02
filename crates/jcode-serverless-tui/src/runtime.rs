@@ -1,6 +1,15 @@
 //! Dashboard startup, background polling, and terminal lifecycle.
 
 use super::*;
+use std::sync::mpsc;
+use std::task::Waker;
+
+mod input;
+mod job;
+mod open;
+mod status;
+pub(super) use input::Events;
+pub(super) use job::Job;
 
 #[cfg(target_os = "linux")]
 #[path = "replacement.rs"]
@@ -9,10 +18,17 @@ mod replacement;
 pub(super) fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let onboarding = onboarding_dash::requested(&args);
+    let sandbox = sandbox::requested(&args);
+    anyhow::ensure!(
+        !sandbox || !onboarding,
+        "Choose sandbox or onboarding, not both"
+    );
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "{}",
-            if onboarding {
+            if sandbox {
+                sandbox::HELP
+            } else if onboarding {
                 onboarding_dash::HELP
             } else {
                 HELP
@@ -26,13 +42,41 @@ pub(super) fn run() -> Result<()> {
             .and_then(|i| args.get(i + 1).cloned())
     };
     let demo = args.iter().any(|a| a == "--demo");
-    let dump_mode = args.iter().any(|a| a == "--dump");
+    if errors::requested(&args) {
+        anyhow::ensure!(
+            !onboarding && !sandbox,
+            "Use the Sessions dashboard for error administration"
+        );
+    }
+    let dump_size = if args.iter().any(|a| a == "--dump") {
+        Some(
+            match value("--dump").filter(|value| !value.starts_with('-')) {
+                Some(size) => parse_dump_size(&size)?,
+                None => (120, 34),
+            },
+        )
+    } else {
+        None
+    };
+    // Sandbox has a separate read-only data source. Never load gateway
+    // credentials, fetch sessions, or start the host/billing/history pollers.
+    if sandbox {
+        anyhow::ensure!(
+            !args.iter().any(|a| a == "--logs"),
+            "No logs in sandbox mode"
+        );
+        return sandbox::run(demo, dump_size);
+    }
     let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
     let admin_token = match value("--admin-token") {
         Some(token) => Some(token),
+        None if demo && !args.iter().any(|a| a == "--logs") => None,
         None => load_admin_token()?,
     };
 
+    if errors::requested(&args) {
+        return errors::run(&args, &gateway_url, admin_token.as_deref(), demo);
+    }
     if args.iter().any(|a| a == "--logs") {
         return print_logs(
             &gateway_url,
@@ -41,198 +85,316 @@ pub(super) fn run() -> Result<()> {
         );
     }
 
-    let (snapshot, last_error) = if demo {
-        (Some(demo_snapshot()), None)
-    } else {
-        match fetch_status(&gateway_url, admin_token.as_deref()) {
-            Ok(snapshot) => (Some(snapshot), None),
-            Err(error) => (None, Some(error.to_string())),
-        }
-    };
-
-    let state = DashboardState {
-        notice: None,
+    let mut state = DashboardState {
         gateway_url: gateway_url.clone(),
         demo,
-        snapshot,
-        billing: Default::default(),
-        aws_host: None,
-        last_error,
-        last_fetch_unix_s: now_unix_s(),
-        poll_count: 1,
+        ..Default::default()
     };
-
-    let view = View::default();
-
-    if dump_mode {
-        let mut dump_state = state;
-        if !onboarding {
-            dump_state.aws_host = Some(fetch_aws_host());
+    if demo {
+        state.snapshot = Some(Snapshot::prepare(demo_snapshot()));
+        state.history = Arc::new(history::Saved {
+            loaded: true,
+            ..Default::default()
+        });
+    }
+    if let Some((w, h)) = dump_size {
+        if !demo {
+            // A one-shot dump needs both results, but neither depends on the other.
+            let mut host = None;
+            let result = std::thread::scope(|scope| {
+                if !onboarding {
+                    scope.spawn(|| host = Some(aws::fetch(&aws::region())));
+                }
+                admin::fetch_status(&gateway_url, admin_token.as_deref(), &mut Vec::new())
+                    .map(Snapshot::prepare)
+            });
+            state.publish(result);
+            state.aws_host = host;
         }
-        let (w, h) = match value("--dump").filter(|value| !value.starts_with('-')) {
-            Some(size) => parse_dump_size(&size)?,
-            None => (120, 34),
-        };
+        let view = View::default();
         let frame = if onboarding {
-            onboarding_dash::dump(&view, &dump_state, w, h)?
+            onboarding_dash::dump(&view, &state, w, h)?
         } else {
-            dump(&view, &dump_state, w, h)?
+            dump(&view, &state, w, h)?
         };
         print!("{frame}");
         return Ok(());
     }
 
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        eprintln!(
-            "jcode-serverless-tui: interactive mode needs a terminal. Use --dump for plain text."
-        );
-        std::process::exit(2);
+    interactive(state, admin_token, onboarding)
+}
+
+fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: bool) -> Result<()> {
+    let (mut screen, mut view) = Screen::open()?;
+    let mut events = Events::new();
+    let demo = state.demo;
+    if onboarding {
+        view.tabs[0] %= onboarding_dash::FILTERS.len();
     }
-
-    #[cfg(target_os = "linux")]
-    let (mut watcher, mut view) = (replacement::Watch::start(), replacement::saved_view());
-    #[cfg(not(target_os = "linux"))]
-    let mut view = view;
-
+    let mut displayed = state.clone();
     let shared = Arc::new(Mutex::new(state));
     if !demo && !onboarding {
-        billing::start(Arc::clone(&shared));
-        history::start(gateway_url.clone(), admin_token.clone());
+        billing::start(shared.clone());
+        aws::start(shared.clone());
     }
-    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
-
-    // Background 1s real-time gateway poller + 15s AWS EC2 host poller.
-    {
-        let shared = Arc::clone(&shared);
-        let url = gateway_url.clone();
-        let admin_token = admin_token.clone();
-        std::thread::spawn(move || {
-            let mut last_aws = Instant::now() - Duration::from_secs(60);
-            loop {
-                if !demo {
-                    match fetch_status(&url, admin_token.as_deref()) {
-                        Ok(snap) => {
-                            let mut s = dashboard_lock(&shared);
-                            s.snapshot = Some(snap);
-                            s.last_error = None;
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                        Err(err) => {
-                            let mut s = dashboard_lock(&shared);
-                            s.last_error = Some(err.to_string());
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                    }
-                }
-                if !onboarding && last_aws.elapsed() >= Duration::from_secs(15) {
-                    let host = fetch_aws_host();
-                    dashboard_lock(&shared).aws_host = Some(host);
-                    last_aws = Instant::now();
-                }
-                match refresh_rx.recv_timeout(Duration::from_secs(1)) {
-                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        });
-    }
-
-    enable_raw_mode()?;
-    let mut terminal_mode = TerminalMode(true);
-    let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = ratatui::backend::CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
+    // The first request runs in this poller too. Opening the terminal never
+    // waits on a gateway, and startup does not issue two back-to-back reads.
+    let poller = (!demo).then(|| {
+        status::Poller::start(
+            shared.clone(),
+            displayed.gateway_url.clone(),
+            admin_token.clone(),
+            events.waker.clone(),
+        )
+    });
+    let mut history = history::Poller::new(events.waker.clone());
+    let mut loader = open::Loader::new(events.waker.clone());
+    let mut editor: Option<errors::Editor> = None;
+    let mut saving: Option<Job<Result<String>>> = None;
+    let mut quit_after_save = false;
+    let mut reselect = false;
+    let mut viewport = session_columns::Viewport::default();
+    let mut dirty = true;
+    let mut next_draw = Instant::now();
+    let mut manual = false;
     loop {
+        if editor.is_none()
+            && saving.is_none()
+            && let Some(error) = screen.reload(&view)?
+        {
+            displayed.notice = Some(format!("Dashboard reload failed: {error}"));
+            dirty = true;
+        }
+        if !demo && !onboarding {
+            dirty |= history.update(
+                &mut displayed,
+                view.history_visible(),
+                manual,
+                admin_token.as_deref(),
+            );
+        }
+        manual = false;
+        if let Some(result) = loader.poll() {
+            let shown = result.and_then(|ready| {
+                events.suspend();
+                ready.show(&mut screen)
+            });
+            displayed.notice = shown.err().map(|e| format!("{e:#}"));
+            dirty = true;
+        }
+        if let Some(result) = Job::take(&mut saving, || {
+            Err(anyhow::anyhow!("Save interrupted, check Errors"))
+        }) {
+            if quit_after_save && result.is_ok() {
+                return screen.close();
+            }
+            quit_after_save = false;
+            displayed.notice = Some(result.unwrap_or_else(|e| format!("{e:#}")));
+            if let Some(poller) = &poller {
+                poller.refresh()?;
+            }
+            dirty = true;
+        }
+        // Freeze the edited row, not the status poller. Never resolve the
+        // session which happens to occupy this cursor after a refresh.
+        if editor.is_none() {
+            let previous = (view.tabs[0] == errors::TAB)
+                .then(|| displayed.snapshot.clone())
+                .flatten();
+            if displayed.sync(&shared, Instant::now() >= next_draw, poller.as_ref()) {
+                if let (Some(before), Some(after)) = (previous, &displayed.snapshot)
+                    && !Arc::ptr_eq(&before, after)
+                    && !errors::follow(&before, after, &mut view.cursor[0])
+                {
+                    reselect = true;
+                    displayed.notice = Some(
+                        "Selected error changed. Move the cursor or refresh before acting.".into(),
+                    );
+                }
+                dirty = true;
+            }
+        } else if Instant::now() >= next_draw {
+            dirty = true;
+        }
+        if dirty {
+            view.clamp_cursors(&displayed, onboarding);
+            let mut animated = false;
+            screen.terminal.draw(|f| {
+                if onboarding {
+                    onboarding_dash::draw(f, &view, &displayed);
+                } else {
+                    if let Some(draft) = &editor {
+                        displayed.notice =
+                            Some(draft.prompt(f.area().width.saturating_sub(2) as usize));
+                    }
+                    animated = draw_cached(f, &view, &displayed, &mut viewport);
+                    if editor.is_some() {
+                        errors::Editor::render_hint(f);
+                    }
+                }
+            })?;
+            next_draw = Instant::now()
+                + if animated {
+                    SPINNER_TICK
+                } else if !demo && displayed.snapshot.is_some() && displayed.last_error.is_none() {
+                    // The next request starts one second after publication.
+                    // Let it update the clocks instead of flashing an old
+                    // frame just before it arrives. Slow reads still age.
+                    Duration::from_millis(1150)
+                } else {
+                    Duration::from_secs(1)
+                };
+            dirty = false;
+        }
+        let mut deadline = next_draw;
         #[cfg(target_os = "linux")]
-        if let Some(watch) = &mut watcher
-            && watch.changed()
+        if editor.is_none()
+            && saving.is_none()
+            && let Some(watch) = &screen.watcher
         {
-            terminal_mode.restore()?;
-            let error = watch.exec(&view);
-            enable_raw_mode()?;
-            terminal_mode.0 = true;
-            execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-            terminal.clear()?;
-            dashboard_lock(&shared).last_error = Some(format!("Dashboard reload failed: {error}"));
+            deadline = deadline.min(watch.deadline());
         }
-        let snap = dashboard_lock(&shared).clone();
-        terminal.draw(|f| {
-            if onboarding {
-                onboarding_dash::draw(f, &view, &snap)
-            } else {
-                draw(f, &view, &snap)
-            }
-        })?;
-        let mut do_refresh = false;
-        if event::poll(Duration::from_millis(150))?
-            && let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
+        if view.history_visible()
+            && let Some(next) = history.deadline()
         {
-            dashboard_lock(&shared).notice = None;
-            if k.code == KeyCode::Enter
-                && (onboarding
-                    || (view.focus == Panel::Workers
-                        && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5 | 6)))
-            {
-                let target = snap.snapshot.as_ref().and_then(|s| {
-                    if onboarding {
-                        onboarding_dash::selected_session(s, &view)
-                    } else if view.tabs[Panel::Workers as usize] == 6 {
-                        history::selected_session(view.cursor[Panel::Workers as usize])
-                    } else {
-                        session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
-                    }
-                    .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
-                });
-                if let Some((email, tenant, session)) = target {
-                    let mut refresh = {
-                        let (gateway_url, admin_token, shared, session) = (
-                            gateway_url.clone(),
-                            admin_token.clone(),
-                            Arc::clone(&shared),
-                            session.clone(),
-                        );
-                        let title = format!("{email} · {session}");
-                        let mut source = transcript::ReplaySource::new(tenant, session);
-                        move || -> Result<_> {
-                            let saved = source.fetch(&gateway_url, admin_token.as_deref())?;
-                            let info = source.info(dashboard_lock(&shared).snapshot.as_ref());
-                            source.to_session(&saved, &title, &info)
-                        }
+            deadline = deadline.min(next);
+        }
+        let input = events.read(deadline.saturating_duration_since(Instant::now()))?;
+        dirty |= input.resized;
+        for key in input.keys {
+            if reselect && matches!(key.code, KeyCode::Char('R') | KeyCode::Enter) {
+                continue;
+            }
+            if saving.is_some() {
+                quit_after_save |= matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL));
+                continue;
+            }
+            if let Some(mut draft) = editor.take() {
+                dirty = true;
+                if key.code == KeyCode::Esc
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL))
+                {
+                    displayed.notice = None;
+                } else if draft.edit(key) {
+                    let Some(token) = admin_token.clone().filter(|t| !t.trim().is_empty()) else {
+                        displayed.notice = Some("Admin token required".into());
+                        editor = Some(draft);
+                        continue;
                     };
-                    let result = refresh().and_then(|file| {
-                        terminal_mode.restore()?;
-                        let shown = transcript::replay(&file, &session, refresh);
-                        enable_raw_mode()?;
-                        terminal_mode.0 = true;
-                        execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-                        terminal.clear()?;
-                        shown
-                    });
-                    if let Err(error) = result {
-                        dashboard_lock(&shared).notice =
-                            Some(format!("View session {session}: {error:#}"));
-                    }
+                    saving = Some(Job::spawn(&events.waker, move || draft.save(&token)));
+                    displayed.notice = Some("Saving resolution…".into());
+                } else {
+                    editor = Some(draft);
                 }
-            } else if onboarding {
-                if !onboarding_dash::on_key(&mut view, k.code, k.modifiers, &mut do_refresh) {
-                    break;
+                continue;
+            }
+            if !onboarding
+                && key.code == KeyCode::Char('R')
+                && view.focus == Panel::Workers
+                && view.tabs[0] == errors::TAB
+                && !loader.pending()
+            {
+                match errors::Editor::start(&displayed, view.cursor[0]) {
+                    Ok(draft) => editor = Some(draft),
+                    Err(e) => displayed.notice = Some(e.to_string()),
                 }
-            } else if !view.on_key(k.code, k.modifiers, &mut do_refresh) {
-                break;
+                dirty = true;
+                continue;
+            }
+            if key.code == KeyCode::Enter {
+                if !loader.pending()
+                    && let Some(notice) = loader.open(
+                        &displayed,
+                        &view,
+                        onboarding,
+                        &shared,
+                        admin_token.as_deref(),
+                    )
+                {
+                    displayed.notice = Some(notice);
+                    dirty = true;
+                }
+                continue;
+            }
+            if key.code == KeyCode::Esc && loader.pending() {
+                loader.cancel();
+                displayed.notice = None;
+                dirty = true;
+                continue;
+            }
+            let before = view;
+            let keep_running = if onboarding {
+                onboarding_dash::on_key(&mut view, key.code, key.modifiers, &mut manual)
+            } else {
+                view.on_key(key.code, key.modifiers, &mut manual)
+            };
+            if !keep_running {
+                return screen.close();
+            }
+            view.clamp_cursors(&displayed, onboarding);
+            if view != before {
+                reselect = false;
+                loader.cancel();
+                dirty = true;
+            }
+            if manual {
+                reselect = false;
+            }
+            if !loader.pending() && !reselect {
+                dirty |= displayed.notice.take().is_some();
             }
         }
-        if do_refresh {
-            refresh_tx.send(()).context("dashboard poller stopped")?;
+        if manual && let Some(poller) = &poller {
+            poller.refresh()?;
         }
     }
+}
 
-    terminal_mode.restore()?;
-    Ok(())
+impl DashboardState {
+    /// Pollers own the latest telemetry. Notices, history and Enter selection
+    /// belong to the UI and stay consistent with the last frame until a swap.
+    fn sync(&mut self, shared: &Mutex<Self>, tick: bool, poller: Option<&status::Poller>) -> bool {
+        let latest = dashboard_lock(shared);
+        if !tick && self.poll_count == latest.poll_count {
+            return false;
+        }
+        let next = Self {
+            notice: self.notice.take(),
+            history: self.history.clone(),
+            ..latest.clone()
+        };
+        drop(latest);
+        if let Some(poller) = poller
+            && let Some(old) = self.snapshot.take()
+            && !next
+                .snapshot
+                .as_ref()
+                .is_some_and(|new| Arc::ptr_eq(&old, new))
+        {
+            poller.retire(old);
+        }
+        *self = next;
+        true
+    }
+
+    /// Return the retired generation for destruction outside the short lock.
+    fn publish(&mut self, result: Result<Arc<Snapshot>>) -> Option<Arc<Snapshot>> {
+        self.poll_count = self.poll_count.wrapping_add(1);
+        match result {
+            Ok(snapshot) => {
+                self.last_fetch_unix_s = now_unix_s();
+                self.last_error = None;
+                self.snapshot.replace(snapshot)
+            }
+            Err(error) => {
+                self.last_error = Some(error.to_string());
+                None
+            }
+        }
+    }
 }
 
 pub(super) fn dashboard_lock(
@@ -243,6 +405,66 @@ pub(super) fn dashboard_lock(
         shared.clear_poison();
         poisoned.into_inner()
     })
+}
+
+pub(super) struct Screen {
+    pub terminal: Terminal<ratatui::backend::CrosstermBackend<std::io::BufWriter<std::io::Stdout>>>,
+    mode: TerminalMode,
+    #[cfg(target_os = "linux")]
+    watcher: Option<replacement::Watch>,
+}
+
+impl Screen {
+    pub fn open() -> Result<(Self, View)> {
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            eprintln!("Interactive mode needs a terminal. Use --dump for plain text.");
+            std::process::exit(2);
+        }
+        #[cfg(target_os = "linux")]
+        let view = replacement::saved_view();
+        #[cfg(not(target_os = "linux"))]
+        let view = View::default();
+        enable_raw_mode()?;
+        let mode = TerminalMode(true);
+        let mut stdout = std::io::stdout();
+        execute!(stdout, EnterAlternateScreen)?;
+        let writer = std::io::BufWriter::with_capacity(64 * 1024, stdout);
+        let terminal = Terminal::new(ratatui::backend::CrosstermBackend::new(writer))?;
+        Ok((
+            Self {
+                terminal,
+                mode,
+                #[cfg(target_os = "linux")]
+                watcher: replacement::Watch::start(),
+            },
+            view,
+        ))
+    }
+
+    pub fn reload(&mut self, _view: &View) -> Result<Option<std::io::Error>> {
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &mut self.watcher
+            && watch.changed()
+        {
+            self.mode.restore()?;
+            let error = watch.exec(_view);
+            self.resume()?;
+            return Ok(Some(error));
+        }
+        Ok(None)
+    }
+
+    fn resume(&mut self) -> Result<()> {
+        enable_raw_mode()?;
+        self.mode.0 = true;
+        execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
+        self.terminal.clear()?;
+        Ok(())
+    }
+
+    pub fn close(mut self) -> Result<()> {
+        self.mode.restore()
+    }
 }
 
 /// Restore the terminal even if drawing, input, or a poller notification fails.
@@ -268,40 +490,6 @@ impl Drop for TerminalMode {
         {
             eprintln!("failed to restore dashboard terminal: {error:#}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dump_dimensions_are_validated_instead_of_silently_defaulting() {
-        assert_eq!(parse_dump_size("120x34").unwrap(), (120, 34));
-        for invalid in ["wide", "1x", "0x24", "60x0", "-1x24", "65536x24"] {
-            assert!(parse_dump_size(invalid).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
-        let shared = Mutex::new(DashboardState {
-            notice: None,
-            gateway_url: "http://unused".into(),
-            demo: true,
-            snapshot: Some(demo_snapshot()),
-            billing: Default::default(),
-            aws_host: None,
-            last_error: None,
-            last_fetch_unix_s: 0,
-            poll_count: 7,
-        });
-        let _panic = std::panic::catch_unwind(|| {
-            let _guard = shared.lock().unwrap();
-            panic!("simulate interrupted poller update");
-        });
-        assert_eq!(dashboard_lock(&shared).poll_count, 7);
-        assert!(!shared.is_poisoned());
     }
 }
 
@@ -342,5 +530,74 @@ fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Res
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dump_dimensions_are_validated_instead_of_silently_defaulting() {
+        assert_eq!(parse_dump_size("120x34").unwrap(), (120, 34));
+        for invalid in ["wide", "1x", "0x24", "60x0", "-1x24", "65536x24"] {
+            assert!(parse_dump_size(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn new_generations_wake_the_view_and_failed_polls_keep_last_good_data() {
+        let shared = Mutex::new(DashboardState::default());
+        let mut view = DashboardState {
+            notice: Some("loading".into()),
+            ..Default::default()
+        };
+        let list = view.history.clone();
+        let original = Snapshot::prepare(demo_snapshot());
+        assert!(!view.sync(&shared, false, None));
+        assert!(view.sync(&shared, true, None));
+        assert!(
+            dump(&View::default(), &view, 120, 30)
+                .unwrap()
+                .contains("Connecting")
+        );
+        dashboard_lock(&shared).publish(Ok(original.clone()));
+        assert!(view.sync(&shared, false, None));
+        assert!(!view.sync(&shared, false, None));
+        assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        dashboard_lock(&shared).last_fetch_unix_s = 123;
+        dashboard_lock(&shared).publish(Err(anyhow::anyhow!("timeout")));
+        assert!(view.sync(&shared, false, None));
+        assert_eq!(view.last_fetch_unix_s, 123);
+        assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        assert!(
+            dump(&View::default(), &view, 120, 30)
+                .unwrap()
+                .contains("Stale")
+        );
+        dashboard_lock(&shared).publish(Ok(Snapshot::prepare(demo_snapshot())));
+        assert!(view.sync(&shared, false, None));
+        assert!(!Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        assert!(view.last_error.is_none());
+        assert!(Arc::ptr_eq(&view.history, &list));
+        assert_eq!(view.notice.as_deref(), Some("loading"));
+    }
+
+    #[test]
+    fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
+        let shared = Mutex::new(DashboardState {
+            notice: None,
+            gateway_url: "http://unused".into(),
+            demo: true,
+            snapshot: Some(Snapshot::prepare(demo_snapshot())),
+            poll_count: 7,
+            ..Default::default()
+        });
+        let _panic = std::panic::catch_unwind(|| {
+            let _guard = shared.lock().unwrap();
+            panic!("simulate interrupted poller update");
+        });
+        assert_eq!(dashboard_lock(&shared).poll_count, 7);
+        assert!(!shared.is_poisoned());
     }
 }

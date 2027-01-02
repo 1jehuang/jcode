@@ -135,6 +135,10 @@ fn unattributed_legacy_requests_never_become_current_context_or_quota() {
                 cache_read_input_tokens: Some(300_000),
                 cache_creation_input_tokens: None,
                 request_elapsed_ms: None,
+                partial: false,
+                response_only: false,
+                unpriced: false,
+                metered_cost_nanos: None,
             }),
         );
     }

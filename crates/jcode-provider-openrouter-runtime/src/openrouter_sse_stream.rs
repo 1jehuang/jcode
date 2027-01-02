@@ -1,12 +1,35 @@
 use super::*;
 use futures::Stream;
+use jcode_base::provider_activity::{self, AttemptUsage, UsageDestination};
+use jcode_provider_core::ServingAuth;
 use jcode_provider_core::attempt_tracker::while_consumer_open;
 use jcode_provider_openrouter::stream::OpenRouterStream;
 use std::pin::Pin;
 
+impl OpenRouterProvider {
+    pub(crate) fn usage_destination(&self, auth: &ProviderAuth) -> Option<UsageDestination> {
+        let method = access_method(auth, &self.api_base);
+        let id = self.profile_id.as_deref().unwrap_or("openai-compatible");
+        if !matches!(method, ServingAuth::ApiKey | ServingAuth::EntraId)
+            || provider_activity::subscription_profile(id)
+            || (id == "zai" && self.api_base.contains("/coding/"))
+            || jcode_base::model_pricing::api_base_is_local(&self.api_base)
+        {
+            return None;
+        }
+        let key = if self.builtin_azure {
+            "azure-openai".to_owned()
+        } else if self.supports_provider_features && self.profile_id.is_none() {
+            "openrouter".to_owned()
+        } else {
+            provider_activity::profile_source_key(id)
+        };
+        Some(UsageDestination::ApiKey(key))
+    }
+}
+
 fn access_method(auth: &ProviderAuth, api_base: &str) -> jcode_provider_core::ServingAuth {
     use jcode_base::subscription_catalog::{DEFAULT_JCODE_API_BASE, JCODE_API_KEY_ENV};
-    use jcode_provider_core::ServingAuth;
     match auth {
         ProviderAuth::None { .. } => ServingAuth::NoAuth,
         ProviderAuth::GrokCli { .. } => ServingAuth::Oidc,
@@ -44,25 +67,91 @@ fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static 
 }
 
 const CREDIT_LIMIT_MESSAGE: &str = "this request requires more credits, or fewer max_tokens";
+const MAX_COST_MESSAGE: &str = "this request's maximum cost exceeds your available credits. add credits, or lower max_tokens or prompt size.";
+const INPUT_TOO_LARGE_HINT: &str = "Hint: the request body is too large for this endpoint. Shorten the prompt or send fewer or smaller attachments.";
+
+/// Rejections that cannot be fixed by reserving fewer output tokens. In
+/// particular, a safety refusal is not a reason to try a different route.
+fn rejection_hint(lower: &str) -> Option<&'static str> {
+    if lower.contains("content safety screening")
+        || lower.contains("content_policy_violation")
+        || lower.contains("content_filter")
+    {
+        return Some(
+            "Hint: the provider's content safety screening rejected the input. Review the request against the provider's safety policy or contact its support team if this was unexpected.",
+        );
+    }
+    if lower.contains("degraded function cannot be invoked") {
+        return Some(
+            "Hint: the provider reports that this model endpoint is degraded. Check the provider's service status and try again once it recovers.",
+        );
+    }
+    if lower.contains("in_flight_budget_exhausted") || lower.contains("openrouter_in_flight_budget")
+    {
+        return Some(
+            "Hint: other requests are using the provider's in-flight budget. Let active requests finish and observe the provider's Retry-After interval before trying again.",
+        );
+    }
+    if lower.contains("prompt tokens limit exceeded") {
+        return Some(
+            "Hint: the input exceeds the provider's prompt token limit. Shorten the prompt or start a new session with less context and check the account's input limits.",
+        );
+    }
+    if lower.contains("input too large")
+        || lower.contains("input is too large")
+        || lower.contains("request too large")
+        || lower.contains("payload too large")
+    {
+        return Some(INPUT_TOO_LARGE_HINT);
+    }
+    if lower.contains("context_length_exceeded")
+        || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
+        || lower.contains("prompt too long")
+    {
+        return Some(
+            "Hint: the request exceeds the model's input or context limit. Shorten the prompt or start a new session with less context.",
+        );
+    }
+    None
+}
 
 /// Hint for a request the server answered with an error status. The network
 /// is working (a response came back), so connectivity advice would mislead:
 /// point at the key, the account balance, or the model instead.
 fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'static str {
+    if status == 401
+        && api_base.trim_end_matches('/')
+            == jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE
+    {
+        return "Hint: Jcode rejected the account credential. Unset any stale JCODE_API_KEY in your shell, then run `jcode account login` and `jcode account status`. Do not share your key.";
+    }
+    let lower = body.to_ascii_lowercase();
+    if let Some(hint) = rejection_hint(&lower) {
+        return hint;
+    }
+    if status == 413 {
+        return INPUT_TOO_LARGE_HINT;
+    }
     // Compatible endpoints disagree on the status for exhausted allowances.
     // In particular, Qwen returns 403 even when authentication succeeded.
     if matches!(status, 401 | 402 | 403 | 429) {
-        let lower = body.to_ascii_lowercase();
         if is_exhausted_quota_error(&lower) {
             return "Hint: the provider reports that your quota is exhausted. Check usage in the provider dashboard, wait for your quota to reset, or switch models or providers with /model.";
         }
         if status == 402 && lower.contains(CREDIT_LIMIT_MESSAGE) {
             return "Hint: the requested output limit exceeds the available credits. Set JCODE_OPENROUTER_MAX_TOKENS to a smaller positive value, check the provider's credit balance, or switch models with /model.";
         }
+        if status == 402 && lower.contains(MAX_COST_MESSAGE) {
+            return "Hint: the request's maximum cost exceeds the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or check your provider's credit balance and spending limits.";
+        }
     }
     let endpoint_hint = local_endpoint_troubleshooting_hint(api_base, model);
     let is_local = !endpoint_hint.starts_with("Hint: check network");
     match status {
+        400 | 422 => {
+            "Hint: the provider rejected the request. Check that the model supports the supplied input, tools and request parameters."
+        }
         401 => {
             "Hint: authentication failed. Check that the API key or sign-in for this endpoint is present and current, or switch providers with /model."
         }
@@ -81,9 +170,9 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
             "Hint: the endpoint or model was not found. Check that the base URL includes the API version (usually /v1) and that the model exists on the provider."
         }
         // The provider answered, so this is server-side overload or failure,
-        // not connectivity (#1596). These are retried before surfacing.
+        // not connectivity (#1596). Retry policy is decided by the caller.
         500..=599 if !is_local => {
-            "Hint: the provider is overloaded or having a temporary server problem, not a network problem. jcode already retried; try again shortly or switch to another provider with /model."
+            "Hint: the provider may be overloaded or experiencing a temporary server problem. Check the provider's service status or choose another provider with /model."
         }
         _ => endpoint_hint,
     }
@@ -94,25 +183,126 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
 fn can_adjust_default_limit(api_base: &str, request: &Value) -> bool {
     api_base == DEFAULT_API_BASE
         && request.get("stream").and_then(Value::as_bool) == Some(true)
+        && request.pointer("/reasoning/max_tokens").is_none()
+        && request.pointer("/thinking/budget_tokens").is_none()
         && ["max_tokens", "max_completion_tokens", "max_output_tokens"]
             .iter()
             .all(|key| request.get(*key).is_none())
 }
 
+const MIN_USEFUL_OUTPUT: u32 = 512;
+
+/// Only a pre-inference reservation rejection can authorize a corrected POST.
+/// Do not accept mixed errors, output, usage or retry hints alongside it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationRejection {
+    error: ReservationError,
+    #[serde(rename = "user_id")]
+    _user_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationError {
+    code: Option<Value>,
+    message: String,
+    #[serde(default)]
+    metadata: ReservationMetadata,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationMetadata {
+    reason: Option<String>,
+    limit_source: Option<String>,
+    remedy_hint: Option<String>,
+    // The router itself refused the reservation, not a serving provider.
+    #[serde(rename = "provider_name")]
+    _provider_name: Option<()>,
+    #[serde(default)]
+    previous_errors: Vec<PreviousRejection>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousRejection {
+    code: u16,
+    message: String,
+}
+
+fn reservation_error(body: &str) -> Option<ReservationError> {
+    if jcode_provider_core::recovery::error_body_stop(body).is_some() {
+        return None;
+    }
+    let Ok(ReservationRejection { error, .. }) = serde_json::from_str(body) else {
+        // An unrecognized error must reach the caller, not authorize another POST.
+        return None;
+    };
+    // Serde's struct decoder accepts positional arrays as well as objects.
+    // Require named fields, even for every repeated rejection. Older numeric
+    // quotes may omit the code but never supply a malformed or null one.
+    if body.contains('[') || error.code.is_none() {
+        let Ok(wire) = serde_json::from_str::<Value>(body) else {
+            // Fail closed if the original field shapes cannot be verified.
+            return None;
+        };
+        let fields = wire.get("error")?.as_object()?;
+        if (error.code.is_none() && fields.contains_key("code"))
+            || fields.get("metadata").is_some_and(|meta| !meta.is_object())
+            || wire
+                .pointer("/error/metadata/previous_errors")
+                .and_then(Value::as_array)
+                .is_some_and(|errors| !errors.iter().all(Value::is_object))
+        {
+            return None;
+        }
+    }
+    Some(error)
+}
+
 /// Parse only OpenRouter's rejection of an oversized output reservation, not
 /// arbitrary numbers in a billing error, echoed prompt, or streamed event.
 fn affordable_output_limit(body: &str) -> Option<u32> {
-    let Ok(response) = serde_json::from_str::<Value>(body) else {
+    let error = reservation_error(body)?;
+    let metadata = error.metadata;
+    let message = error.message.to_ascii_lowercase();
+    if rejection_hint(&message).is_some()
+        || metadata.remedy_hint.as_deref().is_some_and(|hint| {
+            let lower = hint.to_ascii_lowercase();
+            rejection_hint(&lower).is_some() || lower.contains("retry-after")
+        })
+        || metadata
+            .previous_errors
+            .iter()
+            .any(|previous| previous.code != 402 || previous.message != error.message)
+    {
         return None;
-    };
-    let error = response.get("error")?;
-    if let Some(code) = error.get("code")
+    }
+    if metadata.reason.is_some() {
+        // This version gives no affordable count. Bound the otherwise uncapped
+        // output at our existing minimum, not an inferred account allowance.
+        // OpenRouter still enforces the full input cost and spending limits.
+        return (error.code.as_ref()?.as_u64() == Some(402)
+            && message == MAX_COST_MESSAGE
+            && metadata.reason.as_deref() == Some("weight_exceeds_budget")
+            && metadata.limit_source.as_deref() == Some("openrouter_credits"))
+        .then_some(MIN_USEFUL_OUTPUT);
+    }
+    // Numeric quotes can also carry the router's credit source and a list of
+    // identical prior refusals. A different source is not an output quote.
+    if !matches!(
+        metadata.limit_source.as_deref(),
+        None | Some("openrouter_credits")
+    ) {
+        return None;
+    }
+    if let Some(code) = error.code
         && code != 402
         && code != "402"
     {
         return None;
     }
-    let message = error.get("message")?.as_str()?.to_ascii_lowercase();
     let (requested, rest) = message
         .trim()
         .strip_prefix(CREDIT_LIMIT_MESSAGE)?
@@ -136,7 +326,7 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
     };
     // Do not spend a tiny remaining allowance on a likely truncated answer,
     // or reserve a large fraction of a new account's balance on a first chat.
-    (affordable >= 512 && affordable < requested).then_some(affordable.min(4096))
+    (affordable >= MIN_USEFUL_OUTPUT && affordable < requested).then_some(affordable.min(4096))
 }
 
 // ============================================================================
@@ -159,6 +349,7 @@ pub(super) async fn run_stream_with_retries(
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    destination: Option<UsageDestination>,
 ) {
     let mut last_error = None;
     let mut next_retry_delay = None;
@@ -219,7 +410,12 @@ pub(super) async fn run_stream_with_retries(
             jcode_provider_core::fresh_transport_client()
         };
 
-        match stream_response(
+        let mut spend = AttemptUsage::new(
+            destination.clone(),
+            request["model"].as_str().unwrap_or(&model),
+            request["service_tier"].as_str(),
+        );
+        let result = stream_response(
             attempt_client,
             api_base.clone(),
             auth.clone(),
@@ -228,13 +424,24 @@ pub(super) async fn run_stream_with_retries(
             &mut request,
             can_adjust_limit && attempt == 0,
             azure_responses,
-            attempt_tx,
+            attempt_tx.clone(),
             Arc::clone(&provider_pin),
             model.clone(),
             responses_api,
+            &mut spend,
         )
-        .await
-        {
+        .await;
+        // A stream can end at EOF, on cancellation, or with a retryable
+        // transport error after reporting real usage. Never carry it over.
+        if let Some(receipt) = spend.finish().await {
+            // Order an EOF/error receipt after this attempt's counters and
+            // before the tracker can publish a rollback to its consumer.
+            if attempt_tx.send(Ok(receipt)).await.is_err() {
+                jcode_base::logging::debug("Compatible receipt consumer disconnected");
+            }
+        }
+        drop(attempt_tx);
+        match result {
             Ok(()) => {
                 let _ = attempt_guard.finish().await;
                 return;
@@ -311,6 +518,7 @@ async fn stream_response(
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    spend: &mut AttemptUsage,
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let _ = tx
@@ -331,7 +539,7 @@ async fn stream_response(
     } else {
         "OpenAI-compatible chat"
     };
-    let url = format!("{}/{}", api_base, route);
+    let url = endpoint_url(&api_base, route)?;
     let mut req = apply_kimi_coding_agent_headers(
         auth.apply(
             client
@@ -389,6 +597,9 @@ async fn stream_response(
         }
         let status = response.status();
         let same_endpoint = response.url().as_str() == url;
+        let has_retry_after = response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER);
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let Some(body) = while_consumer_open(
             &tx,
@@ -400,10 +611,9 @@ async fn stream_response(
         };
         if status == reqwest::StatusCode::PAYMENT_REQUIRED
             && same_endpoint
-            && retry_after.is_none()
+            && !has_retry_after
             && let Some(retry) = adjustment.take()
             && let Some(limit) = affordable_output_limit(&body)
-            && jcode_provider_core::recovery::turn_stop(&body).is_none()
             && !tx.is_closed()
         {
             jcode_base::logging::info(&format!(
@@ -413,7 +623,9 @@ async fn stream_response(
             req = retry;
             continue;
         }
-        let hint = if azure_responses && !matches!(status.as_u16(), 401..=403 | 429 | 500..=599) {
+        let hint = if azure_responses
+            && !matches!(status.as_u16(), 401..=403 | 413 | 429 | 500..=599)
+        {
             "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
         } else {
             http_status_hint(status.as_u16(), &api_base, &model, &body)
@@ -508,6 +720,15 @@ async fn stream_response(
                 );
             }
         };
+        spend.observe(&event);
+        if matches!(
+            event,
+            StreamEvent::MessageEnd { .. } | StreamEvent::Error { .. }
+        ) && let Some(receipt) = spend.finish().await
+            && tx.send(Ok(receipt)).await.is_err()
+        {
+            return Ok(());
+        }
         if azure_responses {
             if let StreamEvent::Error {
                 message,
@@ -666,13 +887,16 @@ fn is_exhausted_quota_error(error_str: &str) -> bool {
 }
 
 fn is_retryable_error(error_str: &str) -> bool {
+    if rejection_hint(error_str).is_some() || error_str.contains(MAX_COST_MESSAGE) {
+        return false;
+    }
     // Explicit non-retryable HTTP statuses take precedence over the loose
     // substring heuristics below. These are deterministic client-side failures
     // (auth, billing, malformed request) where retrying is futile and just
     // burns time/credits. 429 (rate limit) is classified explicitly so it does
     // not depend on provider-specific body wording.
     match parsed_http_status(error_str) {
-        Some(400 | 401 | 402 | 403 | 404 | 405 | 406 | 422) => return false,
+        Some(400 | 401 | 402 | 403 | 404 | 405 | 406 | 413 | 422) => return false,
         // 429 rate limit, and every 5xx: the server answered but is overloaded
         // or failing on its side. This includes non-standard codes such as the
         // 529 "overloaded" some OpenAI-compatible providers send (#1596).
@@ -744,10 +968,24 @@ mod tests {
     }
 
     #[test]
+    fn jcode_subscription_401_explains_overrides_only_for_the_account_endpoint() {
+        let base = jcode_base::subscription_catalog::DEFAULT_JCODE_API_BASE;
+        let body = "malformed API key";
+        let hint = http_status_hint(401, base, "m", body);
+        assert!(hint.contains("JCODE_API_KEY") && hint.contains("jcode account login"));
+        assert!(!http_status_hint(402, base, "m", body).contains("JCODE_API_KEY"));
+        assert!(
+            !http_status_hint(401, "https://other.invalid/v1", "m", body).contains("JCODE_API_KEY")
+        );
+    }
+
+    #[test]
     fn server_error_hint_points_at_provider_not_network() {
         let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3", "");
         assert!(hint.contains("overloaded"), "{hint}");
         assert!(!hint.contains("check network"), "{hint}");
+        // This hint is constructed even on the first attempt with a budget of one.
+        assert!(!hint.contains("already retried"), "{hint}");
     }
 
     #[test]

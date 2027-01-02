@@ -96,6 +96,12 @@ impl App {
     }
 
     pub fn streaming_tokens(&self) -> (u64, u64) {
+        if let Some((input, output)) = self.streaming.response_output.replay_preview {
+            return (input.unwrap_or(0), output.unwrap_or(0));
+        }
+        if self.streaming.streaming_usage_call_reset_pending {
+            return (0, 0);
+        }
         (
             self.streaming.streaming_input_tokens,
             self.streaming.streaming_output_tokens,
@@ -114,10 +120,20 @@ impl App {
         if let Some(tps) = self.compute_streaming_tps() {
             parts.push(format!("{:.1} tps", tps));
         }
-        if self.streaming.streaming_input_tokens > 0 || self.streaming.streaming_output_tokens > 0 {
+        let call = &self.cost.remote_call;
+        let prompt = self.stream_prompt_tokens();
+        if call.response_only {
+            parts.push("last response".into());
+        }
+        if call.partial() {
+            parts.push("partial usage".into());
+        } else if prompt > 0
+            || self.streaming.streaming_output_tokens > 0
+            || call.prompt_tokens.is_some()
+        {
             parts.push(format!(
                 "↑{} ↓{}",
-                format_tokens(self.streaming.streaming_input_tokens),
+                format_tokens(prompt),
                 format_tokens(self.streaming.streaming_output_tokens)
             ));
         }
@@ -128,13 +144,21 @@ impl App {
             parts.push(cache);
         }
 
-        if (self.streaming.streaming_input_tokens > 0
-            || self.streaming.streaming_output_tokens > 0
-            || self.streaming.streaming_cache_read_tokens.unwrap_or(0) > 0
-            || self.streaming.streaming_cache_creation_tokens.unwrap_or(0) > 0)
+        if call.pricing == Some(crate::protocol::UsagePricingStatus::Unpriced) {
+            parts.push("unpriced".into());
+        } else if (!call.partial() || call.receipt_usd().is_some())
+            && (prompt > 0
+                || self.streaming.streaming_output_tokens > 0
+                || call.receipt_usd().is_some())
             && let Some(cost) = self.response_api_value()
         {
-            parts.push(format!("≈${cost:.4} at API rates"));
+            parts.push(if cost == 0.0 {
+                "$0 at API rates".into()
+            } else if cost < 0.0001 {
+                "<$0.0001 at API rates".into()
+            } else {
+                format!("≈${cost:.4} at API rates")
+            });
         }
 
         if parts.is_empty() {
@@ -148,7 +172,8 @@ impl App {
         if self.streaming.streaming_usage_call_reset_pending {
             return false;
         }
-        self.streaming.streaming_input_tokens > 0
+        self.cost.remote_call.pricing.is_some()
+            || self.streaming.streaming_input_tokens > 0
             || self.streaming.streaming_output_tokens > 0
             || self.streaming.streaming_cache_read_tokens.is_some()
             || self.streaming.streaming_cache_creation_tokens.is_some()
@@ -159,23 +184,14 @@ impl App {
         self.log_cache_miss_if_unexpected();
         self.record_completed_stream_cache_usage();
 
-        if !self.streaming.streaming_usage_call_reset_pending {
-            self.last_api_completed = Some(Instant::now());
+        if !self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.current_stream_context_tokens().filter(|p| *p > 0)
+            && let Some(baseline) = &self.kv_cache.kv_cache_baseline
+        {
+            self.last_api_completed = Some(baseline.completed_at);
             self.last_api_completed_provider = Some(<Self as TuiState>::provider_name(self));
             self.last_api_completed_model = Some(<Self as TuiState>::provider_model(self));
-            self.last_turn_input_tokens = {
-                // Effective prompt size (input + cache read + creation): for
-                // split-accounting providers bare input is only the uncached
-                // remainder, and this figure feeds the cache countdown/cold
-                // indicators as "what gets resent".
-                let input = crate::tui::info_widget::effective_prompt_tokens(
-                    &self.kv_cache_provider_name(),
-                    self.streaming.streaming_input_tokens,
-                    self.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
-                if input > 0 { Some(input) } else { None }
-            };
+            self.last_turn_input_tokens = Some(prompt);
         }
 
         if let Some(footer) = self.build_turn_footer(duration) {
@@ -192,7 +208,9 @@ impl App {
 
     /// Log detailed info when an unexpected cache miss occurs (cache write on turn 3+)
     pub(super) fn log_cache_miss_if_unexpected(&self) {
-        if self.streaming.streaming_usage_call_reset_pending {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+        {
             return;
         }
         let user_turn_count = self
@@ -482,7 +500,16 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
+        if self.recall_hosted_draft() {
+            return;
+        }
         let stash = !self.input.is_empty();
+        // An attachment-only draft isn't an empty composer. Swapping a
+        // previous stash into it would silently discard these attachments.
+        if !stash && !self.pending_images.is_empty() && self.has_hosted_draft() {
+            self.set_status_notice("Clear attachments before reviewing held input");
+            return;
+        }
         let (mut draft, notice) = match (self.stashed_input.take(), stash) {
             (None, false) => return,
             (Some(draft), false) => (draft, "📋 Input restored from stash"),

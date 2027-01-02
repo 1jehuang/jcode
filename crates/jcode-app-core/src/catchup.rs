@@ -132,31 +132,23 @@ pub fn render_markdown(
     out.push_str(&format!("- Session: `{}`\n\n", session.id));
 
     if crate::config::config().features.mermaid && !brief.activity_steps.is_empty() {
+        // This is an overview. Full, unabridged text follows the diagram.
+        let label = |text: &str| jcode_plan::mermaid::flowchart_label(text, 56);
         out.push_str("```mermaid\nflowchart TD\n");
         out.push_str(&format!(
-            "    A[\"Why<br/>{}\"]:::status --> B[\"Your last prompt\"]:::user\n",
-            mermaid_escape(&brief.reason)
+            "    A(\"Why: {}\") --> B[\"Your last prompt\"]\n",
+            label(&brief.reason)
         ));
         let mut prev = 'B';
         for (idx, step) in brief.activity_steps.iter().take(4).enumerate() {
-            let node = ((b'C' + idx as u8) as char).to_string();
-            out.push_str(&format!(
-                "    {}[\"{}\"]:::step\n",
-                node,
-                mermaid_escape(step)
-            ));
-            out.push_str(&format!("    {} --> {}\n", prev, node));
-            prev = node.chars().next().unwrap_or('B');
+            let node = char::from(b'C' + idx as u8);
+            out.push_str(&format!("    {prev} --> {node}[\"{}\"]\n", label(step)));
+            prev = node;
         }
         out.push_str(&format!(
-            "    {} --> Z[\"Need from you<br/>{}\"]:::decision\n",
-            prev,
-            mermaid_escape(&brief.needs_from_user)
+            "    {prev} --> Z(\"Need from you: {}\")\n",
+            label(&brief.needs_from_user)
         ));
-        out.push_str("    classDef status fill:#18331f,stroke:#4caf50,color:#d6ffd9;\n");
-        out.push_str("    classDef user fill:#1f3659,stroke:#7fb3ff,color:#e8f1ff;\n");
-        out.push_str("    classDef step fill:#2b2b33,stroke:#9090a0,color:#f0f0f5;\n");
-        out.push_str("    classDef decision fill:#43284f,stroke:#d38cff,color:#fdefff;\n");
         out.push_str("```\n\n");
     }
 
@@ -581,12 +573,6 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 fn markdown_quote(text: &str) -> String {
     truncate(text.replace('\n', " ").trim(), 600)
-}
-
-fn mermaid_escape(text: &str) -> String {
-    text.replace('"', "'")
-        .replace('\n', "<br/>")
-        .replace(':', " -")
 }
 
 #[cfg(test)]

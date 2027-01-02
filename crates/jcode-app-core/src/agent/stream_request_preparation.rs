@@ -86,6 +86,23 @@ impl Agent {
         vec![task]
     }
 
+    /// The remote loop builds its own tools. Do not send the local registry,
+    /// but let the serverless provider see the policy-checked renderer marker
+    /// it needs to opt this request into an interactive response.
+    pub(in crate::agent) fn native_agent_request(
+        &mut self,
+    ) -> (ToolSnapshot, crate::prompt::SplitSystemPrompt, Vec<Message>) {
+        let mut tools = ToolSnapshot::default();
+        if self.provider.name() == "serverless" {
+            self.add_inline_html(&mut tools);
+        }
+        (
+            tools,
+            self.native_agent_system_prompt(),
+            self.native_agent_messages(),
+        )
+    }
+
     pub(in crate::agent) fn native_agent_system_prompt(&self) -> crate::prompt::SplitSystemPrompt {
         crate::prompt::SplitSystemPrompt {
             // The gateway builds its own default tool/runtime instructions.
@@ -114,18 +131,10 @@ impl Agent {
     pub(super) async fn prepare_stream_request(
         &mut self,
         event_tx: &crate::stream_batching::BatchingSender,
-    ) -> (
-        Vec<ToolDefinition>,
-        crate::prompt::SplitSystemPrompt,
-        Vec<Message>,
-    ) {
+    ) -> (ToolSnapshot, crate::prompt::SplitSystemPrompt, Vec<Message>) {
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
-            return (
-                Vec::new(),
-                self.native_agent_system_prompt(),
-                self.native_agent_messages(),
-            );
+            return self.native_agent_request();
         }
         // Start provider transport setup before deriving and potentially
         // compacting the request history. This is the first point where the

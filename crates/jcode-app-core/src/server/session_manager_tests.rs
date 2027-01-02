@@ -31,6 +31,24 @@ impl Drop for TestHome {
     }
 }
 
+#[tokio::test]
+async fn headless_sink_is_live_only_while_members_hold_it_and_is_scoped_to_one_manager() {
+    let manager = SessionManager::new();
+    let a = manager.headless_event_sink();
+    let b = manager.headless_event_sink();
+    assert!(a.same_channel(&b));
+    assert!(!a.same_channel(&SessionManager::new().headless_event_sink()));
+    let weak = a.downgrade();
+    drop(a);
+    b.send(crate::protocol::ServerEvent::Done { id: 1 })
+        .unwrap();
+    tokio::task::yield_now().await;
+    assert!(!b.is_closed());
+    drop(b);
+    assert!(weak.upgrade().is_none());
+    assert!(!manager.headless_event_sink().is_closed());
+}
+
 struct NoRequests;
 
 #[async_trait]
@@ -73,8 +91,15 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     let foreign = agent(sid).await;
     let mut owner = handle.lock().await;
     owner.append_user_context_message("original", vec![])?;
+    let failure = |message: &str| {
+        FailureCategory::classify(
+            crate::protocol::TurnStopReason::Failure,
+            &anyhow::anyhow!(message.to_owned()),
+        )
+        .unwrap()
+    };
     let wrong_lease = foreign.lock().await.claim_server_turn()?;
-    manager.record_turn_failure(sid, &owner, &wrong_lease, FailureCategory::Failed);
+    manager.record_turn_failure(sid, &owner, &wrong_lease, failure("failed"));
     assert!(manager.last_turn_failure(sid, &owner).is_none());
 
     let lease = owner.claim_server_turn()?;
@@ -82,13 +107,13 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     assert!(!lease.was_interrupted(&signal));
     signal.fire();
     signal.reset(); // ActiveTurnGuard resets this before the producer reports.
-    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
+    manager.record_turn_failure(sid, &owner, &lease, failure("failed"));
     drop(lease);
     assert!(manager.last_turn_failure(sid, &owner).is_none());
 
     let lease = owner.claim_server_turn()?;
     let first = lease.identity().clone();
-    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
+    manager.record_turn_failure(sid, &owner, &lease, failure("failed"));
     assert!(
         manager.last_turn_failure(sid, &owner).is_none(),
         "still active"
@@ -105,7 +130,7 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     assert!(manager.last_turn_failure(sid, &owner).is_none());
 
     let lease = owner.claim_server_turn()?;
-    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Timeout);
+    manager.record_turn_failure(sid, &owner, &lease, failure("timeout"));
     drop(lease);
     manager.forget_turn_failure(sid, Some(&first)); // stale cancel
     assert_eq!(

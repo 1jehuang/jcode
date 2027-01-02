@@ -30,9 +30,8 @@ use std::task::{Context as TaskContext, Poll};
 /// Last-resort default when the catalog has no recognizable flagship.
 pub const DEFAULT_MODEL: &str = "grok-4.6";
 
-/// Newest flagship in the Grok Build catalog, ranked by the same policy as
-/// post-login selection, so adding a newer model to `GROK_BUILD_MODELS` moves
-/// the default without touching this crate.
+/// Offline fallback only. Fresh providers can follow their own cached or
+/// live subscription catalog until the first request.
 pub fn default_model() -> String {
     jcode_base::auth::lifecycle::preferred_model_for_provider("grok-build", GROK_BUILD_MODELS)
         .unwrap_or_else(|| DEFAULT_MODEL.to_string())
@@ -43,12 +42,16 @@ pub const ROUTE_API_METHOD: &str = "grok-build-acp";
 
 #[derive(Clone)]
 pub struct GrokBuildProvider {
-    inner: Arc<OpenRouterProvider>,
+    inner: Arc<dyn Provider>,
 }
 
 impl GrokBuildProvider {
     pub fn new() -> Self {
-        Self::with_model(&default_model())
+        Self {
+            inner: Arc::new(OpenRouterProvider::new_automatic_grok_build_subscription(
+                &default_model(),
+            )),
+        }
     }
 
     pub fn with_model(model: &str) -> Self {
@@ -57,16 +60,6 @@ impl GrokBuildProvider {
                 normalize_model(model).unwrap_or(DEFAULT_MODEL),
             )),
         }
-    }
-
-    async fn complete_once(
-        &self,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        system: &str,
-    ) -> Result<EventStream> {
-        // The chat proxy is stateless per request: always send full history.
-        self.inner.complete(messages, tools, system, None).await
     }
 }
 
@@ -170,9 +163,14 @@ impl Provider for GrokBuildProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        let first = self.complete_once(messages, tools, system).await;
+        // The proxy sends full history. The local transport still needs the
+        // resume marker to distinguish a restored session from a fresh one.
+        let first = self
+            .inner
+            .complete(messages, tools, system, resume_session_id)
+            .await;
         let provider = self.clone();
         let messages = messages.to_vec();
         let tools = tools.to_vec();
@@ -180,7 +178,10 @@ impl Provider for GrokBuildProvider {
         let retry = move || -> RetryFuture {
             Box::pin(async move {
                 jcode_base::auth::grok_build::bearer_token(true).await?;
-                provider.complete_once(&messages, &tools, &system).await
+                provider
+                    .inner
+                    .complete(&messages, &tools, &system, None)
+                    .await
             })
         };
         let inner = match first {
@@ -207,6 +208,16 @@ impl Provider for GrokBuildProvider {
 
     fn model(&self) -> String {
         self.inner.model()
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        self.inner.catalog_default_pending()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if let Some(model) = normalize_model(model) {
+            self.inner.mark_catalog_default_for(model);
+        }
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
@@ -284,7 +295,9 @@ impl Provider for GrokBuildProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self::with_model(&self.model()))
+        Arc::new(Self {
+            inner: self.inner.fork(),
+        })
     }
 }
 
@@ -293,22 +306,37 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[tokio::test]
-    async fn live_catalog_reaches_grok_picker_and_force_refresh_preserves_cache_on_failure() {
+    #[test]
+    fn live_catalog_reaches_grok_picker_and_force_refresh_preserves_cache_on_failure() {
+        use jcode_base::env::EnvVarGuard;
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
+        let _lock = PROCESS_STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let home = fake_grok_home();
+        let _home = EnvVarGuard::set("JCODE_HOME", &home);
+        let _grok_home = EnvVarGuard::set("GROK_HOME", &home);
+        let _deploy = EnvVarGuard::remove("GROK_DEPLOYMENT_KEY");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let _base = EnvVarGuard::set(
+            jcode_base::auth::grok_build::CLI_CHAT_PROXY_BASE_URL_ENV,
+            format!("http://{address}/v1"),
+        );
         let server = std::thread::spawn(move || {
             for (status, body) in [
                 (
                     "200 OK",
-                    r#"{"data":[{"model":"grok-4.7","context_window":700000}]}"#,
+                    r#"{"data":[{"model":"grok-4.6"},{"model":"grok-4.7","context_window":700000}]}"#,
                 ),
                 (
                     "200 OK",
-                    r#"{"data":[{"model":"grok-future-release","context_window":900000}]}"#,
+                    r#"{"data":[
+                        {"model":"grok-4.7"},{"model":"grok-99.9"},
+                        {"model":"grok-100-fast"},{"model":"grok-100-code"},
+                        {"model":"grok-101","hidden":true},
+                        {"id":"menu-entry","model":"grok-99.10","contextWindow":900000}
+                    ]}"#,
                 ),
                 ("503 Service Unavailable", r#"{"error":"temporary outage"}"#),
             ] {
@@ -322,67 +350,75 @@ mod tests {
                 write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
-        // Inject only the HTTP transport. Exercise the real wrapper's discovery,
-        // switching, route publication and refresh methods without credentials.
-        let profile = jcode_base::config::NamedProviderConfig {
-            base_url: format!("http://{address}/v1"),
-            auth: jcode_base::config::NamedProviderAuth::None,
-            model_catalog: true,
-            default_model: Some("grok-4.6".into()),
-            ..Default::default()
-        };
-        let provider = GrokBuildProvider {
-            inner: Arc::new(
-                OpenRouterProvider::new_named_openai_compatible(
-                    &format!(
-                        "grok-discovery-test-{}-{}",
-                        std::process::id(),
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
-                            .as_nanos()
-                    ),
-                    &profile,
-                )
-                .unwrap(),
-            ),
-        };
-        provider.prefetch_models().await.unwrap();
-        assert!(
-            provider
-                .available_models_for_switching()
-                .contains(&"grok-4.7".into())
-        );
-        assert!(
-            provider
-                .model_routes()
-                .iter()
-                .any(|route| route.model == "grok-4.7" && route.api_method == ROUTE_API_METHOD)
-        );
-        provider.set_model("grok-build:grok-4.7").unwrap();
-        assert_eq!(provider.context_window(), 700_000);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let provider = GrokBuildProvider::new();
+                assert_eq!(provider.model(), default_model());
+                let automatic = provider.fork();
+                let pinned = provider.fork();
+                pinned.set_model(DEFAULT_MODEL).unwrap();
+                provider.prefetch_models().await.unwrap();
+                assert_eq!(provider.model(), "grok-4.7");
+                automatic.prefetch_models().await.unwrap();
+                assert_eq!(automatic.model(), "grok-4.7");
+                assert!(
+                    provider
+                        .available_models_for_switching()
+                        .contains(&"grok-4.7".into())
+                );
+                assert!(
+                    provider
+                        .model_routes()
+                        .iter()
+                        .any(|route| route.model == "grok-4.7"
+                            && route.api_method == ROUTE_API_METHOD)
+                );
+                let restored = GrokBuildProvider::with_model("grok-build:grok-4.7").fork();
+                assert_eq!(provider.context_window(), 700_000);
 
-        // A release not known to this binary must be discovered even while the
-        // existing cache is fresh. Never turn this into a static allowlist test.
-        provider.refresh_model_catalog().await.unwrap();
-        assert!(
-            provider
-                .available_models_for_switching()
-                .contains(&"grok-future-release".into())
-        );
-        assert!(provider.refresh_model_catalog().await.is_err());
-        assert!(
-            provider
-                .available_models_for_switching()
-                .contains(&"grok-future-release".into())
-        );
+                // A release not known to this binary must be discovered even while the
+                // existing cache is fresh. Never turn this into a static allowlist test.
+                provider.refresh_model_catalog().await.unwrap();
+                assert_eq!(provider.model(), "grok-99.10");
+                assert_eq!(provider.context_window(), 900_000);
+                assert!(
+                    provider
+                        .model_routes()
+                        .iter()
+                        .any(|route| route.model == "grok-99.10")
+                );
+                assert_eq!(GrokBuildProvider::new().model(), "grok-99.10");
+                for (fork, expected) in [
+                    (automatic, "grok-99.10"),
+                    (pinned, DEFAULT_MODEL),
+                    (restored, "grok-4.7"),
+                ] {
+                    fork.prefetch_models().await.unwrap();
+                    assert_eq!(fork.model(), expected);
+                    assert!(
+                        fork.available_models_for_switching()
+                            .contains(&"grok-99.10".into())
+                    );
+                }
+                assert!(provider.refresh_model_catalog().await.is_err());
+                assert_eq!(provider.model(), "grok-99.10");
+                assert!(
+                    provider
+                        .available_models_for_switching()
+                        .contains(&"grok-99.10".into())
+                );
+            });
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
     fn model_selection_strips_route_prefix_and_rejects_empty() {
+        let _lock = PROCESS_STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let provider = GrokBuildProvider::new();
-        assert_eq!(provider.model(), default_model());
         provider.set_model("grok-build:grok-4.5").unwrap();
         assert_eq!(provider.model(), "grok-4.5");
         provider.set_model("grok-code-fast-1").unwrap();
@@ -397,7 +433,8 @@ mod tests {
 
     #[test]
     fn routes_keep_stable_ids_and_jcode_owns_tools() {
-        let provider = GrokBuildProvider::new();
+        let _lock = PROCESS_STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let provider = GrokBuildProvider::with_model(DEFAULT_MODEL);
         let routes = provider.model_routes();
         assert!(routes.iter().any(|route| route.model == "grok-4.6"));
         assert!(
@@ -438,6 +475,19 @@ mod tests {
         dir
     }
 
+    fn fake_grok_home() -> std::path::PathBuf {
+        let grok_home = unique_temp_dir("home");
+        std::fs::write(
+            grok_home.join("auth.json"),
+            format!(
+                r#"{{"https://auth.x.ai::{}": {{"key":"oidc-access","auth_mode":"oidc","expires_at":"2999-01-01T00:00:00Z"}}}}"#,
+                jcode_base::auth::grok_build::OAUTH_CLIENT_ID
+            ),
+        )
+        .unwrap();
+        grok_home
+    }
+
     /// Run one real `GrokBuildProvider::complete` turn against a local fake of
     /// the Grok CLI chat proxy and return every POSTed request plus the turn's
     /// stream items. `before_turn` runs with the env overlay in place.
@@ -452,15 +502,7 @@ mod tests {
         let _lock = PROCESS_STATE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let grok_home = unique_temp_dir("home");
-        std::fs::write(
-            grok_home.join("auth.json"),
-            format!(
-                r#"{{"https://auth.x.ai::{}": {{"key":"oidc-access","auth_mode":"oidc","expires_at":"2999-01-01T00:00:00Z"}}}}"#,
-                jcode_base::auth::grok_build::OAUTH_CLIENT_ID
-            ),
-        )
-        .unwrap();
+        let grok_home = fake_grok_home();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<String>();

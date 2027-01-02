@@ -10,6 +10,7 @@
 //
 // Usage:
 //   node scripts/run-dashboard.mjs token-value.sql
+//   node scripts/run-dashboard.mjs model-usage.sql --current-prices
 //   node scripts/run-dashboard.mjs health.sql --json
 //
 // Only single-statement dashboard queries are supported, which is what
@@ -17,36 +18,89 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { parseArgs } from "node:util";
 
-const args = process.argv.slice(2);
-const asJson = args.includes("--json");
-const file = args.find((a) => !a.startsWith("--"));
+const { values, positionals } = parseArgs({
+  options: { json: { type: "boolean" }, "current-prices": { type: "boolean" } },
+  allowPositionals: true,
+});
 
-if (!file) {
-  console.error("usage: node scripts/run-dashboard.mjs <file.sql> [--json]");
+if (positionals.length !== 1) {
+  console.error("usage: node scripts/run-dashboard.mjs <file.sql> [--json] [--current-prices]");
   process.exit(1);
 }
+const [file] = positionals;
 
-const sql = readFileSync(file, "utf8");
-// A `-- db: <name>` line picks the database (e.g. jcode-telemetry-bulk).
-const DB = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
-
-const raw = execFileSync(
-  "npx",
-  // `--command=<sql>` rather than `--command <sql>`: dashboard files open with
-  // a `--` SQL comment, which yargs would otherwise parse as CLI flags.
-  ["wrangler", "d1", "execute", DB, "--remote", "--json", `--command=${sql}`],
-  { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
-);
-
-const start = raw.indexOf("[");
-if (start < 0) {
-  console.error(raw);
-  process.exit(1);
+function queryRows(sql) {
+  // `-- db: bulk` runs the query on every bulk database and labels each row
+  // with its store. D1 cannot join databases: event counts can be added up,
+  // distinct installations and averages cannot.
+  const db = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
+  if (db !== "bulk") {
+    warnIfSpilled(sql);
+    return queryDatabase(db, sql);
+  }
+  return bulkStores().flatMap((store) => queryDatabase(store, sql).map((row) => ({ store, ...row })));
 }
-const results = JSON.parse(raw.slice(start))[0]?.results ?? [];
 
-if (asJson) {
+function bulkStores() {
+  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  return [...config.matchAll(/^database_name = "(jcode-telemetry-bulk[^"]*)"/gm)].map(([, name]) => name);
+}
+
+// Past 8 GB the main database hands new turn_end, session_start and
+// onboarding_step rows to the bulk databases, which this query cannot see.
+function warnIfSpilled(sql) {
+  if (!/turn_end|session_start|onboarding_step/.test(sql.replace(/--.*$/gm, ""))) return;
+  const count = "SELECT COUNT(*) AS n FROM events WHERE event IN ('turn_end', 'session_start', 'onboarding_step')";
+  let spilled = 0;
+  for (const store of bulkStores().filter((name) => name !== "jcode-telemetry-bulk")) {
+    try {
+      spilled += queryDatabase(store, count)[0].n;
+    } catch {
+      console.error(`Could not check ${store} for spilled rows.`);
+    }
+  }
+  if (spilled > 0) {
+    console.error(`${spilled.toLocaleString("en-US")} turn_end, session_start and onboarding_step rows are in the bulk databases, not in the event counts below. User counts in prompt-users and the 24h tiers of dau include them through daily_active_users.`);
+  }
+}
+
+function queryDatabase(db, sql) {
+  const raw = execFileSync(
+    "npx",
+    // `--command=<sql>` rather than `--command <sql>`: dashboard files open with
+    // a `--` SQL comment, which yargs would otherwise parse as CLI flags.
+    ["wrangler", "d1", "execute", db, "--remote", "--json", `--command=${sql}`],
+    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  );
+
+  const start = raw.indexOf("[");
+  const result = start < 0 ? null : JSON.parse(raw.slice(start))[0];
+  if (result?.success === false || !Array.isArray(result?.results)) {
+    throw new Error("Expected a successful D1 dashboard result");
+  }
+  return result.results;
+}
+
+let results;
+if (values["current-prices"]) {
+  if (basename(file) !== "model-usage.sql") {
+    console.error("--current-prices supports model-usage.sql (v2) only");
+    process.exit(1);
+  }
+  const { currentModelUsage } = await import("./current-model-usage.mjs");
+  console.error("Current v2 list prices, previous UTC month and month to date. D1 read only.");
+  results = await currentModelUsage(queryRows);
+} else {
+  if (["model-usage.sql", "token-value.sql", "token-value-daily.sql"].includes(basename(file))) {
+    console.error("Stored D1 model_prices may be stale after a failed sync. For current v2 rates: npm run model-usage -- --current-prices");
+  }
+  results = queryRows(readFileSync(file, "utf8"));
+}
+
+if (values.json) {
   console.log(JSON.stringify(results, null, 2));
   process.exit(0);
 }

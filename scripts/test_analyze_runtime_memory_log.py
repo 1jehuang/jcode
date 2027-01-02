@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import sys
 import unittest
+from argparse import Namespace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 MODULE_PATH = Path(__file__).with_name("analyze_runtime_memory_log.py")
 SPEC = importlib.util.spec_from_file_location("runtime_memory_analyzer", MODULE_PATH)
@@ -69,6 +72,70 @@ def sample(
         sessions=sessions,
         totals=None,
     )
+
+
+class RuntimeMemoryLogFileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+
+    def test_days_selects_latest_dates_across_targets_and_formats(self) -> None:
+        old = self.root / "server-runtime-memory-2026-05-01.jsonl"
+        server = self.root / "server-runtime-memory-2026-05-02.gz.jsonl"
+        client = self.root / "client-runtime-memory-2026-05-02.jsonl"
+        latest = self.root / "client-runtime-memory-2026-05-03.gz.jsonl"
+        old.write_text('{"timestamp_ms":1}\n')
+        server.write_bytes(gzip.compress(b'{"timestamp_ms":2}\n'))
+        client.write_text('{"timestamp_ms":3,"process":{"os":{"pss_bytes":10}}}\n')
+        latest.write_bytes(gzip.compress(b'{"timestamp_ms":4,"process":{"os":{"pss_bytes":25}}}\n'))
+
+        args = Namespace(paths=[], log_dir=str(self.root), days=1)
+        self.assertEqual(analyzer.resolve_paths(args), [latest])
+        args.days = 2
+        paths = analyzer.resolve_paths(args)
+        self.assertEqual(paths, sorted([server, client, latest]))
+        samples = analyzer.load_samples(paths)
+        self.assertEqual([s.target for s in samples], ["server", "client", "client"])
+        summary = analyzer.summarize(samples, top_n=2, min_spike_bytes=1)
+        self.assertEqual(summary["targets"]["server"]["sample_count"], 1)
+        self.assertEqual(summary["targets"]["client"]["process"]["net_pss_growth_bytes"], 15)
+
+    def test_days_ignores_malformed_and_invalid_dates(self) -> None:
+        valid = self.root / "client-runtime-memory-2024-02-29.gz.jsonl"
+        valid.touch()
+        for suffix in ("foo", "2025-02-29.gz", "2026-1-01", "2026-W01-1"):
+            (self.root / f"server-runtime-memory-{suffix}.jsonl").touch()
+
+        args = Namespace(paths=[str(self.root)], log_dir=None, days=1)
+        self.assertEqual(analyzer.resolve_paths(args), [valid])
+
+    def test_explicit_archive_preserves_samples_and_line_numbers(self) -> None:
+        archive = self.root / "server-runtime-memory-2026-05-02.gz.jsonl"
+        archive.write_bytes(gzip.compress(b'\nnot-json\n{"timestamp_ms":3,"server":{"id":"old"}}'))
+        args = Namespace(paths=[str(archive)], log_dir=None, days=1)
+
+        self.assertEqual(analyzer.extract_log_date(archive), "2026-05-02")
+        paths = analyzer.resolve_paths(args)
+        self.assertEqual(paths, [archive])
+        (loaded,) = analyzer.load_samples(paths)
+        self.assertEqual((loaded.path, loaded.line_no, loaded.instance_id), (archive, 3, "old"))
+
+    def test_interrupted_publication_prefers_original_only_for_its_own_path(self) -> None:
+        original = self.root / "server-runtime-memory-2026-05-02.jsonl"
+        archive = original.with_suffix(".gz.jsonl")
+        original.write_text('{"timestamp_ms":1}\n{"timestamp_ms":2}\n')
+        archive.write_bytes(gzip.compress(b'{"timestamp_ms":1}\n'))
+        other = self.root / "other" / archive.name
+        other.parent.mkdir()
+        other.write_bytes(gzip.compress(b'{"timestamp_ms":3}\n'))
+
+        for inputs in ([self.root], [archive, original], [original, archive]):
+            with self.subTest(inputs=inputs):
+                args = Namespace(paths=[str(p) for p in [*inputs, other]], log_dir=None, days=None)
+                paths = analyzer.resolve_paths(args)
+                self.assertEqual(paths, sorted([original, other]))
+                self.assertEqual([s.timestamp_ms for s in analyzer.load_samples(paths)], [1, 2, 3])
 
 
 class RuntimeMemoryAnalyzerTests(unittest.TestCase):

@@ -104,6 +104,43 @@ fn api_key_login_replaces_stale_process_env_with_saved_file_key() {
 }
 
 #[test]
+fn jcode_subscription_device_login_follows_saved_key_rotations() {
+    use crate::subscription_catalog as account;
+    let _env = EnvGuard::new(&[
+        "JCODE_HOME",
+        "JCODE_API_KEY",
+        "JCODE_API_BASE",
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_INITIAL_PROVIDER_EXPLICIT",
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let save = |key| {
+        crate::provider_catalog::save_named_api_key(
+            account::JCODE_ENV_FILE,
+            account::JCODE_API_KEY_ENV,
+            key,
+        )
+        .unwrap()
+    };
+    save("approved");
+    crate::env::set_var("JCODE_API_KEY", "inherited");
+    let mut auth = AuthChanged::new("jcode");
+    auth.auth_method = Some(crate::protocol::AuthMethod::ProcessEnvPreseeded);
+    let _ = activate_auth_change(&AuthActivationRequest::new(None, Some(auth.clone())));
+    assert_eq!(account::configured_api_key().as_deref(), Some("inherited"));
+
+    auth.auth_method = Some(crate::protocol::AuthMethod::DeviceCode);
+    auth.credential_source = Some(crate::protocol::AuthCredentialSource::ApiKeyFile);
+    let _ = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
+    assert_eq!(account::configured_api_key().as_deref(), Some("approved"));
+    save("rotated");
+    assert_eq!(account::configured_api_key().as_deref(), Some("rotated"));
+}
+
+#[test]
 fn api_key_login_invalidates_auth_status_cached_before_activation() {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("sandbox");
     assert_eq!(
@@ -307,12 +344,51 @@ fn grok_build_login_selects_subscription_route_and_preserves_prefix() {
     let selected = provider_model_to_select_after_auth(&activation, Some("grok-4.6"), &routes);
     assert_eq!(selected.as_deref(), Some("grok-build:grok-4.6"));
     assert!(validate_catalog_invariants(&activation, selected.as_deref(), &routes).ok());
+    assert!(validate_catalog_invariants(&activation, Some("grok-4.6"), &routes).ok());
+    assert_eq!(
+        provider_model_to_select_after_auth(&activation, Some("grok-4.6"), &routes[1..]),
+        None
+    );
     for model in ["grok-4.6", "grok-build:grok-4.6"] {
         assert_eq!(
             activation.model_switch_request("OpenRouter", model),
             "grok-build:grok-4.6"
         );
     }
+}
+
+#[test]
+fn qualified_catalog_matches_only_the_exact_transport_and_model() {
+    let activation = AuthActivationResult {
+        provider_id: Some("ollama".into()),
+        ..Default::default()
+    };
+    let routes = [route(
+        "ollama:example:8b",
+        "Ollama",
+        "openai-compatible:ollama",
+        true,
+    )];
+    for (selected, expected) in [
+        ("example:8b", true),
+        ("ollama:example:8b", true),
+        ("example", false),
+        ("8b", false),
+        ("lmstudio:example:8b", false),
+    ] {
+        assert_eq!(
+            validate_catalog_invariants(&activation, Some(selected), &routes).ok(),
+            expected,
+            "{selected}"
+        );
+    }
+    let bare = route("example:8b", "Ollama", "openai-compatible:ollama", true);
+    assert!(!route_has_model(&bare, "8b"));
+    assert!(route_has_model(&bare, "ollama:example:8b"));
+    let pinned = route("shared", "OpenAI", "openai-oauth@work", true);
+    assert!(route_has_model(&pinned, "openai-oauth@work:shared"));
+    assert!(!route_has_model(&pinned, "openai-oauth@personal:shared"));
+    assert!(!route_has_model(&pinned, "openai-api:shared"));
 }
 
 #[test]

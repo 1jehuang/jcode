@@ -97,6 +97,20 @@ fn soft_interrupt_protocol_display_role(role: Option<StoredDisplayRole>) -> Opti
     })
 }
 
+fn soft_interrupt_blocks(content: &str, images: Vec<(String, String)>) -> Vec<ContentBlock> {
+    let mut blocks: Vec<_> = images
+        .into_iter()
+        .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
+        .collect();
+    if !content.is_empty() {
+        blocks.push(ContentBlock::Text {
+            text: content.to_owned(),
+            cache_control: None,
+        });
+    }
+    blocks
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
@@ -277,7 +291,7 @@ impl Agent {
         self.graceful_shutdown.fire();
     }
 
-    pub(super) fn is_graceful_shutdown(&self) -> bool {
+    pub(crate) fn is_graceful_shutdown(&self) -> bool {
         self.graceful_shutdown.is_set()
     }
 
@@ -357,12 +371,7 @@ impl Agent {
             "features": {
                 "memory_enabled": self.memory_enabled,
             },
-            "token_usage": {
-                "input": self.last_usage.input_tokens,
-                "output": self.last_usage.output_tokens,
-                "cache_read": self.last_usage.cache_read_input_tokens,
-                "cache_write": self.last_usage.cache_creation_input_tokens,
-            },
+            "token_usage": self.last_usage.debug_json(),
         })
     }
 
@@ -387,7 +396,7 @@ impl Agent {
             },
             "agent": {
                 "frozen_snapshots": frozen_snapshot_memory_profile(
-                    self.locked_tools.as_deref(),
+                    self.locked_tools.as_deref().map(Vec::as_slice),
                     self.agents_md_snapshot.0.as_ref(),
                     &self.prompt_skills_snapshot,
                 ),
@@ -396,12 +405,7 @@ impl Agent {
                 "disabled_tools_count": self.disabled_tools.len(),
                 "tool_call_ids": self.tool_call_ids.len(),
                 "tool_result_ids": self.tool_result_ids.len(),
-                "last_usage": {
-                    "input": self.last_usage.input_tokens,
-                    "output": self.last_usage.output_tokens,
-                    "cache_read": self.last_usage.cache_read_input_tokens,
-                    "cache_write": self.last_usage.cache_creation_input_tokens,
-                },
+                "last_usage": self.last_usage.debug_json(),
             }
         })
     }
@@ -489,16 +493,7 @@ impl Agent {
             }
             let content = parts.join("\n\n");
             parts.clear();
-            let mut blocks: Vec<ContentBlock> = std::mem::take(images)
-                .into_iter()
-                .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
-                .collect();
-            if !content.is_empty() {
-                blocks.push(ContentBlock::Text {
-                    text: content.clone(),
-                    cache_control: None,
-                });
-            }
+            let blocks = soft_interrupt_blocks(&content, std::mem::take(images));
             if matches!(
                 source,
                 SoftInterruptSource::User | SoftInterruptSource::JarvisUser
@@ -609,9 +604,11 @@ impl Agent {
     /// local loop had injected it, and return the client notification.
     pub(super) fn record_relayed_soft_interrupt(
         &mut self,
+        hosted: &crate::serverless_client::continuity::Tracking,
         content: String,
         display_role: Option<String>,
         client_ids: Vec<String>,
+        images: Vec<(String, String)>,
     ) -> ServerEvent {
         logging::info(&format!(
             "AGENT_SOFT_INTERRUPT_RELAYED session={} content_bytes={} client_ids={}",
@@ -625,12 +622,10 @@ impl Agent {
         }
         self.add_message_with_display_role(
             Role::User,
-            vec![ContentBlock::Text {
-                text: content.clone(),
-                cache_control: None,
-            }],
+            soft_interrupt_blocks(&content, images),
             role,
         );
+        hosted.record_interleave(&self.session, display_role.as_deref());
         self.persist_session_best_effort("relayed soft interrupt");
         ServerEvent::SoftInterruptInjected {
             content,

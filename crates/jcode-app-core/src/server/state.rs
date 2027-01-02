@@ -953,29 +953,20 @@ impl SessionControlHandle {
             self.session_id
         ));
         crate::mobile_push::mark_cancelled(&self.session_id);
-        self.stop_current_turn_signal.fire();
-        let active_turn_signals =
-            crate::turn_cancel_registry::active_turn_signals(&self.session_id);
-        let mut fired_active = 0usize;
-        for signal in &active_turn_signals {
-            if signal.same_instance(&self.stop_current_turn_signal) {
-                continue;
-            }
-            signal.fire();
-            fired_active += 1;
-        }
+        let mut signals = crate::turn_cancel_registry::active_turn_signals(&self.session_id);
+        let registered = signals.len();
+        signals.retain(|s| !s.same_instance(&self.stop_current_turn_signal));
+        let fired_active = signals.len();
+        signals.push(self.stop_current_turn_signal.clone());
+        // Capture remote ownership before a local wake can drop the stream.
+        // Losing the mobile connection alone does not fire either path.
+        crate::turn_cancel_registry::remote::fire_with_signals(&self.session_id, &signals);
         if fired_active > 0 {
             crate::logging::info(&format!(
                 "SESSION_CANCEL_ACTIVE_TURN_SIGNALS_FIRED session={} fired={} registered={}",
-                self.session_id,
-                fired_active,
-                active_turn_signals.len()
+                self.session_id, fired_active, registered
             ));
         }
-        // Signal locally before callbacks: a remote request registering during
-        // Stop can observe the signal even if it missed the callback snapshot.
-        // Losing the mobile connection alone does not fire either path.
-        crate::turn_cancel_registry::remote::fire(&self.session_id);
         self.stop_current_turn_signal.epoch()
     }
 

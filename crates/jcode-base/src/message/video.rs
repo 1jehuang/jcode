@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::Path, sync::Arc};
 
 mod decoder;
+pub use jcode_provider_core::recovery::PreviewUnavailable;
 
 /// Media decoding belongs to the submitting client, never the shared gateway.
 /// The request holds only the reader for this turn, not a process-wide cache.
@@ -28,7 +29,12 @@ impl Reader for Local {
         let bytes = decode(mime, data)?;
         if let Some(call) = call {
             return match decoder::read(&bytes, call).await {
-                Err(err) if !decoder::dependency_error(&err) => Ok(Value::String(err.to_string())),
+                // Only a read accepts a diagnostic receipt. A metadata result
+                // must contain real measurements, never prose or placeholders.
+                Err(err) if !decoder::dependency_error(&err) => {
+                    ensure!(call["type"] == "video_read_call", METADATA_ERROR);
+                    Ok(Value::String(err.to_string()))
+                }
                 result => result,
             };
         }
@@ -40,9 +46,30 @@ impl Reader for Local {
     }
 }
 
+pub const METADATA_ERROR: &str = "Could not read video metadata on the submitting device. Check the file, try an H.264 MP4, or remove the attachment.";
+
+/// Verify the exact inline shape at both the worker and provider boundaries.
+/// Older submitting clients may return a decoder diagnostic instead.
+pub fn valid_metadata(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| fields.len() == 5)
+        && value["has_audio"].is_boolean()
+        && ["width", "height"].iter().all(|key| {
+            value[*key]
+                .as_u64()
+                .is_some_and(|n| (1..=4096).contains(&n))
+        })
+        && ["duration_seconds", "source_fps"].iter().all(|key| {
+            value[*key]
+                .as_f64()
+                .is_some_and(|n| n.is_finite() && n > 0.0)
+        })
+}
+
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// A display notice, not an assistant message. Also used to label model input.
 pub const PREVIEW: &str = "Codex video preview: sampled frames only, without audio";
+/// Keep omission independent: another clip in the same request may have worked.
+pub const PREVIEW_OMITTED: &str = "Jcode couldn't decode an optional video preview. Continuing without it. For visual review, share still frames or an H.264 MP4.";
 const OVERSIZE: &str = "Video exceeds 16 MiB. Trim or compress it before attaching.";
 
 /// The native Responses model family with client-executed video reads.

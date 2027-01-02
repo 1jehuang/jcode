@@ -786,6 +786,28 @@ fn snapshot_round_trips_through_json() {
 }
 
 #[test]
+fn split_keeps_inherited_work_quiet_but_continues_a_new_plan() {
+    let mut parent = snapshot(vec![todo("parent work", "in_progress")]);
+    parent.goals.push(TodoGoal {
+        delivery_state: Some(DeliveryState::Undelivered),
+        ..Default::default()
+    });
+    let policy = FollowUpPolicy::for_split(true, parent.clone());
+    let mut restored: FollowUpPolicy = serde_json::from_value(serde_json::json!(policy)).unwrap();
+    restored.set_gate_digest_enabled(true);
+    parent.long_session_review_due = true;
+    assert_eq!(
+        restored.decide_after_turn(&parent, true),
+        Decision::default()
+    );
+    let child = snapshot(vec![todo("child work", "pending")]);
+    let poke = restored.decide_after_turn(&child, true).follow_up.unwrap();
+    assert_eq!(poke.kind, FollowUpKind::IncompleteTodos);
+    assert!(poke.message.contains("child work"));
+    assert!(!poke.message.contains("parent work"));
+}
+
+#[test]
 fn delivered_final_latches_completion_without_requesting_another_response() {
     let mut policy = FollowUpPolicy::new(true);
     let mut state = snapshot(vec![done("ship", ConfidenceState::Verified)]);

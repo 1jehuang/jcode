@@ -325,7 +325,27 @@ pub fn persist_account_credentials(
     ] {
         provider_catalog::save_env_value_to_env_file(key, JCODE_ENV_FILE, value)?;
     }
-    ensure_account_credential_permissions()
+    ensure_account_credential_permissions()?;
+    // Device approval checks the issued key directly. Make the next request
+    // use that same login, not an older value inherited from the shell. Don't
+    // copy the secret into the process overlay: the file can rotate again.
+    crate::env::remove_var(JCODE_API_KEY_ENV);
+    Ok(())
+}
+
+/// A status response can arrive after another login, or describe an explicit
+/// environment override. Neither is authority to erase a different saved key.
+/// Never automatically retry a rejected request under a different account.
+pub fn clear_rejected_account_credentials(rejected: &str) -> anyhow::Result<bool> {
+    if configured_api_key().as_deref() != Some(rejected)
+        || provider_catalog::load_env_value_from_config_file(JCODE_API_KEY_ENV, JCODE_ENV_FILE)
+            .as_deref()
+            != Some(rejected)
+    {
+        return Ok(false);
+    }
+    clear_account_credentials()?;
+    Ok(true)
 }
 
 /// Remove the local account credential and cached account identity/tier. The
@@ -403,6 +423,9 @@ pub fn apply_runtime_env() {
     crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", JCODE_CACHE_NAMESPACE);
     crate::env::set_var("JCODE_OPENROUTER_PROVIDER_FEATURES", "0");
     crate::env::set_var("JCODE_OPENROUTER_TRANSPORT_STATE", "jcode-subscription");
+    crate::env::remove_var("JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER");
+    crate::env::remove_var("JCODE_OPENROUTER_AUTH_HEADER");
+    crate::env::remove_var("JCODE_OPENROUTER_AUTH_HEADER_NAME");
     crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
     crate::env::remove_var("JCODE_OPENROUTER_PROVIDER");
     crate::env::remove_var("JCODE_OPENROUTER_NO_FALLBACK");

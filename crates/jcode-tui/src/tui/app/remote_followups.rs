@@ -91,6 +91,10 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if server_events::hold_for_hosted_receipt(app, remote) {
+        return;
+    }
+
     if app.dispatch_local_resume(remote).await {
         return;
     }
@@ -208,6 +212,9 @@ pub(in super::super) async fn process_remote_followups(
         app.clear_visible_turn_started();
         app.replay_processing_started_ms = None;
         app.replay_elapsed_override = None;
+        if server_events::hold_for_hosted_receipt(app, remote) {
+            return;
+        }
     }
 
     if app.submit_input_on_startup && !app.is_processing {
@@ -323,6 +330,9 @@ pub(in super::super) async fn process_remote_followups(
                 .await
             {
                 Err(e) => {
+                    if app.hosted_input_guard() {
+                        app.hold_hosted_input(msg_clone, images_clone);
+                    }
                     app.push_display_message(DisplayMessage::error(format!(
                         "Failed to queue soft interrupt: {}",
                         e
@@ -364,6 +374,9 @@ pub(in super::super) async fn process_remote_followups(
                 title: None,
                 tool_data: None,
             });
+            let review = app
+                .hosted_input_guard()
+                .then(|| (interleave_msg.clone(), interleave_images.clone()));
             if let Err(e) = begin_remote_send(
                 app,
                 remote,
@@ -376,6 +389,9 @@ pub(in super::super) async fn process_remote_followups(
             )
             .await
             {
+                if let Some((text, images)) = review {
+                    app.hold_hosted_input(text, images);
+                }
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to send message: {}",
                     e
@@ -421,6 +437,11 @@ pub(in super::super) async fn process_remote_followups(
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                app.hold_hosted_input(combined, images);
+                app.cloud_recovery_auto_pending = false;
+                return;
+            }
             // Do not drop a dequeued follow-up whose send never reached the
             // server (issue #391); restore it for redispatch after reconnect.
             crate::logging::error(
@@ -453,6 +474,11 @@ pub(in super::super) async fn process_remote_followups(
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                app.cloud_recovery_auto_pending = false;
+                app.set_status_notice("Continuation delivery unconfirmed. Not retrying.");
+                return;
+            }
             crate::logging::error(
                 "Failed to send hidden continuation reminder; restoring it to the queue",
             );
@@ -490,7 +516,7 @@ async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnec
     let command = app.queued_commands.remove(0);
     crate::logging::info(&format!("Running queued command: {}", command));
     let draft = input::swap_in_queued_command(app, command.clone());
-    let result = key_handling::submit_remote_enter_input(app, remote).await;
+    let result = key_handling::submit_remote_enter_input(app, remote, false).await;
     input::restore_composer_draft(app, draft);
     if let Err(error) = result {
         app.push_display_message(DisplayMessage::error(format!(

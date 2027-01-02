@@ -211,6 +211,26 @@ fn failed_upload_progress_never_reuses_an_unuploaded_prefix() {
 }
 
 #[test]
+fn inline_video_bytes_and_mime_invalidate_warm_prefix() {
+    use base64::Engine;
+    let clip = |mime: &str, tail: u8| ContentBlock::Video {
+        media_type: mime.into(),
+        data: base64::engine::general_purpose::STANDARD
+            .encode([0, 0, 0, 9, b'f', b't', b'y', b'p', tail]),
+    };
+    let mut session = Session::create_with_id("video-cache".into(), None, None);
+    session.add_message(Role::User, vec![clip("video/mp4", 1)]);
+    let mut cache = PrefixCache::default();
+    for video in [clip("video/mp4", 2), clip("video/quicktime", 2)] {
+        let ack = progress(&session);
+        assert!(cache.messages(&session, &ack).0.is_empty());
+        session.messages[0].content = vec![video].into();
+        assert_ne!(progress(&session).fingerprint, ack.fingerprint);
+        check(&mut cache, &session, &ack);
+    }
+}
+
+#[test]
 fn real_inline_image_replacement_invalidates_cached_prefix() {
     use base64::Engine;
     let image = |pixel: u8| {

@@ -8,7 +8,6 @@ use super::{
 };
 use crate::ambient_runner::AmbientRunnerHandle;
 use crate::gateway::GatewayClient;
-use crate::protocol::ServerEvent;
 use crate::provider::Provider;
 use crate::transport::{Listener, Stream};
 use jcode_agent_runtime::InterruptSignal;
@@ -89,7 +88,6 @@ fn log_task_completion(result: Result<(), tokio::task::JoinError>) {
 #[derive(Clone)]
 pub(super) struct ServerRuntime {
     sessions: crate::server::SessionAgents,
-    event_tx: broadcast::Sender<ServerEvent>,
     provider: Arc<dyn Provider>,
     is_processing: Arc<RwLock<bool>>,
     session_id: Arc<RwLock<String>>,
@@ -122,7 +120,6 @@ impl ServerRuntime {
     pub(super) fn from_server(server: &super::Server) -> Self {
         Self {
             sessions: Arc::clone(&server.sessions),
-            event_tx: server.event_tx.clone(),
             provider: Arc::clone(&server.provider),
             is_processing: Arc::clone(&server.is_processing),
             session_id: Arc::clone(&server.session_id),
@@ -343,7 +340,6 @@ impl ServerRuntime {
                 handle_client(
                     stream,
                     Arc::clone(&self.sessions),
-                    self.event_tx.clone(),
                     Arc::clone(&self.provider),
                     Arc::clone(&self.is_processing),
                     Arc::clone(&self.session_id),

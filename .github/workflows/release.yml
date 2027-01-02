@@ -146,9 +146,8 @@ jobs:
           fi
           gh release edit "${RELEASE_TAG}" --notes-file release_notes.md
 
-  # Exact-commit CI runs concurrently with the platform builds. Builds only
-  # stage assets on a hidden draft. Publication (the finalize job) requires
-  # this gate, so overlapping it saves the full CI wall time per release.
+  # Independently verify the exact-commit run alongside the draft builds.
+  # The finalize job requires this gate, even if the tag was already checked.
   ci-gate:
     name: Require exact-commit CI
     needs: create-release
