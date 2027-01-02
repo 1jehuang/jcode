@@ -57,6 +57,67 @@ fn run_search(home: &Path, query: &str, options: &SearchOptions) -> Vec<SearchRe
 }
 
 #[test]
+fn warmup_can_defer_external_indexes_until_search() {
+    with_temp_home(|home| {
+        save_test_session("warmup-native", vec![(Role::User, vec![text("native")])]);
+        let external_sources = [
+            ("claude", ".claude/projects/demo"),
+            ("codex", ".codex/sessions"),
+            ("pi", ".pi/agent/sessions"),
+            ("cursor", ".cursor/projects/demo"),
+        ];
+        for (_, root) in external_sources {
+            let dir = home.join("external").join(root);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("warmup-external.jsonl"),
+                json!({
+                    "type": "user",
+                    "uuid": "warmup-message",
+                    "message": {"role": "user", "content": "external warmup needle"}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let config: crate::config::Config =
+            toml::from_str("[server]\nexternal_session_index_warmup = false\n").unwrap();
+        warm_recent_indexes(config.server.external_session_index_warmup);
+
+        let cache = home.join("cache");
+        assert!(cache.join("session_search_jcode_index_v2.bin").exists());
+        for (source, _) in external_sources {
+            assert!(
+                !cache
+                    .join(format!("session_search_{source}_index_v2.bin"))
+                    .exists(),
+                "{source} must not be indexed during startup"
+            );
+        }
+
+        // The opt-out defers the work; it does not disable explicit searches.
+        let mut options = SearchOptions::for_test("current-session");
+        options.source_filter = Some("claude".to_string());
+        let report = run_report(home, "external warmup needle", &options);
+        assert!(report.results.iter().any(|result| result.source == "claude"
+            && result.kind == SearchResultKind::Message
+            && result.snippet.contains("external warmup needle")));
+        assert!(cache.join("session_search_claude_index_v2.bin").exists());
+
+        // Existing configs still warm all four external sources by default.
+        let default_config: crate::config::Config = toml::from_str("[server]\n").unwrap();
+        warm_recent_indexes(default_config.server.external_session_index_warmup);
+        for (source, _) in external_sources {
+            assert!(
+                cache
+                    .join(format!("session_search_{source}_index_v2.bin"))
+                    .exists()
+            );
+        }
+    });
+}
+
+#[test]
 fn token_overlap_matches_when_exact_phrase_is_absent() {
     with_temp_home(|home| {
         save_test_session(
