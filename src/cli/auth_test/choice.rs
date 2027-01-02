@@ -631,6 +631,24 @@ mod auth_tool_smoke_tests {
     }
 
     #[test]
+    fn flag_skipped_smoke_is_not_saved_as_passed() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut report = AuthTestProviderReport::new_generic("openrouter".into(), Vec::new());
+        report.push_step("credential_probe", true, "Loaded.");
+        for kind in [AuthTestSmokeKind::Provider, AuthTestSmokeKind::Tool] {
+            report.push_step(kind.step_name(), true, kind.skipped_by_flag_detail());
+            assert_eq!(
+                auth_test_step_stage("smoke", report.steps.last().unwrap()).status,
+                crate::live_tests::LiveVerificationStageStatus::Skipped
+            );
+        }
+        persist_auth_test_report(&report, None);
+        let saved = crate::auth::validation::get("openrouter").unwrap();
+        assert!(saved.success);
+        assert_eq!((saved.provider_smoke_ok, saved.tool_smoke_ok), (None, None));
+    }
+
+    #[test]
     fn auth_test_tool_smoke_validation_accepts_real_successful_loop() {
         validate_auth_test_tool_smoke_transcript(&valid_tool_transcript(), "AUTH_TEST_OK")
             .expect("valid tool smoke transcript");

@@ -677,6 +677,8 @@ fn persist_auth_test_report(report: &AuthTestProviderReport, model: Option<&str>
     let step_map = report
         .steps
         .iter()
+        // A skipped step proves nothing: save it as not run.
+        .filter(|step| !auth_test_step_is_skipped(step))
         .map(|step| (step.name.as_str(), step.ok))
         .collect::<HashMap<_, _>>();
     let summary = report
@@ -733,8 +735,10 @@ fn persist_auth_test_live_verification_event(
                 ));
             }
             "provider_smoke" => {
-                capabilities.push("provider_smoke");
-                capabilities.push("non_streaming_chat_completion");
+                if !auth_test_step_is_skipped(step) {
+                    capabilities.push("provider_smoke");
+                    capabilities.push("non_streaming_chat_completion");
+                }
                 expected.push(crate::live_tests::checkpoints::NON_STREAMING_CHAT_COMPLETION);
                 stages.push(auth_test_step_stage(
                     crate::live_tests::checkpoints::NON_STREAMING_CHAT_COMPLETION,
@@ -847,7 +851,8 @@ fn auth_test_step_stage(
 }
 
 fn auth_test_step_is_skipped(step: &AuthTestStepReport) -> bool {
-    step.detail.trim_start().starts_with("Skipped:")
+    // "Skipped: <reason>" or "Skipped by --no-smoke.", see `AuthTestSmokeKind`.
+    step.detail.trim_start().starts_with("Skipped")
 }
 
 fn auth_test_tool_derived_stage(
