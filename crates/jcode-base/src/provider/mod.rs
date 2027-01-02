@@ -2109,7 +2109,23 @@ impl Provider for MultiProvider {
     }
 
     fn oauth_account_label(&self) -> Option<String> {
+        // An external runtime (cursor-acp) owns completion dispatch, so the
+        // dual-auth slot's saved account is not the session's account. Reporting
+        // it wrote `claude-oauth@<label>` as the route after `/model
+        // cursor-acp:<id>`, and resume then sent the ACP model to Anthropic.
+        if self.active_external_provider().is_some() {
+            return None;
+        }
         self.selected_account_for_provider(self.active_provider())
+    }
+
+    fn active_route_api_method(&self) -> Option<String> {
+        // The external route key is the credential route, so a model switch
+        // records `cursor-acp` instead of the stale built-in provider.
+        if let Some(external_key) = self.active_external_provider() {
+            return Some(external_key);
+        }
+        None
     }
 
     fn serving_oauth_account_label(&self) -> Option<String> {
