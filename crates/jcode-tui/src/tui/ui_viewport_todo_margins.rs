@@ -55,6 +55,12 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
     // Clone and animate only the visible slice of the immutable card. A long
     // plan can have thousands of lanes but the collapsed band shows at most 12.
     let budget = ((viewport_height as usize) / 3).clamp(2, 12);
+    let control_line = |label: String| {
+        super::super::truncate_line_with_ellipsis_to_width(
+            &Line::from(Span::styled(label, Style::default().fg(dim_color()))),
+            usize::from(width),
+        )
+    };
     let (mut lines, control) = project_pinned_todo_card(
         payload,
         diff_mode,
@@ -66,6 +72,8 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
             }
             let total = rows.len();
             if expanded {
+                // Expanded bands get a larger budget but stay bounded so a long plan
+                // cannot swallow the transcript. Overflow scrolls with the wheel.
                 let expanded_budget = ((viewport_height as usize) * 2 / 3).max(budget);
                 let window = expanded_budget.saturating_sub(1).max(1);
                 let max_offset = total.saturating_sub(window);
@@ -81,19 +89,15 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
                 } else {
                     "  ▴ Collapse todos".to_string()
                 };
-                let mut lines = vec![Line::from(Span::styled(
-                    label,
-                    Style::default().fg(dim_color()),
-                ))];
-                lines.extend_from_slice(&rows[offset..(offset + window).min(total)]);
-                (lines, Some(0))
+                // The collapse control is the band's footer, below the visible rows.
+                let mut lines = rows[offset..(offset + window).min(total)].to_vec();
+                let footer = lines.len();
+                lines.push(control_line(label));
+                (lines, Some(footer))
             } else if total > budget {
                 let shown = budget - 1;
                 let mut lines = rows[..shown].to_vec();
-                lines.push(Line::from(Span::styled(
-                    format!("  … +{} more (todo)", total - shown),
-                    Style::default().fg(dim_color()),
-                )));
+                lines.push(control_line(format!("  … +{} more (todo)", total - shown)));
                 (lines, Some(shown))
             } else {
                 (rows.to_vec(), None)
@@ -275,6 +279,10 @@ mod pinned_todo_projection_tests {
                     for expanded in [false, true] {
                         let (lines, _) =
                             pinned_todo_band_lines_for_payload(payload, expanded, diff, width, 3);
+                        assert!(
+                            lines.iter().all(|line| line.width() <= usize::from(width)),
+                            "width={width}, expanded={expanded}: {lines:?}"
+                        );
                         assert_eq!(
                             visible,
                             !lines.is_empty(),
@@ -389,4 +397,52 @@ mod pinned_todo_projection_tests {
             }
         }
     }
+}
+
+pub(super) fn publish_pinned_todo_geometry(
+    text_area: Rect,
+    viewport: Rect,
+    preview_rows: u16,
+    band_rows: u16,
+    more_line: Option<usize>,
+) {
+    publish_pinned_todo_scroll((band_rows > 0).then(|| {
+        Rect {
+            x: text_area.x,
+            y: viewport.y.saturating_add(preview_rows),
+            width: text_area.width,
+            height: band_rows,
+        }
+        .intersection(text_area)
+    }));
+    set_pinned_todo_more_area(more_line.map(|line| {
+        Rect {
+            x: text_area.x,
+            y: viewport
+                .y
+                .saturating_add(preview_rows)
+                .saturating_add(line as u16),
+            width: text_area.width,
+            height: 1,
+        }
+    }));
+}
+
+/// The footer bounds the todo body before any appended live-status row.
+pub(crate) fn pinned_todo_card_area() -> Option<Rect> {
+    let more = pinned_todo_more_area()?;
+    let band = pinned_todo_band_area().unwrap_or(more);
+    let area = Rect {
+        x: more.x,
+        y: band.y,
+        width: more.width,
+        height: more.bottom().saturating_sub(band.y),
+    }
+    .intersection(band);
+    (!area.is_empty()).then_some(area)
+}
+
+pub(crate) fn clear_pinned_todo_hit_areas() {
+    set_pinned_todo_band_area(None);
+    set_pinned_todo_more_area(None);
 }
