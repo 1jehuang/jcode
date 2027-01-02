@@ -139,6 +139,25 @@ class RuntimeMemoryLogFileTests(unittest.TestCase):
 
 
 class RuntimeMemoryAnalyzerTests(unittest.TestCase):
+    def test_load_samples_skips_json_lines_that_are_not_objects(self) -> None:
+        import tempfile
+
+        payload = "\n".join(
+            [
+                "[1]",
+                "3",
+                "null",
+                "\"text\"",
+                '{"timestamp_ms": 5, "server": {"id": "server"}, "process": {}}',
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "server-runtime-memory-test.jsonl"
+            path.write_text(payload)
+            samples = analyzer.load_samples([path])
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0].timestamp_ms, 5)
+
     def test_latest_instance_filter_prevents_cross_reload_spikes(self) -> None:
         samples = [
             sample(timestamp_ms=1, instance_id="old", pss_mb=1800, allocated_mb=1700),
