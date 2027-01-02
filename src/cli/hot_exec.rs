@@ -270,10 +270,11 @@ pub fn hot_update(session_id: &str) -> Result<()> {
                     return Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err));
                 }
                 Err(e) => {
-                    super::output::print_centered(&format!(
+                    let message = format!(
                         "✗ Download failed: {}",
                         update::summarize_update_error(&format!("{:#}", e))
-                    ));
+                    );
+                    eprintln!("{}", crate::output_style::terminal_text(&message));
                 }
             }
         }
@@ -287,10 +288,11 @@ pub fn hot_update(session_id: &str) -> Result<()> {
             ));
         }
         Err(e) => {
-            super::output::print_centered(&format!(
+            let message = format!(
                 "✗ Update check failed: {}",
                 update::summarize_update_error(&format!("{:#}", e))
-            ));
+            );
+            eprintln!("{}", crate::output_style::terminal_text(&message));
         }
     }
 
