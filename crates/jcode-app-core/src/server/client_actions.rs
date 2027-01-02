@@ -4,8 +4,8 @@ use super::client_lifecycle::process_reserved_message_streaming_mpsc;
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmMember, SwarmState,
     VersionedPlan, broadcast_swarm_status, fanout_session_event, persist_swarm_state_for,
-    queue_soft_interrupt_for_session, remove_session_channel_subscriptions,
-    remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
+    remove_session_channel_subscriptions, remove_session_from_swarm, swarm_id_for_session,
+    truncate_detail, update_member_status,
 };
 use crate::agent::Agent;
 use crate::protocol::{FeatureToggle, NotificationType, ServerEvent};
@@ -109,7 +109,7 @@ pub(super) async fn handle_notify_session(
     let queued_interrupt = if ran_immediately {
         false
     } else {
-        queue_soft_interrupt_for_session(
+        super::soft_interrupt_queue::queue_soft_interrupt_delivered_for_session(
             &session_id,
             message.clone(),
             false,

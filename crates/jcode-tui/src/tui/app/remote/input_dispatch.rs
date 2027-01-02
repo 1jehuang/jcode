@@ -184,6 +184,7 @@ pub(in crate::tui::app) fn restore_prepared_remote_input(
     app.input = prepared.recovery_text().to_owned();
     app.cursor_pos = app.input.len();
     app.pending_images = prepared.images;
+    app.file_chips = prepared.file_chips;
 }
 
 pub(in crate::tui::app) fn history_matches_pending_startup_prompt(app: &App) -> bool {
@@ -317,6 +318,7 @@ pub(super) async fn submit_with_receipt_check(
     // Remember the typed prompt so we can restore it to the input box if this turn
     // fails (e.g. "token refresh needed"), instead of dropping it.
     app.last_submitted_input = Some(prepared.recovery_text().to_owned());
+    app.last_submitted_file_chips = Some(prepared.file_chips.clone());
     app.automatic_failover_targets.clear();
     app.automatic_failover_stopped = false;
     let echo_index = app.display_messages().len();
@@ -355,6 +357,7 @@ pub(super) async fn submit_with_receipt_check(
             system_reminder: None,
             auto_retry: false,
             retry_attempts: 0,
+            file_chips: prepared.file_chips,
         });
         app.push_display_message(DisplayMessage::error(format!(
             "Failed to send message: {error}"
@@ -458,6 +461,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
             raw_input: prepared.raw_input,
             expanded: expanded_prompt,
             images: prepared.images,
+            file_chips: prepared.file_chips,
         },
     )
     .await
@@ -490,6 +494,7 @@ pub(in crate::tui::app) async fn route_prepared_input_to_new_remote_session(
                     raw_input: prepared.raw_input,
                     expanded: prompt.content,
                     images: prompt.images,
+                    file_chips: prepared.file_chips,
                 });
             app.pending_split_model_override = None;
             app.pending_split_provider_key_override = None;
@@ -512,6 +517,7 @@ pub(in crate::tui::app) async fn route_prepared_input_to_new_remote_session(
                 raw_input: prepared.raw_input,
                 expanded: prompt.content,
                 images: prompt.images,
+                file_chips: prepared.file_chips,
             });
         app.pending_split_model_override = None;
         app.pending_split_provider_key_override = None;
@@ -748,8 +754,12 @@ pub(in crate::tui::app) fn apply_transcript_event(
     app.follow_chat_bottom_for_typing();
 }
 
-/// Composer state set aside while a voice transcript is sent as its own
-/// prompt, so text the user already typed is neither sent nor lost.
+// Composer state set aside while a voice transcript is sent as its own
+// prompt, so text the user already typed is neither sent nor lost.
+// `ComposerDraft::swap` carries the chips with the draft: the voice
+// submission path expands and consumes chips from the composer, so they
+// must be stashed with the rest of the draft or a restore would bring
+// back chip-less text.
 fn stash_draft_for_voice(app: &mut App, transcript: &str) -> input::ComposerDraft {
     let mut stash = input::ComposerDraft::default();
     stash.swap(app);
@@ -765,6 +775,10 @@ fn restore_draft_after_voice(app: &mut App, mut stash: input::ComposerDraft) {
         return;
     }
     stash.swap(app);
+    // reset_tab_completion prunes chips against the current input text, which
+    // at this point is still the voice transcript. The swap above restored
+    // the chips alongside the draft text they belong to, so run the prune
+    // only after they are back in place.
     app.reset_tab_completion();
     app.sync_model_picker_preview_from_input();
 }
@@ -886,6 +900,7 @@ mod ssh_slash_tests {
                         raw_input: command.to_string(),
                         expanded: command.to_string(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await
@@ -915,6 +930,7 @@ mod ssh_slash_tests {
                     raw_input: "/local".to_string(),
                     expanded: "/local".to_string(),
                     images: images.clone(),
+                    file_chips: Vec::new(),
                 },
             )
             .await
@@ -1008,6 +1024,7 @@ mod ssh_slash_tests {
                         raw_input: input.into(),
                         expanded: input.into(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await
@@ -1056,6 +1073,7 @@ mod ssh_slash_tests {
                         raw_input: command.to_string(),
                         expanded: command.to_string(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await
@@ -1084,6 +1102,7 @@ mod ssh_slash_tests {
                         raw_input: command.to_string(),
                         expanded: command.to_string(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await

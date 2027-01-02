@@ -135,6 +135,7 @@ fn repeated_update_hints_cannot_strand_a_prompt_before_history() {
                 raw_input: "continue safely".into(),
                 expanded: "continue safely".into(),
                 images: vec![],
+                file_chips: Vec::new(),
             },
         ))
         .unwrap();

@@ -839,8 +839,11 @@ fn notification_spans_include_recent_flicker_warning_and_log_hint() {
         rendered.contains("logs:"),
         "expected log hint in notification line, got: {rendered}"
     );
+    let alt_label = crate::tui::ui::viewport::copy_badge_alt_label();
+    assert!(!alt_label.is_empty(), "copy badge label must not be empty");
+    let badge = format!("[{alt_label}⇧Z]");
     assert!(
-        rendered.contains("[Alt⇧Z]"),
+        rendered.contains(&badge),
         "expected copy badge in notification line, got: {rendered}"
     );
 

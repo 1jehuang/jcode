@@ -396,7 +396,7 @@ pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'stat
     if command_suggestions_active(app, &app.command_suggestions()) {
         return None;
     }
-    let mode = composer_mode(input_text, app.is_remote_mode());
+    let mode = composer_mode(input_text, app.cursor_pos(), app.is_remote_mode());
     if let Some(hint) = shell_mode_hint(mode) {
         return Some((hint, shell_mode_color()));
     }
@@ -417,7 +417,7 @@ pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option
     {
         return None;
     }
-    if composer_mode(app.input(), app.is_remote_mode()).is_shell() {
+    if composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode()).is_shell() {
         return None;
     }
     Some(if app.queue_mode() {
@@ -460,17 +460,27 @@ pub(in super::super) fn draw_input(
         Some((masked, pos)) => (masked.as_str(), *pos),
         None => (input_text, cursor_pos),
     };
-    let (all_lines, cursor_line, cursor_col) = wrap_input_text_with_ghost(
-        display_input_text,
-        display_cursor_pos,
-        line_width,
-        &num_str,
-        prompt_char,
-        caret_color,
-        prompt_len,
-        &|kind, number| app.input_has_attachment(kind, number),
-        voice_ghost(voice_preview.as_ref()),
-    );
+    let (all_lines, cursor_line, cursor_col) = {
+        let chips = app.file_chips();
+        wrap_input_text_with_ghost(
+            display_input_text,
+            display_cursor_pos,
+            line_width,
+            &num_str,
+            prompt_char,
+            caret_color,
+            prompt_len,
+            &|kind, number| app.input_has_attachment(kind, number),
+            voice_ghost(voice_preview.as_ref()),
+            chips,
+        )
+    };
+
+    // Highlight confirmed @file paths with a distinct chip style (background
+    // color + bold) to visually separate them from plain text. Styling is
+    // applied inside the wrapper against char positions of the pre-wrap
+    // input, so a chip path split across two wrapped rows stays highlighted
+    // on both fragments (greptile: wrapped attachments look unattached).
 
     let mut lines: Vec<Line> = Vec::new();
     let mut hint_shown = false;

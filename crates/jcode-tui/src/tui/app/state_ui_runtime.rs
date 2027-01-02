@@ -516,6 +516,10 @@ impl App {
             (Some(draft), true) => (draft, "📋 Swapped input with stash"),
             (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
         };
+        // Chips travel with their own text inside the draft: reset_tab_completion
+        // prunes against whatever is in the composer, so pruning the outgoing
+        // draft against the incoming text would strip its attachments
+        // (greptile: swapped drafts lose attachments).
         draft.swap(self);
         self.stashed_input = stash.then_some(draft);
         self.reset_tab_completion();

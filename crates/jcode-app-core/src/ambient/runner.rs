@@ -400,11 +400,16 @@ impl AmbientRunnerHandle {
             registry.register_selfdev_tools().await;
         }
 
+        // The failed live notify persisted its copy for a reconnect backstop.
+        // This resume delivers the reminder itself, so take the copy now:
+        // restore_session would otherwise queue it and run it a second time.
+        let reminder = ambient::format_scheduled_session_message(item);
+        drop_persisted_scheduled_reminder(session_id, &reminder);
+
         let mut agent = Agent::new(cycle_provider, registry);
         agent.set_debug(session.is_debug);
         agent.restore_session(session_id)?;
 
-        let reminder = ambient::format_scheduled_session_message(item);
         let _ = agent
             .run_once_capture_with_display_role(
                 &reminder,
@@ -1106,6 +1111,19 @@ impl AmbientRunnerHandle {
 enum VisibleCycleOutcome {
     Completed(Box<AmbientCycleResult>),
     FallBackHeadless,
+}
+
+/// Drop the persisted copy of a scheduled reminder that this headless resume is
+/// about to deliver itself, so `restore_session` does not queue it again. Other
+/// pending interrupts are preserved, and the store is only replaced once the new
+/// file is written, so a failed write keeps the old contents.
+fn drop_persisted_scheduled_reminder(session_id: &str, reminder: &str) {
+    if let Err(err) = crate::soft_interrupt_store::remove_by_content(session_id, reminder) {
+        logging::warn(&format!(
+            "Ambient runner: failed to drop the persisted reminder for {}: {}",
+            session_id, err
+        ));
+    }
 }
 
 // ---------------------------------------------------------------------------
