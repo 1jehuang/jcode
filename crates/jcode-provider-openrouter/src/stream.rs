@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bytes::Bytes;
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use jcode_message_types::StreamEvent;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -85,7 +85,7 @@ impl OpenRouterStream {
         provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     ) -> Self {
         Self {
-            inner: Box::pin(stream),
+            inner: Box::pin(stream.fuse()),
             buffer: String::new(),
             utf8: jcode_core::util::Utf8StreamDecoder::new(),
             partial_json: None,
@@ -278,6 +278,9 @@ impl OpenRouterStream {
     fn parse_next_event(&mut self) -> Option<StreamEvent> {
         if let Some(event) = self.pending.pop_front() {
             return Some(event);
+        }
+        if self.message_end_emitted {
+            return None;
         }
 
         while let Some(event_str) = take_sse_event(&mut self.buffer) {
@@ -584,6 +587,9 @@ impl Stream for OpenRouterStream {
                 return Poll::Ready(Some(Ok(event)));
             }
 
+            if self.message_end_emitted {
+                return Poll::Ready(None);
+            }
             match self.inner.as_mut().poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
                     let text = self.utf8.decode(&bytes);
@@ -605,18 +611,14 @@ impl Stream for OpenRouterStream {
                             return Poll::Ready(Some(Ok(event)));
                         }
                     }
-                    // Stream ended - emit any pending tool call
-                    self.flush_tool_call_accumulators();
-                    if let Some(event) = self.pending.pop_front() {
-                        return Poll::Ready(Some(Ok(event)));
-                    }
-                    if !self.message_end_emitted {
+                    if self.finish_reason.is_none() {
                         self.message_end_emitted = true;
-                        return Poll::Ready(Some(Ok(StreamEvent::MessageEnd {
-                            stop_reason: self.finish_reason.take(),
-                        })));
+                        self.tool_call_accumulators.clear();
+                        return Poll::Ready(Some(Err(anyhow::anyhow!(
+                            "Unexpected EOF in chat completion stream before finish_reason or [DONE]"
+                        ))));
                     }
-                    return Poll::Ready(None);
+                    self.queue_message_end();
                 }
                 Poll::Pending => {
                     return Poll::Pending;
