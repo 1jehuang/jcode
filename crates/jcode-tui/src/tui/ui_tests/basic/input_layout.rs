@@ -142,6 +142,10 @@ fn first_prompt_stays_visible_with_widgets_during_processing_at_47x51() {
 
 #[test]
 fn test_file_diff_cache_reuses_entry_when_signature_matches() {
+    let _env = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _lock = viewport_snapshot_test_lock();
     let temp = tempfile::NamedTempFile::new().expect("temp file");
     std::fs::write(temp.path(), "fn main() {}\n").expect("write file");
     let path = temp.path().to_string_lossy().to_string();
@@ -155,11 +159,10 @@ fn test_file_diff_cache_reuses_entry_when_signature_matches() {
             file_path: path.clone(),
             msg_index: 1,
         };
-        let sig = file_content_signature(&path);
         cache.insert(
-            key.clone(),
+            key,
             FileDiffViewCacheEntry {
-                file_sig: sig.clone(),
+                file_sig: file_content_signature(&path),
                 rows: vec![file_diff_ui::FileDiffDisplayRow {
                     prefix: String::new(),
                     text: "cached".to_string(),
@@ -172,10 +175,37 @@ fn test_file_diff_cache_reuses_entry_when_signature_matches() {
                 file_ext: None,
             },
         );
-
-        let cached = cache.entries.get(&key).expect("cached entry");
-        assert_eq!(cached.file_sig, sig);
     }
+
+    let mut messages = (*make_prepared_messages_with_content_bytes(4, "edit")).clone();
+    messages.edit_tool_ranges = vec![EditToolRange {
+        edit_index: 0,
+        msg_index: 1,
+        file_path: path.clone(),
+        start_line: 0,
+        end_line: 1,
+        expandable: true,
+    }];
+    let prepared = make_prepared_chat_frame(Arc::new(messages));
+    let app = TestState::default();
+    let draw_pane = || {
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_file_diff_view(frame, area, &app, &prepared, 0, false);
+            })
+            .expect("file diff pane");
+        buffer_to_text(&terminal)
+    };
+
+    let unchanged = draw_pane();
+    assert!(unchanged.contains("cached"), "{unchanged}");
+
+    std::fs::write(&path, "fn changed_on_disk() {}\n").expect("rewrite file");
+    let changed = draw_pane();
+    assert!(changed.contains("changed_on_disk"), "{changed}");
+    assert!(!changed.contains("cached"), "{changed}");
 }
 
 #[test]
