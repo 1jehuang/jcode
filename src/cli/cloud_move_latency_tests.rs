@@ -6,6 +6,17 @@ use std::os::unix::fs::PermissionsExt;
 const CHILD_MODE: &str = "JCODE_CLOUD_LATENCY_TEST_MODE";
 const CHILD_ROOT: &str = "JCODE_CLOUD_LATENCY_TEST_ROOT";
 
+// JCODE_HOME must not sit behind a symlinked ancestor (macOS /var).
+fn canonical_tempdir() -> tempfile::TempDir {
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    tempfile::Builder::new()
+        .prefix("jcode-cloud-latency-test-")
+        .tempdir_in(base)
+        .unwrap()
+}
+
 fn bundle_fixture(root: &Path, stage: &Path) -> (RepoManifest, String) {
     git(root, &["init", "--quiet"]).unwrap();
     git(root, &["config", "user.name", "Latency Test"]).unwrap();
@@ -22,9 +33,9 @@ fn bundle_fixture(root: &Path, stage: &Path) -> (RepoManifest, String) {
 
 #[test]
 fn incremental_bundle_preserves_branch_and_full_wrapper_is_self_contained() {
-    let root = tempfile::tempdir().unwrap();
-    let stage = tempfile::tempdir().unwrap();
-    let empty = tempfile::tempdir().unwrap();
+    let root = canonical_tempdir();
+    let stage = canonical_tempdir();
+    let empty = canonical_tempdir();
     git(empty.path(), &["init", "--quiet"]).unwrap();
     let (repo, base) = bundle_fixture(root.path(), stage.path());
     assert!(
@@ -59,7 +70,7 @@ fn incremental_bundle_preserves_branch_and_full_wrapper_is_self_contained() {
         create_repo_bundle(&repo, "bundle-test", stage.path(), Some(unsafe_base)).unwrap();
         git(empty.path(), &["bundle", "verify", bundle]).unwrap();
     }
-    let full = tempfile::tempdir().unwrap();
+    let full = canonical_tempdir();
     let before = git(root.path(), &["status", "--porcelain"]).unwrap();
     snapshot_repo(root.path(), "full-wrapper", full.path())
         .unwrap()
@@ -99,7 +110,7 @@ fn isolated_preflight_and_parallel_preparation_regressions() {
         "history",
         "history-unknown",
     ] {
-        let root = tempfile::tempdir().unwrap();
+        let root = canonical_tempdir();
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         // Fake SSH accepts the same final shell-command argument as real SSH.
@@ -193,7 +204,7 @@ fn isolated_latency_child() {
     let root = PathBuf::from(jcode_env::var_os(CHILD_ROOT).unwrap());
     std::fs::write(root.join("child-ran"), "").unwrap();
     if mode == "fork-todos" {
-        let stage = tempfile::tempdir().unwrap();
+        let stage = canonical_tempdir();
         for (name, path) in crate::todo::fork_sidecars("source").unwrap() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, name).unwrap();
@@ -220,7 +231,7 @@ fn isolated_latency_child() {
     if mode.starts_with("history") {
         let checkout = root.join("checkout");
         std::fs::create_dir(&checkout).unwrap();
-        let stage = tempfile::tempdir().unwrap();
+        let stage = canonical_tempdir();
         let (repo, base) = bundle_fixture(&checkout, stage.path());
         let unknown = "0000000000000000000000000000000000000000";
         // Unknown cloud-only tip, then known HEAD (unsafe to exclude), then

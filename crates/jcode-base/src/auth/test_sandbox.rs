@@ -3,6 +3,16 @@ use std::sync::MutexGuard;
 
 use crate::provider_catalog::{OpenAiCompatibleProfile, openai_compatible_profiles};
 
+// secure_directory rejects symlinked ancestors, and macOS TMPDIR lives behind
+// /var -> /private/var. Create fixtures on the resolved path.
+pub fn canonical_tempdir() -> tempfile::TempDir {
+    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    tempfile::Builder::new()
+        .prefix("jcode-auth-test-")
+        .tempdir_in(base)
+        .unwrap()
+}
+
 pub struct AuthTestSandbox {
     _lock: MutexGuard<'static, ()>,
     temp: tempfile::TempDir,
