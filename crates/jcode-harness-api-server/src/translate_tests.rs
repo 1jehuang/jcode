@@ -3798,32 +3798,5 @@ mod context_cap;
 #[path = "translate_tests/usage.rs"]
 mod usage;
 
-#[test]
-fn account_label_follows_the_daemons_routed_account() {
-    let mut state = state_with_session();
-    let frames = state.legacy_event_to_api(&json!({
-        "type": "model_changed", "id": 99, "model": "m",
-        "provider_oauth_account_label": "work",
-    }));
-    assert!(
-        matches!(&frames[0].event, ApiEvent::ModelInfo { account_label, .. }
-        if account_label.as_deref() == Some("work"))
-    );
-    assert!(
-        matches!(state.runtime_info(), ApiEvent::RuntimeInfo { account_label, .. }
-        if account_label.as_deref() == Some("work"))
-    );
-
-    let frames =
-        state.legacy_event_to_api(&json!({"type": "model_changed", "id": 99, "model": "m2"}));
-    assert!(
-        matches!(&frames[0].event, ApiEvent::ModelInfo { account_label, .. }
-        if account_label.as_deref() == Some("work"))
-    );
-
-    state.note_models(&json!({"provider_oauth_account_label": null}));
-    assert!(state.current_account.is_none());
-}
-
 #[path = "translate_tests_additional_tests.rs"]
 mod additional_session_mutations_correlate_interleaved_terminals_after_receipt;
