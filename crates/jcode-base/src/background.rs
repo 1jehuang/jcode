@@ -1490,3 +1490,7 @@ mod cleanup;
 
 #[path = "background/reload.rs"]
 mod reload;
+
+#[cfg(test)]
+#[path = "background/handoff_exit_tests.rs"]
+mod handoff_exit_tests;

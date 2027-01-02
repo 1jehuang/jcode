@@ -87,6 +87,7 @@ struct RegistryHost {
     ctx: ToolContext,
     dispatch: Arc<Mutex<Dispatch>>,
     wait_deadline: Instant,
+    outer_handoff: Option<super::handoff::OuterOwner>,
 }
 
 #[derive(Default)]
@@ -159,6 +160,7 @@ impl Drop for PendingReceipt<'_> {
 impl Host for RegistryHost {
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>> {
         let registry = self.registry.clone();
+        let outer_handoff = self.outer_handoff.clone();
         let ctx = self.ctx.clone();
         let dispatch = self.dispatch.clone();
         let wait_deadline = self.wait_deadline;
@@ -186,7 +188,12 @@ impl Host for RegistryHost {
             };
             let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
             let work = WAIT_DEADLINE.scope(wait_deadline, registry.execute(&name, args, sub_ctx));
-            let result = SCRIPT_CALL.scope((dispatch.clone(), n), work).await;
+            let call = SCRIPT_CALL.scope((dispatch.clone(), n), work);
+            let result = if let Some(owner) = outer_handoff {
+                super::handoff::scope_with_owner(owner, call).await
+            } else {
+                call.await
+            };
             let promoted = dispatch
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -370,6 +377,7 @@ impl Tool for CodemodeTool {
                 ..Default::default()
             })),
             wait_deadline: Instant::now() + limits.timeout.saturating_sub(WAIT_SETTLEMENT_MARGIN),
+            outer_handoff: super::handoff::current_owner(),
         });
         let out = jcode_codemode::run(params.code, host.clone(), tools, store, limits).await;
         // A catch cannot erase a lost receipt. Even after draining sibling
