@@ -42,6 +42,9 @@ pub(super) struct SessionJournalMeta {
     pub(super) allow_account_failover: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) allow_model_fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) account_pins:
+        Option<std::collections::BTreeMap<String, jcode_provider_core::AccountPin>>,
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
@@ -123,6 +126,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.route_api_method != current.route_api_method
         || prev.allow_account_failover != current.allow_account_failover
         || prev.allow_model_fallback != current.allow_model_fallback
+        || prev.account_pins != current.account_pins
         || prev.reasoning_effort != current.reasoning_effort
         || prev.context_cap != current.context_cap
         || prev.subagent_model != current.subagent_model

@@ -47,45 +47,6 @@ async fn client_terminal_env_for_session(
         .unwrap_or_default()
 }
 
-fn create_visible_spawn_session(
-    working_dir: Option<&str>,
-    selection: &SwarmSpawnSelection,
-    provider_key_override: Option<&str>,
-    effort_override: Option<&str>,
-    selfdev_requested: bool,
-) -> anyhow::Result<(String, PathBuf)> {
-    let cwd = working_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-    let mut session = Session::create(None, None);
-    session.working_dir = Some(cwd.display().to_string());
-    let mut selection = selection.clone();
-    selection.provider_key = provider_key_override.map(str::to_string);
-    selection.route_api_method = selection
-        .route_api_method
-        .as_deref()
-        .map(str::trim)
-        .filter(|route| !route.is_empty())
-        .map(str::to_string);
-    selection.apply_to(&mut session);
-    if let Some(effort) = effort_override.map(str::trim).filter(|e| !e.is_empty()) {
-        // Persisted effort is restored (and validated against the resolved
-        // provider/model) by `restore_reasoning_effort_from_session` when the
-        // headed client attaches to this session.
-        session.reasoning_effort = Some(effort.to_string());
-    }
-    if selfdev_requested {
-        session.set_canary("self-dev");
-    }
-    // The headed client attaches in a separate process and must find the
-    // prepared model/provider/effort on disk, so bypass the untouched-session
-    // save gate from 783c979a0.
-    session.save_prepared()?;
-
-    Ok((session.id.clone(), cwd))
-}
-
 async fn resolve_spawn_working_dir(
     requested_working_dir: Option<String>,
     req_session_id: &str,
@@ -158,8 +119,8 @@ fn spawn_visible_session_window_with_context(
 mod spawn_model_selection;
 pub(super) use spawn_model_selection::SwarmSpawnSelection;
 use spawn_model_selection::{
-    CoordinatorSpawnIdentity, provider_key_for_spawn_model, resolve_coordinator_spawn_identity,
-    resolve_swarm_spawn_selection, session_swarm_model,
+    CoordinatorSpawnIdentity, create_visible_spawn_session, provider_key_for_spawn_model,
+    resolve_coordinator_spawn_identity, resolve_swarm_spawn_selection, session_swarm_model,
 };
 
 fn persist_headed_startup_message(session_id: &str, message: &str) {
@@ -215,6 +176,7 @@ fn prepare_visible_spawn_session<F>(
     working_dir: Option<&str>,
     selection: &SwarmSpawnSelection,
     effort_override: Option<&str>,
+    account_pins: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
     selfdev_requested: bool,
     startup_message: Option<&str>,
     launch_visible: F,
@@ -231,6 +193,7 @@ where
         selection,
         provider_key.as_deref(),
         effort_override,
+        account_pins,
         selfdev_requested,
     )?;
 
@@ -396,6 +359,26 @@ pub(super) async fn spawn_swarm_agent(
         configured_swarm_model.clone(),
         &coordinator,
     );
+    let spawn_model = selection.model.clone();
+    let spawn_provider_key = selection.provider_key.clone();
+    let spawn_route_api_method = selection.route_api_method.clone();
+    let mut account_pins = coordinator.account_pins.clone();
+    if let Some(model) = spawn_model.as_deref() {
+        let request = crate::provider::MultiProvider::model_switch_request_for_session_route(
+            model,
+            spawn_provider_key.as_deref(),
+            spawn_route_api_method.as_deref(),
+        );
+        if let Some((route, pin)) =
+            super::provider_control::captured_routes::capture_model(&request, Some(&account_pins))?
+        {
+            let kind = crate::provider::account_routes::oauth_account_family(&route.api_method)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Captured account route is not a native OAuth family")
+                })?;
+            account_pins.insert(kind.key().into(), pin);
+        }
+    }
     let spawn_effort = resolve_swarm_spawn_effort(
         requested_effort.as_deref(),
         agents_config.swarm_effort.as_deref(),
@@ -436,6 +419,7 @@ pub(super) async fn spawn_swarm_agent(
             resolved_working_dir.as_deref(),
             &selection,
             spawn_effort.as_deref(),
+            &account_pins,
             coordinator_is_canary,
             startup_message.as_deref(),
             |session_id, cwd, selfdev_requested, provider_key| {
@@ -490,6 +474,7 @@ pub(super) async fn spawn_swarm_agent(
                 coordinator_is_canary,
                 selection,
                 spawn_effort.clone(),
+                Some(account_pins.clone()),
                 Some(Arc::clone(mcp_pool)),
                 Some(req_session_id.to_string()),
                 super::headless::HeadlessMemoryScope::RealProject,

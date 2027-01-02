@@ -604,6 +604,7 @@ impl App {
             pending_startup_prompt_echo: None,
             pending_account_picker_action: None,
             pending_account_switch_target: None,
+            account_controls: Default::default(),
             model_switch_keys: keybind::load_model_switch_keys(),
             effort_switch_keys: keybind::load_effort_switch_keys(),
             speed_switch_keys: keybind::load_speed_switch_keys(),
@@ -1153,6 +1154,7 @@ impl App {
             pending_startup_prompt_echo: None,
             pending_account_picker_action: None,
             pending_account_switch_target: None,
+            account_controls: Default::default(),
             model_switch_keys: keybind::load_model_switch_keys(),
             effort_switch_keys: keybind::load_effort_switch_keys(),
             speed_switch_keys: keybind::load_speed_switch_keys(),
@@ -1439,8 +1441,7 @@ impl App {
         self.remote_startup_phase_started = Some(Instant::now());
     }
 
-    /// Stage a CLI-requested model spec (`--provider`/`--model`) to apply once
-    /// after connecting to an already-running shared server.
+    /// Stage a CLI `--provider`/`--model` spec to apply once after connecting.
     pub fn set_initial_model_spec(&mut self, model_spec: String) {
         self.pending_initial_model_spec = Some(model_spec);
     }

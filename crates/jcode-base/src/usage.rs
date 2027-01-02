@@ -19,6 +19,15 @@ mod api_keys;
 mod banked;
 pub use banked::{AccountBankedResets, cached_account_banked_resets};
 mod cache;
+mod credential_keys;
+#[cfg(test)]
+pub(crate) fn anthropic_usage_cache_key_for_test(access_token: &str) -> String {
+    credential_keys::anthropic_usage_cache_key(access_token, None)
+}
+pub(crate) use credential_keys::{
+    carry_anthropic_usage_across_token_refresh,
+    observe_selected_key as observe_anthropic_usage_key, update_anthropic_usage_credentials,
+};
 mod disk_cache;
 mod display;
 mod flight;
@@ -284,8 +293,7 @@ async fn fetch_anthropic_usage_data_uncached(
         last_error: None,
     };
 
-    if let Some(label) = cache_key.strip_prefix("label:")
-        && quota_known
+    if quota_known
         && !usage.is_stale()
         && [usage.five_hour, usage.seven_day]
             .into_iter()
@@ -293,11 +301,23 @@ async fn fetch_anthropic_usage_data_uncached(
             .chain(usage.model_scoped.iter().map(|window| window.utilization))
             .all(|ratio| ratio.is_finite() && (0.0..0.99).contains(&ratio))
     {
-        crate::provider::models::clear_quota_unavailability_after_probe(
-            "claude",
-            label,
-            probe_started,
-        );
+        match auth::claude::list_accounts() {
+            Ok(accounts) => {
+                for account in accounts
+                    .iter()
+                    .filter(|account| account.access == access_token)
+                {
+                    crate::provider::models::clear_quota_unavailability_after_probe(
+                        "claude",
+                        &account.label,
+                        probe_started,
+                    );
+                }
+            }
+            Err(error) => {
+                crate::logging::debug(&format!("Cannot attribute Claude quota recovery: {error}"))
+            }
+        }
     }
     let usage = disk_cache::store_success_with_reset_status(&cache_key, &usage, Some(reset_status));
     store_anthropic_usage(cache_key, usage.clone());
@@ -340,6 +360,8 @@ where
     F: FnMut(ProviderUsageProgress) + Send,
 {
     let home = provider_cache_home();
+    accessors::current_anthropic_usage_key();
+    let mut anthropic_generation = credential_keys::anthropic_usage_generation();
     let openai_generation = openai_usage_generation();
     let (mut results, all_fresh) = cached_provider_reports(home.as_deref());
     let activity = local_activity::Snapshot::read();
@@ -347,7 +369,8 @@ where
         activity.refresh(&mut results);
     }
 
-    if all_fresh {
+    accessors::current_anthropic_usage_key();
+    if all_fresh && anthropic_generation == credential_keys::anthropic_usage_generation() {
         on_update(ProviderUsageProgress {
             completed: results.len(),
             total: results.len(),
@@ -369,37 +392,80 @@ where
     }
 
     let mut tasks = tokio::task::JoinSet::<Option<ProviderUsage>>::new();
-    let total = enqueue_provider_usage_tasks(&mut tasks, &activity);
+    let (mut total, mut anthropic_key) =
+        enqueue_with_stable_anthropic_key(|| enqueue_provider_usage_tasks(&mut tasks, &activity));
     // Stale or ledger-only cards are useful while loading but must not become
     // fresh quota reports if their credential disappeared or a probe failed.
     let mut fetched = HashMap::new();
 
     let mut completed = 0usize;
-    while let Some(joined) = tasks.join_next().await {
-        completed += 1;
-        if let Ok(Some(mut report)) = joined {
-            fetched.insert(report_key(&report).to_owned(), report.clone());
-            activity.attach(&mut report);
-            upsert_provider_usage(&mut results, report);
-        }
+    for attempt in 0..2 {
+        while let Some(joined) = tasks.join_next().await {
+            completed += 1;
+            accessors::current_anthropic_usage_key();
+            let current = anthropic_generation == credential_keys::anthropic_usage_generation();
+            if !current {
+                results.retain(|report| !is_anthropic_oauth_report(report));
+                fetched.retain(|_, report| !is_anthropic_oauth_report(report));
+            }
+            if let Ok(Some(mut report)) = joined
+                && (current || !is_anthropic_oauth_report(&report))
+            {
+                fetched.insert(report_key(&report).to_owned(), report.clone());
+                activity.attach(&mut report);
+                upsert_provider_usage(&mut results, report);
+            }
 
-        on_update(ProviderUsageProgress {
-            results: results.clone(),
-            completed,
-            total,
-            done: false,
-            from_cache: false,
-        });
+            on_update(ProviderUsageProgress {
+                results: results.clone(),
+                completed,
+                total,
+                done: false,
+                from_cache: false,
+            });
+        }
+        let reports: Vec<_> = fetched.values().cloned().collect();
+        sync_cached_usage_from_reports(
+            &reports,
+            anthropic_key.as_deref(),
+            anthropic_generation,
+            openai_generation,
+        )
+        .await;
+        accessors::current_anthropic_usage_key();
+        let current = credential_keys::anthropic_usage_generation();
+        if anthropic_generation == current {
+            break;
+        }
+        results.retain(|report| !is_anthropic_oauth_report(report));
+        fetched.retain(|_, report| !is_anthropic_oauth_report(report));
+        if attempt == 1 {
+            let report = ProviderUsage {
+                provider_name: "Anthropic".into(),
+                error: Some(
+                    "Claude credentials changed again while fetching usage; retry /usage.".into(),
+                ),
+                ..Default::default()
+            };
+            fetched.insert(report_key(&report).to_owned(), report);
+            break;
+        }
+        // A verified rotation changes token identity too; retry only Claude, once.
+        anthropic_generation = current;
+        let (added, key) =
+            enqueue_with_stable_anthropic_key(|| enqueue_anthropic_usage_tasks(&mut tasks));
+        total += added;
+        anthropic_key = key;
     }
 
     let reports: Vec<_> = fetched.into_values().collect();
-    sync_cached_usage_from_reports(&reports, openai_generation).await;
     let mut results = reports.clone();
 
     if let Some(home) = home
         && provider_cache_home().as_ref() == Some(&home)
         && let Ok(mut cache) = PROVIDER_USAGE_CACHE.lock()
         && openai_generation == openai_usage_generation()
+        && anthropic_generation == credential_keys::anthropic_usage_generation()
     {
         *cache = Some(ProviderUsageCache {
             home,
@@ -559,14 +625,15 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
 fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
     let accounts = match auth::claude::list_accounts() {
         Ok(a) if !a.is_empty() => a,
-        _ => match auth::claude::load_credentials() {
-            Ok(creds) if !creds.access_token.is_empty() => {
+        _ => match auth::claude::load_credentials_with_source() {
+            Ok((creds, source)) if !creds.access_token.is_empty() => {
                 tasks.spawn(async move {
                     let report = fetch_anthropic_usage_for_token(
                         "Anthropic (Claude)".to_string(),
                         creds.access_token,
                         creds.refresh_token,
-                        "default".to_string(),
+                        None,
+                        Some(source),
                         creds.expires_at,
                     )
                     .await;
@@ -605,7 +672,8 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
                 label,
                 account.access,
                 account.refresh,
-                account.label,
+                Some(account.label),
+                None,
                 account.expires,
             )
             .await;
@@ -666,39 +734,61 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
     1
 }
 
-async fn sync_cached_usage_from_reports(results: &[ProviderUsage], openai_generation: u64) {
-    // Reports can be cached or stale. Only the live fetchers have a probe
-    // start time and enough evidence to retire a runtime quota denial.
-    sync_active_anthropic_usage_from_reports(results).await;
+fn enqueue_with_stable_anthropic_key(enqueue: impl FnOnce() -> usize) -> (usize, Option<String>) {
+    let before = accessors::current_anthropic_usage_key();
+    let generation = credential_keys::anthropic_usage_generation();
+    let total = enqueue();
+    let after = accessors::current_anthropic_usage_key();
+    let key = before.filter(|key| {
+        after.as_ref() == Some(key) && generation == credential_keys::anthropic_usage_generation()
+    });
+    (total, key)
+}
+
+fn is_anthropic_oauth_report(report: &ProviderUsage) -> bool {
+    match report.oauth_source_key.as_deref() {
+        Some(key) => key.starts_with("claude:oauth:"),
+        None => {
+            report.provider_name.starts_with("Anthropic (Claude)")
+                || report.provider_name.starts_with("Anthropic - ")
+        }
+    }
+}
+
+async fn sync_cached_usage_from_reports(
+    results: &[ProviderUsage],
+    anthropic_key: Option<&str>,
+    anthropic_generation: u64,
+    openai_generation: u64,
+) {
+    sync_active_anthropic_usage_from_reports(anthropic_key, anthropic_generation).await;
     sync_openai_usage_from_reports(results, openai_generation).await;
 }
 
-async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
-    let report = active_anthropic_usage_report(results);
-    let usage = get_usage().await;
-    let mut cached = usage.write().await;
-
-    match report {
-        Some(report) => {
-            let mut usage_data = usage_data_from_provider_report(report);
-            if let Ok(creds) = auth::claude::load_credentials() {
-                let cache_key = anthropic_usage_cache_key(
-                    &creds.access_token,
-                    auth::claude::active_account_label().as_deref(),
-                );
-                usage_data = cached_or_shared_anthropic_usage(&cache_key).unwrap_or(usage_data);
-                store_anthropic_usage(cache_key, usage_data.clone());
-            }
-            *cached = usage_data;
-        }
-        None => {
-            *cached = UsageData {
-                fetched_at: Some(Instant::now()),
-                last_error: Some("No Anthropic OAuth credentials found".to_string()),
-                ..Default::default()
-            };
-        }
+async fn sync_active_anthropic_usage_from_reports(expected_key: Option<&str>, generation: u64) {
+    let Some(key) = expected_key else {
+        return;
+    };
+    if accessors::current_anthropic_usage_key().as_deref() != Some(key)
+        || generation != credential_keys::anthropic_usage_generation()
+    {
+        return;
     }
+    // Display reports carry no credential proof; only the scoped cache may publish quota.
+    let Some(data) = cached_or_shared_anthropic_usage(key) else {
+        return;
+    };
+    let usage = get_usage().await;
+    let mut snapshot = usage.write().await;
+    if generation != credential_keys::anthropic_usage_generation()
+        || !credential_keys::key_is_current(key)
+    {
+        return;
+    }
+    *snapshot = accessors::ActiveUsage {
+        key: Some(key.to_owned()),
+        data,
+    };
 }
 
 async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u64) {
@@ -723,21 +813,15 @@ async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u
     }
 }
 
+#[cfg(test)]
 fn active_anthropic_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsage> {
     // An API key can be the most recently used Anthropic credential, but it
     // must never replace the active OAuth account's quota or reset state.
     results
         .iter()
-        .filter(|report| match report.oauth_source_key.as_deref() {
-            Some(key) => key.starts_with("claude:oauth:"),
-            None => {
-                report.provider_name.starts_with("Anthropic (Claude)")
-                    || report.provider_name.starts_with("Anthropic - ")
-            }
-        })
+        .filter(|report| is_anthropic_oauth_report(report))
         .min_by_key(|report| !report.provider_name.contains(" ✦"))
 }
-
 fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsage> {
     let accounts = auth::codex::list_accounts().unwrap_or_default();
     if accounts.is_empty() {
@@ -770,3 +854,10 @@ fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsag
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage/credential_cache_tests.rs"]
+mod credential_cache_tests;
+
+#[cfg(test)]
+mod anthropic_source_tests;

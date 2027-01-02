@@ -148,3 +148,4 @@ fn serverless_external_store_does_not_touch_local_transcripts_or_sidecars() -> a
     assert!(snapshot.exists());
     Ok(())
 }
+mod account_pins;

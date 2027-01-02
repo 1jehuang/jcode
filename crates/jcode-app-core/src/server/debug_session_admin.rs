@@ -84,6 +84,7 @@ pub(super) async fn maybe_handle_session_admin_command(
             selfdev_requested,
             Default::default(),
             None,
+            None,
             mcp_pool,
             None,
             super::headless::HeadlessMemoryScope::IsolatedTest,

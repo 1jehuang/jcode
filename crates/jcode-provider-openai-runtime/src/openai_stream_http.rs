@@ -10,14 +10,16 @@ pub(crate) struct TenantHttp<'a> {
 }
 
 pub(crate) async fn stream_response(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<(), OpenAIStreamFailure> {
     stream_response_explicit(
+        credential_mode,
         client,
         credentials,
         account_label,
@@ -38,9 +40,10 @@ pub(crate) async fn stream_response(
     reason = "explicit tenant and turn-local media binding"
 )]
 pub(crate) async fn stream_response_explicit(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -81,6 +84,7 @@ pub(crate) async fn stream_response_explicit(
             persistent_rejection: None,
         };
         stream_one(
+            credential_mode,
             client.clone(),
             Arc::clone(&credentials),
             account_label.clone(),
@@ -150,9 +154,10 @@ struct Round<'a> {
 }
 
 async fn stream_one(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -191,7 +196,7 @@ async fn stream_one(
     let access_token = if tenant {
         credentials.read().await.access_token.clone()
     } else {
-        openai_access_token(account_label.clone(), &credentials).await?
+        openai_access_token(credential_mode, account_label.clone(), &credentials).await?
     };
     if tx.is_closed() {
         return Ok(());
@@ -385,8 +390,13 @@ async fn stream_one(
                 )));
             }
 
-            match force_refresh_openai_token(&credentials, &refresh_token, account_label.clone())
-                .await
+            match force_refresh_openai_token(
+                credential_mode,
+                &credentials,
+                &refresh_token,
+                account_label.clone(),
+            )
+            .await
             {
                 Ok(_) => {
                     jcode_base::logging::info(
@@ -431,7 +441,17 @@ async fn stream_one(
         } else {
             None
         };
-        if !tenant && let (Some(reset), Some(label)) = (reset, account_label) {
+        let label = match (tenant, reset) {
+            (false, Some(_)) => match account_label.pin() {
+                Some(pin) => Some(
+                    jcode_base::auth::account_pins::resolve_openai(pin)
+                        .unwrap_or_else(|_| pin.label.clone()),
+                ),
+                None => serving_account_usage(&*credentials.read().await).0,
+            },
+            _ => None,
+        };
+        if let (Some(reset), Some(label)) = (reset, label) {
             // Make the denial visible to the very next session. Disk locking
             // and the atomic write belong on the blocking pool.
             let record = tokio::task::spawn_blocking(move || {

@@ -118,6 +118,7 @@ linux-compat-vendored-openssl = ["jcode-app-core/linux-compat-vendored-openssl"]
 test-support = ["jcode-app-core/test-support"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 # Enables the downstream test-support helpers for *this* crate's own test
 # target. Feature unification applies this only to test/bench/example builds.
 jcode-app-core = { path = "../jcode-app-core", default-features = false, features = ["test-support"] }

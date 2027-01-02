@@ -36,6 +36,15 @@ impl Agent {
                 }
             }
         }
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            None,
+        );
+        let identity_verified = crate::provider::account_routes::ensure_account_identity(
+            self.provider.as_ref(),
+            &self.session,
+        )?;
         let account_route = self
             .session
             .route_api_method
@@ -52,6 +61,7 @@ impl Agent {
                 observed.as_deref(),
                 self.provider.name() == "serverless-byok",
             )
+            && !identity_verified
         {
             anyhow::bail!(
                 "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",

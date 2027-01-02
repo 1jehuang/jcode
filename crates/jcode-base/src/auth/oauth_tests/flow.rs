@@ -162,6 +162,7 @@ fn claude_refresh_error(status: u16, body: &str) -> anyhow::Error {
 
 fn seed_claude_refresh_account(expires: i64) -> Result<String> {
     claude_auth::upsert_account(claude_auth::AnthropicAccount {
+        record_id: None,
         label: claude_auth::primary_account_label(),
         access: "fake-access".into(),
         refresh: "fake-stored-b".into(),
@@ -860,10 +861,26 @@ async fn claude_exchange_mock_server_error_propagates() -> Result<()> {
 // Mock server integration: Claude refresh
 // ========================
 
+fn stored_claude_tokens(label: &str) -> Option<OAuthTokens> {
+    let accounts = claude_auth::list_accounts().ok()?;
+    let account = accounts.into_iter().find(|a| a.label == label)?;
+    Some(OAuthTokens {
+        access_token: account.access,
+        refresh_token: account.refresh,
+        expires_at: account.expires,
+        id_token: None,
+        scopes: account.scopes,
+    })
+}
+
 #[tokio::test]
 async fn claude_refresh_mock_server_receives_json() -> Result<()> {
     let _sandbox = AuthTestSandbox::new()?;
-    let label = claude_auth::primary_account_label();
+    // Only a saved or approved external login may be refreshed.
+    let label = seed_claude_refresh_account(1)?;
+    let mut auth = claude_auth::load_auth_file()?;
+    auth.anthropic_accounts[0].refresh = "old_refresh_token".into();
+    claude_auth::save_auth_file(&auth)?;
     let success_body = serde_json::json!({
         "access_token": "at_refreshed",
         "refresh_token": "rt_refreshed",

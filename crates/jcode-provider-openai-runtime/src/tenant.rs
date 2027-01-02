@@ -236,7 +236,7 @@ impl Provider for TenantOpenAIProvider {
                     system.to_owned(),
                 )
             });
-        let credentials = Arc::new(RwLock::new(CodexCredentials {
+        let credentials = Arc::new(RwLock::new(CachedCredentials::from(CodexCredentials {
             access_token: self.spec.access_token.clone(),
             refresh_token: String::new(),
             // The native runtime uses presence of id_token as its OAuth route
@@ -244,7 +244,12 @@ impl Provider for TenantOpenAIProvider {
             id_token: self.spec.oauth.then(String::new),
             account_id: self.spec.account_id.clone(),
             expires_at: None,
-        }));
+        })));
+        let credential_mode = if self.spec.oauth {
+            OpenAICredentialMode::OAuth
+        } else {
+            OpenAICredentialMode::ApiKey
+        };
         let endpoint = self.endpoint.clone();
         let fallbacks = self.fallbacks.clone();
         let client = self.client.clone();
@@ -255,9 +260,10 @@ impl Provider for TenantOpenAIProvider {
             let mut plan_model = None;
             let result = loop {
                 let result = openai_stream_runtime::stream_response_explicit(
+                    credential_mode,
                     client.clone(),
                     Arc::clone(&credentials),
-                    None,
+                    jcode_provider_core::AccountScope::Legacy,
                     &request,
                     "tenant native HTTPS".to_string(),
                     tx.clone(),

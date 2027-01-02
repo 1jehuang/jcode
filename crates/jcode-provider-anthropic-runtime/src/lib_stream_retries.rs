@@ -76,18 +76,13 @@ pub(super) async fn run_stream_with_retries(
     mut request: ApiRequest,
     tx: mpsc::Sender<Result<StreamEvent>>,
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
-    oauth_account_label: Option<String>,
+    oauth_account_label: jcode_provider_core::AccountScope,
     model_name: String,
     oauth_session_id: String,
     model_state: Arc<std::sync::RwLock<String>>,
     direct_transport: DirectTransportConfig,
     retry_settings: reasoning_request::RetrySettings,
 ) {
-    let usage_label = if direct_transport.tenant {
-        None
-    } else {
-        usage_recording::credential_label(is_oauth, &initial_token)
-    };
     let mut token = initial_token;
     let mut last_error = None;
     let mut next_retry_delay = None;
@@ -132,6 +127,23 @@ pub(super) async fn run_stream_with_retries(
             ));
         }
 
+        if attempt > 0 && is_oauth {
+            match resolve_oauth_access_token(&credentials, &oauth_account_label).await {
+                Ok((current, _)) => token = current,
+                Err(error) => {
+                    if let Ok(permit) = tx.reserve().await {
+                        permit.send(Err(error));
+                    }
+                    return;
+                }
+            }
+        }
+        let usage_label = if direct_transport.tenant {
+            None
+        } else {
+            usage_recording::credential_label(is_oauth, &token)
+        };
+
         // Track whether this attempt streams replay-visible output so a
         // mid-stream transport fault can roll the partial output back on the
         // consumer before the retry replays the response from the top.
@@ -149,10 +161,15 @@ pub(super) async fn run_stream_with_retries(
             match jcode_provider_core::fresh_http1_transport_client() {
                 Ok(client) => client,
                 Err(error) => {
-                    let _ = tx
+                    if let Err(error) = tx
                         .send(Err(anyhow::Error::new(error)
                             .context("Building Anthropic HTTP/1.1 retry client")))
-                        .await;
+                        .await
+                    {
+                        jcode_base::logging::debug(&format!(
+                            "Could not report Anthropic HTTP/1.1 retry client error: {error}"
+                        ));
+                    }
                     return;
                 }
             }
@@ -296,8 +313,12 @@ pub(super) async fn run_stream_with_retries(
 
                 // Resolve the local catalog only on model recovery, never on the
                 // tenant path or from a union of other credentials' model IDs.
-                let recovery_scope =
-                    || catalog::local_scope_for_route(is_oauth, oauth_account_label.as_deref());
+                let recovery_scope = || {
+                    catalog::local_scope_for_route(
+                        is_oauth,
+                        oauth_account_label.pin().map(|pin| pin.label.as_str()),
+                    )
+                };
 
                 // Model not found (e.g. a retired or renamed model id): the
                 // server rejects the request up front with a 404 before any
@@ -402,11 +423,13 @@ pub(super) async fn run_stream_with_retries(
                 if is_oauth
                     && !saw_output
                     && is_account_limit_error(&error_str)
-                    && oauth_account_label.as_deref().is_some_and(|label| {
-                        jcode_base::usage::account_known_exhausted(
-                            jcode_base::usage::MultiAccountProviderKind::Anthropic,
-                            label,
-                        )
+                    && oauth_account_label.pin().is_some_and(|pin| {
+                        auth::account_pins::resolve_claude(pin).is_ok_and(|label| {
+                            jcode_base::usage::account_known_exhausted(
+                                jcode_base::usage::MultiAccountProviderKind::Anthropic,
+                                &label,
+                            )
+                        })
                     })
                 {
                     // The API often uses the same generic 429 for exhausted plan

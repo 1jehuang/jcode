@@ -1,4 +1,5 @@
 use crate::id::{extract_session_name, new_id, new_memorable_session_id_avoiding};
+
 use crate::message::{ContentBlock, Message, Role};
 pub use crate::storage::{
     SessionCounts, SessionPresence, active_session_ids, find_active_session_id_by_pid,
@@ -133,6 +134,8 @@ pub struct Session {
     /// A first-run model default, independent of consent to change accounts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_model_fallback: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_pins: BTreeMap<String, jcode_provider_core::AccountPin>,
     /// Provider reasoning/thinking effort for this session (e.g., OpenAI low|medium|high|xhigh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -259,6 +262,8 @@ struct SessionStartupStub {
     #[serde(default)]
     route_api_method: Option<String>,
     #[serde(default)]
+    account_pins: BTreeMap<String, jcode_provider_core::AccountPin>,
+    #[serde(default)]
     allow_account_failover: bool,
     #[serde(default)]
     allow_model_fallback: bool,
@@ -369,6 +374,7 @@ impl Session {
         session.route_api_method = stub.route_api_method;
         session.allow_account_failover = stub.allow_account_failover;
         session.allow_model_fallback = stub.allow_model_fallback;
+        session.account_pins = stub.account_pins;
         session.reasoning_effort = stub.reasoning_effort;
         session.context_cap = stub.context_cap;
         session.subagent_model = stub.subagent_model;
@@ -582,6 +588,7 @@ impl Session {
             route_api_method_present: true,
             allow_account_failover: self.allow_account_failover,
             allow_model_fallback: self.allow_model_fallback,
+            account_pins: Some(self.account_pins.clone()),
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             context_cap: self.context_cap,
@@ -816,6 +823,9 @@ impl Session {
         self.omitted_response_after
             .extend(meta.omitted_response_after);
         self.provider_key = meta.provider_key;
+        if let Some(pins) = meta.account_pins {
+            self.account_pins = pins;
+        }
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
             self.allow_account_failover = meta.allow_account_failover;
@@ -881,6 +891,7 @@ impl Session {
             route_api_method: None,
             allow_account_failover: false,
             allow_model_fallback: false,
+            account_pins: BTreeMap::new(),
             reasoning_effort: None,
             context_cap: None,
             subagent_model: None,
