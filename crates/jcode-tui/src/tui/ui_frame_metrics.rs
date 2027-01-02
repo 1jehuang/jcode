@@ -497,6 +497,8 @@ fn with_frame_perf_stats_mut(f: impl FnOnce(&mut FramePerfStats)) {
 }
 
 pub(super) fn reset_frame_perf_stats() {
+    #[cfg(test)]
+    TEST_PREPARE_AT_CALLS.set(0);
     with_frame_perf_stats_mut(|stats| *stats = FramePerfStats::default());
 }
 
@@ -534,6 +536,8 @@ pub(super) fn note_prep_aspect(elapsed: Duration) {
 }
 
 pub(super) fn note_prep_prepare_at(elapsed: Duration) {
+    #[cfg(test)]
+    TEST_PREPARE_AT_CALLS.set(TEST_PREPARE_AT_CALLS.get() + 1);
     with_frame_perf_stats_mut(|stats| {
         stats.prep_prepare_at_ms += duration_ms(elapsed);
         stats.prep_prepare_at_calls += 1;
@@ -1371,31 +1375,7 @@ mod draw_call_tests {
 }
 
 #[cfg(test)]
-#[cfg(test)]
-thread_local! {
-    // Per-thread copy of the last body path, so assertions are not clobbered by
-    // tests drawing on other threads into the process-global stats.
-    static TEST_BODY_LAST: std::cell::RefCell<(String, Option<usize>)> =
-        const { std::cell::RefCell::new((String::new(), None)) };
-}
-
-#[cfg(test)]
-pub(crate) fn body_last_path_for_tests() -> (String, Option<usize>) {
-    TEST_BODY_LAST.with(|last| last.borrow().clone())
-}
-
-#[cfg(test)]
-fn note_test_body_last(path: Option<&str>, base: Option<usize>) {
-    TEST_BODY_LAST.with(|last| {
-        let mut last = last.borrow_mut();
-        if let Some(path) = path {
-            last.0 = path.to_string();
-        }
-        if base.is_some() {
-            last.1 = base;
-        }
-    });
-}
+include!("ui_frame_metrics_test_state.rs");
 
 #[cfg(not(test))]
 fn note_test_body_last(_path: Option<&str>, _base: Option<usize>) {}
