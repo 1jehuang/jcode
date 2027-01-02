@@ -802,7 +802,7 @@ pub struct OpenRouterProvider {
     /// `JCODE_OPENAI_EXTRA_BODY` env/env-file value.
     extra_body: Option<serde_json::Map<String, Value>>,
     static_models: Vec<String>,
-    static_context_limits: HashMap<String, usize>,
+    context_limits: openrouter_provider_impl::ContextLimits,
     /// Explicit per-model image-input capability from named-provider `models[].input`.
     /// Missing entries mean unspecified and preserve the provider-level fallback.
     static_image_input_support: HashMap<String, bool>,
@@ -1301,7 +1301,7 @@ impl OpenRouterProvider {
             .filter(|id| !id.is_empty())
             .map(ToString::to_string)
             .collect::<Vec<_>>();
-        let static_context_limits = profile
+        let configured_context_limits = profile
             .models
             .iter()
             .filter_map(|model| {
@@ -1376,7 +1376,7 @@ impl OpenRouterProvider {
                     .unwrap_or(DEFAULT_ENV_FILE),
             ),
             static_models,
-            static_context_limits,
+            context_limits: openrouter_provider_impl::configured_limits(configured_context_limits),
             static_image_input_support,
             send_openrouter_headers: false,
             conversation_id: new_conversation_id(),
@@ -1635,7 +1635,7 @@ impl OpenRouterProvider {
             max_tokens,
             extra_body,
             static_models,
-            static_context_limits,
+            context_limits: static_context_limits.into(),
             static_image_input_support: HashMap::new(),
             send_openrouter_headers,
             conversation_id: new_conversation_id(),
@@ -1669,7 +1669,7 @@ impl OpenRouterProvider {
                 };
                 (model.to_string(), limit)
             })
-            .collect();
+            .collect::<HashMap<_, _>>();
         Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model.to_string())),
@@ -1693,7 +1693,7 @@ impl OpenRouterProvider {
             max_tokens: Self::configured_max_tokens(None),
             extra_body: None,
             static_models,
-            static_context_limits,
+            context_limits: static_context_limits.into(),
             static_image_input_support: HashMap::new(),
             send_openrouter_headers: false,
             conversation_id: new_conversation_id(),
@@ -1759,7 +1759,7 @@ impl OpenRouterProvider {
             max_tokens: Self::configured_max_tokens(None),
             extra_body: Self::resolve_extra_body(None, DEFAULT_ENV_FILE),
             static_models: Vec::new(),
-            static_context_limits: HashMap::new(),
+            context_limits: Default::default(),
             static_image_input_support: HashMap::new(),
             send_openrouter_headers: true,
             conversation_id: new_conversation_id(),
@@ -1967,7 +1967,7 @@ impl OpenRouterProvider {
                 max_tokens: None,
                 extra_body: None,
                 static_models: Vec::new(),
-                static_context_limits: HashMap::new(),
+                context_limits: Default::default(),
                 static_image_input_support: HashMap::new(),
                 send_openrouter_headers: true,
                 conversation_id: new_conversation_id(),
