@@ -43,6 +43,9 @@ async fn handle_key_with_origin(
     let mut code = code;
     let mut modifiers = modifiers;
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
+    app.toggle_keys
+        .copy_last_response
+        .abandon_unless_continues(code, modifiers);
 
     if app.handle_key_during_provider_failover(code) {
         return Ok(());
@@ -226,6 +229,11 @@ async fn handle_key_with_origin(
         return Ok(());
     }
 
+    // A started copy sequence (e.g. Ctrl+X then Ctrl+Y) beats offer accept keys.
+    if crate::tui::app::copy_last_response::handle_key_if_pending(app, code, modifiers) {
+        return Ok(());
+    }
+
     if app.handle_local_resume_key(code, modifiers) {
         return Ok(());
     }
@@ -280,6 +288,10 @@ async fn handle_key_with_origin(
         };
         remote.runtime_command("poke", args).await?;
         app.set_status_notice("Requested remote poke toggle");
+        return Ok(());
+    }
+
+    if crate::tui::app::copy_last_response::handle_key(app, code, modifiers) {
         return Ok(());
     }
 
