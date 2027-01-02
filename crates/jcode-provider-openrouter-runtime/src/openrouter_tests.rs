@@ -3486,3 +3486,6 @@ mod catalog_auth;
 
 #[path = "openrouter_tests_additional_tests.rs"]
 mod additional_cache_breakpoint_preserves_shared_payload_when_already_marked;
+
+#[path = "ionet_discovery_tests.rs"]
+mod ionet_discovery;
