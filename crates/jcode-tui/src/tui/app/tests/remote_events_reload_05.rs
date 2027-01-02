@@ -1138,7 +1138,10 @@ include!("auto_poke_cycles.rs");
 fn peer_user_prompt_renders_as_user_message() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
-        app.handle_peer_user_message("can you show me what he sent?");
+        let owner = app.session.id.clone();
+        app.is_remote = true;
+        app.set_remote_prompt_history_session(&owner);
+        app.handle_peer_user_message(Some(&owner), "can you show me what he sent?");
         assert!(
             app.display_messages()
                 .iter()

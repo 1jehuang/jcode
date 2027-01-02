@@ -167,8 +167,10 @@ impl App {
                     self.local_resume = None;
                 }
             }
-            self.remote_session_id = Some(session_id.to_owned());
         }
+        // Scopes prompt recall to this session and records remote_session_id;
+        // it must see the previous id to adopt startup prompts.
+        self.set_remote_prompt_history_session(session_id);
     }
 
     pub(super) fn reconnect_target_session_id(&self) -> Option<String> {

@@ -378,7 +378,7 @@ async fn finish_fresh_turn<P>(gateway: &Gateway, f: &mut Fixture<P>) -> Result<(
     assert_eq!(
         events
             .iter()
-            .filter(|ev| matches!(ev, ServerEvent::PeerUserMessage {content} if content == FRESH))
+            .filter(|ev| matches!(ev, ServerEvent::PeerUserMessage { content, session_id: Some(owner) } if content == FRESH && owner == SID))
             .count(),
         1
     );
