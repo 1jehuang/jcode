@@ -472,17 +472,33 @@ fn fuzzy_match_full(
     strip_leading_slash: bool,
     require_true_tail: bool,
 ) -> Option<FuzzyMatch> {
-    let (score, positions, hay_offset) = fuzzy_match_impl::<Vec<usize>>(
+    let (score, mut positions, hay_offset) = fuzzy_match_impl::<Vec<usize>>(
         needle,
         haystack,
         anchor_first_true_match,
         strip_leading_slash,
         require_true_tail,
     )?;
-    Some(FuzzyMatch {
-        score,
-        positions: positions.into_iter().map(|p| p + hay_offset).collect(),
-    })
+    if haystack.is_ascii() {
+        for position in &mut positions {
+            *position += hay_offset;
+        }
+    } else {
+        // A single source character can expand to several lowercase characters.
+        let mut source = haystack.chars().enumerate().skip(hay_offset);
+        let mut lowercase_end = 0;
+        let mut source_index = hay_offset;
+        for position in &mut positions {
+            while lowercase_end <= *position {
+                let (index, ch) = source.next()?;
+                lowercase_end += ch.to_lowercase().count();
+                source_index = index;
+            }
+            *position = source_index;
+        }
+        positions.dedup();
+    }
+    Some(FuzzyMatch { score, positions })
 }
 
 fn fuzzy_score_only(
@@ -854,6 +870,15 @@ mod tests {
         let matched = command_fuzzy_match("/conifg", "/config").unwrap();
         assert_eq!(matched.positions.first(), Some(&1));
         assert!(command_fuzzy_match("/g", "/config").is_none());
+    }
+
+    #[test]
+    fn lowercase_expansion_keeps_original_highlight_positions() {
+        let matched = fuzzy_match("x", "İxy").unwrap();
+        assert_eq!(matched.positions, [1]);
+        assert_eq!(fuzzy_score("x", "İxy"), Some(matched.score));
+        assert_eq!(fuzzy_match_positions("İxy", "İxy"), [0, 1, 2]);
+        assert_eq!(command_fuzzy_match_positions("/İx", "/İxy"), [1, 2]);
     }
 
     #[test]
