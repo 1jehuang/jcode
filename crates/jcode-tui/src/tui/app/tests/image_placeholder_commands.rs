@@ -204,3 +204,7 @@ fn test_unknown_skill_with_image_placeholder_reports_error_and_keeps_image() {
     );
     assert_eq!(app.pending_images.len(), 1);
 }
+
+include!("input_selection_keys.rs");
+include!("input_text_selection.rs");
+include!("input_image_selection.rs");

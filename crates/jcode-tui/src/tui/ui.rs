@@ -2297,6 +2297,26 @@ pub(crate) fn side_pane_line_count() -> Option<usize> {
     copy_pane_line_count(crate::tui::CopySelectionPane::SidePane)
 }
 
+/// Byte offset in the composer input under a copy point on the input pane.
+pub(crate) fn input_byte_offset_for_copy_point(
+    input: &str,
+    point: crate::tui::CopySelectionPoint,
+) -> Option<usize> {
+    if point.pane != crate::tui::CopySelectionPane::Input {
+        return None;
+    }
+    let snapshot = copy_snapshot_for_pane(crate::tui::CopySelectionPane::Input)?;
+    let (raw_line, column) = copy_selection::raw_line_column_from_snapshot(&snapshot, point)?;
+    let mut offset = 0usize;
+    for (index, line) in input.split('\n').enumerate() {
+        if index == raw_line {
+            return Some(offset + display_width::display_col_to_byte_offset(line, column));
+        }
+        offset += line.len() + 1;
+    }
+    Some(input.len())
+}
+
 pub(crate) fn input_pane_line_count() -> Option<usize> {
     copy_pane_line_count(crate::tui::CopySelectionPane::Input)
 }
