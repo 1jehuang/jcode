@@ -18,6 +18,8 @@ type AgentMap = HashMap<String, AgentHandle>;
 /// connection's provisional provider. This also covers headless sessions.
 struct SessionObservers {
     turn: TurnObserver,
+    registry: crate::tool::WeakRegistry,
+    changed: Arc<std::sync::atomic::AtomicBool>,
     provider: Weak<dyn Provider>,
     receipts: MobileReceipts,
 }
@@ -26,6 +28,8 @@ impl SessionObservers {
     fn new(agent: &Agent) -> Self {
         Self {
             turn: agent.server_turn_observer(),
+            registry: agent.registry_weak(),
+            changed: agent.response_capability_invalidator(),
             provider: Arc::downgrade(&agent.provider_handle()),
             receipts: agent.mobile_receipts(),
         }
@@ -131,6 +135,27 @@ impl SessionManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .map(|observer| observer.turn.clone())
+    }
+
+    pub(super) fn tool_registry(&self, session_id: &str) -> Option<crate::tool::Registry> {
+        self.observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .and_then(|observer| observer.registry.upgrade())
+    }
+
+    pub(super) fn response_capability_registry(
+        &self,
+        session_id: &str,
+    ) -> Option<(crate::tool::Registry, Arc<std::sync::atomic::AtomicBool>)> {
+        self.observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .and_then(|observer| {
+                Some((observer.registry.upgrade()?, Arc::clone(&observer.changed)))
+            })
     }
 
     pub(super) fn mobile_observer(

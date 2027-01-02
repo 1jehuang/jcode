@@ -298,6 +298,7 @@ fn test_schema_only_requires_tool() {
     let registry = Registry {
         turn_scope: None,
         mcp_policy: Arc::default(),
+        client_terminal_env: Arc::default(),
         tools: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
         skills: std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::skill::SkillRegistry::default(),
