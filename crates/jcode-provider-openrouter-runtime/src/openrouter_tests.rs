@@ -3463,6 +3463,9 @@ fn named_openai_compatible_provider_keeps_stable_name_and_profile_display_name()
 #[path = "openrouter_wire_tests.rs"]
 mod wire_tests;
 
+#[path = "requesty_tests.rs"]
+mod requesty_tests;
+
 #[test]
 fn venice_disables_venice_system_prompt_by_default_but_user_can_override() {
     let body = OpenRouterProvider::with_profile_default_extra_body(Some("venice"), None).unwrap();

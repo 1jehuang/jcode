@@ -379,6 +379,20 @@ mod tests {
     }
 
     #[test]
+    fn requesty_login_identifies_openai_compatible_endpoint() {
+        let provider = resolve_login_selection("requesty", &cli_login_providers())
+            .expect("Requesty CLI login provider");
+        let LoginProviderTarget::OpenAiCompatible(profile) = provider.target else {
+            panic!("Requesty should use the OpenAI-compatible runtime");
+        };
+
+        assert_eq!(profile.id, "requesty");
+        assert_eq!(profile.api_base, "https://router.requesty.ai/v1");
+        assert_eq!(profile.api_key_env, "REQUESTY_API_KEY");
+        assert!(profile.requires_api_key);
+    }
+
+    #[test]
     fn normalize_api_base_preserves_query_values_and_host_checks() {
         assert_eq!(
             normalize_api_base("https://example.com/proxy/v1/?prefix=a%2Fb/").as_deref(),

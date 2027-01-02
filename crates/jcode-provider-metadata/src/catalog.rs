@@ -128,6 +128,20 @@ pub const ORCAROUTER_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile 
     requires_api_key: true,
 };
 
+// Requesty is an OpenAI-compatible gateway with `vendor/model` ids. Its
+// `/v1/models` catalog is public, so the full list is discovered after login;
+// `default_model` keeps a model that exists on Requesty selected until then.
+pub const REQUESTY_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
+    id: "requesty",
+    display_name: "Requesty",
+    api_base: "https://router.requesty.ai/v1",
+    api_key_env: "REQUESTY_API_KEY",
+    env_file: "requesty.env",
+    setup_url: "https://app.requesty.ai/api-keys",
+    default_model: Some("anthropic/claude-sonnet-5-5"),
+    requires_api_key: true,
+};
+
 pub const DEEPSEEK_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     id: "deepseek",
     display_name: "DeepSeek",
@@ -474,7 +488,7 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
 // Give the two borrowed catalogs a single address. As const arrays they
 // were materialized by multiple codegen units, so loading the executable
 // dirtied a separate set of relocated pointers for every copy, per process.
-pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
+pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 46] = [
     OPENCODE_PROFILE,
     OPENCODE_GO_PROFILE,
     ZAI_PROFILE,
@@ -489,6 +503,7 @@ pub(crate) static OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
     CORTECS_PROFILE,
     OPENROUTER_OPENAI_COMPAT_PROFILE,
     ORCAROUTER_PROFILE,
+    REQUESTY_PROFILE,
     ANTHROPIC_OPENAI_COMPAT_PROFILE,
     OPENAI_NATIVE_OPENAI_COMPAT_PROFILE,
     GEMINI_OPENAI_COMPAT_PROFILE,
@@ -628,6 +643,19 @@ pub const ORCAROUTER_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDesc
     menu_detail: "API key, OpenAI-compatible gateway",
     recommended: false,
     target: LoginProviderTarget::OpenAiCompatible(ORCAROUTER_PROFILE),
+    order: LoginProviderSurfaceOrder::new(Some(39), Some(39), Some(39), Some(39), Some(39)),
+};
+
+pub const REQUESTY_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
+    id: "requesty",
+    display_name: "Requesty",
+    auth_kind: LoginProviderAuthKind::ApiKey,
+    auth_state_key: LoginProviderAuthStateKey::OpenRouterLike,
+    auth_status_method: "API key",
+    aliases: &[],
+    menu_detail: "API key, OpenAI-compatible gateway",
+    recommended: false,
+    target: LoginProviderTarget::OpenAiCompatible(REQUESTY_PROFILE),
     order: LoginProviderSurfaceOrder::new(Some(39), Some(39), Some(39), Some(39), Some(39)),
 };
 
@@ -1258,7 +1286,7 @@ pub const GOOGLE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     order: LoginProviderSurfaceOrder::new(Some(13), None, None, None, None),
 };
 
-pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
+pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 58] = [
     AUTO_IMPORT_LOGIN_PROVIDER,
     CLAUDE_LOGIN_PROVIDER,
     ANTHROPIC_API_LOGIN_PROVIDER,
@@ -1267,6 +1295,7 @@ pub(crate) static LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
     JCODE_LOGIN_PROVIDER,
     OPENROUTER_LOGIN_PROVIDER,
     ORCAROUTER_LOGIN_PROVIDER,
+    REQUESTY_LOGIN_PROVIDER,
     BEDROCK_LOGIN_PROVIDER,
     AZURE_LOGIN_PROVIDER,
     OPENCODE_LOGIN_PROVIDER,

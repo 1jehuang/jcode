@@ -2744,6 +2744,18 @@ impl OpenRouterProvider {
     }
 
     async fn model_supports_cache(&self, model_id: &str) -> bool {
+        // Requesty publishes a cache read price for every model that caches, but
+        // models that cache on their own (GPT-5.5 and older) reject an explicit
+        // `cache_control` with a 400. Only a cache write price marks a model
+        // that accepts breakpoints.
+        if self.profile_id.as_deref() == Some("requesty") {
+            return self
+                .model_pricing(model_id)
+                .await
+                .and_then(|pricing| pricing.input_cache_write)
+                .is_some_and(|price| price.parse::<f64>().is_ok_and(|price| price > 0.0));
+        }
+
         // Check model-level pricing first
         if let Some(pricing) = self.model_pricing(model_id).await {
             let has_cache_read = pricing
