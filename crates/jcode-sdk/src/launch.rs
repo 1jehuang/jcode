@@ -375,8 +375,43 @@ pub use credential_links::inherit_credentials;
 pub type Progress<'a> = dyn Fn(&str) + 'a;
 
 /// Whether anything is listening on a socket path.
+///
+/// On Unix a socket file left behind by a dead server still exists, so a
+/// plain existence check reports a dead endpoint as live and skips spawning
+/// the runtime. Probe with a short bounded connect instead. A full accept
+/// backlog still proves a listener is bound, matching the Windows
+/// `ERROR_PIPE_BUSY` case.
 pub fn socket_accepts(path: &Path) -> bool {
-    jcode_transport::is_socket_path(path)
+    #[cfg(unix)]
+    {
+        const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+        if !jcode_transport::is_socket_path(path) {
+            return false;
+        }
+        let Ok(socket) = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+        else {
+            return false;
+        };
+        let Ok(address) = socket2::SockAddr::unix(path) else {
+            return false;
+        };
+        match socket.connect_timeout(&address, PROBE_TIMEOUT) {
+            Ok(()) => true,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        jcode_transport::is_socket_path(path)
+    }
 }
 
 /// Locate a sibling executable next to our own, falling back to `$PATH`.
@@ -859,6 +894,26 @@ mod executable_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_accepts_probes_listeners_and_rejects_stale_socket_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.sock");
+        assert!(!socket_accepts(&missing));
+
+        let path = dir.path().join("stale.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(socket_accepts(&path), "a bound listener must look live");
+        drop(listener);
+        assert!(
+            jcode_transport::is_socket_path(&path),
+            "dropping a UnixListener leaves the socket file behind"
+        );
+        assert!(
+            !socket_accepts(&path),
+            "a stale socket file must not look like a live listener"
+        );
+    }
 
     #[cfg(unix)]
     #[test]
