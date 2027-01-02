@@ -1,8 +1,8 @@
 use super::client_actions::{
-    AgentTaskContext, NotifySessionContext, handle_agent_task, handle_compact, handle_input_shell,
-    handle_notify_session, handle_rename_session, handle_run_subagent, handle_set_feature,
-    handle_set_session_saved, handle_set_subagent_model, handle_split, handle_stdin_response,
-    handle_transfer, handle_trigger_memory_extraction,
+    NotifySessionContext, handle_compact, handle_input_shell, handle_notify_session,
+    handle_rename_session, handle_run_subagent, handle_set_feature, handle_set_session_saved,
+    handle_set_subagent_model, handle_split, handle_stdin_response, handle_transfer,
+    handle_trigger_memory_extraction,
 };
 use super::client_comm::{
     handle_comm_channel_members, handle_comm_list, handle_comm_list_channels, handle_comm_message,
@@ -90,34 +90,6 @@ use transport_events::event_for_transport;
 
 #[path = "client_account_retry.rs"]
 mod account_retry;
-
-struct ProcessingMessage {
-    inline_html: bool,
-    jarvis_voice: bool,
-    id: u64,
-    content: String,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    active_skill: Option<String>,
-    pending_check: Option<Box<PendingCheck>>,
-    /// Retry on the next pool account after a usage limit (API clients).
-    server_failover: bool,
-}
-
-struct ProcessingState<'a> {
-    client_is_processing: &'a mut bool,
-    message_id: &'a mut Option<u64>,
-    session_id: &'a mut Option<String>,
-    task: &'a mut Option<tokio::task::JoinHandle<()>>,
-}
-
-struct SwarmStatusRefs<'a> {
-    members: &'a Arc<RwLock<HashMap<String, SwarmMember>>>,
-    swarms_by_id: &'a Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    event_history: &'a Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
-    event_counter: &'a Arc<std::sync::atomic::AtomicU64>,
-    event_tx: &'a broadcast::Sender<SwarmEvent>,
-}
 
 #[path = "request_watchdog.rs"]
 mod request_watchdog;
@@ -1090,6 +1062,8 @@ pub(super) async fn handle_client(
                     &sessions,
                     Some(&mut account_retry),
                     ProcessingMessage {
+                        prepared_agent: None,
+                        success_status: "ready",
                         inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                         jarvis_voice,
                         id,
@@ -1206,6 +1180,8 @@ pub(super) async fn handle_client(
                         &sessions,
                         None,
                         ProcessingMessage {
+                            prepared_agent: None,
+                            success_status: "ready",
                             inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                             jarvis_voice,
                             id,
@@ -2294,21 +2270,33 @@ pub(super) async fn handle_client(
             }
 
             Request::AgentTask { id, task, .. } => {
-                handle_agent_task(
+                if start_agent_task(
+                    &sessions,
                     id,
                     task,
                     &client_session_id,
+                    &mut ProcessingState {
+                        client_is_processing: &mut client_is_processing,
+                        message_id: &mut processing_message_id,
+                        session_id: &mut processing_session_id,
+                        task: &mut processing_task,
+                    },
                     &agent,
-                    &AgentTaskContext {
-                        client_event_tx: &client_event_tx,
-                        swarm_members: &swarm_members,
+                    &client_event_tx,
+                    &processing_done_tx,
+                    active_terminal_env.clone(),
+                    &SwarmStatusRefs {
+                        members: &swarm_members,
                         swarms_by_id: &swarms_by_id,
                         event_history: &event_history,
                         event_counter: &event_counter,
-                        swarm_event_tx: &swarm_event_tx,
+                        event_tx: &swarm_event_tx,
                     },
-                )
-                .await;
+                ).await
+                    && let Some(info) = client_connections.write().await.get_mut(&client_connection_id)
+                {
+                    info.is_processing = true;
+                }
             }
 
             Request::AgentCapabilities { id } => {
@@ -2451,6 +2439,8 @@ pub(super) async fn handle_client(
                                 &sessions,
                                 None,
                                 ProcessingMessage {
+                                    prepared_agent: None,
+                                    success_status: "ready",
                                     inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                                     jarvis_voice: false,
                                     id, content, images: Vec::new(), system_reminder: None,
@@ -3389,7 +3379,7 @@ pub(super) async fn handle_client(
             if let Err(error) = handle.await {
                 crate::logging::warn(&format!("Disconnected turn task failed: {error}"));
             }
-            while let Ok((done_id, result, report, owner, _finalization)) =
+            while let Ok((done_id, result, report, owner, _finalization, success_status)) =
                 processing_done_rx.try_recv()
             {
                 if Some(done_id) == processing_message_id && owner == owner_id {
@@ -3397,6 +3387,7 @@ pub(super) async fn handle_client(
                         processing_session_id.as_deref(),
                         result,
                         report,
+                        success_status,
                         &swarm_status,
                     )
                     .await;
@@ -3460,9 +3451,10 @@ mod model_catalog_retry_tests;
 #[path = "client_processing.rs"]
 mod client_processing;
 use client_processing::{
-    ProcessingCompletion, append_context_message, cancel_processing_message,
-    cancel_soft_interrupts_by_id, clear_soft_interrupts, move_tool_to_background,
-    queue_soft_interrupt, reconcile_processing_completions, record_processing_completion,
+    ProcessingCompletion, ProcessingMessage, ProcessingState, SwarmStatusRefs,
+    append_context_message, cancel_processing_message, cancel_soft_interrupts_by_id,
+    clear_soft_interrupts, move_tool_to_background, queue_soft_interrupt,
+    reconcile_processing_completions, record_processing_completion, start_agent_task,
     start_processing_message, try_available_models_snapshot,
 };
 
