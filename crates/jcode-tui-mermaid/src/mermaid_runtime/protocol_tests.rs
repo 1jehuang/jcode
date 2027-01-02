@@ -249,7 +249,13 @@ fn decide_mode_respects_explicit_override() {
         decide_picker_init_mode(Some(false), None, Multiplexer::Herdr, None),
         PickerInitMode::Fast
     );
-    for term_program in [None, Some("Orca"), Some("kitty"), Some("xterm")] {
+    for term_program in [
+        None,
+        Some("Orca"),
+        Some("rex"),
+        Some("kitty"),
+        Some("xterm"),
+    ] {
         assert_eq!(
             decide_picker_init_mode(Some(true), None, Multiplexer::None, term_program),
             PickerInitMode::Probe,
@@ -264,8 +270,8 @@ fn decide_mode_respects_explicit_override() {
 }
 
 #[test]
-fn decide_mode_probes_orca_case_insensitively() {
-    for term_program in ["Orca", "orca", "ORCA", "oRcA"] {
+fn decide_mode_probes_known_terminals_case_insensitively() {
+    for term_program in ["Orca", "orca", "ORCA", "oRcA", "rex", "Rex", "REX"] {
         assert_eq!(
             decide_picker_init_mode(None, None, Multiplexer::None, Some(term_program)),
             PickerInitMode::Probe,
@@ -303,6 +309,9 @@ fn decide_mode_defaults_to_fast_path() {
         Some("Orca Nightly"),
         Some("not-orca"),
         Some(" Orca "),
+        Some("rex-nightly"),
+        Some("trex"),
+        Some(" rex "),
     ] {
         assert_eq!(
             decide_picker_init_mode(None, None, Multiplexer::None, term_program),
@@ -313,21 +322,25 @@ fn decide_mode_defaults_to_fast_path() {
 }
 
 #[test]
-fn decide_mode_keeps_orca_multiplexers_fast_unless_forced() {
+fn decide_mode_keeps_known_terminals_fast_in_multiplexers_unless_forced() {
     for multiplexer in [
         Multiplexer::Tmux,
         Multiplexer::Screen,
         Multiplexer::Herdr,
         Multiplexer::Zellij,
     ] {
-        assert_eq!(
-            decide_picker_init_mode(None, None, multiplexer, Some("Orca")),
-            PickerInitMode::Fast
-        );
-        assert_eq!(
-            decide_picker_init_mode(Some(true), None, multiplexer, Some("Orca")),
-            PickerInitMode::Probe
-        );
+        for term_program in ["Orca", "rex"] {
+            assert_eq!(
+                decide_picker_init_mode(None, None, multiplexer, Some(term_program)),
+                PickerInitMode::Fast,
+                "{term_program}"
+            );
+            assert_eq!(
+                decide_picker_init_mode(Some(true), None, multiplexer, Some(term_program)),
+                PickerInitMode::Probe,
+                "{term_program}"
+            );
+        }
     }
 }
 
