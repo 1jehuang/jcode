@@ -458,6 +458,33 @@ fn test_ctrl_c_still_arms_quit_when_idle() {
 }
 
 #[test]
+fn test_ctrl_x_preserves_masked_api_key_and_allows_visible_commands() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.start_auto_api_key_login();
+        app.input = "hidden value".into();
+        app.cursor_pos = 5;
+        let cut = super::input::cut_input_line_to_clipboard_with(&mut app, |_| {
+            panic!("masked input reached the clipboard")
+        });
+        assert!(!cut);
+        assert_eq!(app.input, "hidden value");
+        assert_eq!(app.cursor_pos, 5);
+        assert_eq!(
+            app.status_notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("Copy is off while the API key is hidden")
+        );
+
+        app.input = " /help".into();
+        assert!(super::input::cut_input_line_to_clipboard_with(
+            &mut app,
+            |text| text == " /help"
+        ));
+        assert!(app.input.is_empty());
+    });
+}
+
+#[test]
 fn test_ctrl_x_cuts_entire_input_line_to_clipboard() {
     let mut app = create_test_app();
     app.input = "hello world".to_string();
