@@ -3,6 +3,22 @@
 use super::*;
 
 #[test]
+fn only_a_lost_connection_after_the_first_reply_keeps_polling() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let unreachable = || {
+        Err::<Reply, _>(api_client().unwrap().get("not a url").build().unwrap_err())
+            .context("could not reach Jcode Cloud")
+    };
+    assert!(keep_polling(unreachable(), false).is_err());
+    let reply = keep_polling(unreachable(), true).unwrap();
+    assert!(!reply.ready);
+    assert!(reply.message.unwrap().contains("could not reach"));
+    assert!(keep_polling(Err(anyhow::anyhow!("not entitled")), true).is_err());
+}
+
+#[test]
 fn release_policy_is_exact_and_development_has_no_fallback() {
     assert_eq!(
         release_target(true, "0.99.123", None).unwrap().as_deref(),
