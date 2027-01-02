@@ -228,6 +228,22 @@ fn object_split_across_two_events_is_rejoined() {
 }
 
 #[test]
+fn truncated_object_after_complete_ones_joins_the_next_event() {
+    let mut stream = test_stream();
+    stream.buffer = concat!(
+        r#"data: {"choices":[{"delta":{"content":"one "}}]}"#,
+        r#"{"choices":[{"delta":{"content":"two "}}]}"#,
+        r#"{"choices":[{"delta":{"content":"thr"#,
+        "\n\n",
+        r#"data: ee"}}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    )
+    .to_string();
+
+    assert_eq!(drain_text(&mut stream), "one two three");
+}
+
+#[test]
 fn tool_call_arguments_split_across_events_are_not_truncated() {
     // The reported symptom was `arguments must be a JSON object, got null`.
     let mut stream = test_stream();

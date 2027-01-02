@@ -338,24 +338,22 @@ impl OpenRouterStream {
                     // being discarded here (#609). Try to recover the individual
                     // objects before giving up.
                     if let Some(split) = jcode_core::util::split_concatenated_json(data) {
+                        if split.objects.is_empty() {
+                            // Hold the truncated object back and prepend it to the
+                            // next event's payload rather than dropping it.
+                            self.partial_json = split.trailing_partial;
+                            continue;
+                        }
+                        // Requeue the truncated object last. Held back now, it
+                        // would be glued to the first complete object instead.
                         let mut requeued = String::new();
-                        for object in &split.objects {
+                        for object in split.objects.iter().chain(&split.trailing_partial) {
                             requeued.push_str("data: ");
                             requeued.push_str(object);
                             requeued.push_str("\n\n");
                         }
-                        if let Some(partial) = &split.trailing_partial {
-                            // Hold the truncated object back and prepend it to the
-                            // next event's payload rather than dropping it.
-                            self.partial_json = Some(partial.clone());
-                        }
-                        if !requeued.is_empty() {
-                            self.buffer.insert_str(0, &requeued);
-                            continue;
-                        }
-                        if split.trailing_partial.is_some() {
-                            continue;
-                        }
+                        self.buffer.insert_str(0, &requeued);
+                        continue;
                     }
                     jcode_logging::warn(&format!(
                         "OpenRouter SSE JSON parse failed for model {}: {} payload={} ",
