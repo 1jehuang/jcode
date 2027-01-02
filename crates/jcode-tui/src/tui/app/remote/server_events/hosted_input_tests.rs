@@ -627,6 +627,7 @@ fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
                     ServerEvent::TurnEvent {
                         identity,
                         event: Box::new(ServerEvent::Done { id: 0 }),
+                        usage_recovery: None,
                     },
                     &mut remote,
                 );

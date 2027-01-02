@@ -103,7 +103,7 @@ async fn saved_account_observed_binding_is_persisted() {
     assert_eq!(agent.session.route_api_method, saved.route_api_method);
     crate::provider::clear_openai_provider_unavailability_for_account_label(Some("work"));
     crate::provider::clear_openai_provider_unavailability_for_account_label(Some("personal"));
-    agent.record_failed_account_route("429 rate limit reached");
+    agent.record_failed_account_route("429 rate limit reached", true);
     assert!(
         crate::provider::provider_unavailability_detail_for_account_label("openai", Some("work"))
             .is_some()

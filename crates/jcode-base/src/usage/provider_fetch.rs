@@ -144,8 +144,18 @@ pub(super) async fn fetch_openai_usage_report() -> Option<ProviderUsage> {
 
 pub(super) async fn fetch_openai_usage_for_account(
     display_name: String,
+    creds: auth::codex::CodexCredentials,
+    account_label: Option<&str>,
+) -> ProviderUsage {
+    fetch_openai_usage_for_account_at_url(display_name, creds, account_label, OPENAI_USAGE_URL)
+        .await
+}
+
+pub(super) async fn fetch_openai_usage_for_account_at_url(
+    display_name: String,
     mut creds: auth::codex::CodexCredentials,
     account_label: Option<&str>,
+    url: &str,
 ) -> ProviderUsage {
     let generation = openai_usage_generation();
     let is_chatgpt = !creds.refresh_token.is_empty() || creds.id_token.is_some();
@@ -215,11 +225,11 @@ pub(super) async fn fetch_openai_usage_for_account(
         return provider_report_from_openai_usage_data(display_name, &cached);
     }
 
-    let probe_started = Instant::now();
+    let probe_started = super::recovery::begin_probe();
     let client = crate::provider::shared_http_client();
     let request = || {
         let mut builder = client
-            .get(OPENAI_USAGE_URL)
+            .get(url)
             .header("Accept", "application/json")
             .header("Authorization", format!("Bearer {}", creds.access_token));
         if let Some(ref account_id) = creds.account_id {
@@ -346,19 +356,27 @@ pub(super) async fn fetch_openai_usage_for_account(
         oauth_source_key: None,
         last_used_unix_secs: None,
     };
-    if store_openai_probe(
+    let recovered = store_openai_probe(
         generation,
         cache_key,
         openai_usage_data_from_provider_report(&report),
-        probe_started,
-    ) && let Some(label) = account_label
+        probe_started.0,
+    );
+    if let Some(label) = account_label
         && generation == openai_usage_generation()
+        && (report.hard_limit_reached || !report.limits.is_empty())
+        && !super::display::usage_reset_passed(
+            report.limits.iter().map(|limit| limit.resets_at.as_deref()),
+        )
     {
-        crate::provider::models::clear_quota_unavailability_after_probe(
-            "openai",
-            label,
-            probe_started,
-        );
+        let has_headroom = !report.hard_limit_reached
+            && report.limits.iter().all(|limit| {
+                limit.usage_percent.is_finite() && (0.0..99.0).contains(&limit.usage_percent)
+            });
+        // Only a recovery the quota store accepted may release a hold.
+        if recovered || !has_headroom {
+            super::recovery::record_probe_outcome("openai", label, probe_started, has_headroom);
+        }
     }
     report
 }

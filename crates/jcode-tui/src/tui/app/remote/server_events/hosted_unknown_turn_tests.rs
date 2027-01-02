@@ -20,6 +20,7 @@ fn scoped_unknown_terminal_shows_only_the_current_local_challenge_in_full() {
         let terminal = ServerEvent::TurnEvent {
             identity,
             event: Box::new(unknown_error(10, UNKNOWN_TOOL_OUTCOME)),
+            usage_recovery: None,
         };
         handle_server_event(&mut app, terminal.clone(), &mut remote);
         handle_server_event(&mut app, terminal, &mut remote); // stale duplicate
