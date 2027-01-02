@@ -105,7 +105,8 @@ impl McpManager {
             .server_tools(name)
             .await
             .context("MCP connection closed during discovery")?;
-        McpSchemaCache::sync_server(name, config, &tools);
+        let channel = self.is_channel_server(name).await;
+        McpSchemaCache::sync_server_with_channel(name, config, &tools, channel);
         Ok(tools)
     }
 }

@@ -284,7 +284,7 @@ impl McpClient {
         stream: UnixStream,
     ) -> Result<Self> {
         let (read, write) = stream.into_split();
-        let (handle, _, writer) = Self::stream_handle(&name, config, write, read);
+        let (handle, _, writer) = Self::stream_handle(&name, config, None, write, read);
         let client = Self {
             handle,
             backend: Backend::Peer(writer),

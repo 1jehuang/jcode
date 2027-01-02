@@ -140,6 +140,20 @@ fn only_recent_matching_shared_stdio_catalogs_defer_process_startup() {
 }
 
 #[test]
+fn cached_channel_servers_never_defer_session_startup() {
+    let mut cache = McpSchemaCache::default();
+    let config = cfg("server", &["one"]);
+    cache.update("s", &config, vec![]);
+    assert!(cache.can_defer("s", &config));
+    assert!(cache.set_channel("s", true));
+    assert!(
+        !cache.can_defer("s", &config),
+        "each session owns its channel"
+    );
+    assert!(!cache.set_channel("s", true));
+}
+
+#[test]
 fn update_reports_change_only_on_diff() {
     let mut cache = McpSchemaCache::default();
     let config = cfg("node", &["s.js"]);
