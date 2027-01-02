@@ -251,6 +251,58 @@ fn test_wrap_input_text_wrapping() {
 }
 
 #[test]
+fn composer_soft_wrap_boundary_keeps_keyboard_and_mouse_on_the_same_row() {
+    let input = "abcdefghijklmnopqrstuvwxyz1234";
+    let line_width = 10;
+    let cursor_pos = input_ui::visual_line_move(input, 0, line_width, 1).unwrap();
+    let (_, row, col) =
+        input_ui::wrap_input_text(input, cursor_pos, line_width, "1", "> ", user_color(), 3);
+    assert_eq!((row, col), (1, 0));
+    assert_eq!(
+        input_ui::visual_line_move(input, cursor_pos, line_width, -1),
+        Some(0)
+    );
+    assert_eq!(
+        input_ui::visual_line_move(input, cursor_pos, line_width, 1),
+        Some(20)
+    );
+
+    let app = TestState {
+        input: input.into(),
+        cursor_pos,
+        ..Default::default()
+    };
+    let prompt_width = input_ui::input_prompt_len(&app, 1);
+    let area_width = line_width + prompt_width + input_ui::send_mode_reserved_width(&app);
+    let area = Rect::new(0, 0, area_width as u16, 1);
+    assert_eq!(
+        input_ui::input_cursor_pos_from_screen(&app, area, 1, (prompt_width + 3) as u16, 0),
+        Some(13)
+    );
+}
+
+#[test]
+fn composer_vertical_move_stays_on_a_row_shortened_by_a_wide_character() {
+    let input = "abcd\nabc界zzz";
+    let cursor_pos = input_ui::visual_line_move(input, 4, 4, 1).unwrap();
+    let (_, row, col) = input_ui::wrap_input_text(input, cursor_pos, 4, "1", "> ", user_color(), 3);
+    assert_eq!((row, col), (1, 2));
+
+    let app = TestState {
+        input: input.into(),
+        cursor_pos,
+        ..Default::default()
+    };
+    let prompt_width = input_ui::input_prompt_len(&app, 1);
+    let area_width = 4 + prompt_width + input_ui::send_mode_reserved_width(&app);
+    let area = Rect::new(0, 0, area_width as u16, 2);
+    assert_eq!(
+        input_ui::input_cursor_pos_from_screen(&app, area, 1, (prompt_width + 3) as u16, 1),
+        Some(cursor_pos)
+    );
+}
+
+#[test]
 fn test_wrap_input_text_with_newlines() {
     let (lines, cursor_line, cursor_col) =
         input_ui::wrap_input_text("hello\nworld", 6, 80, "1", "> ", user_color(), 3);

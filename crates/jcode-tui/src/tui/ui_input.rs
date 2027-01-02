@@ -25,6 +25,7 @@ use super::{
 use crate::message::ConnectionPhase;
 use crate::tui::app;
 use crate::tui::color_support::rgb;
+use crate::tui::core::{byte_offset_to_char_index, char_index_to_byte_offset};
 use crate::tui::detect_kv_cache_problem;
 use crate::tui::info_widget::occasional_status_tip;
 use crate::tui::layout_utils;
@@ -1891,6 +1892,31 @@ fn wrap_input_segments(input: &str, line_width: usize) -> Vec<WrappedInputSegmen
     segments
 }
 
+fn cursor_segment_index(segments: &[WrappedInputSegment], cursor_char_pos: usize) -> Option<usize> {
+    // A shared soft-wrap boundary is the start of the continuation row.
+    segments
+        .iter()
+        .rposition(|segment| (segment.start_char..=segment.end_char).contains(&cursor_char_pos))
+}
+
+fn char_index_for_segment_offset(
+    segments: &[WrappedInputSegment],
+    row: usize,
+    char_offset: usize,
+) -> usize {
+    let segment = &segments[row];
+    let char_index = segment.start_char + char_offset;
+    // The endpoint of a soft-wrapped row belongs to its continuation.
+    if char_index == segment.end_char
+        && segments
+            .get(row + 1)
+            .is_some_and(|next| next.start_char == char_index)
+    {
+        return char_index - 1;
+    }
+    char_index
+}
+
 fn cursor_col_for_segment(segment: &WrappedInputSegment, cursor_char_pos: usize) -> usize {
     use unicode_width::UnicodeWidthChar;
 
@@ -1959,14 +1985,9 @@ pub(crate) fn input_cursor_pos_from_screen(
         0
     } else {
         let available_for_input = visible_height.saturating_sub(hint_lines);
-        let cursor_char_pos =
-            crate::tui::core::byte_offset_to_char_index(input_text, app.cursor_pos());
-        let cursor_line = wrapped_lines
-            .iter()
-            .position(|segment| {
-                cursor_char_pos >= segment.start_char && cursor_char_pos <= segment.end_char
-            })
-            .unwrap_or_else(|| wrapped_lines.len().saturating_sub(1));
+        let cursor_char_pos = byte_offset_to_char_index(input_text, app.cursor_pos());
+        let cursor_line = cursor_segment_index(&wrapped_lines, cursor_char_pos)
+            .unwrap_or(wrapped_lines.len() - 1);
         if cursor_line < available_for_input {
             0
         } else {
@@ -1996,11 +2017,9 @@ pub(crate) fn input_cursor_pos_from_screen(
     let target_col = column.saturating_sub(text_start_x as u16) as usize;
     let char_offset =
         char_offset_for_clicked_column(&segment.text, target_col, segment.display_width);
-    let char_index = segment.start_char + char_offset;
+    let char_index = char_index_for_segment_offset(&wrapped_lines, line_index, char_offset);
 
-    Some(crate::tui::core::char_index_to_byte_offset(
-        input_text, char_index,
-    ))
+    Some(char_index_to_byte_offset(input_text, char_index))
 }
 
 #[cfg(test)]
@@ -2090,23 +2109,22 @@ fn wrap_input_text_with_ghost<'a>(
             Some((char_start..char_start + tag.len(), present))
         })
         .collect();
-    let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
+    let cursor_char_pos = byte_offset_to_char_index(input, cursor_pos);
     let wrapped_segments = wrap_input_segments(input, line_width);
+    let mut cursor_line = cursor_segment_index(&wrapped_segments, cursor_char_pos)
+        .unwrap_or(wrapped_segments.len() - 1);
+    // Ghost text cannot move the caret onto a new, non-editable row.
+    if ghost_style.is_some()
+        && cursor_char_pos == ghost_start
+        && cursor_line > 0
+        && wrapped_segments[cursor_line - 1].end_char == cursor_char_pos
+    {
+        cursor_line -= 1;
+    }
+    let cursor_col = cursor_col_for_segment(&wrapped_segments[cursor_line], cursor_char_pos);
     let mut lines: Vec<Line> = Vec::new();
-    let mut cursor_line = 0;
-    let mut cursor_col = 0;
-    let mut found_cursor = false;
 
     for (idx, segment) in wrapped_segments.iter().enumerate() {
-        if !found_cursor
-            && cursor_char_pos >= segment.start_char
-            && cursor_char_pos <= segment.end_char
-        {
-            cursor_line = idx;
-            cursor_col = cursor_col_for_segment(segment, cursor_char_pos);
-            found_cursor = true;
-        }
-
         let mut spans = if idx == 0 {
             let num_color = rainbow_prompt_color(0);
             vec![
@@ -2147,14 +2165,6 @@ fn wrap_input_text_with_ghost<'a>(
             spans.push(Span::styled(text, previous_style));
         }
         lines.push(Line::from(spans));
-    }
-
-    if !found_cursor {
-        cursor_line = wrapped_segments.len().saturating_sub(1);
-        cursor_col = wrapped_segments
-            .last()
-            .map(|segment| segment.display_width)
-            .unwrap_or(0);
     }
 
     (lines, cursor_line, cursor_col)
@@ -2200,14 +2210,12 @@ pub(crate) fn visual_line_move(
     if line_width == 0 {
         return None;
     }
-    let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
+    let cursor_char_pos = byte_offset_to_char_index(input, cursor_pos);
     let segments = wrap_input_segments(input, line_width);
     if segments.len() < 2 {
         return None;
     }
-    let current = segments
-        .iter()
-        .position(|s| cursor_char_pos >= s.start_char && cursor_char_pos <= s.end_char)?;
+    let current = cursor_segment_index(&segments, cursor_char_pos)?;
     let target_idx = current.checked_add_signed(delta)?;
     let target = segments.get(target_idx)?;
     let col = cursor_col_for_segment(&segments[current], cursor_char_pos);
@@ -2222,8 +2230,6 @@ pub(crate) fn visual_line_move(
         display += ch.width().unwrap_or(0);
         chars_in += 1;
     }
-    Some(crate::tui::core::char_index_to_byte_offset(
-        input,
-        target.start_char + chars_in,
-    ))
+    let target_pos = char_index_for_segment_offset(&segments, target_idx, chars_in);
+    Some(char_index_to_byte_offset(input, target_pos))
 }
