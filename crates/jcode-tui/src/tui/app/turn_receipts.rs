@@ -148,7 +148,7 @@ impl App {
         input: serde_json::Value,
         error: &mut anyhow::Error,
     ) -> Result<()> {
-        let (_, blocks) = crate::agent::tool_error_result(&id, error);
+        let (_, blocks) = crate::agent::tool_error_result(&self.session.id, &id, error);
         let call = ContentBlock::ToolUse {
             id,
             name,

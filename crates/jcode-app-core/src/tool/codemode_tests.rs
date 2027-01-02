@@ -508,7 +508,7 @@ mod bash_budget {
         let mut error = timeout(Duration::from_secs(3), script).await?.unwrap_err();
         assert!(error.is::<remote_exec::UnknownToolOutcome>());
         let diagnostic = format!("{error:#} {error:?}");
-        let (receipt, blocks) = crate::agent::tool_error_result(tool, &mut error);
+        let (receipt, blocks) = crate::agent::tool_error_result("codemode-tests", tool, &mut error);
         assert!(matches!(
             &blocks[0],
             crate::message::ContentBlock::ToolResult { content, is_error: Some(true), .. }

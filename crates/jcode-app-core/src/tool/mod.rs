@@ -35,6 +35,7 @@ mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
+mod fold_expand;
 pub(crate) mod inline_html;
 pub mod mcp;
 mod mcp_registration;
@@ -261,6 +262,26 @@ fn session_tool_policy(session_id: &str) -> Option<SessionToolPolicy> {
         }
     }
     policy
+}
+
+/// Whether `session` may call builtin `name` under its registered policy:
+/// the allow list (including the creation ceiling), the disabled set, and
+/// the Cloud-chat sandbox surface. No policy entry means unrestricted.
+pub(crate) fn session_permits(session_id: &str, name: &str) -> bool {
+    if !creation_allows(session_id, name) {
+        return false;
+    }
+    if !remote_exec::sandbox::allowed_for_session(session_id, name) {
+        return false;
+    }
+    let Some(policy) = session_tool_policy(session_id) else {
+        return true;
+    };
+    policy
+        .allowed_tools
+        .as_ref()
+        .is_none_or(|allowed| tool_name_is_allowed(allowed, name))
+        && !tool_name_is_disabled(&policy.disabled_tools, name)
 }
 
 #[cfg(test)]
@@ -522,6 +543,8 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
+            // Unconditional: old folded outputs cite refs even when folding is now off.
+            fold_expand::register(&mut m, &mut timings);
             Self::insert_tool_timed(&mut m, &mut timings, "memory", memory::MemoryTool::new);
             // Initiative is temporarily unavailable. Keep its implementation and
             // saved data intact so it can be restored without a migration.

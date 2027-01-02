@@ -1218,7 +1218,8 @@ impl App {
                             intent: tc.intent.clone(),
                             title: None,
                         }));
-                        let (output, blocks) = crate::agent::tool_error_result(&tc.id, &mut e);
+                        let (output, blocks) =
+                            crate::agent::tool_error_result(&self.session.id, &tc.id, &mut e);
                         if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
                             stop = Some(e);
                         }

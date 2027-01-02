@@ -123,6 +123,7 @@ fn tool_config_minimal_profile_allows_core_coding_tools() {
     assert!(allowed.contains("agentgrep"));
     assert!(!allowed.contains("browser"));
     assert!(allowed.contains("edit"));
+    assert!(allowed.contains("fold_expand"));
     assert!(!allowed.contains("replace"));
     assert!(!allowed.contains("swarm"));
 }

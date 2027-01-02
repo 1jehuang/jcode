@@ -37,8 +37,9 @@ pub use tools::tool_error_result;
 pub use turn_streaming_mpsc::{JCODE_NATIVE_TOOLS, take_relayed_round};
 mod utils;
 use self::streaming::{send_stream_keepalive_mpsc, stream_keepalive_ticker};
+pub(crate) use self::tools::fold_expanded_metadata;
 use self::tools::{
-    cap_sdk_tool_content_for_history, cap_tool_output_for_history, print_tool_summary,
+    cap_sdk_tool_content_for_history_unfolded, cap_tool_output_for_history, print_tool_summary,
     tool_output_side_pane_images, tool_output_to_content_blocks,
 };
 use self::utils::trace_enabled;

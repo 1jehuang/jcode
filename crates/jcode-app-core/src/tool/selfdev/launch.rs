@@ -43,8 +43,18 @@ pub fn enter_selfdev_session(
     session.working_dir = Some(repo_dir.display().to_string());
     session.status = session::SessionStatus::Closed;
     session.save()?;
-
     let session_id = session.id.clone();
+    if inherited_context {
+        // The self-dev session inherited the parent transcript, folded tool
+        // results included, so it needs the same expansion grants.
+        if let Some(parent_session_id) = parent_session_id {
+            crate::folding::inherit_ref_grants_for_history(
+                &session_id,
+                parent_session_id,
+                &session.messages,
+            );
+        }
+    }
 
     if SelfDevTool::is_test_session() {
         return Ok(SelfDevLaunchResult {

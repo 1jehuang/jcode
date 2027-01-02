@@ -289,6 +289,16 @@ pub(crate) fn allowed(name: &str) -> bool {
             name,
             "env" | "todo" | "bg" | "swarm" | "batch" | "clock" | "jcode_docs"
         )
+        // fold_expand reads the runtime's fold ledger, which is scoped to
+        // the calling session (see folding::expand_ref_for_session), so a
+        // Cloud chat tenant can only ever recover its own folded output.
+        || name == "fold_expand"
+}
+
+/// Runtime answer to "could this session call this builtin at all": true
+/// unless the Cloud-chat sandbox surface would reject it.
+pub(crate) fn allowed_for_session(session: &str, name: &str) -> bool {
+    !managed(session) || allowed(name)
 }
 
 pub(crate) fn check(session: &str, name: &str) -> Result<()> {

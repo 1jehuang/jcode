@@ -101,6 +101,9 @@ fn copy_snapshot(
     }
     child.status = crate::session::SessionStatus::Closed;
     child.save_fork(&parent.id, parent.display_name())?;
+    // The copied history still cites folded tool results, so the child needs the
+    // same expansion grants the parent had or `fold_expand` rejects it.
+    crate::folding::inherit_ref_grants_for_history(&child.id, &parent.id, &child.messages);
     if matches!(kind, CopyKind::Split) {
         crate::server::initialize_split_session(&child.id)?;
     }

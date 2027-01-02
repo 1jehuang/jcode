@@ -182,7 +182,8 @@ impl Agent {
                     crate::telemetry::record_tool_failure();
                     if error.is::<UnknownToolOutcome>() {
                         jcode_serverless::gateway::handoff::uncertain();
-                        let (message, blocks) = super::tool_error_result(&request_id, &mut error);
+                        let (message, blocks) =
+                            super::tool_error_result(&self.session.id, &request_id, &mut error);
                         // A live callback owns the next model step. If it is gone
                         // there is nowhere to send the result, and restarting
                         // that inference could replay the original command.
