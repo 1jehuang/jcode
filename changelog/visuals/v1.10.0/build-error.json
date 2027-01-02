@@ -1,0 +1,33 @@
+{
+  "before": "v1.9.0",
+  "after": "v1.10.0",
+  "title": "Compiler errors in background builds",
+  "caption": "A failed build shows the type mismatch instead of the final exit message.",
+  "alt_before": "The background build reports exit 101 and “could not compile app”.",
+  "alt_after": "The build shows error E0308: expected u32, found String.",
+  "size": [
+    62,
+    28
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Check the build in the background."
+      },
+      {
+        "role": "background_task",
+        "content": "**Background task** `build` · `Compile the app` (`bash`) · ✗ failed · 8.0s · exit 101\n\n_Failure:_ error: could not compile `app`\n\n```text\n[stderr] Compiling app\n\n[stderr] error[E0308]: expected u32, found String\n[stderr] error: could not compile `app`\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"build\"`"
+      }
+    ]
+  },
+  "ready": "Check the build in the background",
+  "expect": {
+    "before": "could not compile",
+    "after": "expected u32, found String"
+  },
+  "crop": {
+    "first": "Check the build",
+    "last": "exit 101"
+  }
+}

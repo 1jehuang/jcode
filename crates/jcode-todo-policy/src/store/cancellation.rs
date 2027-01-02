@@ -29,9 +29,9 @@ fn directory(home: &Path) -> PathBuf {
 }
 
 pub fn path(home: &Path, session: &str) -> io::Result<PathBuf> {
-    // The gateway uses tenant::session for coordinators and a disjoint
-    // gateway-swarm:::id namespace for workers. Validate each part separately
-    // rather than permitting colons in local IDs or filesystem components.
+    // The gateway uses tenant::session and tenant::mobile::session for
+    // coordinators, and a disjoint gateway-swarm:::id namespace for workers.
+    // Never permit colons in local IDs or filesystem components.
     let component = |id: &str| {
         if super::is_safe_session_id(id) {
             Ok(())
@@ -47,7 +47,11 @@ pub fn path(home: &Path, session: &str) -> io::Result<PathBuf> {
         (root.join("workers"), worker)
     } else if let Some((tenant, id)) = session.split_once("::") {
         component(tenant)?;
-        (root.join("tenants").join(tenant), id)
+        let dir = root.join("tenants").join(tenant);
+        match id.strip_prefix("mobile::") {
+            Some(session) => (dir.join("mobile"), session),
+            None => (dir, id),
+        }
     } else {
         (root, session)
     };
@@ -105,6 +109,9 @@ mod tests {
             "s",
             "one::s",
             "two::s",
+            "one::mobile::s",
+            "two::mobile::s",
+            "one::mobile",
             "gateway-swarm::s",
             "gateway-swarm:::s",
         ];
@@ -121,6 +128,9 @@ mod tests {
             "one:s",
             "one:::s",
             "one::two::s",
+            "one::mobile::",
+            "one::mobile::../s",
+            "one::mobile::mobile::s",
             "../x::s",
             "..::s",
             "one::../s",

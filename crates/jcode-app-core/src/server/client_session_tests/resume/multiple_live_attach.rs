@@ -91,6 +91,7 @@ async fn handle_resume_session_allows_multiple_live_tui_attach() -> Result<()> {
     handle_resume_session(
         42,
         target_session_id.to_string(),
+        ResumeTarget::Normal,
         None,
         None,
         false,

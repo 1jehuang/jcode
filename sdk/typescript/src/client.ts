@@ -5,6 +5,7 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
 import { NdjsonDecoder, encodeFrame } from "./framing.js";
+import { normalizeHistoryUsage, normalizeTokenUsage } from "./usage.js";
 import { apiSocketPath, transportEndpoint } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
@@ -38,6 +39,7 @@ import {
   type TodoEffects,
   type TodoSnapshot,
   type TurnStopReason,
+  type UsagePricingStatus,
 } from "./protocol.js";
 
 export interface RuntimeInfo {
@@ -359,6 +361,8 @@ export class JcodeClient extends EventEmitter {
     }
     for (const raw of frames) {
       const frame = raw as ServerFrame;
+      if (frame.ev === "token_usage") normalizeTokenUsage(frame);
+      if (frame.ev === "history") normalizeHistoryUsage(frame);
       const replyTo = frame.reply_to;
       if (typeof replyTo === "number" && this.pending.has(replyTo)) {
         const waiter = this.pending.get(replyTo)!;
@@ -1464,6 +1468,17 @@ export class JcodeClient extends EventEmitter {
             cacheReadInput: event.cache_read_input,
             effectiveBudget: event.effective_budget,
           };
+          if (event.prompt_tokens !== undefined) result.usage.promptTokens = event.prompt_tokens;
+          if (event.cache_creation_input !== undefined) {
+            result.usage.cacheCreationInput = event.cache_creation_input;
+          }
+          if (event.cache_write_ttls) {
+            result.usage.cacheWriteTtls = {
+              fiveMinutes: event.cache_write_ttls.five_minutes,
+              oneHour: event.cache_write_ttls.one_hour,
+            };
+          }
+          if (event.pricing !== undefined) result.usage.pricing = event.pricing;
           break;
         case "permission_request":
           if (options.autoApprove) {
@@ -1547,7 +1562,20 @@ export interface TurnResult {
   messages: AssistantTextMessage[];
   reasoning: string;
   toolCalls: Array<{ callId: string; name: string; output: string; error?: string }>;
-  usage?: { input: number; output: number; cacheReadInput?: number; effectiveBudget?: number };
+  /** Latest provider request in this turn, not a sum of calls. Missing counts are unknown. */
+  usage?: {
+    input: number;
+    output: number;
+    /** Full prompt, already including cache hits and writes. Absent if unknown. */
+    promptTokens?: number;
+    cacheReadInput?: number;
+    cacheCreationInput?: number;
+    /** Parts of cacheCreationInput, not additional tokens. */
+    cacheWriteTtls?: { fiveMinutes: number; oneHour: number };
+    /** This response only. Partial or absent coverage does not mean free. */
+    pricing?: UsagePricingStatus;
+    effectiveBudget?: number;
+  };
 }
 
 export interface AssistantTextMessage {

@@ -100,6 +100,7 @@ async fn handle_resume_session_allows_attach_without_local_history() -> Result<(
     handle_resume_session(
         44,
         target_session_id.to_string(),
+        ResumeTarget::Normal,
         None,
         None,
         false,

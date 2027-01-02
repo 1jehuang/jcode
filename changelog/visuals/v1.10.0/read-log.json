@@ -1,0 +1,40 @@
+{
+  "before": "v1.9.0",
+  "after": "v1.10.0",
+  "title": "Reading a failed test log",
+  "caption": "A failure inside a saved log no longer marks the command that read it as failed.",
+  "alt_before": "A red cross marks cat build.log as failed because the file contains an assertion error.",
+  "alt_after": "A check mark shows that cat read the file successfully.",
+  "size": [
+    48,
+    26
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Read the saved test log."
+      },
+      {
+        "role": "tool",
+        "content": "build log\nthread 'check' panicked at lib.rs:5:3:\nassertion failed: available",
+        "tool_data": {
+          "id": "check",
+          "name": "bash",
+          "input": {
+            "command": "cat build.log"
+          }
+        }
+      }
+    ]
+  },
+  "ready": "Read the saved test log",
+  "expect": {
+    "before": "assertion failed",
+    "after": "✓ bash"
+  },
+  "crop": {
+    "first": "Read the saved",
+    "last": "assertion failed|✓ bash"
+  }
+}

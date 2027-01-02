@@ -1,4 +1,52 @@
 use super::*;
+use jcode_provider_core::{AccountBlock, AccountEvent};
+
+impl RuntimeProviderHealth {
+    fn record(&mut self, reason: &str, observed: Instant, observed_at: SystemTime) {
+        let block = AccountBlock {
+            observed,
+            until: observed + PROVIDER_RUNTIME_UNAVAILABLE_TTL,
+        };
+        let (event, detail) = if is_quota_failure(reason) {
+            (AccountEvent::QuotaDenied(block), &mut self.quota)
+        } else {
+            (AccountEvent::Cooldown(block), &mut self.cooldown)
+        };
+        // Observations are timestamped under the same lock as this transition.
+        self.health.transition(event);
+        *detail = Some(RuntimeProviderUnavailability {
+            reason: reason.to_owned(),
+            observed_at,
+        });
+    }
+
+    fn transition(&mut self, event: AccountEvent<Instant>) -> bool {
+        let previous = self.health;
+        self.health.transition(event);
+        if self.health.quota.is_none() {
+            self.quota = None;
+        }
+        if self.health.cooldown.is_none() {
+            self.cooldown = None;
+        }
+        previous != self.health
+    }
+
+    /// With a fixed TTL the latest denial determines both the visible reason
+    /// and the snapshot deadline. Recovery may expose an older, still-live one.
+    fn active(&self) -> Option<&RuntimeProviderUnavailability> {
+        let until = self.health.until()?;
+        if self
+            .health
+            .cooldown
+            .is_some_and(|block| block.until == until)
+        {
+            self.cooldown.as_ref()
+        } else {
+            self.quota.as_ref()
+        }
+    }
+}
 
 pub(super) fn runtime_provider_unavailability(
     provider: &str,
@@ -17,13 +65,17 @@ pub(super) fn runtime_provider_unavailability_for_key(
             return None;
         }
     };
-    if let Some(entry) = unavailable.get(key) {
-        if entry.recorded_at.elapsed() <= PROVIDER_RUNTIME_UNAVAILABLE_TTL {
-            return Some(entry.clone());
-        }
+    let state = unavailable.get_mut(key)?;
+    if state.transition(AccountEvent::Expire {
+        now: Instant::now(),
+    }) {
+        crate::provider::bump_catalog_generation();
+    }
+    let active = state.active().cloned();
+    if active.is_none() {
         unavailable.remove(key);
     }
-    None
+    active
 }
 
 /// Snapshot a local pool identity's cooldown as a stable absolute deadline.
@@ -80,33 +132,42 @@ pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
     }
 
     if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
-        unavailable.insert(
-            key,
-            RuntimeProviderUnavailability {
-                reason: reason.to_string(),
-                recorded_at: Instant::now(),
-                observed_at: SystemTime::now(),
-            },
-        );
+        unavailable
+            .entry(key)
+            .or_default()
+            .record(reason, Instant::now(), SystemTime::now());
         crate::provider::bump_catalog_generation();
     }
 }
 
 pub fn clear_provider_unavailable_for_account(provider: &str) {
-    let key = current_provider_runtime_scope_key(provider);
-    if key.trim().is_empty() {
-        return;
-    }
+    clear_provider_for_key(&current_provider_runtime_scope_key(provider));
+}
 
+/// Explicit login changes can invalidate both blockers. A probe, request or
+/// earned reset must instead supply ordered evidence to the reducer.
+fn clear_provider_for_key(key: &str) {
     if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
-        && unavailable.remove(&key).is_some()
+        && unavailable.remove(key).is_some()
     {
         crate::provider::bump_catalog_generation();
     }
 }
 
+fn recover_provider_for_key(key: &str, event: AccountEvent<Instant>) {
+    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
+        && let Some(state) = unavailable.get_mut(key)
+        && state.transition(event)
+    {
+        if state.health.until().is_none() {
+            unavailable.remove(key);
+        }
+        crate::provider::bump_catalog_generation();
+    }
+}
+
 /// An accepted request cannot erase a denial observed by another session after
-/// this request started. Explicit earned resets still use unconditional clears.
+/// this request started, or at an indistinguishable instant.
 pub(crate) fn clear_provider_unavailability_after_request(
     provider: &str,
     label: Option<&str>,
@@ -116,14 +177,12 @@ pub(crate) fn clear_provider_unavailability_after_request(
         Some(label) => provider_runtime_scope_key(provider, Some(label)),
         None => current_provider_runtime_scope_key(provider),
     };
-    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
-        && unavailable
-            .get(&key)
-            .is_some_and(|entry| entry.recorded_at <= started)
-    {
-        unavailable.remove(&key);
-        crate::provider::bump_catalog_generation();
-    }
+    recover_provider_for_key(
+        &key,
+        AccountEvent::Accepted {
+            request_started: started,
+        },
+    );
 }
 
 /// A successful live usage probe can supersede an older quota failure, but
@@ -136,14 +195,17 @@ pub(crate) fn clear_quota_unavailability_after_probe(
     probe_started: Instant,
 ) {
     let key = provider_runtime_scope_key(provider, Some(label));
-    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
-        && unavailable.get(&key).is_some_and(|entry| {
-            entry.recorded_at <= probe_started && is_quota_failure(&entry.reason)
-        })
-    {
-        unavailable.remove(&key);
-        crate::provider::bump_catalog_generation();
-    }
+    recover_provider_for_key(&key, AccountEvent::QuotaRecovered { probe_started });
+}
+
+/// A confirmed earned reset has the same authority as a new quota probe. The
+/// unlabelled login is pinned too, never resolved against a later selection.
+pub(crate) fn clear_quota_unavailability_after_reset(
+    provider: &str,
+    label: Option<&str>,
+    reset_started: Instant,
+) {
+    clear_quota_unavailability_after_probe(provider, label.unwrap_or("default"), reset_started);
 }
 
 fn is_quota_failure(reason: &str) -> bool {
@@ -162,38 +224,39 @@ fn is_quota_failure(reason: &str) -> bool {
         "timed out",
         "connection",
         "network",
+        "transport",
+        "credential",
+        "per minute",
+        "tpm",
+        "rpm",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
     {
         return false;
     }
-    ["quota", "usage_limit", "usage limit", "usage exhausted"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    [
+        "quota",
+        "usage_limit",
+        "usage limit",
+        "usage exhausted",
+        "session limit",
+        "weekly limit",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
-/// Clear the quota cooldown for the exact OpenAI account that was reset, even
-/// if the active account changed while confirmation or redemption was pending.
+/// Explicitly forget all cooldowns for an OpenAI login, e.g. after re-auth.
 /// `None` refers to the default scope, not the current active account.
 pub fn clear_openai_provider_unavailability_for_account_label(account_label: Option<&str>) {
-    let key = provider_runtime_scope_key("openai", account_label);
-    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
-        && unavailable.remove(&key).is_some()
-    {
-        crate::provider::bump_catalog_generation();
-    }
+    clear_provider_for_key(&provider_runtime_scope_key("openai", account_label));
 }
 
-/// Clear the quota cooldown for the exact Claude login whose limits were reset.
+/// Explicitly forget all cooldowns for a Claude login, e.g. after re-auth.
 /// `None` refers to the active (or default) login.
 pub fn clear_claude_provider_unavailability_for_account_label(account_label: Option<&str>) {
-    let key = provider_runtime_scope_key("claude", account_label);
-    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write()
-        && unavailable.remove(&key).is_some()
-    {
-        crate::provider::bump_catalog_generation();
-    }
+    clear_provider_for_key(&provider_runtime_scope_key("claude", account_label));
 }
 
 /// Clear all runtime model unavailability markers.
@@ -203,16 +266,9 @@ pub fn clear_all_model_unavailability_for_account() {
     crate::provider::bump_catalog_generation();
 }
 
-/// Clear all runtime provider unavailability markers.
+/// Clear the exact active OpenAI scope, not other logins sharing its prefix.
 pub fn clear_all_provider_unavailability_for_account() {
-    let scope = current_openai_account_scope();
-    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
-        let before = unavailable.len();
-        unavailable.retain(|key, _| !key.starts_with(&format!("openai::{}", scope)));
-        if unavailable.len() != before {
-            crate::provider::bump_catalog_generation();
-        }
-    }
+    clear_provider_unavailable_for_account("openai");
 }
 
 pub fn provider_unavailability_detail_for_account(provider: &str) -> Option<String> {
@@ -227,6 +283,23 @@ pub fn provider_unavailability_detail_for_account_label(
 ) -> Option<String> {
     let key = provider_runtime_scope_key(provider, account_label);
     let entry = runtime_provider_unavailability_for_key(&key)?;
+    Some(format_provider_unavailability_detail(entry))
+}
+
+/// A runtime block is checked before the usage cache on the request path.
+/// Re-read shared observations before refusing a blocked OpenAI subscription,
+/// never on a renderer, a healthy login or a metered credential.
+pub(crate) fn request_unavailability(provider: &str, label: Option<&str>) -> Option<String> {
+    let scope = match label {
+        Some(label) => provider_runtime_scope_key(provider, Some(label)),
+        None => current_provider_runtime_scope_key(provider),
+    };
+    let entry = runtime_provider_unavailability_for_key(&scope)?;
+    if provider == "openai" && is_quota_failure(&entry.reason) {
+        crate::usage::hydrate_openai_quota();
+        return runtime_provider_unavailability_for_key(&scope)
+            .map(format_provider_unavailability_detail);
+    }
     Some(format_provider_unavailability_detail(entry))
 }
 
@@ -254,17 +327,15 @@ mod quota_recovery_tests {
         let key = format!("claude:{label}");
         let scope = provider_runtime_scope_key("claude", Some(label));
         let observed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1234);
-        ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
-            .write()
-            .unwrap()
-            .insert(
-                scope.clone(),
-                RuntimeProviderUnavailability {
-                    reason: "429 quota exhausted".into(),
-                    recorded_at: Instant::now(),
-                    observed_at,
-                },
-            );
+        let seed = |observed, observed_at| {
+            let mut state = RuntimeProviderHealth::default();
+            state.record("429 quota exhausted", observed, observed_at);
+            ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
+                .write()
+                .unwrap()
+                .insert(scope.clone(), state);
+        };
+        seed(Instant::now(), observed_at);
         let expected = (1234 + PROVIDER_RUNTIME_UNAVAILABLE_TTL.as_secs()) * 1000;
         assert_eq!(
             provider_unavailable_until_unix_ms_for_pool_key(&key),
@@ -278,21 +349,15 @@ mod quota_recovery_tests {
             provider_unavailable_until_unix_ms_for_pool_key("claude:routing-cooldown-other-test"),
             None
         );
-        ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
-            .write()
-            .unwrap()
-            .get_mut(&scope)
-            .unwrap()
-            .observed_at =
-            SystemTime::UNIX_EPOCH - PROVIDER_RUNTIME_UNAVAILABLE_TTL - Duration::from_secs(1);
+        seed(
+            Instant::now(),
+            SystemTime::UNIX_EPOCH - PROVIDER_RUNTIME_UNAVAILABLE_TTL - Duration::from_secs(1),
+        );
         assert_eq!(provider_unavailable_until_unix_ms_for_pool_key(&key), None);
-        ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
-            .write()
-            .unwrap()
-            .get_mut(&scope)
-            .unwrap()
-            .recorded_at =
-            Instant::now() - PROVIDER_RUNTIME_UNAVAILABLE_TTL - Duration::from_secs(1);
+        seed(
+            Instant::now() - PROVIDER_RUNTIME_UNAVAILABLE_TTL,
+            observed_at,
+        );
         assert_eq!(provider_unavailable_until_unix_ms_for_pool_key(&key), None);
         assert!(
             !ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
@@ -300,6 +365,70 @@ mod quota_recovery_tests {
                 .unwrap()
                 .contains_key(&scope)
         );
+    }
+
+    #[test]
+    fn quota_recovery_restores_the_surviving_detail_and_original_deadline() {
+        let label = "overlap-quota-recovery";
+        let scope = provider_runtime_scope_key("claude", Some(label));
+        let pool_key = format!("claude:{label}");
+        let at = Instant::now() - Duration::from_secs(10);
+        let wall = UNIX_EPOCH + Duration::from_secs(1234);
+        let later = Duration::from_secs(2);
+        let mut state = RuntimeProviderHealth::default();
+        state.record("401 unauthorized", at, wall);
+        state.record("session limit", at + later, wall + later);
+        ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
+            .write()
+            .unwrap()
+            .insert(scope, state);
+        let detail = || provider_unavailability_detail_for_account_label("anthropic", Some(label));
+        let deadline = || provider_unavailable_until_unix_ms_for_pool_key(&pool_key);
+        let expected = (1234 + PROVIDER_RUNTIME_UNAVAILABLE_TTL.as_secs()) * 1000;
+        assert_eq!(deadline(), Some(expected + 2_000));
+        clear_quota_unavailability_after_reset("claude", Some(label), at + later);
+        clear_provider_unavailability_after_request("claude", Some(label), at + later);
+        assert!(detail().unwrap().starts_with("session limit"));
+        clear_quota_unavailability_after_probe(
+            "claude",
+            label,
+            at + later + Duration::from_secs(1),
+        );
+        assert!(detail().unwrap().starts_with("401 unauthorized"));
+        assert_eq!(deadline(), Some(expected));
+        clear_quota_unavailability_after_reset("claude", Some(label), Instant::now());
+        assert_eq!(deadline(), Some(expected));
+        clear_provider_unavailability_after_request("claude", Some(label), Instant::now());
+        assert!(detail().is_none());
+        assert!(deadline().is_none());
+    }
+
+    #[test]
+    fn recovery_and_expiry_retire_only_the_matching_blocker_in_either_order() {
+        let first = Instant::now();
+        let second = first + Duration::from_secs(1);
+        for (older, newer) in [
+            ("quota exhausted", "network failure"),
+            ("network failure", "quota exhausted"),
+        ] {
+            let mut state = RuntimeProviderHealth::default();
+            state.record(older, first, UNIX_EPOCH);
+            state.record(newer, second, UNIX_EPOCH + Duration::from_secs(1));
+            assert!(!state.transition(AccountEvent::Accepted {
+                request_started: second
+            }));
+            assert!(state.health.quota.is_some() && state.health.cooldown.is_some());
+            assert!(state.transition(AccountEvent::Expire {
+                now: first + PROVIDER_RUNTIME_UNAVAILABLE_TTL
+            }));
+            assert_eq!(state.active().unwrap().reason, newer);
+            assert_eq!(state.quota.is_some(), is_quota_failure(newer));
+            assert_eq!(state.cooldown.is_some(), !is_quota_failure(newer));
+            assert!(state.transition(AccountEvent::Expire {
+                now: second + PROVIDER_RUNTIME_UNAVAILABLE_TTL
+            }));
+            assert!(state.active().is_none());
+        }
     }
 
     #[test]
@@ -378,11 +507,15 @@ mod quota_recovery_tests {
             "429 Too Many Requests",
             "rate limit",
             "rate-limited due to requests per minute",
+            "TPM quota exceeded",
+            "quota exceeded per minute",
+            "transport error during quota check",
         ] {
             record_provider_unavailable_for_account_label("claude", Some(label), reason);
             clear_quota_unavailability_after_probe("claude", label, Instant::now());
             assert!(
-                provider_unavailability_detail_for_account_label("claude", Some(label)).is_some(),
+                provider_unavailability_detail_for_account_label("claude", Some(label))
+                    .is_some_and(|detail| detail.starts_with(reason)),
                 "{reason}"
             );
         }
@@ -391,6 +524,7 @@ mod quota_recovery_tests {
             "usage_limit_reached",
             "usage limit reached",
             "quota exhausted",
+            "session limit",
         ] {
             assert!(is_quota_failure(reason), "{reason}");
         }

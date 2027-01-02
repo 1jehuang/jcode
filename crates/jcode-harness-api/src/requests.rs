@@ -52,7 +52,8 @@ pub enum ApiRequest {
         /// Include sessions the user archived through this API.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_archived: bool,
-        /// Return at most this many most-recently modified persisted sessions.
+        /// Select at most this many persisted sessions, prioritizing bookmarks
+        /// and then recency. Connected user sessions are included separately.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },

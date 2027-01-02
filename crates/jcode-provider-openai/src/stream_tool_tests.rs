@@ -75,6 +75,60 @@ fn assert_end(stream: &mut OpenAIResponsesStream, id: &str) {
 }
 
 #[test]
+fn commentary_only_requests_continuation_without_a_complete_tool_batch() {
+    let message = json!({"type":"message", "role":"assistant", "phase":"commentary",
+        "content":[{"type":"output_text", "text":"Checking"}]});
+    for (status, complete, partial, expected) in [
+        ("completed", true, false, None),
+        ("completed", false, false, Some("commentary")),
+        ("completed", true, true, Some("commentary")),
+        ("incomplete", true, false, Some("max_output_tokens")),
+    ] {
+        let (tx, mut stream) = stream();
+        send(
+            &tx,
+            json!({"type":"response.output_item.done", "item":message}),
+        );
+        assert!(matches!(next(&mut stream), StreamEvent::TextDelta(text) if text == "Checking"));
+        assert!(matches!(next(&mut stream), StreamEvent::TextDone));
+        let mut output = vec![message.clone()];
+        if complete {
+            let call = json!({"type":"function_call", "id":"a", "call_id":"call_a",
+                "name":"read", "arguments":"{}"});
+            send(
+                &tx,
+                json!({"type":"response.output_item.done", "item":call}),
+            );
+            assert_start(&mut stream, "a", "read");
+            assert_delta(&mut stream, "a", "{}");
+            assert_end(&mut stream, "a");
+            output.push(call);
+        }
+        if partial {
+            added(&tx, "b", "read");
+            assert_start(&mut stream, "b", "read");
+        }
+        let mut response = json!({"status":status, "output":output});
+        if status == "incomplete" {
+            response["incomplete_details"] = json!({"reason":"max_output_tokens"});
+        }
+        send(
+            &tx,
+            json!({"type":format!("response.{status}"), "response":response}),
+        );
+        let StreamEvent::MessageEnd { stop_reason } = next(&mut stream) else {
+            panic!("missing response end");
+        };
+        assert_eq!(
+            stop_reason.as_deref(),
+            expected,
+            "{status} complete={complete} partial={partial}"
+        );
+        idle(&mut stream);
+    }
+}
+
+#[test]
 fn tool_name_and_argument_fragments_are_visible_before_done() {
     for name in ["read", "batch", "multi_tool_use.parallel"] {
         let (tx, mut stream) = stream();

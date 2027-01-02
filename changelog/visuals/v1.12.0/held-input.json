@@ -1,0 +1,83 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Review queued input with Ctrl+S",
+  "caption": "When a hosted result is uncertain, Jcode holds the next message for review instead of sending it.",
+  "alt_before": "Test the changes appears as the next submitted message.",
+  "alt_after": "A Ctrl+S hint offers to review the held follow-up in an empty composer.",
+  "size": [
+    80,
+    24
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix escaped commas in the CSV parser."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll start with quoted fields."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "keys": "Test the changes\r"
+    },
+    {
+      "wait": "queued"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "error",
+          "id": 0,
+          "message": "hosted turn outcome unknown: turn stream ended without a result"
+        }
+      }
+    },
+    {
+      "keys": "Add a case for empty"
+    },
+    {
+      "wait": "Add a case for empty"
+    },
+    {
+      "keys": " fields"
+    },
+    {
+      "wait": "Add a case for empty fields"
+    }
+  ],
+  "ready": "Fix escaped commas in the CSV parser",
+  "expect": {
+    "before": "2› Test the changes",
+    "after": "Ctrl\\+S: review held input in an empty composer\\. Nothing resent\\."
+  },
+  "queue_mode": true,
+  "focus": {
+    "first": "^ (?:2› Test the changes|Ctrl\\+S: review held input)",
+    "last": "^ (?:2› Test the changes|Ctrl\\+S: review held input)"
+  },
+  "capture_when": "⠏ sending… 1s|Ctrl\\+S: review held input"
+}

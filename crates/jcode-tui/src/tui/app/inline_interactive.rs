@@ -2133,6 +2133,7 @@ impl App {
                 Ok(true)
             }
             KeyCode::Enter => {
+                self.note_picker_command();
                 if let Some(ref mut picker) = self.inline_interactive_state {
                     if picker.filtered.is_empty() {
                         if picker.is_loading_model_picker() {
@@ -2974,6 +2975,7 @@ impl App {
             OverlayAction::Selected(result)
                 if matches!(self.session_picker_mode, SessionPickerMode::Onboarding) =>
             {
+                use crate::serverless::gateway::client_view::Choice;
                 let ids = match result {
                     PickerResult::Selected(ids)
                     | PickerResult::SelectedInNewTerminal(ids)
@@ -2988,12 +2990,14 @@ impl App {
                     PickerResult::StartNewSession => {
                         // User explicitly chose to start fresh; close the picker
                         // and show the onboarding suggestion cards.
+                        self.note_setup_choice(Choice::StartNewSession);
                         self.session_picker_overlay = None;
                         self.session_picker_mode = SessionPickerMode::Resume;
                         self.onboarding_show_suggestions();
                         return;
                     }
                     PickerResult::ReviewRecentProject => {
+                        self.note_setup_choice(Choice::ReviewRecentProject);
                         self.session_picker_overlay = None;
                         self.session_picker_mode = SessionPickerMode::Resume;
                         self.onboarding_start_recent_project_review();
@@ -3672,6 +3676,9 @@ impl App {
                         let route_selection = picker_route_selection(&entry, route);
 
                         let effort = entry.effort.clone();
+                        self.note_client_action(
+                            crate::serverless::gateway::client_view::Action::ModelSelected,
+                        );
                         record_model_picker_selection(&bare_name, route, effort.as_deref());
                         let method_label =
                             crate::provider::ModelRouteApiMethod::parse(&route.api_method)

@@ -20,53 +20,71 @@ impl Registration {
 }
 
 pub(super) fn register(
-    client: &reqwest::Client,
     gateway_url: &str,
     session_id: &str,
     grant: &str,
     turn_id: &str,
+    renewal: Option<(&credential_lifecycle::GrantLifecycle, &str)>,
 ) -> Registration {
     let url = format!(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
         gateway_url.trim_end_matches('/')
     );
-    let client = client.clone();
+    // Capture the original gateway's transport policy, not the session URL
+    // or the turn's connection pool. Most turns never need a Stop client.
+    let client = {
+        let gateway = gateway_url.to_owned();
+        move || build_client(&gateway, None)
+    };
     let grant = grant.to_string();
+    let renewal = renewal.map(|(grants, provider)| (grants.clone(), provider.to_owned()));
     let fired = AtomicBool::new(false);
     let stop = CancellationToken::new();
     let signal = stop.clone();
-    let guard = crate::turn_cancel_registry::remote::register(
+    let guard = crate::turn_cancel_registry::remote::register_with_delivery(
         session_id,
         Arc::new(move || {
             if fired.swap(true, Ordering::AcqRel) {
-                return;
+                return None;
             }
             signal.cancel();
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                crate::logging::warn(
+                    "Remote cancellation unconfirmed: no runtime to forward Stop.",
+                );
+                return None;
+            };
             let client = client.clone();
             let grant = grant.clone();
+            let renewal = renewal.clone();
             let url = url.clone();
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    // The local streaming task may be aborted immediately after
-                    // Stop. This independently owned bounded request must survive.
-                    match client
-                        .post(url)
-                        .header(GRANT_HEADER, grant)
-                        .timeout(Duration::from_secs(5))
-                        .send()
-                        .await
-                    {
-                        Ok(response) if response.status().is_success() => {}
-                        Ok(response) => crate::logging::warn(&format!(
-                            "Remote turn cancellation rejected: {}",
-                            response.status()
-                        )),
-                        Err(error) => crate::logging::warn(&format!(
-                            "Remote turn cancellation failed: {error}"
-                        )),
+            Some(runtime.spawn(async move {
+                // The local streaming task may be aborted immediately after
+                // Stop. Bound the read-only grant exchange and the single
+                // cancel POST together, independent of that task's lifetime.
+                let send = async {
+                    let client = client()?;
+                    let grant = match renewal {
+                        Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
+                        None => grant,
+                    };
+                    let response = client.post(url).header(GRANT_HEADER, grant).send().await?;
+                    Ok::<_, anyhow::Error>(response.status())
+                };
+                match tokio::time::timeout(Duration::from_secs(5), send).await {
+                    Ok(Ok(status)) if status.is_success() => {
+                        return status == reqwest::StatusCode::ACCEPTED;
                     }
-                });
-            }
+                    Ok(Ok(status)) => crate::logging::warn(&format!(
+                        "Remote turn cancellation rejected: {status}"
+                    )),
+                    // Errors may include a private turn URL or an exchange body.
+                    Ok(Err(_)) | Err(_) => crate::logging::warn(
+                        "Remote cancellation unconfirmed. Check whether the turn is still running.",
+                    ),
+                }
+                false
+            }))
         }),
     );
     Registration {
@@ -88,6 +106,56 @@ mod tests {
     impl Drop for Dropped {
         fn drop(&mut self) {
             self.0.notify_one();
+        }
+    }
+
+    #[tokio::test]
+    async fn one_shot_stop_waits_for_the_exact_post_and_only_reports_acceptance_once() {
+        use crate::turn_cancel_registry::remote::fire_and_wait;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for (status, accepted) in [
+            ("202 Accepted", true),
+            ("503 Unavailable", false),
+            ("200 OK", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let session = "stop_delivery";
+            let cancel = register(&url, session, "test-grant", "turn-1", None);
+            let send = fire_and_wait(session);
+            tokio::pin!(send);
+            let handshake = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 8192);
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(
+                    "POST /v1/sessions/stop_delivery/turns/turn-1/cancel HTTP/1.1\r\n"
+                ));
+                assert!(
+                    request
+                        .lines()
+                        .any(|s| s.eq_ignore_ascii_case(&format!("{GRANT_HEADER}: test-grant")))
+                );
+                socket
+            };
+            let mut socket = tokio::select! {
+                _ = &mut send => panic!("reported delivery before acknowledgement"),
+                socket = handshake => socket,
+            };
+            assert!(cancel.cancelled());
+            assert!(!fire_and_wait(session).await, "duplicate Stop");
+            drop(cancel);
+            socket
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(send.await, accepted);
+            assert!(!fire_and_wait(session).await);
         }
     }
 
@@ -165,13 +233,16 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    tool_scope: None,
                     jarvis: None,
                     worker_owns_loop: false,
                     worker_handles_tools: false,
                     inference_binding: None,
                     feedback_enabled: false,
+                    supports_inline_html: false,
                     submitting_client_env: None,
                     route: None,
+                    account_quota: Default::default(),
                     allow_account_failover: false,
                     allow_model_fallback: None,
                     retry_recoverable_rate_limits: false,

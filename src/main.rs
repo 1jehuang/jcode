@@ -113,6 +113,12 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
+    // Machine-readable compatibility probe for a checksum-verified, staged
+    // release. Do not initialize accounts, sessions, telemetry or an updater.
+    if std::env::args_os().skip(1).eq(["--print-cloud-protocol"]) {
+        println!("{}", jcode::update::CONNECTION_PROTOCOL);
+        return Ok(());
+    }
     #[cfg(not(feature = "jemalloc"))]
     jcode_tui::serverless::alloc_meter::mark_installed();
     configure_system_allocator();

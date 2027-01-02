@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::provider_native::visible_text_parts;
 
 fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -> Option<String> {
     messages
@@ -7,21 +8,37 @@ fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -
         .rev()
         .filter(|message| message.role == Role::Assistant)
         .find_map(|message| {
-            let text = message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    // Never include tool activity, private reasoning, or results.
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let text = visible_text_parts(&message.content).join("\n\n");
             jcode_swarm_core::normalize_completion_report(Some(text))
         })
 }
 
 impl Agent {
+    pub(super) fn persist_session_exit(&mut self, status: SessionStatus) {
+        // A close normally checkpoints the entire in-memory conversation. An
+        // old relay must not replace a newer local route or erase a completed
+        // continuation just because its socket closed last.
+        if self.provider.name() == "serverless"
+            && (crate::server::another_daemon_owns_session(&self.session.id)
+                || self.session.relay_storage_changed())
+        {
+            logging::info(&format!(
+                "Skipping stale relay exit save for {}",
+                self.session.id
+            ));
+            return;
+        }
+        self.persist_soft_interrupt_snapshot();
+        if let SessionStatus::Crashed { message } = status {
+            self.session.mark_crashed(message);
+        } else {
+            self.session.mark_closed();
+        }
+        if !self.session.messages.is_empty() {
+            self.persist_session_best_effort("session exit state");
+        }
+    }
+
     /// Read-only source for splitting a new session before its first persistence.
     pub(crate) fn session_for_split(&self) -> &Session {
         &self.session
@@ -72,11 +89,23 @@ impl Agent {
         })
     }
 
-    /// Build a transcript string for memory extraction
-    /// This is a independent method so it can be called before spawning async tasks
+    /// A failed login or first prompt has no conversation to extract. The
+    /// synthetic session context alone can exceed the sidecar's length gate.
+    /// Returning an empty transcript also covers the disconnect and stop paths.
     pub fn build_transcript_for_extraction(&self) -> String {
+        let messages = self.session.visible_conversation_messages();
+        if !messages.iter().any(|msg| {
+            msg.role == Role::Assistant
+                && msg.content.iter().any(|block| match block {
+                    ContentBlock::Text { text, .. } => !text.trim().is_empty(),
+                    ContentBlock::ToolUse { .. } => true,
+                    _ => false,
+                })
+        }) {
+            return String::new();
+        }
         let mut transcript = String::new();
-        for msg in &self.session.messages {
+        for msg in messages {
             let role = match msg.role {
                 Role::User => "User",
                 Role::Assistant => "Assistant",
@@ -127,19 +156,7 @@ impl Agent {
             .iter()
             .rev()
             .find(|msg| msg.role == Role::Assistant)
-            .map(|msg| {
-                msg.content
-                    .iter()
-                    .filter_map(|c| {
-                        if let ContentBlock::Text { text, .. } = c {
-                            Some(text.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(|msg| visible_text_parts(&msg.content).join("\n"))
     }
 
     /// Latest non-empty assistant text added at or after `start_index`.
@@ -154,15 +171,7 @@ impl Agent {
                     return None;
                 }
 
-                let text = message
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
+                let text = visible_text_parts(&message.content).join("\n\n");
                 let text = text.trim();
                 (!text.is_empty()).then(|| text.to_string())
             })
@@ -184,13 +193,9 @@ impl Agent {
             .rev()
             .filter(|message| message.role == Role::Assistant)
             .find_map(|message| {
-                let text = message
-                    .content
+                let text = visible_text_parts(&message.content)
                     .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.trim()),
-                        _ => None,
-                    })
+                    .map(|text| text.trim())
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n\n");
@@ -342,6 +347,19 @@ impl Agent {
         ) {
             Ok(restore) => {
                 self.session.allow_account_failover = self.provider.automatic_account_failover();
+                // A legacy subscription method may have just bound an uploaded
+                // login. Persist that automatic source, not the unbound request.
+                if self.session.allow_account_failover
+                    && restore.healed_route.is_none()
+                    && !model.contains([':', '@'])
+                    && let Some(bound) = self.provider.active_route_api_method()
+                    && jcode_provider_core::oauth_account_label(&bound).is_some()
+                    && let Some((base, _)) = bound.split_once('@')
+                    && let Some((requested, _)) = restore.request.split_once(':')
+                    && (requested == bound || requested == base)
+                {
+                    self.session.route_api_method = Some(bound);
+                }
                 if self.session.allow_model_fallback && restore.healed_route.is_none() {
                     self.provider.set_automatic_model_fallback_for(
                         &model,

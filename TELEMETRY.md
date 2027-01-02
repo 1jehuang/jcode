@@ -494,6 +494,6 @@ deletion, contact the maintainers with your installation telemetry ID from
 `jcode telemetry status`, never OAuth credentials. Disabling telemetry stops
 future collection but does not itself delete previously uploaded records.
 
-Telemetry data is used in aggregate (install count, active users, provider distribution, session success/crash rates, feature-level counts), and in the de-identified investor summaries described under [How We Use and Share Data](#how-we-use-and-share-data). Individual event records are retained for up to 12 months and then deleted.
+Telemetry data is used in aggregate (install count, active users, provider distribution, session success/crash rates, feature-level counts), and in the de-identified investor summaries described under [How We Use and Share Data](#how-we-use-and-share-data). Individual event records are kept indefinitely. Before December 26, 2026 they were deleted after at most 12 months, and high-volume records earlier.
 
-High-volume raw events are pruned earlier on a nightly schedule, after their aggregate signal has been captured in a compact daily-activity rollup: per-turn and per-session-start records and onboarding-step records are kept for about 30 days, upgrade records for about 60 days, and auth-success records for about 180 days. Session summary records (the per-session aggregate counts described above) are kept for up to 12 months. Usage report events are not stored as individual records in the database; only the per-day, per-model token totals described above are kept.
+The identifier that links a website visit to an install is removed after 90 days. Usage report events are not stored as individual records in the database; only the per-day, per-model token totals described above are kept.

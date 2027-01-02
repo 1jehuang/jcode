@@ -27,7 +27,10 @@ fn token_usage_preserves_cache_creation_and_accepts_legacy_frames() {
     assert!(matches!(
         &legacy_frame.event,
         ApiEvent::TokenUsage {
+            prompt_tokens: None,
             cache_creation_input: None,
+            cache_write_ttls: None,
+            pricing: None,
             ..
         }
     ));
@@ -38,15 +41,57 @@ fn token_usage_preserves_cache_creation_and_accepts_legacy_frames() {
             session_id: "s1".into(),
             input: 10,
             output: 5,
+            prompt_tokens: None,
             cache_read_input: Some(2),
             cache_creation_input,
+            cache_write_ttls: None,
+            pricing: None,
             effective_budget: None,
         });
         let wire = serde_json::to_value(&frame).unwrap();
         assert_eq!(wire["cache_creation_input"], cache_creation_input.unwrap());
+        assert!(wire.get("cache_write_ttls").is_none());
         let decoded: ServerFrame = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded.event, frame.event);
     }
+}
+
+#[test]
+fn token_usage_roundtrips_price_coverage_and_lossless_decimal_nanos() {
+    use UsagePricingStatus::{Metered, Partial, Unpriced};
+    use serde_json::json;
+
+    for (pricing, expected) in [
+        (json!({"status":"partial"}), Partial),
+        (json!({"status":"unpriced"}), Unpriced),
+        (
+            json!({"status":"metered","nanos":"0"}),
+            Metered { nanos: 0 },
+        ),
+        (
+            json!({"status":"metered","nanos":"18446744073709551615"}),
+            Metered { nanos: u64::MAX },
+        ),
+    ] {
+        let wire = json!({"v":1, "ev":"token_usage", "session_id":"s1",
+            "input":0, "output":0, "prompt_tokens":0, "pricing":pricing});
+        let frame: ServerFrame = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            frame.event,
+            ApiEvent::TokenUsage { pricing: Some(status), .. } if status == expected
+        ));
+        assert_eq!(serde_json::to_value(frame).unwrap(), wire);
+    }
+}
+
+#[test]
+fn token_usage_roundtrips_cache_write_ttls_without_changing_the_total() {
+    let wire = serde_json::json!({
+        "v": 1, "ev": "token_usage", "session_id": "s1", "input": 10, "output": 5,
+        "cache_creation_input": 42, "cache_write_ttls": {"five_minutes": 0, "one_hour": 42}
+    });
+    let frame: ServerFrame = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), wire);
 }
 
 #[test]
@@ -66,6 +111,17 @@ fn client_frame_wire_shape() {
         json,
         r#"{"v":1,"id":7,"req":"send_message","session_id":"s1","content":"hi"}"#
     );
+}
+
+#[test]
+fn peer_user_message_is_a_session_stream_event() {
+    let frame = ServerFrame::event(ApiEvent::PeerUserMessage {
+        session_id: "s1".into(),
+        content: "hello\n世界".into(),
+    });
+    let wire = r#"{"v":1,"ev":"peer_user_message","session_id":"s1","content":"hello\n世界"}"#;
+    assert_eq!(serde_json::to_string(&frame).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<ServerFrame>(wire).unwrap(), frame);
 }
 
 #[test]
@@ -173,14 +229,17 @@ fn soft_interrupt_ids_requests_and_events_wire_shape() {
 
     let injected = ServerFrame::event(ApiEvent::SoftInterruptInjected {
         session_id: "s1".into(),
+        content: None,
         client_ids: vec!["f1".into(), "f2".into()],
         point: "D".into(),
         tools_skipped: None,
         display_role: None,
     });
+    let legacy = r#"{"v":1,"ev":"soft_interrupt_injected","session_id":"s1","client_ids":["f1","f2"],"point":"D"}"#;
+    assert_eq!(serde_json::to_string(&injected).unwrap(), legacy);
     assert_eq!(
-        serde_json::to_string(&injected).unwrap(),
-        r#"{"v":1,"ev":"soft_interrupt_injected","session_id":"s1","client_ids":["f1","f2"],"point":"D"}"#
+        serde_json::from_str::<ServerFrame>(legacy).unwrap(),
+        injected
     );
 
     let cancelled = ServerFrame::reply(

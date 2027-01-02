@@ -76,7 +76,36 @@ Typical event types:
 - `done`
 - `error`
 
-The final `done` event includes the assembled text and usage summary.
+The final `done` event and `run --json` result include the assembled text and
+two different usage scopes:
+
+- `usage` keeps the latest provider request's counts for compatibility. Live
+  `tokens` events are snapshots, not deltas. They may repeat or be revised.
+  Optional `cache_write_ttls.five_minutes` and `cache_write_ttls.one_hour` are
+  parts of `cache_creation_input`, not additional tokens.
+- `run_usage` sums the recorded assistant requests from this invocation,
+  including tool rounds and automatic follow-ups but not resumed history.
+  It is `null` for remote agent loops or if a request has missing or partial
+  usage. Older versions omit the field. Never substitute `usage` for an
+  explicit `null`. A `null` metric means it was not available for every
+  request, not zero. Retries and discarded calls may not be recorded.
+
+`input_tokens` uses the provider's convention. For example, OpenAI includes
+cache reads in input while Anthropic reports them separately. Use
+`run_usage.prompt_tokens` for the full prompt count when available. Do not
+add cache counters to it. The latest `usage` and each live `tokens` snapshot
+can also include `prompt_tokens` and `pricing`. A later snapshot replaces the
+previous one for that request, even if the text has already ended.
+
+In CLI JSON and NDJSON, `pricing` can be `{"status":"metered","nanos":0}`
+(explicit zero), `{"status":"unpriced"}` (no estimate), or
+`{"status":"partial"}` (incomplete or ambiguous counters, possibly zero
+placeholders). Absent pricing is not evidence of a free response. CLI nanos
+are JSON integers, unlike the decimal strings on the public harness wire.
+
+`run_usage.metered_cost_nanos` is an estimated API-equivalent value in
+billionths of a US dollar, not a bill. It is omitted unless every recorded
+request has a known metered value. Missing prices do not mean a zero cost.
 
 ### Service-tier evidence
 
@@ -110,11 +139,31 @@ Example shape:
   "usage": {
     "input_tokens": 123,
     "output_tokens": 7,
+    "prompt_tokens": 123,
+    "pricing": {"status": "unpriced"},
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": null
+  },
+  "run_usage": {
+    "input_tokens": 123,
+    "output_tokens": 7,
+    "prompt_tokens": 123,
     "cache_read_input_tokens": 0,
     "cache_creation_input_tokens": null
   }
 }
 ```
+
+### ACP prompt usage
+
+ACP v1 `usage_update.used` reports the current normalized prompt, not a
+running sum. The prompt response's `usage` totals observed attempts after
+acknowledgment, including measured retries. `inputTokens` already includes
+cache reads and writes. Only add `outputTokens` to obtain `totalTokens`.
+Incomplete or overflowing token totals are omitted. Each cache breakdown
+requires coverage across attempts. Extended and full profiles may include
+`usage._meta.jcode.meteredCostNanos` as a decimal string when all observed
+attempts have estimates. This is not a session charge or an ACP `cost`.
 
 ## Inspect authentication state
 

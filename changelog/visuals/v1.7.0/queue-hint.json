@@ -1,0 +1,50 @@
+{
+  "before": "v1.6.1",
+  "after": "v1.7.0",
+  "title": "An inline queue shortcut",
+  "caption": "The queue shortcut moves next to the draft, freeing a line for the conversation.",
+  "alt_before": "Ctrl/Cmd+Enter to queue appears on a line above the draft.",
+  "alt_after": "The same shortcut appears to the right of the draft.",
+  "size": [
+    54,
+    28
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix the parser and run the tests."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "keys": "Check mobile too"
+    }
+  ],
+  "ready": "Fix the parser and run the tests",
+  "expect": {
+    "before": "to queue\\n2… Check mobile too",
+    "after": "Check mobile too +Ctrl/Cmd"
+  },
+  "crop": {
+    "first": "Ctrl/Cmd|Check mobile too",
+    "last": "Check mobile too"
+  }
+}

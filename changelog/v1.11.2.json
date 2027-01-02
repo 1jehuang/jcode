@@ -1,0 +1,14 @@
+{
+  "version": "1.11.2",
+  "date": "2026-12-19",
+  "highlights": [
+    "Guide each CLI release through scene review and verified post-publication gallery updates",
+    "Document gateway fallback detection and safe proxy recovery",
+    "Keep recovery switches and transient proxy releases through gateway outages",
+    "Open serverless sessions at a scrollable resume-style account router",
+    "Replay matching example sessions in real CLI releases and export verified Kitty comparisons",
+    "docs: gateway generations must only Want the auth proxy",
+    "Export anonymous session routing facts for serverless dashboard replay",
+    "Defer needrestart restarts for rolling gateways and shared parity proxy"
+  ]
+}

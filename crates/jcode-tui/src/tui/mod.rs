@@ -969,6 +969,10 @@ pub trait TuiState {
     fn is_canary(&self) -> bool;
     /// Whether running in replay mode
     fn is_replay(&self) -> bool;
+    /// Only dashboard exports replace the composer with read-only client facts.
+    fn replay_snapshot(&self) -> Option<&ReplayFacts> {
+        None
+    }
     /// Diff display mode (off/inline/full-inline/file)
     fn diff_mode(&self) -> crate::config::DiffDisplayMode;
     /// Current session ID (if available)

@@ -8,8 +8,14 @@ use jcode_serverless::gateway::TurnRoute;
 pub(super) struct Selection {
     pub provider: String,
     pub route: Option<TurnRoute>,
+    /// The exact desktop runtime for this choice. A turn holds its own Arc,
+    /// so later switches cannot redirect an already accepted worker call.
+    pub bound: Option<std::sync::Arc<dyn crate::provider::Provider>>,
     pub allow_account_failover: bool,
     pub allow_model_fallback: bool,
+    /// A fresh bootstrap may consume a prefetched catalog once. Unlike denial
+    /// repair consent this is never restored from a saved session.
+    pub initial_model_pending: bool,
     pub reasoning_effort: Option<String>,
 }
 
@@ -64,13 +70,72 @@ impl Selection {
         Self {
             provider,
             route: None,
+            bound: None,
             allow_account_failover: false,
             allow_model_fallback: true,
+            initial_model_pending: false,
             reasoning_effort: None,
         }
     }
 
-    pub fn select(&self, request: &str, gateway_url: &str) -> Result<Self> {
+    pub(super) fn select_onboarding(
+        &self,
+        choice: &crate::provider::RouteSelection,
+        gateway_url: &str,
+        keys: &[String],
+    ) -> Result<Self> {
+        let mut next = self.select_with_keys(&choice.routed_model_spec(), gateway_url, keys)?;
+        // The catalog includes the login even when bootstrap chose it for us.
+        // A model suggestion on that same login is not a manual account pin.
+        // Never carry consent to a different login or a metered credential.
+        if self.allow_account_failover
+            && let (Some(old), Some(new)) = (&self.route, &next.route)
+            && old.api_method == new.api_method
+            && next.account_label().is_some()
+        {
+            next.allow_account_failover = true;
+        }
+        // An unlabelled OAuth choice may now have an uploaded account label.
+        if let Some(route) = &next.route
+            && route.model == choice.model
+            && let Some(method) = route.api_method.as_deref()
+            && (method == choice.api_method
+                || method
+                    .split_once('@')
+                    .is_some_and(|(base, _)| base == choice.api_method))
+        {
+            next.allow_model_fallback = true;
+            next.initial_model_pending = true;
+        }
+        Ok(next)
+    }
+
+    pub(super) fn enable_model_fallback_for(&mut self, model: &str, method: Option<&str>) {
+        if self
+            .route
+            .as_ref()
+            .is_some_and(|r| r.model == model && r.api_method.as_deref() == method)
+        {
+            self.allow_model_fallback = true;
+            self.initial_model_pending = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn select(&self, request: &str, gateway_url: &str) -> Result<Self> {
+        self.select_with_keys(
+            request,
+            gateway_url,
+            &super::ServerlessGatewayProvider::vault_provider_keys(),
+        )
+    }
+
+    pub(super) fn select_with_keys(
+        &self,
+        request: &str,
+        gateway_url: &str,
+        keys: &[String],
+    ) -> Result<Self> {
         let request = request.trim();
         ensure!(!request.is_empty(), "Serverless model must not be empty");
         let host = gateway_url
@@ -86,8 +151,7 @@ impl Selection {
         )?;
         // Old sessions persisted the credential but not its implicit account.
         // Restore them against this upload, not an unrelated machine login.
-        selected
-            .bind_implicit_subscription(&super::ServerlessGatewayProvider::vault_provider_keys());
+        selected.bind_implicit_subscription(keys);
         Ok(selected)
     }
 
@@ -155,6 +219,10 @@ impl Selection {
         } else {
             // Bare model switches stay on this provider and credential route.
             // Restoring a persisted session uses the qualified request helper.
+            ensure!(
+                self.provider != "worker",
+                "Choose an available desktop route with /model"
+            );
             (
                 self.provider.clone(),
                 request.to_string(),
@@ -173,6 +241,7 @@ impl Selection {
         );
         let mut next = Self {
             provider,
+            bound: None,
             route: Some(TurnRoute {
                 model,
                 api_method: method,
@@ -182,6 +251,7 @@ impl Selection {
             allow_account_failover: model_only && self.allow_account_failover,
             // Even selecting the same model by name is an explicit pin.
             allow_model_fallback: false,
+            initial_model_pending: false,
             reasoning_effort: None,
         };
         next.reasoning_effort = self.reasoning_effort.clone().filter(|effort| {
@@ -218,6 +288,7 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    use super::super::live_relay::RelayItem::Event;
     use super::*;
     use crate::provider::Provider;
 
@@ -267,6 +338,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serverless_auto_model_is_committed_only_on_an_unresumed_first_turn() -> Result<()> {
+        use crate::message::Message;
+
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let _mobile = jcode_env::EnvVarGuard::remove(super::super::mobile_relay::READ_ONLY);
+        let mut relay = gateway();
+        // Drop each stream immediately: selection must already be committed
+        // before the spawned gateway task can send the request.
+        relay.gateway_url = "http://127.0.0.1:1".into();
+        let method = "claude-oauth@first-submit";
+        let original = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
+        relay.set_onboarding_route(&crate::provider::RouteSelection {
+            model: original.into(),
+            api_method: method.into(),
+            runtime_key: jcode_provider_core::RuntimeKey::ClaudeOAuth,
+            provider_label: "Claude".into(),
+            detail: String::new(),
+        })?;
+        crate::provider::populate_anthropic_models_for_scope(
+            "oauth::first-submit",
+            vec![original.into(), "claude-opus-13-7".into()],
+        );
+        let first = [Message::user("hello")];
+        let continued = [Message::assistant_text("hello"), Message::user("again")];
+        for (messages, resume) in [(&first[..], Some("resume")), (&continued[..], None)] {
+            let saved = relay.fork();
+            drop(saved.complete(messages, &[], "", resume).await?);
+            assert_eq!(saved.model(), original);
+        }
+        // A restored session can have neither an assistant row nor a native
+        // resume token. Its saved automatic denial policy is not a new login.
+        let restored = relay.fork();
+        restored.set_model(&format!("{method}:{original}"))?;
+        restored.set_automatic_model_fallback_for(original, Some(method));
+        drop(restored.complete(&first, &[], "", None).await?);
+        assert!(restored.automatic_model_fallback());
+        assert_eq!(restored.model(), original);
+        drop(relay.complete(&first, &[], "", None).await?);
+        assert_eq!(relay.model(), "claude-opus-13-7");
+        assert_eq!(relay.active_route_api_method().as_deref(), Some(method));
+        crate::provider::populate_anthropic_models_for_scope(
+            "oauth::first-submit",
+            vec!["claude-opus-19-8".into()],
+        );
+        drop(relay.complete(&first, &[], "", None).await?);
+        assert_eq!(relay.model(), "claude-opus-13-7");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn serverless_onboarding_choice_survives_resume_but_same_model_pin_revokes_it() {
         use crate::{agent::Agent, session::Session, tool::Registry};
         use std::sync::Arc;
@@ -303,6 +424,100 @@ mod tests {
             assert!(!relay.automatic_model_fallback());
             agent.persist_session_now().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn serverless_onboarding_reuses_only_the_same_automatic_oauth_source() -> Result<()> {
+        use crate::{agent::Agent, provider::RouteSelection, tool::Registry};
+        use jcode_provider_core::RuntimeKey;
+
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let _keys = jcode_env::EnvVarGuard::set(
+            super::super::SERVERLESS_VAULT_KEYS_ENV,
+            "openai-api,openai:primary,openai:other",
+        );
+        let relay = std::sync::Arc::new(gateway());
+        let mut agent = Agent::new(relay.clone(), Registry::empty());
+        let mut route = RouteSelection {
+            model: "gpt-future".into(),
+            api_method: "openai-oauth".into(),
+            runtime_key: RuntimeKey::OpenAIOAuth,
+            provider_label: "OpenAI".into(),
+            detail: String::new(),
+        };
+        // Choosing the method manually pins the model, not the implicit login.
+        agent.set_route_selection(&route)?;
+        let saved = agent.session_for_split();
+        assert_eq!(
+            saved.route_api_method.as_deref(),
+            Some("openai-oauth@primary")
+        );
+        assert!(saved.allow_account_failover && !saved.allow_model_fallback);
+        agent.set_route_selection_from_auth(&route)?;
+        assert!(relay.automatic_account_failover() && relay.automatic_model_fallback());
+
+        // A catalog refresh supplies the exact login even for an automatic choice.
+        route.api_method = "openai-oauth@primary".into();
+        route.model = "gpt-future-2".into();
+        agent.set_route_selection_from_auth(&route)?;
+        assert!(relay.automatic_account_failover() && relay.lock_selection().initial_model_pending);
+        let saved = agent.session_for_split();
+        assert!(saved.allow_account_failover && saved.allow_model_fallback);
+        for (api_method, runtime_key) in [
+            ("openai-oauth@other", RuntimeKey::OpenAIOAuth),
+            ("openai-api-key", RuntimeKey::OpenAIApiKey),
+        ] {
+            let fork = relay.fork();
+            fork.set_onboarding_route(&RouteSelection {
+                api_method: api_method.into(),
+                runtime_key,
+                ..route.clone()
+            })?;
+            assert_eq!(fork.active_route_api_method().as_deref(), Some(api_method));
+            assert!(!fork.automatic_account_failover());
+        }
+        agent.set_route_selection(&route)?;
+        assert!(!relay.automatic_account_failover() && !relay.automatic_model_fallback());
+        agent.set_route_selection_from_auth(&route)?;
+        assert!(!relay.automatic_account_failover());
+        assert!(!agent.session_for_split().allow_account_failover);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn serverless_restore_keeps_legacy_oauth_source_and_policy_together() -> Result<()> {
+        use crate::{agent::Agent, session::Session, tool::Registry};
+
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let _keys = jcode_env::EnvVarGuard::set(
+            super::super::SERVERLESS_VAULT_KEYS_ENV,
+            "anthropic-api,claude:primary,claude:other",
+        );
+        for (key, method, saved_auto, label, automatic) in [
+            ("serverless", Some("claude-oauth"), false, "primary", true),
+            ("claude-oauth@other", None, true, "other", true),
+            ("claude-oauth@other", None, false, "other", false),
+        ] {
+            let mut session = Session::create(None, None);
+            session.model = Some("claude-opus-5-5".into());
+            session.provider_key = Some(key.into());
+            session.route_api_method = method.map(str::to_owned);
+            session.allow_account_failover = saved_auto;
+            session.allow_model_fallback = automatic;
+            let relay = std::sync::Arc::new(gateway());
+            let agent = Agent::new_with_session(relay.clone(), Registry::empty(), session, None);
+            agent.ensure_session_lease()?;
+            assert_eq!(relay.oauth_account_label().as_deref(), Some(label));
+            assert_eq!(relay.automatic_account_failover(), automatic);
+            assert_eq!(relay.automatic_model_fallback(), automatic);
+            assert!(!relay.lock_selection().initial_model_pending);
+            let saved = agent.session_for_split();
+            assert_eq!(saved.allow_account_failover, automatic);
+            if automatic {
+                assert_eq!(saved.route_api_method, relay.active_route_api_method());
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -561,9 +776,9 @@ mod tests {
             "claude-actual",
             "claude-late",
         ] {
-            tx.try_send(Ok(StreamEvent::ResolvedModel {
+            tx.try_send(Event(Ok(StreamEvent::ResolvedModel {
                 model: model.into(),
-            }))
+            })))
             .unwrap();
         }
         drop(tx);
@@ -602,9 +817,9 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let mut old = serving_stream(&provider, "openai", rx);
         for model in ["gpt-live", "gpt-live", "gpt-refined", "gpt-late"] {
-            tx.try_send(Ok(StreamEvent::ResolvedModel {
+            tx.try_send(Event(Ok(StreamEvent::ResolvedModel {
                 model: model.into(),
-            }))
+            })))
             .unwrap();
         }
         drop(tx);
@@ -617,7 +832,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let mut legacy = serving_stream(&provider, "openai", rx);
         assert_eq!(provider.serving_model(), None);
-        tx.try_send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+        tx.try_send(Event(Ok(StreamEvent::MessageEnd { stop_reason: None })))
             .unwrap();
         assert!(matches!(
             legacy.next().await,
@@ -630,6 +845,144 @@ mod tests {
             provider.active_route_api_method().as_deref(),
             Some("openai-oauth@work")
         );
+    }
+
+    #[tokio::test]
+    async fn hosted_receipt_reconfirms_same_identity_after_handoff_or_rollback() -> Result<()> {
+        use super::super::{
+            handoff::FinishedTurn,
+            live_relay::{self, RelayItem},
+        };
+        use crate::message::StreamEvent as S;
+        use futures::StreamExt;
+        use jcode_provider_core::ResolvedCredential::ApiKey;
+        let provider = gateway();
+        provider.set_model("openai-api:gpt-5.4")?;
+        for reset in [
+            RelayItem::Reset,
+            Event(Ok(S::RetryRollback { attempt: 1, max: 2 })),
+        ] {
+            let (tx, rx) = tokio::sync::mpsc::channel(12);
+            let mut stream = live_relay::serving_stream(&provider, "openai", rx);
+            let rollback = matches!(reset, Event(_));
+            let account = Some("openai-api".to_owned());
+            let model = Some("gpt-5.4".to_owned());
+            for e in live_relay::identity_events(account.clone(), model.clone()) {
+                tx.try_send(Event(Ok(e))).unwrap();
+            }
+            tx.try_send(reset).unwrap();
+            live_relay::finish(
+                &tx,
+                FinishedTurn {
+                    response: String::new(),
+                    served_account: account,
+                    served_model: model,
+                    response_usage: None,
+                    session_api_cost: None,
+                },
+                "openai",
+                &Default::default(),
+                None,
+            )
+            .await;
+            drop(tx);
+            for round in 0..2 {
+                if rollback && round == 1 {
+                    assert!(matches!(
+                        stream.next().await.unwrap()?,
+                        S::RetryRollback { .. }
+                    ));
+                    assert_eq!(provider.active_resolved_credential(), None);
+                    assert_eq!(provider.serving_model(), None);
+                }
+                assert!(
+                    matches!(stream.next().await.unwrap()?, S::ServingAccount {account_key} if account_key == "openai-api")
+                );
+                assert_eq!(provider.active_resolved_credential(), Some(ApiKey));
+                assert!(
+                    matches!(stream.next().await.unwrap()?, S::ResolvedModel {model} if model == "gpt-5.4")
+                );
+            }
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::MessageEnd { .. }
+            ));
+            assert!(stream.next().await.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_receipt_without_account_clears_pin_and_same_model_progress() -> Result<()> {
+        use super::super::{handoff::FinishedTurn, live_relay};
+        use crate::message::StreamEvent as S;
+        use futures::StreamExt;
+        let provider = gateway();
+        provider.set_model("openai-oauth@work:gpt-5.4")?;
+        for progress in [false, true] {
+            provider.lock_serving().account = Some("openai-api".into());
+            let (tx, rx) = tokio::sync::mpsc::channel(12);
+            let mut stream = live_relay::serving_stream(&provider, "openai", rx);
+            let model = Some("gpt-5.4".to_owned());
+            if progress {
+                for e in live_relay::identity_events(Some("openai-api".into()), model.clone()) {
+                    tx.try_send(Event(Ok(e))).unwrap();
+                }
+                assert!(matches!(
+                    stream.next().await.unwrap()?,
+                    S::ServingAccount { .. }
+                ));
+                assert!(matches!(
+                    stream.next().await.unwrap()?,
+                    S::ResolvedModel { .. }
+                ));
+                assert!(provider.active_resolved_credential().is_some());
+            }
+            live_relay::finish(
+                &tx,
+                FinishedTurn {
+                    response: String::new(),
+                    served_account: None,
+                    served_model: model,
+                    session_api_cost: None,
+                    response_usage: Some(jcode_serverless::gateway::ResponseUsage {
+                        input_tokens: Some(1000),
+                        output_tokens: Some(1000),
+                        ..Default::default()
+                    }),
+                },
+                "openai",
+                &Default::default(),
+                None,
+            )
+            .await;
+            drop(tx);
+            assert!(
+                matches!(stream.next().await.unwrap()?, S::ResolvedModel { model } if model == "gpt-5.4")
+            );
+            assert_eq!(provider.serving_account_key(), None);
+            assert_eq!(provider.serving_oauth_account_label(), None);
+            assert_eq!(provider.active_resolved_credential(), None);
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("work"));
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::InputIncludesCache(true)
+            ));
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::TokenUsage {
+                    input_tokens: Some(1000),
+                    output_tokens: Some(1000),
+                    ..
+                }
+            ));
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::MessageEnd { .. }
+            ));
+            assert!(stream.next().await.is_none());
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -659,17 +1012,17 @@ mod tests {
             Some("configured")
         );
         provider.lock_serving().account = Some("openai-api".into());
-        tx.send(Ok(StreamEvent::ServingAccount {
+        tx.send(Event(Ok(StreamEvent::ServingAccount {
             account_key: "openai:old".into(),
-        }))
+        })))
         .await
         .unwrap();
-        tx.send(Ok(StreamEvent::ResolvedModel {
+        tx.send(Event(Ok(StreamEvent::ResolvedModel {
             model: "gpt-old".into(),
-        }))
+        })))
         .await
         .unwrap();
-        tx.send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+        tx.send(Event(Ok(StreamEvent::MessageEnd { stop_reason: None })))
             .await
             .unwrap();
         drop(tx);

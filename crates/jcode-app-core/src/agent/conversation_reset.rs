@@ -74,6 +74,7 @@ impl Agent {
         let stored_len = targets[message_index - 1] + 1;
 
         let removed = message_count - message_index;
+        self.invalidate_rewind_observation()?;
         self.rewind_undo_snapshot = Some(RewindUndoSnapshot {
             messages: self.session.messages.clone(),
             provider_session_id: self.provider_session_id.clone(),
@@ -84,10 +85,7 @@ impl Agent {
         self.session.updated_at = chrono::Utc::now();
         self.provider_session_id = None;
         self.session.provider_session_id = None;
-        self.cache_tracker.reset();
-        self.kv_cache_monitor.reset();
-        self.locked_tools = None;
-        self.reset_tool_output_tracking();
+        self.reset_after_rewind();
         self.persist_session_best_effort("conversation rewind");
         Ok(removed)
     }
@@ -96,6 +94,10 @@ impl Agent {
         let Some(snapshot) = self.rewind_undo_snapshot.take() else {
             return Err("No rewind to undo.".to_string());
         };
+        if let Err(error) = self.invalidate_rewind_observation() {
+            self.rewind_undo_snapshot = Some(snapshot);
+            return Err(error);
+        }
 
         let current_count = self.session.rewind_target_count();
         let restored = snapshot.visible_message_count.saturating_sub(current_count);
@@ -103,11 +105,33 @@ impl Agent {
         self.provider_session_id = snapshot.provider_session_id;
         self.session.provider_session_id = snapshot.session_provider_session_id;
         self.session.updated_at = chrono::Utc::now();
+        self.reset_after_rewind();
+        self.persist_session_best_effort("conversation rewind undo");
+        Ok(restored)
+    }
+
+    // A synchronous rewind must not block the runtime or silently retain a
+    // prompt from the old transcript. Fail before modifying history or undo.
+    fn invalidate_rewind_observation(&self) -> Result<(), String> {
+        let compaction = self.registry.compaction();
+        let mut manager = compaction
+            .try_write()
+            .map_err(|_| "Compaction is busy. Retry the rewind when it finishes.".to_string())?;
+        manager.clear_observed_input_tokens();
+        Ok(())
+    }
+
+    fn reset_after_rewind(&mut self) {
+        self.reset_mobile_receipts();
+        crate::session_telemetry::clear_context(&self.session.id);
+        crate::session_metrics::invalidate_context(&self.session.id);
+        self.last_usage = TokenUsage {
+            pricing: Some(crate::protocol::UsagePricingStatus::Partial),
+            ..Default::default()
+        };
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
         self.locked_tools = None;
         self.reset_tool_output_tracking();
-        self.persist_session_best_effort("conversation rewind undo");
-        Ok(restored)
     }
 }

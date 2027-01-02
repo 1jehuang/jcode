@@ -131,14 +131,32 @@ fn read_state(path: &Path) -> Result<LoopState> {
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
 /// /poke off or reset completion gates when another client attaches.
 pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Result<()> {
+    initialize_loop_state(session_id, todo::FollowUpPolicy::new(enabled))
+}
+
+/// Capture the child's independent copy before its first prompt can change
+/// it. Forks that take over a conversation and transfers still own their plan.
+pub fn initialize_split_session(session_id: &str) -> Result<()> {
+    let inherited = snapshot(session_id)?;
+    if inherited.todos.is_empty() && inherited.goals.is_empty() {
+        return Ok(());
+    }
+    let enabled = crate::config::config().features.auto_poke;
+    initialize_loop_state(
+        session_id,
+        todo::FollowUpPolicy::for_split(enabled, inherited),
+    )
+}
+
+fn initialize_loop_state(session_id: &str, policy: todo::FollowUpPolicy) -> Result<()> {
     let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     let path = state_path(session_id)?;
     if path.exists() {
         return Ok(());
     }
     let state = LoopState {
-        poke_enabled: enabled,
-        policy: todo::followup::FollowUpPolicy::new(enabled),
+        poke_enabled: policy.is_enabled(),
+        policy,
         ..Default::default()
     };
     crate::storage::write_json(&path, &state)?;

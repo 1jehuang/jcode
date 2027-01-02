@@ -137,7 +137,9 @@ pub struct ProcessMemoryHistoryEntry {
 static MEMORY_HISTORY: OnceLock<Mutex<VecDeque<ProcessMemoryHistoryEntry>>> = OnceLock::new();
 
 fn memory_history() -> &'static Mutex<VecDeque<ProcessMemoryHistoryEntry>> {
-    MEMORY_HISTORY.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_HISTORY_SAMPLES)))
+    // A snapshot is large. Grow with the actual sample count instead of
+    // reserving the entire diagnostic history in every new process.
+    MEMORY_HISTORY.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
 pub fn snapshot() -> ProcessMemorySnapshot {

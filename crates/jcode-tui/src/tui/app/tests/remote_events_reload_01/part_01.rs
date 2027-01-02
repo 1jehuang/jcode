@@ -735,6 +735,9 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
 
     app.remote_session_id = Some("session_rewind_done_race".to_string());
     remote.set_session_id("session_rewind_done_race".to_string());
+    app.handle_server_event(corrected_report(700, 8), &mut remote);
+    assert_eq!(app.current_stream_context_tokens(), Some(700));
+    assert!(app.kv_cache.kv_cache_baseline.is_some());
     // Stale streaming state left over from the turn whose Done is still queued
     // behind the History payload.
     app.is_processing = true;
@@ -757,57 +760,29 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
     });
 
     // Truncated payload after the rewind: same session id, fewer messages.
-    app.handle_server_event(
-        crate::protocol::ServerEvent::History {
-            messages_base_count: None,
-            images_unchanged: false,
-            id: 2,
-            session_id: "session_rewind_done_race".to_string(),
-            messages: vec![crate::protocol::HistoryMessage {
-                response_stats: None,
-                role: "user".to_string(),
-                content: "first message kept by the rewind".to_string(),
-                tool_calls: None,
-                tool_data: None,
-            }],
-            images: vec![],
-            provider_name: Some("claude".to_string()),
-            provider_model: Some("claude-sonnet-4-20250514".to_string()),
-            subagent_model: None,
-            agent_model_overrides: Default::default(),
-            autoreview_enabled: None,
-            autojudge_enabled: None,
-            available_models: vec![],
-            available_model_routes: vec![],
-            mcp_servers: vec![],
-            skills: vec![],
-            total_tokens: None,
-            token_usage_totals: None,
-            all_sessions: vec![],
-            client_count: None,
-            is_canary: None,
-            reload_recovery: None,
-            server_version: None,
-            server_name: None,
-            server_icon: None,
-            server_has_update: None,
-            was_interrupted: None,
-            connection_type: None,
-            status_detail: None,
-            upstream_provider: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            resolved_credential: None,
-            reasoning_effort: None,
-            service_tier: None,
-            available_service_tiers: None,
-            compaction_mode: crate::config::CompactionMode::Reactive,
-            activity: None,
-            side_panel: crate::side_panel::SidePanelSnapshot::default(),
-            applets: Default::default(),
-        },
-        &mut remote,
+    let mut history = delta_history_event(
+        "session_rewind_done_race",
+        vec![crate::protocol::HistoryMessage {
+            response_stats: None,
+            role: "user".to_string(),
+            content: "first message kept by the rewind".to_string(),
+            tool_calls: None,
+            tool_data: None,
+        }],
+        None,
     );
+    if let crate::protocol::ServerEvent::History {
+        id,
+        provider_name,
+        provider_model,
+        ..
+    } = &mut history
+    {
+        *id = 2;
+        *provider_name = Some("claude".into());
+        *provider_model = Some("claude-sonnet-4-20250514".into());
+    }
+    app.handle_server_event(history, &mut remote);
 
     // The re-apply must have dropped the stale streaming state.
     assert!(
@@ -823,6 +798,10 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
         "pending rewind notice should be consumed by the History re-apply"
     );
     let transcript_len_after_history = app.display_messages().len();
+    assert_eq!(app.current_stream_context_tokens(), None);
+    assert_eq!(app.observed_session_tokens(), (0, 0));
+    assert!(app.kv_cache.kv_cache_baseline.is_none());
+    assert!(app.last_api_completed.is_none());
 
     // The stale Done from the rewound-away turn arrives AFTER the truncated
     // History (mpsc forwarder ordering).

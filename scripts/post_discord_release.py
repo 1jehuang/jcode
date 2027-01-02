@@ -36,9 +36,14 @@ import uuid
 import zipfile
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from discord_gallery import release_embeds
+import discord_gallery_message as gallery
 
 DISCORD_LIMIT = 2_000
 DISCORD_FILE_LIMIT = 10
+SOURCE_REPOSITORY = "1jehuang/jcode"
+STABLE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 MARKER_PREFIX = "jcode-discord-announced"
 PLATFORM_BLOCK = re.compile(
     r"\n?<!-- jcode-platform-availability:start -->.*?"
@@ -390,7 +395,7 @@ def github_request(
     token: str,
     method: str = "GET",
     payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | list[dict[str, Any]]:
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -410,10 +415,21 @@ def github_request(
 
 def fetch_release(*, repository: str, tag: str, token: str) -> dict[str, Any]:
     quoted_tag = urllib.parse.quote(tag, safe="")
-    return github_request(
+    release = github_request(
         f"https://api.github.com/repos/{repository}/releases/tags/{quoted_tag}",
         token=token,
     )
+    if not isinstance(release, dict):
+        raise ValueError("Expected a single GitHub release")
+    return release
+
+
+def is_public_stable(release: dict[str, Any], repository: str, tag: str) -> bool:
+    return (repository == SOURCE_REPOSITORY and STABLE_TAG.fullmatch(tag) is not None
+            and type(release.get("id")) is int and release["id"] > 0
+            and release.get("tag_name") == tag and release.get("draft") is False
+            and release.get("prerelease") is False and bool(release.get("published_at"))
+            and release.get("html_url") == f"https://github.com/{repository}/releases/tag/{tag}")
 
 
 def discord_webhook_url(webhook_url: str) -> str:
@@ -479,7 +495,8 @@ def build_discord_multipart(
 
 
 def post_to_discord(
-    *, webhook_url: str, content: str, attachments: list[Path] | None = None
+    *, webhook_url: str, content: str, attachments: list[Path] | None = None,
+    embeds: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     payload = {
         "content": content,
@@ -487,6 +504,8 @@ def post_to_discord(
         # them turn @everyone or user-looking text into real mentions.
         "allowed_mentions": {"parse": []},
     }
+    if embeds:
+        payload["embeds"] = embeds
     if attachments:
         data, content_type = build_discord_multipart(
             payload=payload, attachments=attachments
@@ -677,7 +696,7 @@ def announce_once(
         raise ValueError("Invalid Discord announcement length")
     # Keep the single-part digest and marker format compatible with existing
     # receipts. A partial legacy delivery must never restart as a new post.
-    digest = hashlib.sha256(json.dumps([content], ensure_ascii=True).encode()).hexdigest()
+    digest = gallery.content_digest(content)
     body = release.get("body") or ""
     records = delivery_records(body, tag)
     marker = announcement_marker(tag)
@@ -697,13 +716,23 @@ def announce_once(
         persist(f"{body.rstrip()}\n\n{marker}\n")
         return None
 
+    stable = is_public_stable(release, repository, tag)
+    if repository == SOURCE_REPOSITORY and STABLE_TAG.fullmatch(tag):
+        gallery.validated_webhook(webhook_url)
+        if not stable and release.get("prerelease") is not True:
+            raise RuntimeError("Stable release identity or publication metadata mismatch")
+        if gallery.RECEIPT in body:
+            raise RuntimeError("Orphaned Discord gallery receipt. Reconcile manually")
+    embeds = release_embeds("jcode", tag) if stable else []
     pending = multipart_marker(tag, digest, 1, "pending")
     persist(f"{body.rstrip()}\n\n{pending}\n")
     message_id = None
     try:
         message = post_to_discord(
-            webhook_url=webhook_url, content=content, attachments=attachments or None,
+            webhook_url=webhook_url, content=content, attachments=attachments or None, embeds=embeds,
         )
+        if stable and not re.fullmatch(gallery.SNOWFLAKE, str(message["id"])):
+            raise RuntimeError("Invalid Discord receipt ID")
         message_id = str(message["id"])
         print(f"Posted {tag} to Discord as message {message_id}")
         # Preserve edits made during delivery. Record the ID and final marker
@@ -716,6 +745,10 @@ def announce_once(
         body = body.replace(pending, receipt)
         if marker not in body:
             body = f"{body.rstrip()}\n\n{marker}\n"
+        # Only a new confirmed stable delivery opts in, even when the reviewed
+        # images aren't online yet. Never upgrade historical or repaired markers.
+        if stable and is_public_stable(latest, repository, tag) and gallery.RECEIPT not in body:
+            body = body.rstrip() + "\n" + gallery.receipt("jcode", tag, message_id, content)
         persist(body)
     except Exception as error:
         # Transport exceptions can contain the webhook token.

@@ -25,6 +25,33 @@ impl Provider for GatewayOnlyProvider {
 }
 
 #[tokio::test]
+async fn unanswered_onboarding_cannot_spawn_a_memory_turn_on_close() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut relay = Agent::new(Arc::new(GatewayOnlyProvider), Registry::empty());
+    let text = |text: String| {
+        vec![ContentBlock::Text {
+            text,
+            cache_control: None,
+        }]
+    };
+    relay.add_message(
+        Role::User,
+        text(format!(
+            "<system-reminder>\n# Session Context\n{}\n</system-reminder>",
+            "machine".repeat(50)
+        )),
+    );
+    for _ in 0..3 {
+        relay.add_message(Role::User, text("first prompt".repeat(24)));
+    }
+    assert!(relay.build_transcript_for_extraction().is_empty());
+    relay.add_message(Role::Assistant, text("First real reply".into()));
+    let transcript = relay.build_transcript_for_extraction();
+    assert!(transcript.contains("First real reply") && transcript.contains("first prompt"));
+    assert!(!transcript.contains("Session Context"));
+}
+
+#[tokio::test]
 async fn serverless_late_exit_preserves_a_newer_snapshot_or_journal() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for checkpoint in [false, true] {

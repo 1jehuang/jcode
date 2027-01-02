@@ -304,10 +304,24 @@ pub enum ServerEvent {
     TokenUsage {
         input: u64,
         output: u64,
+        /// A remote loop supplied only its final response. Its counters and
+        /// price describe that response, never the entire turn or session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        response_only: bool,
+        /// Full prompt including cache reads and writes exactly once, resolved
+        /// while the request's transport (not just its display name) is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Breakdown of `cache_creation_input`, never added to that total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_ttls: Option<jcode_message_types::CacheWriteTtls>,
+        /// Per-response coverage, never an increment to add on each frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pricing: Option<UsagePricingStatus>,
         /// Authoritative session context budget after applying its override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
@@ -663,6 +677,15 @@ pub enum ServerEvent {
     /// Server requests that this client/session close itself.
     #[serde(rename = "session_close_requested")]
     SessionCloseRequested { reason: String },
+
+    /// An opted-in foreground client may close only this idle attachment,
+    /// without losing drafts or queued work. Expiry is in Unix milliseconds.
+    /// Never downgrade to the unconditional coordinator close for old clients.
+    #[serde(rename = "mobile_session_close_requested")]
+    MobileSessionCloseRequested {
+        session_id: String,
+        expires_at_ms: u64,
+    },
 
     /// Session display title changed.
     #[serde(rename = "session_renamed")]

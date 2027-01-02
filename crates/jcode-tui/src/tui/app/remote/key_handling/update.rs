@@ -17,6 +17,9 @@ pub(in crate::tui::app) async fn send_interleave_now(
     let images_clone = images.clone();
     match remote.soft_interrupt(content, images, false).await {
         Err(e) => {
+            if app.hosted_input_guard() {
+                app.hold_hosted_input(msg_clone, images_clone);
+            }
             app.push_display_message(DisplayMessage::error(format!(
                 "Failed to send interleave: {}",
                 e

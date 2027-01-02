@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Jcode Sandbox Dashboard
+GenericName=Jcode sandbox monitor
+Comment=Read-only view of live and recently stopped Jcode sandbox tasks
+Exec=/usr/bin/kitty --class jcode-sandbox-tui --title "Jcode Sandbox Dashboard" --override "env=PATH=\\$HOME/.local/bin:\\$PATH" "@SANDBOX_TUI@"
+TryExec=@SANDBOX_TUI@
+Icon=jcode
+Terminal=false
+StartupWMClass=jcode-sandbox-tui
+Categories=System;Monitor;
+Keywords=jcode;sandbox;execution;fargate;dashboard;terminal;tui;
+StartupNotify=false

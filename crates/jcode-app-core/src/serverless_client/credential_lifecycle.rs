@@ -4,6 +4,9 @@ use super::*;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+#[path = "sandbox.rs"]
+pub(super) mod sandbox;
+
 /// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
 /// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
 pub async fn exchange_grant(
@@ -83,30 +86,37 @@ pub async fn exchange_grant_with_routing(
 pub(super) async fn reupload_local_vault(
     gateway_url: &str,
     provider: &str,
-    repair: Option<(&jcode_serverless::gateway::TurnContext, &str)>,
+    grant: &str,
+    repair: Option<&jcode_serverless::gateway::TurnContext>,
+    lifecycle: Option<&GrantLifecycle>,
 ) -> Result<()> {
     anyhow::ensure!(
-        !mobile_relay::read_only(),
-        "The mobile relay cannot replace hosted logins. Sync logins from your computer."
+        !mobile_relay::read_only()
+            && !mobile_relay::execution()
+            && matches!(provider, "openai" | "anthropic"),
+        "Only a desktop relay can replace native hosted logins."
     );
+    // Login, pre-dispatch recovery and in-flight repair all replace the
+    // same tenant snapshot. Serialize collection as well as publication.
+    let _guard = match lifecycle {
+        Some(lifecycle) => Some(lifecycle.vault.upload.lock().await),
+        None => None,
+    };
     let account_token = crate::subscription_catalog::configured_api_key()
         .context("Local account sign-in required to re-upload credentials")?;
-    if let Some((_, grant)) = repair {
-        // Do not replace another tenant's credentials if the user switched
-        // Jcode logins after starting this session. Verify without importing,
-        // then use the very same account token for the actual exchange.
-        let (tenant, _) = grant.split_once(':').context("Invalid serverless grant")?;
-        let check = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
-        anyhow::ensure!(
-            check.provider == provider && !tenant.is_empty() && tenant == check.tenant_id,
-            "Serverless account changed. Reconnect before syncing logins."
-        );
-    }
+    // A login notification, like a repair, can follow a change of Jcode
+    // account. Verify without importing and reuse this same account token.
+    let (tenant, _) = grant.split_once(':').context("Invalid serverless grant")?;
+    let check = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
+    anyhow::ensure!(
+        check.provider == provider && !tenant.is_empty() && tenant == check.tenant_id,
+        "Serverless account changed. Reconnect before syncing logins."
+    );
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
     anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
-    if let Some((context, _)) = repair {
+    if let Some(context) = repair {
         let present = match context.route.as_ref() {
             Some(route) => {
                 crate::serverless_runtime::snapshot_contains_route(provider, route, &routing)
@@ -120,7 +130,19 @@ pub(super) async fn reupload_local_vault(
     }
     exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
         .await?;
+    if let Some(lifecycle) = lifecycle {
+        *lifecycle
+            .vault
+            .keys
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = vault_keys;
+    }
     Ok(())
+}
+
+struct Vault {
+    keys: std::sync::RwLock<Vec<String>>,
+    upload: Mutex<()>,
 }
 
 type ProviderGrants = HashMap<String, Arc<Mutex<CurrentGrant>>>;
@@ -130,6 +152,8 @@ pub(super) struct GrantLifecycle {
     gateway_url: String,
     tenant_id: String,
     grants: Arc<std::sync::Mutex<ProviderGrants>>,
+    vault: Arc<Vault>,
+    enrollment: Arc<Mutex<Option<sandbox::Enrollment>>>,
 }
 
 #[derive(Default)]
@@ -157,7 +181,7 @@ impl CurrentGrant {
 }
 
 // Check the cache key, not the signature. Only the gateway can verify the latter.
-fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
+pub(super) fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
     let (payload, _) = token.rsplit_once('.')?;
     let (owner, rest) = payload.split_once(':')?;
     let (scope, timestamp) = rest.split_once(':')?;
@@ -188,11 +212,24 @@ impl GrantLifecycle {
         Self {
             gateway_url,
             tenant_id,
+            vault: Arc::new(Vault {
+                keys: std::sync::RwLock::new(ServerlessGatewayProvider::vault_provider_keys()),
+                upload: Default::default(),
+            }),
+            enrollment: Default::default(),
             grants: Arc::new(std::sync::Mutex::new(HashMap::from([(
                 provider,
                 Arc::new(Mutex::new(initial)),
             )]))),
         }
+    }
+
+    pub(super) fn vault_keys(&self) -> Vec<String> {
+        self.vault
+            .keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     // A model switch needs a read-only exchange, never another provider's
@@ -204,6 +241,17 @@ impl GrantLifecycle {
             .entry(provider.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// Stop must not wait for a proactive refresh or a busy cache lock while
+    /// the submitted grant can still cancel the original turn.
+    pub(super) async fn stop_grant(&self, provider: &str, submitted: String) -> Result<String> {
+        let valid_until = expiry(&submitted, &self.tenant_id, provider)
+            .context("Invalid original serverless grant")?;
+        if valid_until > now_unix_s() {
+            return Ok(submitted);
+        }
+        self.grant(provider).await
     }
 
     pub(super) async fn grant(&self, provider: &str) -> Result<String> {
@@ -229,7 +277,9 @@ impl GrantLifecycle {
         let state = self.current(provider);
         let mut current = state.lock().await;
         let now = now_unix_s();
-        if current.expires_at > now.saturating_add(60) {
+        // A draining gateway needs a full two-minute receipt window. Renew
+        // before submission, never replace credentials in a pending POST.
+        if current.expires_at > now.saturating_add(180) {
             return Ok(current.token.clone());
         }
         if current.retry_after > now {
@@ -374,6 +424,39 @@ mod tests {
             imported_providers: 0,
             stored_providers: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn stop_uses_a_live_submission_without_waiting_for_refresh() -> Result<()> {
+        let current = exchange("tenant").grant;
+        let lifecycle = GrantLifecycle::new(
+            "unused".into(),
+            current.clone(),
+            "openai".into(),
+            "tenant".into(),
+        );
+        let state = lifecycle.current("openai");
+        let busy = state.lock().await;
+        let live = format!("tenant:openai:{}.signature", now_unix_s() + 30);
+        let stop = lifecycle.stop_grant("openai", live.clone());
+        tokio::pin!(stop);
+        assert!(
+            matches!(futures::poll!(&mut stop), std::task::Poll::Ready(Ok(token)) if token == live)
+        );
+        drop(busy);
+        assert_eq!(
+            lifecycle
+                .stop_grant("openai", "tenant:openai:1.signature".into())
+                .await?,
+            current
+        );
+        assert!(
+            lifecycle
+                .stop_grant("openai", "other:openai:1.signature".into())
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test]

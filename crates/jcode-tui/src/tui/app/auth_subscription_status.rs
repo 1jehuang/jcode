@@ -2,15 +2,14 @@ use super::*;
 
 impl App {
     pub(in crate::tui::app) fn show_jcode_subscription_status(&mut self) {
-        let configured_key = crate::subscription_catalog::configured_api_key().is_some();
-        let configured_base = crate::subscription_catalog::configured_api_base()
-            .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
+        let api_key = crate::subscription_catalog::configured_api_key();
+        let configured_base = crate::subscription_api::configured_api_base();
         let runtime_mode = crate::subscription_catalog::is_runtime_mode_enabled();
 
         let mut message = String::from("Jcode Hosted Model Status\n\n");
         message.push_str(&format!(
             "  - Credentials: {}\n",
-            if configured_key {
+            if api_key.is_some() {
                 "configured"
             } else {
                 "not configured (/login jcode)"
@@ -61,7 +60,7 @@ impl App {
         message.push_str("  - Charges begin at $20, then use progressively larger tranches\n");
         message.push_str("  - Any unbilled remainder is collected at your limit or month end\n");
 
-        if configured_key {
+        if api_key.is_some() {
             message.push_str("\nFetching hosted usage and spending limit...");
         } else {
             message.push_str(
@@ -74,11 +73,15 @@ impl App {
         // With credentials present, fetch live account status (/v1/me) in the
         // background and surface it via a UiActivity card. Short timeout keeps
         // this responsive; offline failures degrade to a quiet log line.
-        if configured_key {
+        if let Some(api_key) = api_key {
             let session_id = self.session.id.clone();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    match crate::subscription_api::fetch_subscription_me().await {
+                    match crate::subscription_api::fetch_subscription_me_with(
+                        &crate::provider::shared_http_client(),
+                        &configured_base,
+                        &api_key,
+                    ).await {
                         Ok(me) => {
                             let resets = me
                                 .usage
@@ -105,11 +108,8 @@ impl App {
                             ));
                         }
                         Err(error) => {
-                            let message = if error
-                                .downcast_ref::<crate::subscription_api::AccountApiError>()
-                                == Some(&crate::subscription_api::AccountApiError::Unauthorized)
-                            {
-                                revoked_account_status_message(crate::subscription_catalog::clear_account_credentials())
+                            let message = if error == crate::subscription_api::AccountApiError::Unauthorized {
+                                revoked_account_status_message(crate::subscription_catalog::clear_rejected_account_credentials(&api_key))
                             } else {
                                 format!(
                                     "Jcode Account Status\n\nCould not load /v1/me: {}\n\nThe local credential was retained. Retry /account jcode status, open /account jcode manage, or use /account jcode logout.",
@@ -131,13 +131,14 @@ impl App {
     }
 }
 
-fn revoked_account_status_message(cleanup: anyhow::Result<()>) -> String {
+fn revoked_account_status_message(cleanup: anyhow::Result<bool>) -> String {
     match cleanup {
-                                    Ok(()) => "Jcode Account Status\n\nThe saved account key was revoked or expired. Local credentials were cleared. Use /account jcode login to sign in again.".to_string(),
-                                    Err(clear_error) => format!(
-                                        "Jcode Account Status\n\nThe saved account key was revoked or expired, but local credentials could not be cleared: {clear_error}\n\nUse /account jcode logout to retry cleanup before signing in again."
-                                    ),
-                                }
+        Ok(true) => "Jcode Account Status\n\nThe saved account key was revoked or expired. Local credentials were cleared. Use /account jcode login to sign in again.".to_string(),
+        Ok(false) => "Jcode Account Status\n\nJcode rejected the credential used for this request. No saved login was cleared. Unset any stale JCODE_API_KEY in your shell and use /account jcode login to sign in again.".to_string(),
+        Err(clear_error) => format!(
+            "Jcode Account Status\n\nThe saved account key was revoked or expired, but local credentials could not be cleared: {clear_error}\n\nUse /account jcode logout to retry cleanup before signing in again."
+        ),
+    }
 }
 
 #[cfg(test)]

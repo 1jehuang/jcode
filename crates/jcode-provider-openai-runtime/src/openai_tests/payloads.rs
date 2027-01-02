@@ -244,6 +244,30 @@ fn websocket_delta_removes_only_matched_previous_response_output() {
 }
 
 #[test]
+fn websocket_delta_matches_visible_citations_without_rewriting_provider_output() {
+    let marker = "\u{e200}cite\u{e202}turn0view0\u{e201}";
+    let annotation = serde_json::json!({"type":"url_citation", "start_index":6,
+        "end_index":6+marker.chars().count(), "url":"https://example.org", "title":"Source"});
+    for (annotations, visible) in [
+        (vec![annotation], "Read. [Source](<https://example.org>)"),
+        (vec![], "Read."),
+    ] {
+        let raw = serde_json::json!({"type":"message","role":"assistant", "content":[{"type":"output_text", "text":format!("Read. {marker}"), "annotations":annotations}]});
+        let mut output = vec![];
+        observe_ws_response_output_event(
+            &serde_json::json!({"type":"response.output_item.done", "item":raw}),
+            &mut output,
+        );
+        let replay = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":visible}]});
+        let (delta, skipped) =
+            persistent_ws_incremental_items(&[replay.clone(), replay.clone()], 0, &output);
+        assert_eq!(skipped, 1);
+        assert_eq!(delta, vec![replay]);
+        assert_eq!(output, vec![raw]);
+    }
+}
+
+#[test]
 fn websocket_delta_preserves_unmatched_nontext_assistant_content() {
     let previous = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"previous"}]});
     let injected = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"different"}]});
@@ -780,11 +804,82 @@ fn persistent_compacted_api_failover_keeps_tool_results_and_client_deadline() {
     );
 }
 
+#[tokio::test]
+async fn persistent_switch_suspends_auto_compaction_only_for_clock_updates() {
+    use serde_json::json;
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let mut provider = OpenAIProvider::new(api_key_creds("sk-test-switch"));
+    provider.native_compaction_mode = OpenAINativeCompactionMode::Auto;
+    provider.native_compaction_threshold_tokens = 200_000;
+    jcode_base::provider::populate_account_models_for_scope(
+        &provider.catalog_scope(),
+        vec![model.into()],
+    );
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let mut history = vec![user_text("check")];
+    let (fresh, _) = provider.response_request(&history, &[], "").await;
+    let auto = json!([{"type":"compaction", "compact_threshold":200_000}]);
+    assert_eq!(fresh["context_management"], auto);
+    assert_eq!(fresh["tools"], json!([{"type":"clock"}]));
+    assert!(!provider.uses_jcode_compaction());
+
+    // Switching a session with Opus output uses a tool update even without
+    // an encrypted compaction item. The API rejects auto-compaction here.
+    history.extend([
+        assistant_tool_use("toolu_1", "read", json!({"file":"notes"})),
+        ChatMessage::tool_result("toolu_1", "already read", false),
+        user_text("keep going"),
+    ]);
+    let (switched, _) = provider.response_request(&history, &[], "").await;
+    assert!(switched.get("context_management").is_none());
+    assert!(switched.get("reasoning").is_none());
+    let input = switched["input"].as_array().unwrap();
+    assert_eq!(function_call_outputs(input, "toolu_1"), ["already read"]);
+    assert_eq!(
+        input.last().unwrap(),
+        &json!({
+            "type":"configuration_update", "reasoning":fresh["reasoning"],
+            "tools":{"add":[{"definition":{"type":"clock"}}]}
+        })
+    );
+    assert!(provider.uses_jcode_compaction());
+    assert!(!provider.fork().uses_jcode_compaction());
+    let oauth = provider.response_request_for_model(model, &history, &[], "", true);
+    assert_eq!(oauth["context_management"], auto);
+    assert!(provider.uses_jcode_compaction()); // preview did not reset the foreground hint
+
+    let deadline = json!({"type":"reasoning_deadline","id":"rd_1","deadline":"2026-12-16T01:00:00Z","reason":"activated"});
+    history.push(ChatMessage {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ProviderNative {
+            provider: jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI.into(),
+            item: deadline.clone(),
+        }]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    });
+    history.push(user_text("next"));
+    let (replay, _) = provider.response_request(&history, &[], "").await;
+    assert!(replay.get("context_management").is_none());
+    assert!(replay["input"].as_array().unwrap().starts_with(input));
+    assert_eq!(replay["input"][input.len()], deadline);
+    assert!(provider.uses_jcode_compaction());
+    provider.set_reasoning_effort("max").unwrap();
+    let (max, _) = provider.response_request(&history, &[], "").await;
+    assert_eq!(max["context_management"], auto);
+    assert!(!provider.uses_jcode_compaction());
+}
+
 #[test]
 fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settings() {
     let _guard = jcode_base::storage::lock_test_env();
     let model = "gpt-6.3-astra";
-    let provider = OpenAIProvider::new(api_key_creds("sk-test-repair"));
+    let mut provider = OpenAIProvider::new(api_key_creds("sk-test-repair"));
+    provider.native_compaction_mode = OpenAINativeCompactionMode::Auto;
+    provider.native_compaction_threshold_tokens = 123_456;
     provider.set_model(model).unwrap();
     provider.set_reasoning_effort("persistent").unwrap();
     let mut prompt = user_text("read this");
@@ -803,6 +898,7 @@ fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settin
     let (mut wire, repair) =
         provider.prepare_response_request(model, &history, &[], "instructions", false);
     assert!(persistent_reasoning::enabled(&wire));
+    assert!(wire.get("context_management").is_none());
     assert_eq!(wire["input"][2]["name"], "jcode_local_clock");
     assert_eq!(wire["input"][3]["call_id"], "call_time");
     let mut expected = wire.clone();
@@ -810,6 +906,8 @@ fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settin
         provider.response_request_for_model(model, &history, &[], "instructions", true)["input"]
             .take();
     expected["reasoning"] = serde_json::json!({"effort":"max","summary":"auto"});
+    expected["context_management"] =
+        serde_json::json!([{"type":"compaction","compact_threshold":123_456}]);
     repair.unwrap().apply(&mut wire);
     assert_eq!(wire, expected);
     assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));

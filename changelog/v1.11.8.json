@@ -1,0 +1,14 @@
+{
+  "version": "1.11.8",
+  "date": "2026-12-19",
+  "highlights": [
+    "Replace corrected live worker measurements and suppress throughput across silent or partial calls",
+    "Expire hosted identity at inference boundaries without losing request-scoped quota failover",
+    "Align foreground run hooks and streamed prompt counts, preserve missing counters and clear rewound context",
+    "Invalidate incomplete runtime, roster and history totals on silent or mirrored agent responses",
+    "Keep omitted responses visible to CLI coverage, replay and productivity totals",
+    "Persist coverage gaps without transcript rows through journal, rewind, recovery and fork",
+    "Distinguish partial native and mirrored lifecycle coverage from disjoint response reports",
+    "Require transport evidence for checked cached prompts, not for context estimates"
+  ]
+}

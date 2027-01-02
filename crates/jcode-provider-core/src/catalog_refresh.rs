@@ -1,6 +1,51 @@
 use crate::ModelRoute;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// An unused local default may follow a credential-scoped prefetch. `None`
+/// means this transport never participates (tenant, custom endpoint, env pin).
+/// The model lock protects changes to the selection and this bit together.
+/// Never serialize it or infer it from the selected model's spelling.
+#[derive(Default)]
+pub struct CatalogDefault(Option<AtomicBool>);
+
+impl CatalogDefault {
+    pub fn new(automatic: bool) -> Self {
+        Self(automatic.then(|| AtomicBool::new(true)))
+    }
+
+    pub fn pending(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|bit| bit.load(Ordering::Relaxed))
+    }
+
+    pub fn set_pending(&self, pending: bool) {
+        if let Some(bit) = &self.0 {
+            bit.store(pending, Ordering::Relaxed);
+        }
+    }
+
+    /// A resume or any previous assistant output also consumes the opportunity.
+    pub fn take_first_turn(&self, messages: &[crate::Message], resume: Option<&str>) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|bit| bit.swap(false, Ordering::Relaxed))
+            && resume.is_none()
+            && !messages.iter().any(|m| m.role == crate::Role::Assistant)
+    }
+}
+
+impl Clone for CatalogDefault {
+    fn clone(&self) -> Self {
+        Self(
+            self.0
+                .as_ref()
+                .map(|bit| AtomicBool::new(bit.load(Ordering::Relaxed))),
+        )
+    }
+}
 
 type CatalogRouteKey = (String, String, String);
 type CatalogRouteSnapshot = (bool, String, Option<u64>);

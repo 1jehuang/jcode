@@ -89,6 +89,10 @@ impl WorkspaceClientState {
         self.pending_resume_session.take()
     }
 
+    pub(super) fn has_pending_navigation(&self) -> bool {
+        self.pending_resume_session.is_some() || self.pending_split_target.is_some()
+    }
+
     pub(crate) fn queue_resume_session(&mut self, session_id: String) {
         self.pending_resume_session = Some(session_id);
     }

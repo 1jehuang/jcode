@@ -39,11 +39,44 @@ fn identity(route: &VaultAccountRoute) -> String {
     hex::encode(hash.finalize())
 }
 
+// Closing a file is not enough while a forked child still holds the same
+// open file description. As with the session lease, release explicitly when
+// the transaction ends or the last worker drops its shared reservations.
+#[derive(Debug)]
+struct VaultLock(File);
+
+impl Drop for VaultLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            super::oplog::log(format!("vault route unlock failed: {error}"));
+        }
+    }
+}
+
 // Shared through credential resolution (including OAuth rotation), exclusive
 // from checking an upload through the proxy's commit. No blocking lock waits
 // on Tokio threads and no detached acquisition on cancellation.
-async fn gate(store: &TenantStore, writer: bool) -> Result<File> {
+async fn gate(store: &TenantStore, writer: bool) -> Result<VaultLock> {
     let file = store.scoped_lock_file(format!("{DIRECTORY}/{GATE}"))?;
+    acquire(file, writer).await
+}
+
+impl TenantStore {
+    /// Serialize read-modify-replace across generations, independently of
+    /// import and session ownership. The JSON inode changes on every save.
+    /// Only synchronous metadata work belongs inside this operation.
+    pub async fn with_account_health<T>(
+        &self,
+        writer: bool,
+        op: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let file = self.scoped_lock_file("routing/account-health-v1.lock")?;
+        let _lease = acquire(file, writer).await?;
+        op()
+    }
+}
+
+async fn acquire(file: File, writer: bool) -> Result<VaultLock> {
     let mut delay = Duration::from_millis(2);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -53,7 +86,7 @@ async fn gate(store: &TenantStore, writer: bool) -> Result<File> {
                 file.try_lock_shared()
             };
             match result {
-                Ok(()) => return Ok(file),
+                Ok(()) => return Ok(VaultLock(file)),
                 Err(TryLockError::Error(error)) => return Err(error.into()),
                 Err(TryLockError::WouldBlock) => {
                     tokio::time::sleep(delay).await;
@@ -69,13 +102,13 @@ async fn gate(store: &TenantStore, writer: bool) -> Result<File> {
 #[derive(Clone, Debug, Default)]
 pub struct LiveVaultRoutes {
     store: Option<TenantStore>,
-    held: Arc<Mutex<HashMap<String, File>>>,
+    held: Arc<Mutex<HashMap<String, VaultLock>>>,
 }
 
 /// A short read transaction. Never retain this guard through model I/O.
 pub struct CredentialRead<'a> {
     routes: &'a LiveVaultRoutes,
-    _gate: Option<File>,
+    _gate: Option<VaultLock>,
 }
 
 impl CredentialRead<'_> {
@@ -97,7 +130,7 @@ impl CredentialRead<'_> {
         if let Entry::Vacant(entry) = held.entry(key) {
             let file = store.scoped_lock_file(format!("{DIRECTORY}/{}", entry.key()))?;
             file.try_lock_shared()?;
-            entry.insert(file);
+            entry.insert(VaultLock(file));
         }
         Ok(())
     }
@@ -220,7 +253,7 @@ fn markers(store: &TenantStore) -> Result<Vec<String>> {
 /// Only the private proxy knows which slots can safely move. Retain the same
 /// exclusive gate from the marker scan through the proxy's final receipt.
 pub(super) struct ImportGuard<'a> {
-    _gate: File,
+    _gate: VaultLock,
     pub(super) live_oauth: Vec<&'a VaultAccountRoute>,
 }
 
