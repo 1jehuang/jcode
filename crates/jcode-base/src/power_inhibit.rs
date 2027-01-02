@@ -49,6 +49,17 @@ const HANDOVER_OVERLAP: Duration = Duration::from_secs(3);
 const INITIAL_RETRY_BACKOFF: Duration = Duration::from_secs(10);
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(600);
 
+/// Whether sleep prevention is currently enabled by environment and config.
+///
+/// Returns `false` when the legacy `JCODE_DISABLE_POWER_INHIBIT` escape hatch
+/// is set in the environment, otherwise reflects
+/// `[power].prevent_sleep_while_streaming` (including
+/// `JCODE_PREVENT_SLEEP_WHILE_STREAMING`).
+pub fn is_enabled() -> bool {
+    jcode_env::var_os(DISABLE_ENV).is_none()
+        && crate::config::config().power.prevent_sleep_while_streaming
+}
+
 /// Best-effort inhibitor that keeps the machine awake while jcode is actively
 /// streaming/processing.
 pub struct PowerInhibitor {
@@ -121,31 +132,40 @@ impl PowerInhibitor {
     /// Reconcile the platform guard against the desired active state. Safe to
     /// call frequently; it is idempotent and refreshes bounded Unix helpers.
     pub fn set_active(&mut self, active: bool) {
+        if !active {
+            // Release even if availability flipped false (e.g. a refresh
+            // parked a healthy helper in `retiring` and the successor failed).
+            self.release();
+            return;
+        }
         if !self.available {
             return;
         }
 
-        if active {
-            self.acquire();
-        } else {
-            self.release();
-        }
+        self.acquire();
     }
 
     fn acquire(&mut self) {
         let now = Instant::now();
         let handle_status = self.handle.as_mut().map(InhibitHandle::status);
-        if self.platform == Some(InhibitPlatform::LinuxSystemd)
-            && handle_status
-                .as_ref()
-                .and_then(|status| status.exit_status.as_ref())
-                .is_some_and(|status| !status.success())
+        if matches!(
+            self.platform,
+            Some(InhibitPlatform::LinuxSystemd | InhibitPlatform::MacosCaffeinate)
+        ) && handle_status
+            .as_ref()
+            .and_then(|status| status.exit_status.as_ref())
+            .is_some_and(|status| !status.success())
         {
-            // Usually transient: logind rejects new locks while a suspend or
-            // resume is in progress. Back off and retry rather than giving up
-            // for the rest of the process lifetime.
+            // Usually transient on Linux (logind rejects new locks while a
+            // suspend or resume is in progress) and also prevents tight respawn
+            // loops if `caffeinate` exits unsuccessfully on macOS.
+            let helper = match self.platform {
+                Some(InhibitPlatform::LinuxSystemd) => "systemd",
+                Some(InhibitPlatform::MacosCaffeinate) => "caffeinate",
+                _ => "power",
+            };
             crate::logging::warn(&format!(
-                "power_inhibit: systemd inhibitor exited unsuccessfully; retrying in {}s",
+                "power_inhibit: {helper} inhibitor exited unsuccessfully; retrying in {}s",
                 self.retry_backoff.as_secs()
             ));
             self.release();
@@ -322,7 +342,7 @@ fn current_platform() -> Option<InhibitPlatform> {
 fn build_inhibit_command(platform: InhibitPlatform, ttl: Duration) -> Command {
     match platform {
         InhibitPlatform::LinuxSystemd => build_linux_systemd_inhibit_command(ttl),
-        InhibitPlatform::MacosCaffeinate => build_macos_caffeinate_command(ttl),
+        InhibitPlatform::MacosCaffeinate => build_macos_caffeinate_command(ttl, std::process::id()),
         InhibitPlatform::WindowsExecutionState => {
             unreachable!("Windows uses an in-process execution-state guard")
         }
@@ -478,16 +498,20 @@ fn build_linux_systemd_inhibit_command(ttl: Duration) -> Command {
     command
 }
 
-fn build_macos_caffeinate_command(ttl: Duration) -> Command {
-    let mut command = jcode_env::command("caffeinate");
+fn build_macos_caffeinate_command(ttl: Duration, owner_pid: u32) -> Command {
+    let mut command = jcode_env::command("/usr/bin/caffeinate");
     command
         // -i prevents idle sleep. -s prevents system sleep while on AC power.
         // We intentionally do not use -d so the display can still sleep/turn off.
-        // -t bounds the assertion so a crashed/reloaded daemon self-heals.
+        // -t bounds the assertion so a crashed/reloaded daemon self-heals, and
+        // -w ties the helper's lifetime to this process so SIGTERM/SIGKILL/crash
+        // exits clear the assertions immediately instead of leaking up to TTL.
         .arg("-i")
         .arg("-s")
         .arg("-t")
         .arg(ttl.as_secs().to_string())
+        .arg("-w")
+        .arg(owner_pid.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -618,12 +642,189 @@ mod tests {
         let command = super::build_inhibit_command(InhibitPlatform::MacosCaffeinate, INHIBIT_TTL);
         let args = command_args(&command);
 
-        assert_eq!(command_name(&command), "caffeinate");
+        assert_eq!(command_name(&command), "/usr/bin/caffeinate");
         assert!(args.contains(&"-i".to_string()));
         assert!(args.contains(&"-s".to_string()));
         assert!(!args.contains(&"-d".to_string()));
-        assert!(args.contains(&"-t".to_string()));
-        assert!(args.contains(&INHIBIT_TTL.as_secs().to_string()));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-t", &INHIBIT_TTL.as_secs().to_string()]),
+            "expected -t <ttl> pair in args: {args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-w", &std::process::id().to_string()]),
+            "expected -w <pid> pair in args: {args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_macos_inhibitor_backs_off_instead_of_respawning_in_a_loop() {
+        let mut child = jcode_env::command("sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .expect("spawn failed inhibitor helper");
+        assert!(!child.wait().expect("wait for failed helper").success());
+
+        let mut inhibitor = super::PowerInhibitor {
+            handle: Some(super::InhibitHandle::Child(child)),
+            acquired_at: Some(Instant::now()),
+            retiring: None,
+            platform: Some(InhibitPlatform::MacosCaffeinate),
+            available: true,
+            retry_at: None,
+            retry_backoff: super::INITIAL_RETRY_BACKOFF,
+        };
+
+        inhibitor.set_active(true);
+
+        assert!(inhibitor.is_available());
+        assert!(inhibitor.handle.is_none());
+        assert!(inhibitor.retry_at.is_some());
+        assert_eq!(inhibitor.retry_backoff, super::INITIAL_RETRY_BACKOFF * 2);
+
+        // Still inside the backoff window: no respawn yet.
+        inhibitor.set_active(true);
+        assert!(inhibitor.handle.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_active_false_releases_retiring_helper_even_when_unavailable() {
+        let retiring = jcode_env::command("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn retiring helper stand-in");
+        let retiring_pid = retiring.id();
+
+        let mut inhibitor = super::PowerInhibitor {
+            handle: None,
+            acquired_at: None,
+            retiring: Some(super::InhibitHandle::Child(retiring)),
+            platform: Some(InhibitPlatform::MacosCaffeinate),
+            available: false,
+            retry_at: None,
+            retry_backoff: super::INITIAL_RETRY_BACKOFF,
+        };
+
+        inhibitor.set_active(false);
+
+        assert!(inhibitor.retiring.is_none());
+        assert!(!crate::platform::is_process_running(retiring_pid));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_inhibitor_acquires_and_releases_real_pmset_assertions() {
+        let _lock = crate::storage::lock_test_env();
+        let prev_disable = jcode_env::var_os(super::DISABLE_ENV);
+        jcode_env::remove_var(super::DISABLE_ENV);
+        struct RestoreEnv(Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                if let Some(prev) = self.0.take() {
+                    jcode_env::set_var(super::DISABLE_ENV, prev);
+                } else {
+                    jcode_env::remove_var(super::DISABLE_ENV);
+                }
+            }
+        }
+        let _restore = RestoreEnv(prev_disable);
+
+        fn pmset_assertions() -> String {
+            let output = jcode_env::command("/usr/bin/pmset")
+                .args(["-g", "assertions"])
+                .output()
+                .expect("pmset -g assertions should run on macOS");
+            assert!(output.status.success(), "pmset should succeed");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }
+
+        fn wait_for_assertions(pid: u32, own_pid: u32) -> String {
+            let needle = format!("pid {pid}(caffeinate)");
+            let owner = format!("Created for PID: {own_pid}");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let out = pmset_assertions();
+                if out.contains(&needle)
+                    && out.contains("PreventUserIdleSystemSleep")
+                    && out.contains("PreventSystemSleep")
+                    && out.contains(&owner)
+                {
+                    return out;
+                }
+                if Instant::now() >= deadline {
+                    return out;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+
+        fn child_pid(inhibitor: &super::PowerInhibitor) -> u32 {
+            match inhibitor.handle.as_ref() {
+                Some(super::InhibitHandle::Child(child)) => child.id(),
+                _ => panic!("expected spawned caffeinate child handle"),
+            }
+        }
+
+        let own_pid = std::process::id();
+        let mut inhibitor = super::PowerInhibitor::new();
+        assert!(inhibitor.is_available());
+
+        // Acquire and verify visible pmset assertions tied to our PID.
+        inhibitor.set_active(true);
+        let pid1 = child_pid(&inhibitor);
+        let while_active = wait_for_assertions(pid1, own_pid);
+        let needle1 = format!("pid {pid1}(caffeinate)");
+        assert!(
+            while_active.contains(&needle1),
+            "expected {needle1} in pmset assertions:\n{while_active}"
+        );
+        let lines_for_pid1: String = while_active
+            .lines()
+            .filter(|line| line.contains(&needle1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            lines_for_pid1.contains("PreventUserIdleSystemSleep"),
+            "expected PreventUserIdleSystemSleep for {needle1}:\n{while_active}"
+        );
+        assert!(
+            lines_for_pid1.contains("PreventSystemSleep"),
+            "expected PreventSystemSleep for {needle1}:\n{while_active}"
+        );
+        assert!(
+            while_active.contains(&format!("Created for PID: {own_pid}")),
+            "expected Created for PID: {own_pid} in pmset assertions:\n{while_active}"
+        );
+
+        // Release explicitly via set_active(false).
+        inhibitor.set_active(false);
+        assert!(inhibitor.handle.is_none());
+        let after_release = pmset_assertions();
+        assert!(
+            !after_release.contains(&needle1),
+            "expected {needle1} to be cleared after set_active(false):\n{after_release}"
+        );
+        assert!(!crate::platform::is_process_running(pid1));
+
+        // Re-acquire and verify Drop cleans up the helper and assertions.
+        inhibitor.set_active(true);
+        let pid2 = child_pid(&inhibitor);
+        let needle2 = format!("pid {pid2}(caffeinate)");
+        let while_active2 = wait_for_assertions(pid2, own_pid);
+        assert!(
+            while_active2.contains(&needle2),
+            "expected {needle2} in pmset assertions:\n{while_active2}"
+        );
+        drop(inhibitor);
+        let after_drop = pmset_assertions();
+        assert!(
+            !after_drop.contains(&needle2),
+            "expected {needle2} to be cleared after drop:\n{after_drop}"
+        );
+        assert!(!crate::platform::is_process_running(pid2));
     }
 
     #[test]
