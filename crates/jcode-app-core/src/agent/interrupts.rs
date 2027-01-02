@@ -79,7 +79,9 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
     match source {
         SoftInterruptSource::User => None,
         SoftInterruptSource::JarvisUser => Some(StoredDisplayRole::JarvisUser),
-        SoftInterruptSource::System => Some(StoredDisplayRole::System),
+        SoftInterruptSource::System | SoftInterruptSource::PeerMessage => {
+            Some(StoredDisplayRole::System)
+        }
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
     }

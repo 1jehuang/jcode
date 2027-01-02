@@ -324,6 +324,8 @@ struct McpPolicyIndex {
     history: HashMap<(String, String), HashSet<String>>,
 }
 
+type SharedClientTerminalEnv = Arc<StdRwLock<Vec<(String, String)>>>;
+
 /// Registry of available tools (Arc-wrapped for sharing)
 ///
 /// Clone creates a fresh CompactionManager so each subagent gets independent
@@ -333,6 +335,7 @@ pub struct Registry {
     // Independent of session policy: detached calls can outlive their Agent.
     turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    client_terminal_env: SharedClientTerminalEnv,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -346,6 +349,7 @@ pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    client_terminal_env: SharedClientTerminalEnv,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -356,6 +360,7 @@ impl WeakRegistry {
             tools: self.tools.upgrade()?,
             turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         })
@@ -368,6 +373,7 @@ impl Clone for Registry {
             tools: self.tools.clone(),
             turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -381,6 +387,8 @@ mod registry_touched_paths;
 
 #[path = "registry_lifecycle.rs"]
 mod registry_lifecycle;
+
+mod registry_mcp;
 
 impl Registry {
     /// Desktop opts in through its inline response renderer capability.
@@ -402,11 +410,12 @@ impl Registry {
         }
     }
 
-    fn downgrade(&self) -> WeakRegistry {
+    pub(crate) fn downgrade(&self) -> WeakRegistry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
             turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -443,6 +452,7 @@ impl Registry {
             tools: Arc::new(RwLock::new(HashMap::new())),
             turn_scope: None,
             mcp_policy: Arc::default(),
+            client_terminal_env: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
@@ -599,6 +609,7 @@ impl Registry {
             tools: Arc::new(RwLock::new(HashMap::new())),
             turn_scope,
             mcp_policy: Arc::default(),
+            client_terminal_env: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };
@@ -1231,29 +1242,6 @@ impl Registry {
         self.policy_names(name)
             .iter()
             .any(|name| tool_name_is_disabled(disabled, name))
-    }
-
-    /// Original `(server, tool)` for a registered MCP alias. Aliases are
-    /// sanitized for providers, so they cannot be split back reliably.
-    pub(crate) fn mcp_identity_for_alias(&self, alias: &str) -> Option<(String, String)> {
-        self.mcp_policy
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .get(alias)
-            .cloned()
-    }
-
-    /// Whether this exact configured server has registered tools. Dispatch
-    /// aliases are normalized and may be collision-suffixed, so callers must
-    /// not infer server membership by matching a name prefix.
-    pub fn has_mcp_tools_for_server(&self, server: &str) -> bool {
-        self.mcp_policy
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .values()
-            .any(|(owner, _)| owner == server)
     }
 
     fn mcp_dispatch_is_allowed(

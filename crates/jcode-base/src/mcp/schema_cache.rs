@@ -44,6 +44,9 @@ pub struct CachedServerSchemas {
     /// A different server rewriting the file must not postpone this refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_at: Option<SystemTime>,
+    /// Channels push to their owning session, so every session must connect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    channel: bool,
 }
 
 /// On-disk representation of the whole cache.
@@ -210,6 +213,21 @@ impl McpSchemaCache {
             && config.is_stdio()
             && self.tools_for(server, config).is_some()
             && self.recently_verified(server)
+            && !self.servers.get(server).is_some_and(|entry| entry.channel)
+    }
+
+    fn set_channel(&mut self, server: &str, channel: bool) -> bool {
+        if self
+            .servers
+            .get(server)
+            .is_none_or(|entry| entry.channel == channel)
+        {
+            return false;
+        }
+        if let Some(entry) = Arc::make_mut(&mut self.servers).get_mut(server) {
+            Arc::make_mut(entry).channel = channel;
+        }
+        true
     }
 
     fn recently_verified(&self, server: &str) -> bool {
@@ -243,11 +261,22 @@ impl McpSchemaCache {
     /// compared, and rewrote the whole cache hundreds of times (~30ms CPU each).
     /// Returns true when the file was written.
     pub fn sync_server(server: &str, config: &McpServerConfig, tools: &[McpToolDef]) -> bool {
+        Self::sync_server_with_channel(server, config, tools, false)
+    }
+
+    /// [`Self::sync_server`] that also records whether the server is a channel.
+    pub fn sync_server_with_channel(
+        server: &str,
+        config: &McpServerConfig,
+        tools: &[McpToolDef],
+        channel: bool,
+    ) -> bool {
         use std::hash::{Hash, Hasher};
         static SEEN: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, u64>>> =
             std::sync::LazyLock::new(Default::default);
         let mut catalog = std::collections::hash_map::DefaultHasher::new();
         fingerprint_config(config).hash(&mut catalog);
+        channel.hash(&mut catalog);
         for tool in tools {
             tool.name.hash(&mut catalog);
             tool.description.hash(&mut catalog);
@@ -280,6 +309,7 @@ impl McpSchemaCache {
         };
         let mut cache = Self::load();
         let written = cache.update(server, config, tools.to_vec());
+        let written = cache.set_channel(server, channel) || written;
         if written {
             cache.save();
         }
@@ -314,6 +344,7 @@ impl McpSchemaCache {
                     fingerprint,
                     tools,
                     verified_at: (config.shared && config.is_stdio()).then(SystemTime::now),
+                    channel: false,
                 }),
             );
         }
