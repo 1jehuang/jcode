@@ -857,7 +857,13 @@ new provider or requests one through a read-only exchange without uploading
 logins. If an older client reuses the previous provider's grant, update the
 client or reconnect with a fresh grant for the new provider.
 
-If AuthProxy cannot renew a named OAuth login before inference, the gateway
+With automatic switching enabled, another OAuth login may rank above the
+one named by the client. If AuthProxy cannot renew that alternate before
+the first model request, the gateway can use the original login if it is
+still eligible in the same vault revision. This fallback skips metered keys
+and never changes a manual account selection.
+
+If AuthProxy cannot renew the submitting client's named OAuth login, the gateway
 can ask the submitting native client to sync its current logins once over the
 live turn stream. This covers a local refresh that superseded the hosted login.
 The gateway waits for a newer vault revision and looks up the same account,

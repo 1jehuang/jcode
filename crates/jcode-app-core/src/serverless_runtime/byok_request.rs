@@ -57,6 +57,62 @@ pub(super) struct RejectedCredential {
 }
 
 impl ByokTenantProvider {
+    pub(super) fn cache_key(&self) -> Option<String> {
+        self.cache_key
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn note_served(&self, account_key: &str) {
+        *self
+            .served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(account_key.to_string());
+    }
+
+    pub(super) async fn record_success(
+        &self,
+        route: &jcode_provider_core::VaultAccountRoute,
+        started: u64,
+    ) {
+        self.note_served(&route.account_key);
+        // A stream already exists. Failed affinity bookkeeping must not
+        // discard it or turn it into a retryable inference error.
+        if self
+            .routing_state
+            .update(|state| state.mark_success(route, started))
+            .await
+            .is_err()
+        {
+            crate::logging::warn("Could not save tenant account health after accepted inference");
+        }
+    }
+
+    pub(super) async fn record_failure(
+        &self,
+        route: &jcode_provider_core::VaultAccountRoute,
+        error: &anyhow::Error,
+    ) -> Result<routing::RoutingState> {
+        let observed = routing::now_unix_ms();
+        // Transport retry hints and account-wide plan resets are not
+        // interchangeable. Only the provider's structured denial establishes
+        // a quota reset, which can be hours or days away.
+        let reset = jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error);
+        let until = reset.unwrap_or_else(|| {
+            observed.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
+        });
+        self.routing_state
+            .update(|state| {
+                if let Some(reset) = reset {
+                    state.mark_exhausted(route, reset, observed);
+                } else {
+                    state.mark_unavailable(route, until, observed);
+                }
+            })
+            .await
+    }
+
     pub(super) async fn fetch_routing(&self) -> Result<Option<RoutingSnapshot>> {
         let response = self
             .client
