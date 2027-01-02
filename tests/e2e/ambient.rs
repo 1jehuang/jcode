@@ -388,6 +388,7 @@ async fn test_ambient_runner_status() {
     use jcode::ambient_runner::AmbientRunnerHandle;
     use jcode::safety::SafetySystem;
 
+    let _env = setup_test_env().expect("isolated JCODE_HOME");
     let safety = Arc::new(SafetySystem::new());
     let handle = AmbientRunnerHandle::new(safety);
 
@@ -429,6 +430,7 @@ async fn test_ambient_runner_trigger_and_stop() {
     use jcode::ambient_runner::AmbientRunnerHandle;
     use jcode::safety::SafetySystem;
 
+    let _env = setup_test_env().expect("isolated JCODE_HOME");
     let safety = Arc::new(SafetySystem::new());
     let handle = AmbientRunnerHandle::new(safety);
 
@@ -451,6 +453,7 @@ async fn test_ambient_runner_queue_json() {
     use jcode::ambient_runner::AmbientRunnerHandle;
     use jcode::safety::SafetySystem;
 
+    let _env = setup_test_env().expect("isolated JCODE_HOME");
     let safety = Arc::new(SafetySystem::new());
     let handle = AmbientRunnerHandle::new(safety);
 
@@ -465,6 +468,7 @@ async fn test_ambient_runner_log_json() {
     use jcode::ambient_runner::AmbientRunnerHandle;
     use jcode::safety::SafetySystem;
 
+    let _env = setup_test_env().expect("isolated JCODE_HOME");
     let safety = Arc::new(SafetySystem::new());
     let handle = AmbientRunnerHandle::new(safety);
 
