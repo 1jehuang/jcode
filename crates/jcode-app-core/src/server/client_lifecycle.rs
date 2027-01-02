@@ -2326,6 +2326,7 @@ pub(super) async fn handle_client(
                             "Use the original idle desktop window to acknowledge the tool outcome.");
                         return super::client_session::acknowledge_hosted_turn(&agent, &sessions, &client_session_id, &args).await;
                     }
+                    if command == "mcp" { return super::runtime_commands::mcp_toggle(&agent, &args).await; }
                     let loop_busy = super::runtime_ssh_loops::handles(&command)
                         && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
                     if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {

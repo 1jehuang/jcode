@@ -251,6 +251,36 @@ pub async fn create_mcp_tools(manager: Arc<RwLock<McpManager>>) -> Vec<(String, 
     tools
 }
 
+/// Create tools from one MCP server only.
+///
+/// Names are computed against the full connected tool surface, not the
+/// target server alone: `dispatch_name` normalizes hyphens, so `a-b` and
+/// `a_b` exposing the same tool name would otherwise both map to
+/// `mcp__a_b__query`, and a later single-server registration would silently
+/// replace the earlier server's tool in the registry.
+pub async fn create_mcp_tools_for_server(
+    manager: Arc<RwLock<McpManager>>,
+    target_server: &str,
+) -> Vec<(String, Arc<dyn Tool>)> {
+    let mgr = manager.read().await;
+    let all_tools = mgr.all_tools().await;
+    drop(mgr);
+
+    // Collision-aware naming across every connected server, matching the
+    // startup `create_mcp_tools` flow: a key already held by another
+    // server's tool gets a stable suffix instead of replacing it.
+    let names = dispatch_names(&all_tools);
+    all_tools
+        .into_iter()
+        .zip(names)
+        .filter(|((server_name, _), _)| server_name == target_server)
+        .map(|((server_name, tool_def), prefixed_name)| {
+            let mcp_tool = McpTool::new(server_name, tool_def, Arc::clone(&manager));
+            (prefixed_name, Arc::new(mcp_tool) as Arc<dyn Tool>)
+        })
+        .collect()
+}
+
 /// Build proxy tools for a single server from cached schemas, without requiring
 /// a live connection. Used to advertise a server's tools immediately at spawn
 /// (the proxy connects on first call). The returned tools are functionally

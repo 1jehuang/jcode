@@ -79,10 +79,13 @@ pub type WorkerAttachHandler = Arc<
 pub type AccountVerifier =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
 
+/// Discover provider-default models only for the slots a tenant's vault holds.
+pub type MobileModelDiscoverer = fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>;
+
 #[derive(Clone, Default)]
 pub struct GatewayHandlers {
     /// Discover provider-default models only for slots reported by this tenant's vault.
-    pub mobile_models: Option<fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>>,
+    pub mobile_models: Option<MobileModelDiscoverer>,
     /// Preview the unpinned route without fetching a credential or starting a turn.
     pub mobile_oauth: Option<MobileOAuth>,
     pub turn_admission: Option<TurnAdmission>,
