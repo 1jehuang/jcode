@@ -49,7 +49,12 @@ pub(super) fn retry_ssh<T>(host: &str, what: &str, mut op: impl FnMut() -> Resul
                         "connection to `{host}` dropped during {what}, retrying ({attempt}/{SSH_ATTEMPTS})"
                     ),
                 );
-                std::thread::sleep(std::time::Duration::from_secs(2 * attempt as u64));
+                let delay = if cfg!(test) {
+                    std::time::Duration::ZERO
+                } else {
+                    std::time::Duration::from_secs(2 * attempt as u64)
+                };
+                std::thread::sleep(delay);
                 attempt += 1;
             }
             other => return other,
