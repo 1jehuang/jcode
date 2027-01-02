@@ -753,7 +753,15 @@ impl JcodeClient {
         let (tx, rx) = channel();
         let id = self.inner.next_sub.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut subs) = self.inner.subscribers.lock() {
-            subs.push((id, session_id.map(str::to_string), tx));
+            // The reader sets `closed` before clearing subscribers, and both
+            // happen under this lock's release/acquire edge. Checking `closed`
+            // here keeps a late subscription from being stored after the
+            // reader has already cleared the list: its sender is dropped at
+            // the end of this block, so the stream ends at once instead of
+            // waiting forever for a sender nobody will drop.
+            if !self.inner.closed.load(Ordering::Relaxed) {
+                subs.push((id, session_id.map(str::to_string), tx));
+            }
         }
         EventStream {
             rx,
