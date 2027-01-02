@@ -214,6 +214,19 @@ fn left_aligned_mode_keeps_secondary_header_left_aligned() {
 }
 
 #[test]
+fn home_is_abbreviated_only_as_a_whole_folder_name() {
+    let _guard = crate::storage::lock_test_env();
+    let home = jcode_env::home_dir().expect("home").display().to_string();
+    for (path, expected) in [
+        (home.clone(), "~".to_string()),
+        (format!("{home}/work"), "~/work".to_string()),
+        (format!("{home}2/work"), format!("{home}2/work")),
+    ] {
+        assert_eq!(abbreviate_home(&path), expected);
+    }
+}
+
+#[test]
 fn combined_header_sections_match_individual_builders() {
     let app = create_test_app();
     let (persistent, secondary) = build_header_sections(&app, 80);

@@ -630,7 +630,9 @@ fn abbreviate_home(path: &str) -> String {
         if path == home_str {
             return "~".to_string();
         }
-        if let Some(rest) = path.strip_prefix(&home_str) {
+        if let Some(rest) = path.strip_prefix(&home_str)
+            && rest.starts_with(std::path::is_separator)
+        {
             return format!("~{}", rest);
         }
     }
