@@ -660,7 +660,7 @@ fn fork_reuses_named_anthropic_runtime_without_rebuilding_it() {
             built.lock().unwrap()
         );
         assert_eq!(
-            std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .as_deref(),
             Some("gateway")
@@ -671,7 +671,7 @@ fn fork_reuses_named_anthropic_runtime_without_rebuilding_it() {
 
 fn write_anthropic_profile(name: &str, key_env: &str) {
     let path =
-        std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap()).join("config.toml");
+        std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap()).join("config.toml");
     std::fs::write(
         &path,
         format!(
@@ -697,8 +697,8 @@ fn record_anthropic_builds() -> AnthropicBuilds {
     let record = Arc::clone(&built);
     external::register_external_provider(external::ANTHROPIC_RUNTIME, move || {
         record.lock().unwrap().push((
-            std::env::var("JCODE_ANTHROPIC_API_BASE").ok(),
-            std::env::var("JCODE_ANTHROPIC_API_KEY_NAME").ok(),
+            jcode_env::var("JCODE_ANTHROPIC_API_BASE").ok(),
+            jcode_env::var("JCODE_ANTHROPIC_API_KEY_NAME").ok(),
         ));
         test_anthropic_runtime() as Arc<dyn Provider>
     });
@@ -716,7 +716,7 @@ fn fork_keeps_anthropic_profile_named_like_a_builtin_provider() {
         let router = MultiProvider::new_fast();
         assert_eq!(router.active_provider(), ActiveProvider::Claude);
         assert_eq!(
-            std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .as_deref(),
             Some("claude")
@@ -726,7 +726,7 @@ fn fork_keeps_anthropic_profile_named_like_a_builtin_provider() {
 
         assert_eq!(fork.model(), "claude-opus-4-6");
         assert_eq!(
-            std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .as_deref(),
             Some("claude")
@@ -750,7 +750,7 @@ fn fork_of_native_claude_ignores_profile_bound_by_another_router() {
         crate::config::Config::set_default_model(Some("gateway:claude-opus-4-6"), None).unwrap();
         let _gateway = MultiProvider::new_fast();
         assert_eq!(
-            std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .as_deref(),
             Some("gateway")
@@ -788,7 +788,7 @@ fn fork_for_new_session_keeps_anthropic_profile_named_like_a_builtin_provider() 
 
         assert_eq!(fresh.model(), "claude-opus-4-6");
         assert_eq!(
-            std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .as_deref(),
             Some("claude")

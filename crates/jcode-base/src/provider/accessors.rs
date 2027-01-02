@@ -150,7 +150,7 @@ impl MultiProvider {
 
     /// The anthropic-compatible profile that `JCODE_NAMED_PROVIDER_PROFILE` names.
     pub(super) fn active_named_anthropic_profile() -> Option<String> {
-        let Ok(name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
+        let Ok(name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
             return None;
         };
         let anthropic = crate::config::config()
