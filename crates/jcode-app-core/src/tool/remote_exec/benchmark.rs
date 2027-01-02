@@ -125,6 +125,7 @@ pub(crate) async fn measure_guest<S: AsyncRead + AsyncWrite + Unpin + Send + 'st
                         message_id: "m".into(),
                         tool_call_id: format!("t{id}"),
                         working_dir: Some("/home/jcode".into()),
+                        outer_handoff: false,
                         bash_terminal_v1: None,
                     }
                 };

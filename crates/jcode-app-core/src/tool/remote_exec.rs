@@ -825,6 +825,7 @@ async fn submit_with_budget(
         message_id: ctx.message_id.clone(),
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
+        outer_handoff: super::handoff::has_outer_owner(),
     };
     let (client, mut request) = if mobile_device::routed(&ctx.session_id) {
         anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
@@ -860,14 +861,20 @@ async fn receive_watched(
     } else {
         OTHER_TOOL_REPLY_TIMEOUT
     };
-    let frame = request.recv_tool(limit).await.map_err(|err| {
+    let unknown = |err: anyhow::Error| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {
             env_hint(session_id)
         };
         anyhow::Error::new(UnknownToolOutcome::new(format!("{err}.{hint}")))
-    })?;
+    };
+    let mut frame = request.recv_tool(limit).await.map_err(unknown)?;
+    // The worker relays its foreground deadline before the final result.
+    while let Frame::HandoffRequest { .. } = frame {
+        super::handoff::request_handoff();
+        frame = request.recv_tool(limit).await.map_err(unknown)?;
+    }
     let Frame::Result {
         output,
         title,

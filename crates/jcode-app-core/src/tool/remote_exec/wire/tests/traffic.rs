@@ -95,7 +95,7 @@ async fn measure(profile: &str, streams: &'static [&'static str]) -> Result<()> 
         // Alternate which codec goes first. Never assert timing on shared CI.
         for i in [0, 1] {
             let link = &mut links[(id as usize + i) % 2];
-            let request = call(id);
+            let request = call(id, false);
             let start = Instant::now();
             let frame = link
                 .client

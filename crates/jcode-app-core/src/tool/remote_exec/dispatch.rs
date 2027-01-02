@@ -69,6 +69,7 @@ pub(super) fn submit_receipt_read(
             tool_call_id: format!("bash-receipt-{id}"),
             working_dir: None,
             bash_terminal_v1: None,
+            outer_handoff: false,
         }))
     })?
 }

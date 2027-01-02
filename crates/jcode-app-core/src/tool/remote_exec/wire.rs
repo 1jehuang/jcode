@@ -141,7 +141,9 @@ fn encode_payload(frame: &Frame, out: &mut Vec<u8>) -> Result<Tag> {
                 Tag::Stderr
             }
         }
+        // Form v1 has no handoff flag. Use the full JSON frame for opted-in calls.
         Frame::Call {
+            outer_handoff: false,
             id,
             name,
             input,
@@ -272,6 +274,7 @@ async fn decode_payload<R: AsyncRead + Unpin>(
             let (name, input, session_id, message_id, tool_call_id, working_dir, bash_terminal_v1) =
                 json(&bytes(reader, len).await?)?;
             Frame::Call {
+                outer_handoff: false,
                 id,
                 name,
                 input,

@@ -3,7 +3,7 @@ use serde_json::json;
 use tokio::io::{duplex, split};
 use tokio::time::{Duration, timeout};
 
-fn call(id: u64) -> Frame {
+fn call(id: u64, outer_handoff: bool) -> Frame {
     Frame::Call {
         id,
         name: "bash".into(),
@@ -12,6 +12,7 @@ fn call(id: u64) -> Frame {
         message_id: "message_123".into(),
         tool_call_id: "call_456".into(),
         working_dir: Some("/workspace/project".into()),
+        outer_handoff,
         bash_terminal_v1: Some(30_000),
     }
 }
@@ -42,7 +43,8 @@ async fn fragmented_and_coalesced_frames_preserve_the_full_rpc() -> Result<()> {
         input_includes_cache,
     };
     let frames = [
-        (Tag::Call, call(id)),
+        (Tag::Call, call(id, false)),
+        (Tag::WorkerJson, call(id, true)),
         (
             Tag::InferText,
             infer(StreamEvent::TextDelta(data.into()), None),
@@ -177,7 +179,7 @@ async fn large_text_stops_at_the_frame_boundary() -> Result<()> {
 #[tokio::test]
 async fn malformed_payloads_fail_without_sniffing_or_diagnostics_leaks() -> Result<()> {
     let mut valid = Vec::new();
-    Wire::FormV1.encode(&call(42), &mut valid)?;
+    Wire::FormV1.encode(&call(42, false), &mut valid)?;
     for at in 1..valid.len() {
         assert!(
             Wire::FormV1
