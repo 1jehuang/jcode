@@ -176,7 +176,7 @@ pub(crate) enum MemoryCommand {
     /// List all stored memories
     List {
         /// Filter by scope (project, global, all)
-        #[arg(short, long, default_value = "all")]
+        #[arg(short, long, default_value = "all", value_parser = ["project", "global", "all"])]
         scope: String,
 
         /// Filter by tag
@@ -200,7 +200,7 @@ pub(crate) enum MemoryCommand {
         output: String,
 
         /// Export scope (project, global, all)
-        #[arg(short, long, default_value = "all")]
+        #[arg(short, long, default_value = "all", value_parser = ["project", "global", "all"])]
         scope: String,
     },
 
@@ -210,7 +210,7 @@ pub(crate) enum MemoryCommand {
         input: String,
 
         /// Import scope (project, global)
-        #[arg(short, long, default_value = "project")]
+        #[arg(short, long, default_value = "project", value_parser = ["project", "global"])]
         scope: String,
 
         /// Overwrite existing memories with same ID
@@ -223,4 +223,44 @@ pub(crate) enum MemoryCommand {
 
     /// Clear test memory storage (used by debug sessions)
     ClearTest,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoryCommand;
+    use clap::{Parser, error::ErrorKind};
+
+    #[derive(Debug, Parser)]
+    struct MemoryArgs {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    }
+
+    #[test]
+    fn memory_scope_rejects_unsupported_values() {
+        for (command, default_scope) in [
+            (&["memory", "export", "backup.json"][..], "all"),
+            (&["memory", "list"][..], "all"),
+            (&["memory", "import", "backup.json"][..], "project"),
+        ] {
+            let default = MemoryArgs::try_parse_from(command).unwrap();
+            let scope = match default.command {
+                MemoryCommand::List { scope, .. }
+                | MemoryCommand::Export { scope, .. }
+                | MemoryCommand::Import { scope, .. } => scope,
+                other => panic!("unexpected command: {other:?}"),
+            };
+            assert_eq!(scope, default_scope);
+
+            for scope in ["project", "global", "all", "glboal"] {
+                let args = command.iter().copied().chain(["--scope", scope]);
+                let parsed = MemoryArgs::try_parse_from(args);
+                if scope == "glboal" || (scope == "all" && command[1] == "import") {
+                    assert_eq!(parsed.unwrap_err().kind(), ErrorKind::InvalidValue);
+                } else {
+                    assert!(parsed.is_ok(), "{command:?} --scope {scope}: {parsed:?}");
+                }
+            }
+        }
+    }
 }
