@@ -28,7 +28,7 @@ try {
 
     Set-Content -LiteralPath $fixture -Value $Version -NoNewline
     Invoke-JcodeInstall
-    $cache = Join-Path $root 'jcode/builds/versions/1.2.3/jcode.exe'
+    $cache = Join-Path $env:JCODE_HOME 'builds/versions/1.2.3/jcode.exe'
     Set-Content -LiteralPath $fixture -Value 'v9.9.9' -NoNewline
     try { Invoke-JcodeInstall; throw 'Wrong-version reinstall unexpectedly succeeded' }
     catch { if ($_.Exception.Message -notlike '*installer requested v1.2.3*') { throw } }
@@ -38,8 +38,13 @@ try {
     $Version = 'v1.2.4'
     Set-Content -LiteralPath $fixture -Value $Version -NoNewline
     Invoke-JcodeInstall
-    foreach ($file in @('bin/jcode.exe', 'builds/current/jcode.exe', 'builds/stable/jcode.exe', 'builds/versions/1.2.4/jcode.exe')) {
-        if ((Get-Content -LiteralPath (Join-Path $root "jcode/$file") -Raw) -ne $Version) { throw "Upgrade missed $file" }
+    foreach ($file in @(
+        (Join-Path $InstallDir 'jcode.exe'),
+        (Join-Path $env:JCODE_HOME 'builds/current/jcode.exe'),
+        (Join-Path $env:JCODE_HOME 'builds/stable/jcode.exe'),
+        (Join-Path $env:JCODE_HOME 'builds/versions/1.2.4/jcode.exe')
+    )) {
+        if ((Get-Content -LiteralPath $file -Raw) -ne $Version) { throw "Upgrade missed $file" }
     }
 } finally {
     foreach ($key in $original.Keys) { [Environment]::SetEnvironmentVariable($key, $original[$key]) }
