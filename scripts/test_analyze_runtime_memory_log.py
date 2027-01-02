@@ -137,6 +137,11 @@ class RuntimeMemoryLogFileTests(unittest.TestCase):
                 self.assertEqual(paths, sorted([original, other]))
                 self.assertEqual([s.timestamp_ms for s in analyzer.load_samples(paths)], [1, 2, 3])
 
+    def test_lines_that_are_not_objects_are_skipped(self) -> None:
+        log = self.root / "server-runtime-memory-2026-05-01.jsonl"
+        log.write_text('[1]\n3\nnull\n{"timestamp_ms":5}\n')
+        self.assertEqual([s.timestamp_ms for s in analyzer.load_samples([log])], [5])
+
 
 class RuntimeMemoryAnalyzerTests(unittest.TestCase):
     def test_latest_instance_filter_prevents_cross_reload_spikes(self) -> None:

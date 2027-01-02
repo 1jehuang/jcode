@@ -219,6 +219,8 @@ def load_samples(paths: Iterable[Path]) -> list[Sample]:
                 raw = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(raw, dict):
+                continue
             trigger = raw.get("trigger") or {}
             source = str(raw.get("source") or "")
             kind = infer_kind(raw, source)
