@@ -457,6 +457,39 @@ Modified via apply_patch
 }
 
 #[test]
+fn test_truncate_line_keeps_whole_graphemes_at_every_width() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = crate::env::EnvVarGuard::set("JCODE_HOME", home.path());
+    use unicode_width::UnicodeWidthStr;
+    for cluster in ["❤️", "👨‍👩‍👧‍👦", "東", "é"] {
+        let line = Line::from(format!("{cluster}abc"));
+        for width in 0..=line.width() {
+            for ellipsis in [false, true] {
+                let clipped = if ellipsis {
+                    truncate_line_with_ellipsis_to_width(&line, width)
+                } else {
+                    truncate_line_to_width(&line, width)
+                };
+                let suffix = if ellipsis && width > 0 && width < line.width() {
+                    "…"
+                } else {
+                    ""
+                };
+                let budget = width - suffix.width();
+                let expected = if budget >= cluster.width() {
+                    format!("{cluster}{}{suffix}", &"abc"[..budget - cluster.width()])
+                } else {
+                    suffix.to_string()
+                };
+                assert_eq!(clipped.to_string(), expected, "{cluster} at {width}");
+                assert!(clipped.width() <= width);
+            }
+        }
+    }
+}
+
+#[test]
 fn test_truncate_line_to_width_uses_display_width() {
     let line = Line::from(Span::raw("🧠 hello world"));
     let truncated = truncate_line_to_width(&line, 8);
