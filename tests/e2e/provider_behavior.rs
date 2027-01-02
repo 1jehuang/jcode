@@ -920,11 +920,7 @@ async fn test_system_prompt_no_claude_code_identity() -> Result<()> {
     // Check only the identity portion at the start of the system prompt.
     // User-provided instruction files may legitimately mention Claude Code CLI.
     // The first ~500 chars contain the identity statement
-    let identity_portion = if system_prompt.len() > 500 {
-        &system_prompt[..500]
-    } else {
-        system_prompt
-    };
+    let identity_portion: String = system_prompt.chars().take(500).collect();
     let lower_identity = identity_portion.to_lowercase();
 
     // The identity portion should NOT say "you are claude code" or similar
