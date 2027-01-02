@@ -316,16 +316,13 @@ impl AccountPicker {
                 }
                 return Ok(OverlayAction::Close);
             }
-            KeyCode::Char('q') if !modifiers.contains(KeyModifiers::CONTROL) => {
-                return Ok(OverlayAction::Close);
-            }
             KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
                 return Ok(OverlayAction::Close);
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down => {
                 let max = self.filtered.len().saturating_sub(1);
                 self.selected = (self.selected + 1).min(max);
             }
@@ -335,17 +332,17 @@ impl AccountPicker {
             KeyCode::Right => {
                 self.select_next_provider_group();
             }
-            KeyCode::PageUp | KeyCode::Char('K') => {
+            KeyCode::PageUp => {
                 self.selected = self.selected.saturating_sub(6);
             }
-            KeyCode::PageDown | KeyCode::Char('J') => {
+            KeyCode::PageDown => {
                 let max = self.filtered.len().saturating_sub(1);
                 self.selected = (self.selected + 6).min(max);
             }
-            KeyCode::Home | KeyCode::Char('g') => {
+            KeyCode::Home => {
                 self.selected = 0;
             }
-            KeyCode::End | KeyCode::Char('G') => {
+            KeyCode::End => {
                 self.selected = self.filtered.len().saturating_sub(1);
             }
             KeyCode::Backspace => {
@@ -882,6 +879,30 @@ fn estimate_summary_bytes(summary: &AccountPickerSummary) -> usize {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend, widgets::Paragraph};
+
+    #[test]
+    fn account_picker_filters_words_with_shortcut_letters() {
+        let query = "login requests";
+        let modifiers = KeyModifiers::empty();
+        let mut picker = AccountPicker::new(
+            "Accounts",
+            vec![AccountPickerItem::action(
+                "gemini",
+                "Gemini",
+                "Login requests",
+                "",
+                AccountPickerCommand::SubmitInput("/account gemini login".into()),
+            )],
+        );
+        for ch in query.chars() {
+            let action = picker
+                .handle_overlay_key(KeyCode::Char(ch), modifiers)
+                .unwrap();
+            assert!(matches!(action, OverlayAction::Continue));
+        }
+        assert_eq!(picker.filter, query);
+        assert!(picker.selected_item().is_some());
+    }
 
     #[test]
     fn account_usage_details_wrap_without_changing_switch_action() {
