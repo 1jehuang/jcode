@@ -1646,6 +1646,7 @@ fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<St
         supports_user_response: false,
         supports_server_failover: true,
         supports_turn_identity: false,
+        supports_session_identity: false,
         crash_on_disconnect: false,
         continue_on_disconnect: false,
         id,
