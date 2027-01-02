@@ -96,6 +96,12 @@ pub(super) fn draw_prompt_history_search_overlay(
         return;
     };
     const VISIBLE_LIMIT: usize = 8;
+    let wanted_rows = 1 + view.matches.len().clamp(1, VISIBLE_LIMIT);
+    let Some(rect) = command_suggestions_overlay_rect(area, wanted_rows as u16, frame.area())
+    else {
+        return;
+    };
+    let visible_limit = usize::from(rect.height).saturating_sub(1).max(1);
 
     let accent = Style::default().fg(rgb(255, 213, 128));
     let dim = Style::default().fg(dim_color());
@@ -122,18 +128,14 @@ pub(super) fn draw_prompt_history_search_overlay(
         // Keep the selected row inside the visible window.
         let window_start = view
             .selected
-            .saturating_sub(VISIBLE_LIMIT.saturating_sub(1))
-            .min(
-                view.matches
-                    .len()
-                    .saturating_sub(VISIBLE_LIMIT.min(view.matches.len())),
-            );
+            .saturating_sub(visible_limit - 1)
+            .min(view.matches.len().saturating_sub(visible_limit));
         let visible = view
             .matches
             .iter()
             .enumerate()
             .skip(window_start)
-            .take(VISIBLE_LIMIT);
+            .take(visible_limit);
         for (index, preview) in visible {
             let is_selected = index == view.selected;
             let marker = if is_selected { "▸ " } else { "  " };
@@ -142,13 +144,13 @@ pub(super) fn draw_prompt_history_search_overlay(
                 Span::styled(marker.to_string(), style),
                 Span::styled(preview.clone(), style),
             ];
-            if index == window_start + VISIBLE_LIMIT - 1
-                && view.matches.len() > window_start + VISIBLE_LIMIT
+            if index == window_start + visible_limit - 1
+                && view.matches.len() > window_start + visible_limit
             {
                 spans.push(Span::styled(
                     format!(
                         "  +{} more",
-                        view.matches.len() - (window_start + VISIBLE_LIMIT)
+                        view.matches.len() - (window_start + visible_limit)
                     ),
                     dim,
                 ));
@@ -157,10 +159,6 @@ pub(super) fn draw_prompt_history_search_overlay(
         }
     }
 
-    let Some(rect) = command_suggestions_overlay_rect(area, lines.len() as u16, frame.area())
-    else {
-        return;
-    };
     lines.truncate(rect.height as usize);
     frame.render_widget(ratatui::widgets::Clear, rect);
     frame.render_widget(Paragraph::new(lines), rect);
