@@ -24,7 +24,8 @@ pub(crate) use catalog::parse_anthropic_model_catalog;
 pub use catalog::{
     AnthropicModelCatalog, ModelCatalogHttpStatus, OpenAIModelCatalog,
     fetch_anthropic_model_catalog, fetch_anthropic_model_catalog_oauth,
-    fetch_openai_api_key_model_catalog, fetch_openai_context_limits, fetch_openai_model_catalog,
+    fetch_anthropic_model_catalog_with_headers, fetch_openai_api_key_model_catalog,
+    fetch_openai_context_limits, fetch_openai_model_catalog,
 };
 use catalog_service::{ModelCatalogService, RuntimeModelUnavailability};
 use jcode_provider_core::{
@@ -264,6 +265,9 @@ mod model_catalog_state;
 pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
 pub use model_catalog_state::{
+    active_anthropic_transport_catalog_scopes, register_anthropic_transport_catalog_scope,
+};
+pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
     cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
@@ -278,6 +282,7 @@ pub use model_catalog_state::{
     record_model_unavailable_for_account, record_model_unavailable_for_scope,
     refresh_openai_model_catalog_in_background,
     refresh_openai_model_catalog_in_background_for_scope,
+    set_active_anthropic_transport_catalog_scope,
 };
 use model_catalog_state::{
     anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
@@ -292,13 +297,12 @@ use model_catalog_state::{
 };
 /// Test-only: clear the process-global in-memory model catalogs. The catalog
 /// services are statics shared by every test in the process; a test that
-/// hydrates a scope (directly or via `persist_*` + `cached_*`) otherwise leaks
-/// fixture models into later tests' `known_*_model_ids()` validation.
+/// hydrates a scope otherwise leaks fixture models into later tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_model_catalog_services_for_tests() {
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
-    // Scoped catalog hydration also seeds the unscoped context fallback.
+    set_active_anthropic_transport_catalog_scope(None);
     // A full reset restores the invariant even if a previous writer panicked.
     let mut cache = CONTEXT_LIMIT_CACHE
         .write()
@@ -345,12 +349,26 @@ fn merge_model_ids(mut models: Vec<String>, dynamic_models: Vec<String>) -> Vec<
 }
 
 pub fn known_anthropic_model_ids() -> Vec<String> {
-    let api = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(false))
-        .or_else(|| {
-            super::anthropic::load_anthropic_api_key()
-                .is_ok()
-                .then(anthropic_static_model_ids)
-        });
+    // Union every live transport's captured API-key scope plus the OAuth
+    // route: constructing provider B must not hide models provider A
+    // discovered under A's own captured scope (greptile KJSVQ). With no
+    // registered transport, keep the legacy single-scope lookup.
+    let registered = active_anthropic_transport_catalog_scopes();
+    let api = if registered.is_empty() {
+        cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(false))
+    } else {
+        let union: Vec<String> = registered
+            .iter()
+            .filter_map(|scope| cached_anthropic_model_ids_for_scope(scope))
+            .flatten()
+            .collect();
+        (!union.is_empty()).then_some(union)
+    }
+    .or_else(|| {
+        super::anthropic::load_anthropic_api_key()
+            .is_ok()
+            .then(anthropic_static_model_ids)
+    });
     let oauth = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(true))
         .or_else(|| {
             auth::claude::load_credentials()

@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn test_anthropic_reasoning_effort_request_parts() {
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     provider.set_model("claude-sonnet-4-6").unwrap();
     provider.set_reasoning_effort("none").unwrap();
@@ -45,6 +46,7 @@ fn test_anthropic_reasoning_effort_request_parts() {
 fn test_anthropic_preserves_swarm_sentinel_for_cycling() {
     // Storing the swarm effort must preserve the sentinel so the UI keeps
     // showing swarm mode, and the removed `swarm-deep` is rejected.
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     provider.set_model("claude-sonnet-4-6").unwrap();
 
@@ -72,6 +74,7 @@ fn test_anthropic_show_thinking_enables_adaptive_thinking_without_effort() {
     // not depend on `set_model` accepting a particular catalog entry. With no
     // effort configured, `self.reasoning_effort()` resolves to None regardless
     // of the default model.
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     // Make the test independent of the ambient config's anthropic_reasoning_effort
     // by clearing the field directly; we only exercise the show_thinking path.
@@ -109,6 +112,7 @@ fn test_anthropic_explicit_none_effort_disables_thinking_even_with_show_thinking
     // effort to `none` still requested adaptive thinking, so the user kept
     // seeing reasoning on Fable/Sonnet. An explicit `none` must suppress the
     // thinking request entirely, on both adaptive and manual thinking models.
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     *provider.reasoning_effort.write().unwrap() = Some("none".to_string());
 
@@ -138,6 +142,7 @@ fn test_anthropic_explicit_none_effort_disables_thinking_even_with_show_thinking
 
 #[test]
 fn test_anthropic_opus_5_5_defaults_to_low_effort() {
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     *provider.reasoning_effort.write().unwrap() = None;
     *provider.model.write().unwrap() = "claude-opus-5-5".to_string();
@@ -171,6 +176,7 @@ fn test_anthropic_opus_5_5_defaults_to_low_effort() {
 fn test_anthropic_fable_defaults_to_high_effort() {
     // Fable 5 defaults to `high` reasoning when no explicit user effort is
     // configured. An explicit override still wins.
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     *provider.reasoning_effort.write().unwrap() = None;
 
@@ -230,6 +236,7 @@ fn test_anthropic_sonnet_5_supports_full_effort_ladder() {
         "claude-sonnet-5"
     ));
 
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     *provider.reasoning_effort.write().unwrap() = None;
     *provider
@@ -270,6 +277,7 @@ fn test_anthropic_opus_defaults_to_xhigh_effort() {
     // an explicit effort it should default to its strongest supported level
     // (`xhigh` on Opus 4.7/4.8). This drives both the request `output_config`
     // and the surfaced `reasoning_effort()` status.
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     // Clear any ambient config-provided effort so we exercise the model default.
     *provider.reasoning_effort.write().unwrap() = None;
@@ -326,6 +334,7 @@ fn test_anthropic_show_thinking_enables_manual_thinking_without_effort() {
     // a non-Opus model here because Opus now carries an implicit strongest-effort
     // default (see `test_anthropic_opus_defaults_to_xhigh_effort`). The model is
     // passed directly so this does not depend on `set_model` validation.
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     // Independent of ambient config: clear any configured effort.
     *provider.reasoning_effort.write().unwrap() = None;
@@ -384,6 +393,7 @@ fn test_anthropic_max_alias_uses_strongest_real_effort() {
 
 #[test]
 fn test_anthropic_opus_48_fast_mode_service_tier_serializes_priority() {
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     provider.set_model("claude-opus-4-8").unwrap();
 
@@ -414,6 +424,7 @@ fn test_anthropic_opus_48_fast_mode_service_tier_serializes_priority() {
 
 #[test]
 fn test_anthropic_fast_mode_is_limited_to_opus_48() {
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     provider.set_model("claude-opus-4-6").unwrap();
 
@@ -433,6 +444,7 @@ fn test_anthropic_fast_mode_is_limited_to_opus_48() {
 
 #[test]
 fn test_anthropic_manual_thinking_budget_for_opus_45() {
+    let _guard = jcode_base::storage::lock_test_env();
     let provider = AnthropicProvider::new();
     // Keep this request-builder test independent of the live/persisted Anthropic
     // model catalog, which may legitimately omit older Opus 4.5 models.

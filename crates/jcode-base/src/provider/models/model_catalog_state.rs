@@ -103,17 +103,165 @@ pub(super) fn current_anthropic_catalog_scope() -> String {
     }
 }
 
+/// Captured API-key catalog scopes of every live Anthropic runtime, kept in
+/// registration order (oldest first). The runtime hashes the transport
+/// snapshot captured at its construction (profile overrides, random-header
+/// candidates, rotation window), so a `random_header_files` edit mid-session
+/// changes the scope that runtime reads and writes. Base-side readers
+/// without a provider handle must never let one runtime's construction hide
+/// another runtime's discovered models (greptile KJSVQ), so readers union
+/// across these registrations instead of following the most recent one.
+static ACTIVE_ANTHROPIC_TRANSPORT_SCOPES: std::sync::LazyLock<std::sync::RwLock<Vec<String>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(Vec::new()));
+
+/// Register a constructed Anthropic runtime's captured API-key catalog
+/// scope so base-side readers and writers share that transport's identity.
+/// Every runtime construction registers its own scope; re-registering the
+/// same identity (restart, fork) is a no-op, so a profile switch adds the
+/// new identity without disturbing the scopes other sessions still serve
+/// under. Callers that need a single-scope test fixture should use
+/// [`set_active_anthropic_transport_catalog_scope`].
+pub fn register_anthropic_transport_catalog_scope(scope: String) {
+    let mut scopes = ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !scopes.contains(&scope) {
+        scopes.push(scope);
+    }
+}
+
+/// Replace the whole registry with zero or one scope. Tests use this to
+/// pin or clear the process-shared state between cases; production code
+/// registers per provider instead.
+pub fn set_active_anthropic_transport_catalog_scope(scope: Option<String>) {
+    *ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = scope.into_iter().collect();
+}
+
+/// Every live transport's captured scope, most recently constructed first.
+pub fn active_anthropic_transport_catalog_scopes() -> Vec<String> {
+    ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .rev()
+        .cloned()
+        .collect()
+}
+
+fn active_anthropic_transport_catalog_scope() -> Option<String> {
+    ACTIVE_ANTHROPIC_TRANSPORT_SCOPES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .last()
+        .cloned()
+}
+
 /// Resolve a catalog scope for the credential route actually being used.
 /// API keys are fingerprinted so changing organizations cannot reuse access
 /// claims from a different key. OAuth refresh tokens never form cache keys.
 pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
     if oauth {
         format!("oauth::{}", current_claude_account_scope())
+    } else if let Some(captured) = active_anthropic_transport_catalog_scope() {
+        captured
     } else {
         use sha2::{Digest, Sha256};
-        let key = super::super::anthropic::load_anthropic_api_key().unwrap_or_default();
-        format!("api-key::{:x}", Sha256::digest(key.as_bytes()))
+        // Hash the *effective* key that signs direct catalog requests, not
+        // just the raw env key: a `[provider.headers]` x-api-key override (or
+        // a named-profile key via JCODE_ANTHROPIC_HEADERS) changes the account
+        // the catalog belongs to. Readers and writers must agree on the
+        // scope or a fresh refresh lands where readers never look (greptile
+        // 4900729251). Catalog requests also draw effective headers from the
+        // configured random-header candidates, so the candidate set and
+        // rotation window belong in the identity too. This must stay in
+        // lockstep (same fields, same order, same bytes) with the runtime's
+        // AnthropicProvider::catalog_scope_for_route, which hashes its
+        // DirectTransportConfig instead of re-reading env. The digest is a
+        // hash, never the key itself.
+        let effective_key = effective_anthropic_catalog_api_key();
+        let (candidates, rotation_requests) = resolved_catalog_random_header_inputs();
+        let mut hasher = Sha256::new();
+        hasher.update(effective_key.as_bytes());
+        hasher.update([0]);
+        hasher.update(rotation_requests.to_le_bytes());
+        hasher.update([0]);
+        for (name, values) in &candidates {
+            hasher.update(name.trim().to_ascii_lowercase().as_bytes());
+            hasher.update([0]);
+            for value in values {
+                hasher.update(value.trim().as_bytes());
+                hasher.update([0]);
+            }
+        }
+        format!("api-key::{:x}", hasher.finalize())
     }
+}
+
+/// Random-header inputs for the catalog scope, resolved in the same order as
+/// the runtime's `DirectTransportConfig::from_env`: the
+/// `JCODE_ANTHROPIC_RANDOM_HEADERS` bridge env when present (the named-profile
+/// switch writes its merged candidates there), otherwise the global
+/// `[provider]` config (including `random_header_files`); the rotation window
+/// from `JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION` or config default.
+fn resolved_catalog_random_header_inputs() -> (std::collections::BTreeMap<String, Vec<String>>, u64)
+{
+    let config = crate::config::config();
+    let config_candidates = || {
+        crate::provider_catalog::resolved_provider_random_header_candidates(
+            &config.provider,
+            None,
+            "[provider]",
+        )
+        .unwrap_or_else(|_| std::collections::BTreeMap::new())
+    };
+    let candidates = match jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(&raw).unwrap_or_else(|_| config_candidates())
+        }
+        _ => config_candidates(),
+    };
+    let rotation_requests = match jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION") {
+        Ok(raw) => raw
+            .trim()
+            .parse()
+            .unwrap_or(config.provider.random_headers_rotation_requests),
+        Err(_) => config.provider.random_headers_rotation_requests,
+    };
+    (candidates, rotation_requests)
+}
+
+/// The API key that would actually sign a direct Anthropic catalog fetch:
+/// the `JCODE_ANTHROPIC_HEADERS` / `[provider.headers]` x-api-key override
+/// when present, otherwise the plain credential from env or anthropic.env.
+fn effective_anthropic_catalog_api_key() -> String {
+    let from_json = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
+        .ok()
+        .and_then(|raw| {
+            let headers: std::collections::BTreeMap<String, String> =
+                serde_json::from_str(&raw).ok()?;
+            headers
+                .into_iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("x-api-key"))
+                .map(|(_, value)| value)
+        });
+    if let Some(key) = from_json
+        && !key.trim().is_empty()
+    {
+        return key;
+    }
+    let config = crate::config::config();
+    let merged = crate::provider_catalog::merged_provider_header_overrides(&config.provider, None);
+    if let Some(key) = merged
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-api-key"))
+        .map(|(_, value)| value)
+        .filter(|key| !key.trim().is_empty())
+    {
+        return key;
+    }
+    super::super::anthropic::load_anthropic_api_key().unwrap_or_default()
 }
 
 pub(super) fn provider_runtime_scope_key(provider: &str, account_label: Option<&str>) -> String {

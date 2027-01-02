@@ -38,18 +38,67 @@ impl ProviderAuth {
     }
 }
 
+/// Fingerprint of the effective header overrides so the saved catalog is
+/// scoped to the exact header set that produced it. The shared implementation
+/// lives in `jcode-base` so every reader of the disk cache hashes the same
+/// pair the fetcher hashed.
+pub(crate) fn http_header_overrides_fingerprint(
+    overrides: &HeaderMap,
+    random_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    rotation_every: u64,
+) -> String {
+    jcode_base::provider_catalog::http_header_overrides_fingerprint(
+        overrides,
+        random_candidates,
+        rotation_every,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "catalog fetch threads client, endpoint, auth, headers, rotation, and cache state explicitly"
+)]
 pub(super) async fn fetch_models_from_api(
     client: Client,
     api_base: String,
     auth: ProviderAuth,
+    http_header_overrides: HeaderMap,
+    random_header_candidates: std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    random_header_rotation: std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
     models_cache: Arc<RwLock<ModelsCache>>,
     cache_namespace: Option<String>,
 ) -> Result<Vec<ModelInfo>> {
+    // Fingerprint the ORIGINAL overrides + candidates: the reader hashes the
+    // same pair, so hashing the rotation-picked map would reject our own
+    // saved catalog after a restart.
+    let headers_fp = http_header_overrides_fingerprint(
+        &http_header_overrides,
+        &random_header_candidates,
+        random_header_rotation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .every(),
+    );
+    let http_header_overrides = {
+        let mut rotation = random_header_rotation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jcode_base::provider_catalog::effective_provider_http_header_overrides(
+            &http_header_overrides,
+            &random_header_candidates,
+            &mut rotation,
+        )
+    };
     let url = muse_catalog_url(&api_base, cache_namespace.as_deref())?;
     let request = auth.apply_catalog(client.get(&url), &api_base).await?;
     let response = apply_kimi_coding_agent_headers(request, &api_base, None)
-            .send()
-            .await
+        // Config-driven overrides apply last so they win over any same-named
+        // header jcode set earlier on the request.
+        .headers(http_header_overrides.clone())
+        .send()
+        .await
             .with_context(|| {
                 format!(
                     "Failed to send OpenAI-compatible model catalog request\n  endpoint: {}\n  auth: {}\nHint: check network connectivity, DNS/TLS, and that the base URL includes the API version (usually /v1).",
@@ -89,11 +138,36 @@ pub(super) async fn fetch_models_from_api(
         })?;
 
     let ns = cache_namespace.as_deref();
-    ollama_context::maybe_enrich(&client, &api_base, ns, &mut models).await;
+    ollama_context::maybe_enrich(
+        &client,
+        &api_base,
+        ns,
+        &http_header_overrides,
+        &random_header_candidates,
+        &random_header_rotation,
+        &mut models,
+    )
+    .await;
+    // The saved catalog identity includes the header fingerprint so a changed
+    // Authorization or routing header cannot silently reuse the previous
+    // header set's model list. Computed from the original overrides above.
     if let Some(namespace) = ns {
-        save_disk_cache_with_source_for_namespace(namespace, &models, Some(&api_base));
+        save_disk_cache_with_source_for_namespace_with_headers(
+            namespace,
+            &models,
+            Some(&api_base),
+            Some(&headers_fp),
+        );
     } else {
-        save_disk_cache_with_source(&models, Some(&api_base));
+        // Namespace-less saves (built-in compatible runtimes) still honor
+        // global header overrides, so the fingerprint must be persisted here
+        // too: without it a changed Authorization or routing header reuses the
+        // previous account's catalog after restart (greptile F14).
+        jcode_provider_openrouter::save_disk_cache_with_source_with_headers(
+            &models,
+            Some(&api_base),
+            Some(&headers_fp),
+        );
     }
 
     if let Some(now) = current_unix_secs() {
@@ -281,6 +355,11 @@ mod tests {
                 token: "loopback-token".into(),
                 label: "TEST".into(),
             },
+            reqwest::header::HeaderMap::new(),
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::default(),
+            )),
             cache,
             Some("muse-subscription".into()),
         )

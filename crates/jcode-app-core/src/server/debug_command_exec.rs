@@ -30,6 +30,7 @@ fn debug_provider_route(
             "openai" | "codex" => method.is_openai_credential_route(),
             "openrouter" => method == Method::OpenRouter,
             "cursor" => method == Method::Cursor,
+            "cursor-acp" => method == Method::CursorAcp,
             "copilot" => method == Method::Copilot,
             "gemini" => method == Method::CodeAssistOAuth,
             "antigravity" => method == Method::Antigravity,
@@ -755,6 +756,8 @@ mod tests {
                 ("anthropic-api-key", "claude-opus-101", true),
                 ("copilot", "claude-opus-102.1", true),
                 ("jcode-subscription", "gpt-99", true),
+                ("cursor-acp", "gpt-99", true),
+                ("cursor-acp", "claude-opus-103", true),
             ]
             .map(
                 |(method, model, available)| jcode_provider_core::ModelRoute {
@@ -779,6 +782,14 @@ mod tests {
             "claude-oauth@work:claude-sonnet-4-6"
         );
         assert_eq!(pick("copilot", false).unwrap(), "copilot:claude-opus-102.1");
+        // set_provider must stay catalog-driven for every method, including
+        // Cursor ACP; a regression back to a hardcoded model list would ignore
+        // the eligible cursor-acp releases and fail here.
+        assert_eq!(
+            pick("cursor-acp", false).unwrap(),
+            "cursor-acp:gpt-99",
+            "cursor-acp selection must come from the model routes, not a hardcoded list"
+        );
         assert!(pick("openai", false).is_err());
     }
 

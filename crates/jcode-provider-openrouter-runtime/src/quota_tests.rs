@@ -101,12 +101,21 @@ async fn mock_chat_with_headers(
         let client = Client::builder().no_proxy().build().unwrap();
         let pin = Arc::new(Mutex::new(None));
         let can_adjust = can_adjust_default_limit(endpoint, &request);
+        let (header_candidates, header_rotation) = (
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::new(0),
+            )),
+        );
         if endpoint == DEFAULT_API_BASE {
             if let Err(error) = stream_response(
                 client,
                 base,
                 auth,
                 true,
+                HeaderMap::new(),
+                std::sync::Arc::clone(&header_candidates),
+                std::sync::Arc::clone(&header_rotation),
                 "test",
                 &mut request,
                 can_adjust,
@@ -128,6 +137,9 @@ async fn mock_chat_with_headers(
                 base,
                 auth,
                 false,
+                HeaderMap::new(),
+                header_candidates,
+                header_rotation,
                 "test".into(),
                 request,
                 false,
@@ -577,4 +589,117 @@ async fn rejected_input_and_temporary_limits_are_not_network_or_billing_failures
         );
         assert!(error.to_string().contains(hint), "{error}");
     }
+}
+
+#[tokio::test]
+async fn correction_retry_rotates_random_headers_per_post() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    let replies: [(u16, &str); 2] = [(402, QUOTE), (200, COMPLETE)];
+    let serve = async {
+        let mut tenants = Vec::new();
+        for &(status, body) in &replies {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+            }
+            let lowered = headers.to_ascii_lowercase();
+            tenants.push(
+                lowered
+                    .lines()
+                    .find_map(|line| line.strip_prefix("x-tenant-id: "))
+                    .map(str::to_owned),
+            );
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).await.unwrap();
+            let kind = if status == 200 {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            reader
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+        tenants
+    };
+    let run = async {
+        let (tx, mut rx) = mpsc::channel(32);
+        let auth = ProviderAuth::AuthorizationBearer {
+            token: "test-key".into(),
+            label: "test".into(),
+        };
+        let client = Client::builder().no_proxy().build().unwrap();
+        let pin = Arc::new(Mutex::new(None));
+        let mut request = chat();
+        let candidates = Arc::new(std::collections::BTreeMap::from([(
+            "X-Tenant-Id".to_string(),
+            vec!["tenant-a".to_string(), "tenant-b".to_string()],
+        )]));
+        let rotation = Arc::new(Mutex::new(
+            jcode_base::provider_catalog::RandomHeaderRotation::new(1),
+        ));
+        let can_adjust = can_adjust_default_limit(DEFAULT_API_BASE, &request);
+        let result = stream_response(
+            client,
+            base,
+            auth,
+            true,
+            HeaderMap::new(),
+            std::sync::Arc::clone(&candidates),
+            std::sync::Arc::clone(&rotation),
+            "test",
+            &mut request,
+            can_adjust,
+            false,
+            tx.clone(),
+            pin,
+            "test/model".into(),
+            false,
+            &mut AttemptUsage::default(),
+        )
+        .await;
+        if let Err(error) = result {
+            tx.send(Err(error)).await.unwrap();
+        }
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            events.push(event);
+        }
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+    };
+    let (tenants, ()) =
+        tokio::time::timeout(Duration::from_secs(5), futures::future::join(serve, run))
+            .await
+            .unwrap();
+    assert_eq!(tenants.len(), 2, "declined POST plus corrected POST");
+    let picks: Vec<&str> = tenants
+        .iter()
+        .map(|tenant| tenant.as_deref().unwrap_or("missing"))
+        .collect();
+    assert!(
+        picks
+            .iter()
+            .all(|pick| *pick == "tenant-a" || *pick == "tenant-b"),
+        "picks must land in the candidate set: {picks:?}"
+    );
+    assert_ne!(
+        picks[0], picks[1],
+        "the corrected POST must draw its own rotation candidate: {picks:?}"
+    );
 }

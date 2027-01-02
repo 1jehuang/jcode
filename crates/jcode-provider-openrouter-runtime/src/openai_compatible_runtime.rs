@@ -55,15 +55,30 @@ impl OpenRouterProvider {
             .clone()
             .unwrap_or_else(|| placeholder_model(Some(&resolved.id)));
 
+        let random_header_candidates = Arc::new(resolved_provider_random_header_candidates(
+            &jcode_base::config::config().provider,
+            None,
+            "[provider]",
+        )?);
+        let random_header_rotation = shared_openrouter_rotation(
+            Some(&resolved.id),
+            &api_base,
+            &random_header_candidates,
+            jcode_base::config::config()
+                .provider
+                .random_headers_rotation_requests,
+        );
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
+            model: Arc::new(RwLock::new(model.clone())),
             catalog_default: CatalogDefault::new(
                 jcode_base::provider_catalog::profile_uses_catalog_default(&resolved.id),
             ),
             reasoning_effort: Arc::new(RwLock::new(Self::initial_reasoning_effort(
                 None,
                 Some(&resolved.id),
+                &Self::normalized_model_key(&model),
+                None,
             ))),
             api_base,
             auth,
@@ -79,6 +94,12 @@ impl OpenRouterProvider {
             static_models,
             static_context_limits,
             static_image_input_support: HashMap::new(),
+            static_model_display_names: HashMap::new(),
+            static_display_name_to_id: HashMap::new(),
+            static_model_reasoning: HashMap::new(),
+            static_model_reasoning_maps: HashMap::new(),
+            static_model_max_output_tokens: HashMap::new(),
+            display_name: None,
             send_openrouter_headers: false,
             conversation_id: new_conversation_id(),
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
@@ -87,6 +108,13 @@ impl OpenRouterProvider {
             provider_pin: Arc::new(Mutex::new(None)),
             endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
             endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
+            http_header_overrides: resolved_profile_http_header_overrides(
+                &jcode_base::config::config().provider,
+                None,
+                "[provider]",
+            )?,
+            random_header_candidates,
+            random_header_rotation,
         })
     }
 }

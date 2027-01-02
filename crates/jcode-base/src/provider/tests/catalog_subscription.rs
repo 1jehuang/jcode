@@ -906,3 +906,35 @@ fn test_jcode_provider_model_switch_does_not_require_openrouter_key() {
         crate::env::remove_var("JCODE_API_KEY");
     });
 }
+
+#[test]
+fn registered_transport_scope_without_a_catalog_keeps_bundled_models_selectable() {
+    with_clean_provider_test_env(|| {
+        crate::env::set_var("ANTHROPIC_API_KEY", "kl-imi-key");
+        // First startup: the transport registers its captured scope before
+        // discovery completes, so no fetched catalog exists for it yet. The
+        // old `cached_...is_some_and` check turned that gap into "route
+        // unavailable" for every model, even the bundled ones (greptile
+        // KLImi).
+        let scope = "api-key::kl-imi-startup";
+        register_anthropic_transport_catalog_scope(scope.to_string());
+        assert!(cached_anthropic_model_ids_for_scope(scope).is_none());
+        let (bundled_ok, detail) = anthropic_api_key_route_availability("claude-opus-5-5");
+        assert!(
+            bundled_ok,
+            "a registered transport without a fetched catalog must keep bundled models selectable: {detail}"
+        );
+
+        // Discovery lands a future model under the registered scope: the
+        // union must still expose it (the KJSVQ fix stays intact).
+        populate_anthropic_models_for_scope(scope, vec!["claude-future-discovered-v78".into()]);
+        let (future_ok, detail) =
+            anthropic_api_key_route_availability("claude-future-discovered-v78");
+        assert!(
+            future_ok,
+            "a fetched catalog must still expose the model it discovered: {detail}"
+        );
+
+        models::set_active_anthropic_transport_catalog_scope(None);
+    });
+}
