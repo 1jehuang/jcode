@@ -863,7 +863,7 @@ async fn claude_exchange_mock_server_error_propagates() -> Result<()> {
 #[tokio::test]
 async fn claude_refresh_mock_server_receives_json() -> Result<()> {
     let _sandbox = AuthTestSandbox::new()?;
-    let label = claude_auth::primary_account_label();
+    let label = seed_claude_refresh_account(1)?;
     let success_body = serde_json::json!({
         "access_token": "at_refreshed",
         "refresh_token": "rt_refreshed",
@@ -873,7 +873,7 @@ async fn claude_refresh_mock_server_receives_json() -> Result<()> {
     let (port, handle) = mock_token_server(200, &success_body).await;
 
     let url = format!("http://127.0.0.1:{}/v1/oauth/token", port);
-    let result = refresh_claude_tokens_at(&url, "old_refresh_token", &label).await?;
+    let result = refresh_claude_tokens_at(&url, "fake-stored-b", &label).await?;
 
     assert_eq!(result.access_token, "at_refreshed");
     assert_eq!(result.refresh_token, "rt_refreshed");
@@ -899,10 +899,7 @@ async fn claude_refresh_mock_server_receives_json() -> Result<()> {
     );
     let body: serde_json::Value = serde_json::from_str(&body)?;
     assert_eq!(require_json_str(&body, "grant_type")?, "refresh_token");
-    assert_eq!(
-        require_json_str(&body, "refresh_token")?,
-        "old_refresh_token"
-    );
+    assert_eq!(require_json_str(&body, "refresh_token")?, "fake-stored-b");
     assert_eq!(require_json_str(&body, "client_id")?, claude::CLIENT_ID);
     assert_eq!(require_json_str(&body, "scope")?, claude::REFRESH_SCOPES);
     Ok(())
