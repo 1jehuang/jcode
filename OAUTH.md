@@ -364,6 +364,17 @@ jcode --provider-profile my-api auth-test --no-tool-smoke
 
 This writes `[providers.my-api]` in `~/.jcode/config.toml` and stores the key in jcode's private app config dir, for example `~/.config/jcode/provider-my-api.env`. For localhost servers, use `--no-api-key`.
 
+When two accounts on the same host have different model catalogs, use a separate profile name and API key environment variable for each. Pass `--model-catalog` to discover models from `/models`. For example, [GreenPT](https://docs.greenpt.ai/models) offers different models for Pro Max plans and API credits:
+
+```bash
+jcode provider add greenpt-plan --base-url https://api.greenpt.ai/v1 \
+  --api-key-env GREENPT_PLAN_KEY --model deepseek-v4.1-flash-1214 --model-catalog
+jcode provider add greenpt-credits --base-url https://api.greenpt.ai/v1 \
+  --api-key-env GREENPT_CREDITS_KEY --model glm-5.4 --model-catalog
+```
+
+These commands store the environment variable names. Set them in your shell before starting a session. The model IDs are defaults. After a successful catalog fetch for each profile, the picker can show its cached models while another profile is active. For a shared model ID, select the account explicitly, for example `/model greenpt-plan:deepseek-v4.1-flash-1214`.
+
 Notable presets include:
 
 ### Fireworks

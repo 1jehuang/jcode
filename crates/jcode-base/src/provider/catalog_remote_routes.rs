@@ -356,29 +356,23 @@ pub(super) fn named_provider_profile_route_for_model_in(
     if model.is_empty() {
         return None;
     }
+    let mut discovered = None;
     for (profile_name, profile_config) in providers {
-        if !named_provider_profile_routes(profile_name, profile_config)
-            .iter()
-            .any(|route| route.model == model)
-        {
+        let Some(route) = named_provider_profile_routes(profile_name, profile_config)
+            .into_iter()
+            .find(|route| route.model == model)
+        else {
             continue;
-        }
-        let detail = if profile_config.base_url.trim().is_empty() {
-            "configured provider profile".to_string()
-        } else {
-            profile_config.base_url.trim().to_string()
         };
-        return Some(ModelRoute {
-            model: model.to_string(),
-            provider: profile_name.clone(),
-            api_method: format!("openai-compatible:{}", profile_name),
-            available: true,
-            detail,
-            usage: None,
-            cheapness: None,
-        });
+        // A newly discovered ID must not take over an explicitly configured route.
+        if profile_config.default_model.as_deref().map(str::trim) == Some(model)
+            || profile_config.models.iter().any(|m| m.id.trim() == model)
+        {
+            return Some(route);
+        }
+        discovered.get_or_insert(route);
     }
-    None
+    discovered
 }
 
 pub(super) fn remote_openai_compatible_profile_models(

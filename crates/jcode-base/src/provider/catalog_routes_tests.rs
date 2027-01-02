@@ -191,26 +191,36 @@ impl EnvGuard {
     }
 
     fn save_opencode_cache(&self, source_api_base: &str, model_ids: &[&str]) {
+        self.save_compatible_cache("opencode", source_api_base, model_ids);
+    }
+
+    fn save_compatible_cache(&self, name: &str, source_api_base: &str, model_ids: &[&str]) {
+        let models = model_ids
+            .iter()
+            .map(|id| jcode_provider_openrouter::ModelInfo {
+                id: (*id).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        self.save_compatible_catalog(name, source_api_base, models);
+    }
+
+    fn save_compatible_catalog(
+        &self,
+        name: &str,
+        source_api_base: &str,
+        models: Vec<jcode_provider_openrouter::ModelInfo>,
+    ) {
         let jcode_home = jcode_env::var_os("JCODE_HOME").expect("JCODE_HOME set");
         let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
         std::fs::create_dir_all(&cache_dir).expect("create cache dir");
         let cache = jcode_provider_openrouter::DiskCache {
             cached_at: jcode_provider_openrouter::current_unix_secs().expect("current unix time"),
             source_api_base: Some(source_api_base.to_string()),
-            models: model_ids
-                .iter()
-                .map(|id| jcode_provider_openrouter::ModelInfo {
-                    id: (*id).to_string(),
-                    name: String::new(),
-                    context_length: None,
-                    pricing: jcode_provider_openrouter::ModelPricing::default(),
-                    created: None,
-                    ..Default::default()
-                })
-                .collect(),
+            models,
         };
         std::fs::write(
-            cache_dir.join("opencode_models.json"),
+            cache_dir.join(format!("{name}_models.json")),
             serde_json::to_string(&cache).expect("serialize cache"),
         )
         .expect("write cache");
@@ -227,6 +237,121 @@ impl Drop for EnvGuard {
             }
         }
     }
+}
+
+#[test]
+fn inactive_named_profiles_use_their_own_cached_chat_models() {
+    let guard = EnvGuard::new();
+    let base = "https://example.test/v1";
+    let common = "deepseek-v4.1-flash-1214";
+    let paid = "glm-5.4";
+    let future = "future-chat-2099";
+    let profile = crate::config::NamedProviderConfig {
+        base_url: format!("{base}/"),
+        model_catalog: true,
+        default_model: Some(common.into()),
+        ..Default::default()
+    };
+    guard.save_compatible_cache("plan", base, &[common]);
+    guard.save_compatible_cache("credits", base, &[common, paid, future, future]);
+    let plan = named_provider_profile_routes("plan", &profile);
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].model, common);
+    assert_eq!(plan[0].api_method, "openai-compatible:plan");
+    let credits = named_provider_profile_routes("credits", &profile);
+    assert!(
+        credits
+            .iter()
+            .any(|r| r.model == future && r.api_method == "openai-compatible:credits"),
+        "missing model from the inactive profile's cached catalog: {credits:?}"
+    );
+    assert_eq!(credits.len(), 3);
+    assert!(credits.iter().any(|route| route.model == paid));
+
+    let providers = std::collections::BTreeMap::from([
+        ("plan".into(), profile.clone()),
+        ("credits".into(), profile),
+    ]);
+    let route = named_provider_profile_route_for_model_in(future, &providers).unwrap();
+    assert_eq!(route.api_method, "openai-compatible:credits");
+}
+
+#[test]
+fn named_profile_cache_respects_endpoint_input_types_and_opt_in() {
+    let guard = EnvGuard::new();
+    let base = "https://example.test/v1";
+    guard.save_compatible_cache("local", base, &["image-only", "future-chat"]);
+    let mut profile = crate::config::NamedProviderConfig {
+        base_url: base.into(),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "image-only".into(),
+            input: vec!["image".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(named_provider_profile_routes("local", &profile).is_empty());
+    profile.model_catalog = true;
+    let routes = named_provider_profile_routes("local", &profile);
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].model, "future-chat");
+    assert!(named_provider_profile_routes("lo.cal", &profile).is_empty());
+    guard.save_compatible_cache("scaleway", base, &["built-in-only"]);
+    assert!(named_provider_profile_routes("scaleway", &profile).is_empty());
+    profile.provider_type = crate::config::NamedProviderType::AnthropicCompatible;
+    assert!(named_provider_profile_routes("local", &profile).is_empty());
+    profile.provider_type = crate::config::NamedProviderType::OpenAiCompatible;
+    profile.base_url = "https://different.test/v1".into();
+    assert!(named_provider_profile_routes("local", &profile).is_empty());
+}
+
+#[test]
+fn named_profile_cache_only_offers_models_that_can_accept_text() {
+    let guard = EnvGuard::new();
+    let base = "https://example.test/v1";
+    let profile = crate::config::NamedProviderConfig {
+        base_url: base.into(),
+        model_catalog: true,
+        ..Default::default()
+    };
+    let model = |id: &str, input: &[&str]| jcode_provider_openrouter::ModelInfo {
+        id: id.into(),
+        input: input.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    guard.save_compatible_catalog(
+        "local",
+        base,
+        vec![
+            model("chat-one", &["image"]),
+            model("chat-two", &["image", "text"]),
+            model("chat-three", &[]),
+        ],
+    );
+    let routes = named_provider_profile_routes("local", &profile);
+    let ids: Vec<_> = routes.iter().map(|route| route.model.as_str()).collect();
+    assert_eq!(ids, ["chat-two", "chat-three"]);
+    let providers = std::collections::BTreeMap::from([("local".into(), profile)]);
+    assert!(named_provider_profile_route_for_model_in("chat-one", &providers).is_none());
+}
+
+#[test]
+fn discovered_model_does_not_shadow_a_configured_profile() {
+    let guard = EnvGuard::new();
+    let base = "https://example.test/v1";
+    guard.save_compatible_cache("a", base, &["shared"]);
+    let profile = crate::config::NamedProviderConfig {
+        model_catalog: true,
+        base_url: base.into(),
+        ..Default::default()
+    };
+    let pinned = crate::config::NamedProviderConfig {
+        default_model: Some("shared".into()),
+        ..profile.clone()
+    };
+    let providers = std::collections::BTreeMap::from([("a".into(), profile), ("b".into(), pinned)]);
+    let route = named_provider_profile_route_for_model_in("shared", &providers).unwrap();
+    assert_eq!(route.api_method, "openai-compatible:b");
 }
 
 /// Issue #694: a bare model id from a user-defined `[providers.<name>]`

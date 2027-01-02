@@ -12,19 +12,10 @@ pub(super) fn openai_compatible_profile_catalog_cache_is_stale(cached_at: u64, n
 pub(crate) fn cached_live_models_for_openai_compatible_profile(
     resolved: &crate::provider_catalog::ResolvedOpenAiCompatibleProfile,
 ) -> Option<(Vec<String>, bool)> {
-    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    let cache = compatible_catalog_for_endpoint(&resolved.id, &resolved.api_base)?;
     let cache_is_stale = jcode_provider_openrouter::current_unix_secs()
         .map(|now| openai_compatible_profile_catalog_cache_is_stale(cache.cached_at, now))
         .unwrap_or(false);
-    let source_api_base = cache
-        .source_api_base
-        .as_deref()
-        .and_then(crate::provider_catalog::normalize_api_base)?;
-    let expected_api_base = crate::provider_catalog::normalize_api_base(&resolved.api_base)?;
-    if source_api_base != expected_api_base {
-        return None;
-    }
-
     let models = cache
         .models
         .into_iter()
@@ -36,6 +27,19 @@ pub(crate) fn cached_live_models_for_openai_compatible_profile(
     } else {
         Some((models, cache_is_stale))
     }
+}
+
+pub(super) fn compatible_catalog_for_endpoint(
+    namespace: &str,
+    api_base: &str,
+) -> Option<jcode_provider_openrouter::DiskCache> {
+    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(namespace)?;
+    let source_api_base = cache
+        .source_api_base
+        .as_deref()
+        .and_then(crate::provider_catalog::normalize_api_base)?;
+    let expected_api_base = crate::provider_catalog::normalize_api_base(api_base)?;
+    (source_api_base == expected_api_base).then_some(cache)
 }
 
 pub(super) fn direct_openai_compatible_profile_routes(
