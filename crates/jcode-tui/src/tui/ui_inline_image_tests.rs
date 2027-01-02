@@ -596,6 +596,28 @@ fn resolve_anchored_items_buckets_by_anchor() {
 }
 
 #[test]
+fn unplaced_images_keep_a_stable_order() {
+    let labels: Vec<String> = (0..20).map(|n| format!("tool-{n:02}")).collect();
+    let images: Vec<_> = labels
+        .iter()
+        .rev()
+        .map(|id| {
+            let mut image = rendered_image(Some(crate::session::RenderedImageAnchor::ToolCall {
+                id: id.clone(),
+            }));
+            image.label = Some(id.clone());
+            image
+        })
+        .collect();
+    let unplaced: Vec<String> = resolve_anchored_items(&images)
+        .unplaced_items(&[])
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(unplaced, labels);
+}
+
+#[test]
 fn resolving_hidden_images_does_not_stage_payload_bytes() {
     use base64::Engine as _;
     use image::ImageEncoder as _;

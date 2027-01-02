@@ -20,7 +20,7 @@ use crate::tui::mermaid;
 use jcode_tui_messages::{ImageRegion, ImageRegionRender, PreparedMessages};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 
@@ -703,13 +703,14 @@ fn resolve_item(
 }
 
 /// Inline images split by their transcript anchor so the body renderer can
-/// place each one at the message that produced it.
+/// place each one at the message that produced it. The maps are ordered so
+/// fallback images keep their places when the set is rebuilt.
 #[derive(Default)]
 pub(crate) struct AnchoredInlineImages {
     /// Images anchored to a tool result, keyed by tool call id.
-    pub by_tool: HashMap<String, Vec<InlineImageItem>>,
+    pub by_tool: BTreeMap<String, Vec<InlineImageItem>>,
     /// Images anchored to the nth (0-based) rendered user prompt.
-    pub by_prompt: HashMap<usize, Vec<InlineImageItem>>,
+    pub by_prompt: BTreeMap<usize, Vec<InlineImageItem>>,
     /// Images with no usable anchor; rendered at the end of the transcript.
     pub unanchored: Vec<InlineImageItem>,
 }
