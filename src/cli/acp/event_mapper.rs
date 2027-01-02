@@ -44,23 +44,31 @@ impl EventMapper {
                 let Some(raw_input) = parse_json_object(buffer) else {
                     return Vec::new();
                 };
-                vec![json!({
+                let title = tool_intent(&raw_input).map(str::to_owned);
+                let mut update = json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": tool_id,
                     "rawInput": raw_input,
-                })]
+                });
+                if let Some(title) = title {
+                    update["title"] = json!(title);
+                }
+                vec![update]
             }
             ServerEvent::ToolExec { id, name } => {
                 self.current_tool_id = Some(id.clone());
+                let raw_input = self
+                    .tool_inputs
+                    .get(&id)
+                    .and_then(|input| parse_json_object(input));
                 let mut update = json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": id,
-                    "title": tool_title(&name),
+                    "title": title_for_input(&name, raw_input.as_ref()),
                     "kind": tool_kind(&name),
                     "status": "in_progress",
                 });
-                if let Some(input) = self.tool_inputs.get(&id)
-                    && let Some(raw_input) = parse_json_object(input)
+                if let Some(raw_input) = raw_input
                     && let Some(object) = update.as_object_mut()
                 {
                     object.insert("rawInput".to_string(), raw_input);
@@ -75,10 +83,14 @@ impl EventMapper {
             } => {
                 let content = vec![tool_text_content(&output)];
                 self.tool_contents.insert(id.clone(), content.clone());
+                let raw_input = self
+                    .tool_inputs
+                    .get(&id)
+                    .and_then(|input| parse_json_object(input));
                 vec![json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": id,
-                    "title": tool_title(&name),
+                    "title": title_for_input(&name, raw_input.as_ref()),
                     "kind": tool_kind(&name),
                     "status": if error.is_some() { "failed" } else { "completed" },
                     "content": content,
@@ -212,6 +224,21 @@ fn tool_text_content(text: &str) -> Value {
             "text": text,
         }
     })
+}
+
+fn tool_intent(raw_input: &Value) -> Option<&str> {
+    raw_input
+        .get("intent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|intent| !intent.is_empty())
+}
+
+fn title_for_input(name: &str, raw_input: Option<&Value>) -> String {
+    raw_input
+        .and_then(tool_intent)
+        .map(str::to_owned)
+        .unwrap_or_else(|| tool_title(name))
 }
 
 #[cfg(test)]

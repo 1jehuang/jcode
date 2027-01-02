@@ -335,6 +335,121 @@ fn event_mapper_maps_tool_lifecycle() {
 }
 
 #[test]
+fn event_mapper_uses_tool_intent_for_titles_across_lifecycle() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let start = mapper.map_event(ServerEvent::ToolStart {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+    });
+    assert_eq!(start[0]["title"], "Running shell command");
+
+    assert!(
+        mapper
+            .map_event(ServerEvent::ToolInput {
+                id: Some("tool1".to_string()),
+                delta: "{\"intent\":\" Run ".to_string(),
+            })
+            .is_empty()
+    );
+    let input = mapper.map_event(ServerEvent::ToolInput {
+        id: Some("tool1".to_string()),
+        delta: "the tests \",\"command\":\"cargo test\"}".to_string(),
+    });
+    assert_eq!(input[0]["title"], "Run the tests");
+    assert_eq!(input[0]["rawInput"]["command"], "cargo test");
+
+    let exec = mapper.map_event(ServerEvent::ToolExec {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+    });
+    assert_eq!(exec[0]["title"], "Run the tests");
+    assert_eq!(exec[0]["status"], "in_progress");
+    assert_eq!(exec[0]["rawInput"]["command"], "cargo test");
+
+    let done = mapper.map_event(ServerEvent::ToolDone {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+        output: "ok".to_string(),
+        error: None,
+    });
+    assert_eq!(done[0]["title"], "Run the tests");
+    assert_eq!(done[0]["status"], "completed");
+}
+
+#[test]
+fn event_mapper_keeps_overlapping_tool_intents_per_call() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    for id in ["a", "b"] {
+        mapper.map_event(ServerEvent::ToolStart {
+            id: id.to_string(),
+            name: "bash".to_string(),
+        });
+    }
+    for (id, intent) in [("a", "Run unit tests"), ("b", "Inspect logs")] {
+        let updates = mapper.map_event(ServerEvent::ToolInput {
+            id: Some(id.to_string()),
+            delta: json!({"intent": intent, "command": "true"}).to_string(),
+        });
+        assert_eq!(updates[0]["title"], intent);
+    }
+    for (id, intent) in [("a", "Run unit tests"), ("b", "Inspect logs")] {
+        let exec = mapper.map_event(ServerEvent::ToolExec {
+            id: id.to_string(),
+            name: "bash".to_string(),
+        });
+        assert_eq!(exec[0]["title"], intent);
+    }
+    for (id, intent) in [("b", "Inspect logs"), ("a", "Run unit tests")] {
+        let done = mapper.map_event(ServerEvent::ToolDone {
+            id: id.to_string(),
+            name: "bash".to_string(),
+            output: "ok".to_string(),
+            error: None,
+        });
+        assert_eq!(done[0]["title"], intent);
+    }
+}
+
+#[test]
+fn event_mapper_falls_back_for_blank_and_non_string_tool_intents() {
+    for raw in [
+        json!({"command": "true"}),
+        json!({"intent": "   ", "command": "true"}),
+        json!({"intent": 42, "command": "true"}),
+    ] {
+        let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+        mapper.map_event(ServerEvent::ToolStart {
+            id: "tool1".to_string(),
+            name: "bash".to_string(),
+        });
+        let input = mapper.map_event(ServerEvent::ToolInput {
+            id: Some("tool1".to_string()),
+            delta: raw.to_string(),
+        });
+        assert_eq!(
+            input,
+            vec![json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tool1",
+                "rawInput": raw,
+            })]
+        );
+        let exec = mapper.map_event(ServerEvent::ToolExec {
+            id: "tool1".to_string(),
+            name: "bash".to_string(),
+        });
+        assert_eq!(exec[0]["title"], "Running shell command");
+        let done = mapper.map_event(ServerEvent::ToolDone {
+            id: "tool1".to_string(),
+            name: "bash".to_string(),
+            output: "ok".to_string(),
+            error: None,
+        });
+        assert_eq!(done[0]["title"], "Running shell command");
+    }
+}
+
+#[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
     let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
     for id in ["a", "b"] {
