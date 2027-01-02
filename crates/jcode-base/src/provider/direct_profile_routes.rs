@@ -162,10 +162,9 @@ pub(super) fn saved_catalog_headers_match_profile(
     stored_fingerprint: Option<&str>,
 ) -> bool {
     let cfg = crate::config::config();
-    let builtin_endpoint =
-        crate::provider_catalog::openai_compatible_profile_by_id(&resolved.id)
-            .and_then(|builtin| crate::provider_catalog::normalize_api_base(builtin.api_base))
-            .is_some_and(|builtin| builtin == resolved.api_base);
+    let builtin_endpoint = crate::provider_catalog::openai_compatible_profile_by_id(&resolved.id)
+        .and_then(|builtin| crate::provider_catalog::normalize_api_base(builtin.api_base))
+        .is_some_and(|builtin| builtin == resolved.api_base);
     let (profile, source_label) = if builtin_endpoint {
         (None, "[provider]")
     } else {
