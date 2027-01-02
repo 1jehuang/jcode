@@ -303,6 +303,9 @@ mod tests {
         DeviceRegistry {
             devices,
             pending_codes: Vec::new(),
+            failed_pairing_attempts: 0,
+            unsaved_changes: false,
+            unsaved_pairing_lockout: None,
         }
     }
 
