@@ -1131,7 +1131,7 @@ mod activation;
 pub use activation::*;
 pub fn model_switch_request_for_provider_id(
     provider_id: Option<&str>,
-    _provider_name: &str,
+    provider_name: &str,
     model: &str,
 ) -> String {
     match normalized_auth_provider_id(provider_id) {
@@ -1148,6 +1148,9 @@ pub fn model_switch_request_for_provider_id(
         Some("openai") => format!("openai-oauth:{}", model),
         Some("openai-api") => format!("openai-api:{}", model),
         Some("openrouter") => format!("openrouter:{}", model),
+        // A relay also offers the same model on native credentials. Do not
+        // turn a subscription login into a bare switch on the current one.
+        Some("jcode") if provider_name == "serverless" => format!("jcode:{model}"),
         Some("jcode") => model.to_string(),
         Some("grok-build") => crate::provider::grok_build_model_spec(model),
         Some("bedrock") => format!("bedrock:{}", model),
