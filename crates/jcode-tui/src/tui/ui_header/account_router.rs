@@ -116,9 +116,13 @@ fn cached_inventory() -> Arc<Inventory> {
     if let Some(inventory) = TEST_INVENTORY.lock().unwrap().clone() {
         return inventory;
     }
+    read_inventory(CACHE.get_or_init(Default::default))
+}
+
+fn read_inventory(cache: &'static Mutex<InventoryCache>) -> Arc<Inventory> {
     static EMPTY: OnceLock<Arc<Inventory>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let Ok(mut state) = cache.try_lock() else {
+    // Held only to swap values, never while accounts load.
+    let Ok(mut state) = cache.lock() else {
         return Arc::clone(EMPTY.get_or_init(Default::default));
     };
     let inventory = state.snapshot();

@@ -348,6 +348,27 @@ fn snapshot_fixture() -> Inventory {
 }
 
 #[test]
+fn a_locked_inventory_cache_is_waited_for() {
+    // `refreshing` keeps the read from starting a worker that loads real logins.
+    let cache: &'static Mutex<InventoryCache> = Box::leak(Box::new(Mutex::new(InventoryCache {
+        inventory: Arc::new(snapshot_fixture()),
+        refreshing: true,
+        ..Default::default()
+    })));
+    let held = cache.lock().unwrap();
+    let (started, reading) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        read_inventory(cache)
+    });
+    reading.recv().unwrap();
+    // Too short a wait can only hide a failure, never cause one.
+    std::thread::sleep(Duration::from_millis(50));
+    drop(held);
+    assert_eq!(reader.join().unwrap().logins.len(), 1);
+}
+
+#[test]
 fn monthly_key_cap_is_only_on_the_local_openai_key_row() {
     let mut inventory = snapshot_fixture();
     inventory
