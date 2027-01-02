@@ -213,6 +213,24 @@ fn concatenated_json_with_embedded_data_prefix_keeps_both_deltas() {
     assert_eq!(drain_text(&mut stream), "hello world");
 }
 
+/// Issue #2909: complete objects recovered from one event are handled first,
+/// and the cut-off object is joined with the next server event, not with them.
+#[test]
+fn concatenated_json_before_a_split_object_keeps_every_delta() {
+    let mut stream = test_stream();
+    stream.buffer = concat!(
+        r#"data: {"choices":[{"delta":{"content":"one "}}]}"#,
+        r#"{"choices":[{"delta":{"content":"two "}}]}"#,
+        r#"{"choices":[{"delta":{"content":"thr"#,
+        "\n\n",
+        r#"data: ee"}}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    )
+    .to_string();
+
+    assert_eq!(drain_text(&mut stream), "one two three");
+}
+
 #[test]
 fn object_split_across_two_events_is_rejoined() {
     let mut stream = test_stream();
