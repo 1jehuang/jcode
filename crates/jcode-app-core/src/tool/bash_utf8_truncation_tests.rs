@@ -67,6 +67,9 @@ fn build_shell_command_uses_disk_backed_scratch_directory() {
     // Keep JCODE_HOME stable until the final directory assertion. Running
     // synchronously avoids holding the environment MutexGuard across await.
     let _env_lock = crate::storage::lock_test_env();
+    // A hosted worker fixture restoring an absent TMPDIR leaves an explicit
+    // removal in the process overlay. Child scratch settings must still win.
+    let _tmp = jcode_env::EnvVarGuard::remove("TMPDIR");
     let expected = super::tool_scratch_dir().expect("jcode scratch directory");
     let output = build_shell_command("printf '%s\\n%s\\n' \"$TMPDIR\" \"$JCODE_SCRATCH_DIR\"")
         .as_std_mut()
@@ -78,4 +81,9 @@ fn build_shell_command_uses_disk_backed_scratch_directory() {
     let expected = expected.to_string_lossy().into_owned();
     assert_eq!(paths, vec![expected.as_str(), expected.as_str()]);
     assert!(std::path::Path::new(&expected).is_dir());
+    let detached = super::build_detached_shell_wrapper(":");
+    for key in ["TMPDIR", "JCODE_SCRATCH_DIR"] {
+        let value = detached.get_envs().find(|(k, _)| *k == key).unwrap().1;
+        assert_eq!(value, Some(std::ffi::OsStr::new(&expected)));
+    }
 }

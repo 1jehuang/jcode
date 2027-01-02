@@ -32,7 +32,8 @@ const OPENAI_API_KEY_SCOPE_PREFIX: &str = "api-key::";
 /// landed last overwrite the other, and switching to a model that only one
 /// route offers failed with "Unsupported OpenAI model" until the other route
 /// refreshed again. API keys are fingerprinted so changing keys cannot reuse
-/// another key's availability; the key itself never becomes a cache key.
+/// another key's availability. A custom Responses endpoint can use the very
+/// same key, so it needs a separate snapshot as well.
 pub fn openai_catalog_scope_for_credential(is_chatgpt_mode: bool, access_token: &str) -> String {
     if is_chatgpt_mode {
         current_openai_account_scope()
@@ -43,8 +44,19 @@ pub fn openai_catalog_scope_for_credential(is_chatgpt_mode: bool, access_token: 
 
 pub(super) fn openai_api_key_catalog_scope(api_key: &str) -> String {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(api_key.trim().as_bytes()));
-    format!("{OPENAI_API_KEY_SCOPE_PREFIX}{}", &digest[..16])
+    let base = crate::provider::openai::resolve_api_base();
+    let key = format!("{:x}", Sha256::digest(api_key.trim().as_bytes()));
+    if base == crate::provider_catalog::OPENAI_NATIVE_OPENAI_COMPAT_PROFILE.api_base {
+        // Keep first-party snapshots compatible with existing installations.
+        format!("{OPENAI_API_KEY_SCOPE_PREFIX}{}", &key[..16])
+    } else {
+        let endpoint = format!("{:x}", Sha256::digest(base.as_bytes()));
+        format!(
+            "{OPENAI_API_KEY_SCOPE_PREFIX}{}::{}",
+            &key[..16],
+            &endpoint[..16]
+        )
+    }
 }
 
 pub(super) fn is_openai_api_key_catalog_scope(scope: &str) -> bool {
@@ -341,9 +353,13 @@ pub fn cached_openai_model_ids_for_scope(scope: &str) -> Option<Vec<String>> {
     live_catalog_model_ids(&OPENAI_MODEL_CATALOG_SERVICE, scope)
         .or_else(|| load_openai_catalog_from_disk(scope))
         .or_else(|| {
-            is_openai_api_key_catalog_scope(scope)
-                .then(openai_api_profile_cached_model_ids)
-                .flatten()
+            // The shared API profile only advertises the configured platform
+            // key, not a different saved key or a proxied Responses endpoint.
+            (is_openai_api_key_catalog_scope(scope)
+                && !scope[OPENAI_API_KEY_SCOPE_PREFIX.len()..].contains("::")
+                && configured_openai_api_key_catalog_scope().as_deref() == Some(scope))
+            .then(openai_api_profile_cached_model_ids)
+            .flatten()
         })
 }
 

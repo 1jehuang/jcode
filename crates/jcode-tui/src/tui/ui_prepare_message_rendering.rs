@@ -1,6 +1,50 @@
 //! Prepared message rendering.
 
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
+
+fn provider_block(msg: &DisplayMessage) -> Option<ProviderBlock> {
+    if let Some(title) = msg.title.as_deref() {
+        return ProviderBlock::from_detail(title);
+    }
+    // History can predate the display summary. Only inspect error rows and
+    // the daemon's explicit guardrail notice, never user, model or tool text.
+    match msg.role.as_str() {
+        "error" => ProviderBlock::from_error(&msg.content),
+        "system" => ProviderBlock::from_error(msg.content.strip_prefix("[guardrail] ")?),
+        _ => None,
+    }
+}
+
+fn push_provider_block(
+    acc: &mut BodyAcc,
+    msg: &DisplayMessage,
+    block: ProviderBlock,
+    width: u16,
+    centered: bool,
+) {
+    let align = default_message_alignment("error", centered);
+    let pad = if centered { "" } else { "  " };
+    let heading = Line::from(Span::styled(
+        format!("{pad}{} {}", ProviderBlock::SYMBOL, ProviderBlock::TITLE),
+        Style::default()
+            .fg(jcode_tui_style::theme::warning_color())
+            .bold(),
+    ));
+    // Match wrap_lines_with_map's reserved last cell. Keep the heading on
+    // one row while the explanation wraps just like ordinary chat prose.
+    let heading = truncate_line_with_ellipsis_to_width(&heading, width.saturating_sub(1).into());
+    let start = acc.lines.len();
+    acc.push_auto(heading.alignment(align));
+    acc.push_auto(Line::from(vec![Span::raw(pad), Span::raw(block.detail())]).alignment(align));
+    let original = msg
+        .content
+        .strip_prefix("[guardrail] ")
+        .unwrap_or(&msg.content);
+    if let Some(target) = error_copy_target(original, acc.lines.len() - start) {
+        acc.copy_targets.push(offset_copy_target(target, start));
+    }
+}
 
 /// Render a single transcript message into `acc`. This is the one canonical
 /// per-message renderer; the full and incremental body builders both call it so
@@ -47,6 +91,9 @@ pub(super) fn render_message_into(
     }
 
     match role {
+        "error" | "system" if let Some(block) = provider_block(msg) => {
+            push_provider_block(acc, msg, block, width, centered);
+        }
         "user" => {
             acc.prompt_num += 1;
             let config = &crate::config::config().jarvis;
@@ -55,7 +102,7 @@ pub(super) fn render_message_into(
             } else {
                 msg.user_row_text(config.show_raw_requests)
             };
-            acc.user_prompt_texts.push(visible.to_string());
+            acc.user_prompt_texts.push(Arc::from(visible.as_ref()));
             let distance = ctx.total_prompts + ctx.pending_count + 1 - acc.prompt_num;
             let num_color = rainbow_prompt_color(distance);
             let displayed_prompt_num = acc.prompt_num + ctx.prompt_number_offset;
@@ -125,8 +172,12 @@ pub(super) fn render_message_into(
                 // tool-summary lines (idx >= content_line_count) and any line
                 // the mapping could not cover fall back to self-raws via
                 // `push_auto`, keeping `raw_plain_lines` message-contiguous.
-                acc.raw_plain_lines
-                    .extend(logical_plain_lines.iter().cloned());
+                match Arc::try_unwrap(aux) {
+                    Ok(data) => acc.raw_plain_lines.extend(data.logical_plain_lines),
+                    Err(shared) => acc
+                        .raw_plain_lines
+                        .extend(shared.logical_plain_lines.iter().cloned()),
+                }
                 for (idx, line) in cached.into_iter().enumerate() {
                     let line = align_if_unset(line, align);
                     if let Some(map) = maps.get(idx).copied() {
@@ -161,7 +212,7 @@ pub(super) fn render_message_into(
             };
             let raw_line = acc.raw_plain_lines.len();
             acc.raw_plain_lines.push(content.clone());
-            let raw_width = unicode_width::UnicodeWidthStr::width(content.as_str());
+            let raw_width = ui::line_display_width(&content);
             let prefix_width = if centered {
                 0
             } else {
@@ -335,7 +386,7 @@ pub(super) fn render_message_into(
                 let plain = ui::line_plain_text(&line);
                 let (semantic, prefix_width) = semantic_swarm_line_text(plain.as_str());
                 let raw_line = acc.raw_plain_lines.len();
-                let raw_width = unicode_width::UnicodeWidthStr::width(semantic.as_str());
+                let raw_width = ui::line_display_width(&semantic);
                 acc.raw_plain_lines.push(semantic);
                 acc.lines.push(line);
                 acc.line_raw_overrides.push(Some(WrappedLineMap {
@@ -420,7 +471,7 @@ pub(super) fn render_message_into(
             for (index, text) in msg.content.lines().enumerate() {
                 let raw_line = acc.raw_plain_lines.len();
                 acc.raw_plain_lines.push(text.to_string());
-                let raw_width = unicode_width::UnicodeWidthStr::width(text);
+                let raw_width = ui::line_display_width(text);
                 acc.lines.push(
                     Line::from(vec![
                         Span::styled(

@@ -10,6 +10,12 @@ use crate::{build, tui::RunResult, update};
 fn reexec_command(exe: &std::path::Path) -> ProcessCommand {
     let mut cmd = jcode_env::command(exe);
     cmd.arg(crate::serverless_client::reexec_runtime_arg());
+    let socket = crate::server::socket_path();
+    if crate::serverless_client::daemon_pool::selected(&socket) {
+        // Resume the same session on the same relay, even if login defaults
+        // or the gateway's initial provider have since changed.
+        cmd.arg("--socket").arg(socket);
+    }
     cmd
 }
 
@@ -61,13 +67,22 @@ const LOCAL_RESUME_ENV: &str = "JCODE_LOCAL_RESUME";
 /// Only the replacement client can consume the draft. Do not pass an
 /// auto-continuation instruction to the daemon, its tools or a later launch.
 pub(super) fn take_local_resume(session: Option<&str>, local: bool) -> Option<u32> {
-    let marker = jcode_env::var(LOCAL_RESUME_ENV).ok()?;
+    let marker = jcode_env::var_os(LOCAL_RESUME_ENV)?;
     crate::env::remove_var(LOCAL_RESUME_ENV);
-    let (owner, target) = marker.split_once(':')?;
+    let Some((owner, target)) = marker.to_str().and_then(|s| s.split_once(':')) else {
+        crate::logging::warn("Invalid local resume marker. Skipping continuation.");
+        return None;
+    };
     if !local || target.is_empty() || Some(target) != session {
         return None;
     }
-    owner.parse().ok().filter(|pid| *pid != 0)
+    match owner.parse::<std::num::NonZeroU32>() {
+        Ok(pid) => Some(pid.get()),
+        Err(err) => {
+            crate::logging::warn(&format!("Invalid local resume owner PID: {err}"));
+            None
+        }
+    }
 }
 
 fn restart_command(
@@ -133,7 +148,6 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
             cmd.arg("--resume")
                 .arg(session_id)
                 .args(crate::tui::jarvis::reexec_args())
-                .arg("--no-update")
                 .env_remove("JCODE_MIGRATE_BINARY")
                 .current_dir(cwd);
             let err = crate::platform::replace_process(&mut cmd);
@@ -251,7 +265,6 @@ pub fn hot_update(session_id: &str) -> Result<()> {
                     cmd.arg("--resume")
                         .arg(session_id)
                         .args(crate::tui::jarvis::reexec_args())
-                        .arg("--no-update")
                         .current_dir(&cwd);
                     let err = crate::platform::replace_process(&mut cmd);
                     return Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err));
@@ -291,7 +304,6 @@ pub fn hot_update(session_id: &str) -> Result<()> {
     cmd.arg("--resume")
         .arg(session_id)
         .args(crate::tui::jarvis::reexec_args())
-        .arg("--no-update")
         .current_dir(&cwd);
     let err = crate::platform::replace_process(&mut cmd);
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
@@ -466,7 +478,11 @@ pub fn run_auto_update() -> Result<()> {
         .filter(|arg| arg != "--serverless" && arg != "--no-serverless")
         .collect();
 
-    let err = crate::platform::replace_process(reexec_command(&exe).args(&args).arg("--no-update"));
+    let err = crate::platform::replace_process(
+        reexec_command(&exe)
+            .args(&args)
+            .env("JCODE_SKIP_STARTUP_UPDATE_ONCE", "1"),
+    );
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",
@@ -675,12 +691,32 @@ mod tests {
             ("42:session_test", false, None),
             ("42:other", true, None),
             ("0:session_test", true, None),
+            ("invalid:session_test", true, None),
+            ("4294967296:session_test", true, None),
             ("session_test", true, None),
         ] {
             let _marker = jcode_env::EnvVarGuard::set(LOCAL_RESUME_ENV, marker);
             assert_eq!(take_local_resume(Some("session_test"), local), expected);
             assert!(jcode_env::var_os(LOCAL_RESUME_ENV).is_none());
             assert!(take_local_resume(Some("session_test"), true).is_none());
+        }
+    }
+
+    #[test]
+    fn pooled_restart_pins_the_same_socket_unless_switching_to_local() {
+        let _lock = crate::storage::lock_test_env();
+        let path = "/tmp/jcode-sl-0123456789abcdef0123456789abcdef.sock";
+        let _runtime = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_RUNTIME", "serverless");
+        let _pool = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_POOL_SOCKET", path);
+        let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", path);
+        for (mode, retained) in [(RestartMode::Preserve, true), (RestartMode::Local, false)] {
+            let cmd = restart_command(std::path::Path::new("jcode"), "session_test", mode, false);
+            let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+            assert_eq!(
+                args.windows(2).any(|pair| pair == ["--socket", path]),
+                retained
+            );
+            assert_eq!(args.contains(&"--serverless"), retained);
         }
     }
 

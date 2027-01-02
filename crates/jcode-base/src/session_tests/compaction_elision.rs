@@ -27,6 +27,10 @@ fn stripped_metadata_save_preserves_authoritative_compaction() -> anyhow::Result
     let mut remote = Session::load(id)?;
     remote.strip_transcript_for_remote_client();
     assert!(remote.compaction.is_none());
+    assert_eq!(remote.messages.capacity(), 0);
+    assert_eq!(remote.env_snapshots.capacity(), 0);
+    assert_eq!(remote.memory_injections.capacity(), 0);
+    assert_eq!(remote.replay_events.capacity(), 0);
     remote.save()?;
 
     let restored = Session::load(id)?;

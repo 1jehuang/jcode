@@ -1,7 +1,60 @@
 use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
-fn on_cli_parser_stack(check: fn()) {
+#[test]
+fn terminal_launch_uses_the_same_options_as_full_dispatch() {
+    for argv in [
+        &["jcode"][..],
+        &["jcode", "--serverless", "--resume", "--no-update"],
+        &["jcode", "--no-serverless", "--model", "run", "-C", "cloud"],
+        &[
+            "jcode",
+            "--socket",
+            "x.sock",
+            "--no-selfdev",
+            "--fresh-spawn",
+        ],
+        &[
+            "jcode",
+            "-p",
+            "claude",
+            "--resume",
+            "session_x",
+            "--tools=read,bash",
+        ],
+        &[
+            "jcode",
+            "--mcp-tools",
+            "auto",
+            "--mcp-tools-token-threshold",
+            "42",
+        ],
+    ] {
+        let fast = Args::terminal_from(argv).expect("terminal launch");
+        let full = Args::try_parse_from(argv).unwrap();
+        assert!(fast.command.is_none());
+        assert_eq!(format!("{fast:?}"), format!("{full:?}"), "{argv:?}");
+    }
+}
+
+#[test]
+fn terminal_parser_falls_back_for_subcommands_help_and_errors() {
+    for argv in [
+        &["jcode", "run", "hello"][..],
+        &["jcode", "--serverless", "run", "hello"],
+        &["jcode", "--no-update", "serve", "--temporary-server"],
+        &["jcode", "--help"],
+        &["jcode", "--version"],
+        &["jcode", "--serverless", "--no-serverless"],
+        &["jcode", "--model"],
+        &["jcode", "--unknown-option"],
+    ] {
+        assert!(Args::terminal_from(argv).is_none(), "{argv:?}");
+    }
+}
+
+// Debug clap parsing can exhaust libtest's default stack before an assertion runs.
+pub(super) fn on_cli_parser_stack(check: fn()) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(check)
@@ -9,6 +62,9 @@ fn on_cli_parser_stack(check: fn()) {
         .join()
         .unwrap();
 }
+
+#[path = "tests/menubar.rs"]
+mod menubar;
 
 #[test]
 fn jarvis_is_explicitly_opt_in_and_supports_resume() {
@@ -223,67 +279,7 @@ fn native_ssh_attach_arguments_parse_and_do_not_steal_local_socket() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn native_server_stdio_preserves_socket_override() {
-    let args =
-        Args::try_parse_from(["jcode", "--socket", "/run/native.sock", "server", "stdio"]).unwrap();
-    assert_eq!(args.socket.as_deref(), Some("/run/native.sock"));
-    assert!(matches!(
-        args.command,
-        Some(Command::Server {
-            action: ServerCommand::Stdio
-        })
-    ));
-}
-
-#[test]
-fn server_start_and_internal_keepalive_parse() {
-    let args = Args::try_parse_from(["jcode", "server", "start", "--json"])
-        .expect("server start should parse");
-    assert!(matches!(
-        args.command,
-        Some(Command::Server {
-            action: ServerCommand::Start { json: true }
-        })
-    ));
-
-    let keepalive = Args::try_parse_from(["jcode", "server", "keepalive"])
-        .expect("internal server keepalive should parse");
-    assert!(matches!(
-        keepalive.command,
-        Some(Command::Server {
-            action: ServerCommand::Keepalive
-        })
-    ));
-}
-
-#[test]
-fn server_promote_parses_default_and_explicit_version() {
-    let current = Args::try_parse_from(["jcode", "server", "promote", "--json"])
-        .expect("server promote should default to current");
-    assert!(matches!(
-        current.command,
-        Some(Command::Server {
-            action: ServerCommand::Promote {
-                version: None,
-                json: true,
-            }
-        })
-    ));
-
-    let explicit = Args::try_parse_from(["jcode", "server", "promote", "abc1234-dirty-deadbeef"])
-        .expect("server promote should accept an installed version label");
-    assert!(matches!(
-        explicit.command,
-        Some(Command::Server {
-            action: ServerCommand::Promote {
-                version: Some(ref version),
-                json: false,
-            }
-        }) if version == "abc1234-dirty-deadbeef"
-    ));
-}
+mod server_commands;
 
 #[test]
 fn telemetry_subcommands_parse() {

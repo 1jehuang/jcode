@@ -136,6 +136,11 @@ async fn idle_soft_interrupt_without_client_id_is_picked_up_before_cancel() {
 }
 
 #[tokio::test]
+async fn idle_soft_interrupt_with_client_id_is_visible_to_peer_once() {
+    sdk_socket_cancel_workflow(false, true, true, false, true, false).await;
+}
+
+#[tokio::test]
 async fn catalog_failure_preserves_remote_socket_owner_and_next_turn() {
     sdk_socket_cancel_workflow(false, true, true, false, false, true).await;
 }
@@ -187,7 +192,6 @@ async fn sdk_socket_cancel_workflow(
     let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
     let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (swarm_event_tx, _) = broadcast::channel(8);
-    let (_global_event_tx, _) = broadcast::channel(8);
     let global_is_processing = Arc::new(RwLock::new(false));
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
@@ -198,7 +202,6 @@ async fn sdk_socket_cancel_workflow(
         let server_task = tokio::spawn(handle_client(
             server_stream,
             Arc::clone(&sessions),
-            _global_event_tx.clone(),
             provider_template.clone(),
             global_is_processing.clone(),
             global_session_id.clone(),
@@ -397,11 +400,12 @@ async fn sdk_socket_cancel_workflow(
             matches!(event, ServerEvent::Done { id: 1 })
         })
         .await;
-        send(
-            &mut client_writer,
-            json!({"type":if idle_soft_interrupt { "soft_interrupt" } else { "message" },"id":2,"content":"one shared turn", "jarvis_voice":idle_soft_interrupt}),
-        )
-        .await;
+        let voice = idle_soft_interrupt && cancel_first;
+        let mut prompt = json!({"type":if idle_soft_interrupt { "soft_interrupt" } else { "message" },"id":2,"content":"one shared turn", "jarvis_voice":voice});
+        if idle_soft_interrupt && !voice {
+            prompt["client_id"] = json!("desktop-steer");
+        }
+        send(&mut client_writer, prompt).await;
         tokio::time::timeout(
             Duration::from_secs(5),
             terminal_provider.first_started.notified(),
@@ -409,11 +413,13 @@ async fn sdk_socket_cancel_workflow(
         .await
         .unwrap();
         if idle_soft_interrupt {
-            until(&mut client_reader, |event| {
+            let pickup = |event: &ServerEvent| {
                 matches!(event, ServerEvent::SoftInterruptInjected { content, point, client_ids, display_role, .. }
-                    if display_role.as_deref() == Some("jarvis_user") && content == "one shared turn" && point == "turn_start" && client_ids.is_empty())
-            })
-            .await;
+                    if display_role.as_deref() == voice.then_some("jarvis_user") && content == "one shared turn" && point == "turn_start"
+                    && if voice { client_ids.is_empty() } else { client_ids == &["desktop-steer"] })
+            };
+            until(&mut client_reader, pickup).await;
+            until(&mut legacy_reader, pickup).await;
         }
         if cancel_first {
             send(&mut client_writer, json!({"type":"cancel","id":3})).await;
@@ -428,6 +434,7 @@ async fn sdk_socket_cancel_workflow(
                 let mut line = String::new();
                 assert!(client_reader.read_line(&mut line).await.unwrap() > 0);
                 let event: ServerEvent = serde_json::from_str(&line).unwrap();
+                assert!(!matches!(&event, ServerEvent::SoftInterruptInjected { point, .. } if point == "turn_start"));
                 match event {
                     ServerEvent::TurnStarted { identity } => {
                         assert!(active.replace(identity).is_none());
@@ -495,6 +502,7 @@ async fn sdk_socket_cancel_workflow(
         let legacy_text = std::cell::Cell::new(false);
         if !cancel_first {
             until(&mut legacy_reader, |event| {
+                assert!(!matches!(event, ServerEvent::SoftInterruptInjected { point, .. } if point == "turn_start"));
                 assert!(
                     !matches!(
                         event,
@@ -539,6 +547,28 @@ async fn sdk_socket_cancel_workflow(
         )
         .await
         .unwrap();
+        // Mobile Info is passive even while the model holds the agent. This
+        // test provider has no displayable identity or price to invent.
+        let session_id = sessions.read().await.keys().next().unwrap().clone();
+        send(
+            &mut client_writer,
+            json!({"type":"runtime_command","id":103,"command":"info","args":["mobile_session"]}),
+        )
+        .await;
+        let result = until(&mut client_reader, |e| {
+            matches!(
+                e,
+                ServerEvent::RuntimeCommandResult { id: 103, .. }
+                    | ServerEvent::Error { id: 103, .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(&result, ServerEvent::RuntimeCommandResult { command, data, .. }
+            if command == "info" && *data == json!({"mobile_session":true,"session_id":session_id,"runtime":"local"})),
+            "{result:?}"
+        );
+        assert_eq!(terminal_provider.calls.load(Ordering::SeqCst), 1);
         // Park the actor inside GetState, independently of the processing task
         // and event fanout. Its Ack proves it has already selected this request.
         let sessions_guard = sessions.write_for_test().await;

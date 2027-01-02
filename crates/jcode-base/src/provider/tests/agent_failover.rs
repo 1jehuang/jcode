@@ -195,7 +195,10 @@ fn automatic_reset_route_guard_respects_pool_cooldown_and_override() {
         assert!(guard().is_none(), "explicit reset-first override wins");
         config.provider.auto_reset_before_priority = Some(4);
         config.save().unwrap();
-        agent_failover_catalog(&provider, vec![build_openai_api_key_route("gpt-5.4", true, "")]);
+        agent_failover_catalog(
+            &provider,
+            vec![build_openai_api_key_route("gpt-5.4", true, "")],
+        );
         for (priority, route_first) in [(3, true), (4, false), (5, false)] {
             pool.set_priority("openai-api", priority);
             pool.save().unwrap();
@@ -495,23 +498,36 @@ fn agent_failover_media_only_catalog_and_countdown_targets_are_rejected() {
 }
 
 #[test]
+fn agent_failover_ranks_general_named_profiles_below_the_bundled_maximum() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _guard = rt.enter();
+        let provider = agent_failover_fixture(&["gpt-6.1-terra", "gpt-6.2-aurora", "gpt-7-mini"]);
+        assert_eq!(
+            agent_failover_target(&provider, 128, "401 unauthorized"),
+            Some("openai-api:gpt-6.2-aurora".into())
+        );
+    });
+}
+
+#[test]
 fn agent_failover_unranked_models_have_no_catalog_or_context_tiebreak_fallback() {
     with_clean_provider_test_env(|| {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         for models in [
-            ["gpt-6.1-terra", "gpt-6.1-luna"],
-            ["gpt-6.1-luna", "gpt-6.1-terra"],
+            ["gpt-6.1-terra-mini", "gpt-6.1-luna-mini"],
+            ["gpt-6.1-luna-mini", "gpt-6.1-terra-mini"],
         ] {
             let provider = agent_failover_fixture(&models);
             assert_eq!(
                 agent_failover_target(&provider, 128, "401 unauthorized"),
                 None
             );
-            agent_failover_set_default_model("openai-api:gpt-6.1-terra").unwrap();
+            agent_failover_set_default_model("openai-api:gpt-6.1-terra-mini").unwrap();
             assert_eq!(
                 agent_failover_target(&provider, 128, "401 unauthorized"),
-                Some("openai-api:gpt-6.1-terra".into()),
+                Some("openai-api:gpt-6.1-terra-mini".into()),
                 "an explicitly configured eligible new GPT variant is supported"
             );
             agent_failover_set_default_model("").unwrap();
@@ -669,6 +685,7 @@ fn agent_failover_configured_account_pin_matches_only_exact_target_login() {
 #[test]
 fn agent_failover_bedrock_without_tools_is_rejected_at_countdown_recheck() {
     with_clean_provider_test_env(|| {
+        let _region = jcode_env::EnvVarGuard::set("JCODE_BEDROCK_REGION", "us-east-1");
         crate::auth::account_pool::AccountPool {
             members: vec!["bedrock".into()],
             excluded: vec![],
@@ -676,7 +693,12 @@ fn agent_failover_bedrock_without_tools_is_rejected_at_countdown_recheck() {
         }
         .save()
         .unwrap();
-        for model in ["meta.llama3-1-405b-instruct", "mistral.mistral-large"] {
+        for model in [
+            "meta.llama3-1-405b-instruct",
+            "mistral.mistral-large",
+            "global.anthropic.claude-opus-5-6",
+            "eu.anthropic.claude-opus-5-5",
+        ] {
             assert!(!MultiProvider::is_failover_route_pool_approved(&format!(
                 "bedrock:{model}"
             )));

@@ -1,5 +1,4 @@
 use crate::agent::Agent;
-use crate::protocol::ServerEvent;
 use crate::provider::Provider;
 use crate::server::{
     SessionInterruptQueues, SwarmMember, VersionedPlan, broadcast_swarm_status,
@@ -41,7 +40,7 @@ pub(super) async fn create_headless_session(
     command: &str,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+    _swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
     _swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     soft_interrupt_queues: &SessionInterruptQueues,
     selfdev_requested: bool,
@@ -53,7 +52,6 @@ pub(super) async fn create_headless_session(
 ) -> Result<String> {
     let _runtime_activity = crate::runtime_activity::global().try_enter()?;
     let memory_enabled = crate::config::config().features.memory;
-    let swarm_enabled = crate::config::config().features.swarm;
 
     let working_dir = if let Some(path_str) = command.strip_prefix("create_session:") {
         let path_str = path_str.trim();
@@ -195,6 +193,39 @@ pub(super) async fn create_headless_session(
         }
     }
 
+    let (swarm_id, friendly_name) = register_headless_session(
+        sessions,
+        swarm_members,
+        swarms_by_id,
+        soft_interrupt_queues,
+        new_agent,
+        working_dir.clone(),
+        report_back_to_session_id,
+    )
+    .await?;
+    Ok(serde_json::json!({
+        "session_id": client_session_id,
+        "working_dir": working_dir,
+        "swarm_id": swarm_id,
+        "friendly_name": friendly_name,
+        "is_canary": selfdev_requested,
+    })
+    .to_string())
+}
+
+/// Publish a ready agent without attaching a window, taking focus, or
+/// starting a turn. Only spawned workers report back to another session.
+pub(super) async fn register_headless_session(
+    sessions: &SessionAgents,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    soft_interrupt_queues: &SessionInterruptQueues,
+    new_agent: Agent,
+    working_dir: Option<std::path::PathBuf>,
+    report_back_to_session_id: Option<String>,
+) -> Result<(Option<String>, String)> {
+    let client_session_id = new_agent.session_id().to_owned();
+    let swarm_enabled = crate::config::config().features.swarm;
     let agent = Arc::new(Mutex::new(new_agent));
     sessions
         .register_new(client_session_id.clone(), Arc::clone(&agent))
@@ -251,13 +282,6 @@ pub(super) async fn create_headless_session(
         .map(|s| s.to_string())
         .unwrap_or_else(|| client_session_id[..8.min(client_session_id.len())].to_string());
 
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<ServerEvent>();
-    tokio::spawn(async move {
-        while event_rx.recv().await.is_some() {
-            // Drain events to keep channel alive
-        }
-    });
-
     {
         let now = Instant::now();
         let mut members = swarm_members.write().await;
@@ -265,9 +289,9 @@ pub(super) async fn create_headless_session(
             client_session_id.clone(),
             SwarmMember {
                 session_id: client_session_id.clone(),
-                event_tx: event_tx.clone(),
+                event_tx: sessions.headless_event_sink(),
                 event_txs: HashMap::new(),
-                working_dir: working_dir.clone(),
+                working_dir,
                 swarm_id: swarm_id.clone(),
                 swarm_enabled,
                 status: "ready".to_string(),
@@ -305,15 +329,6 @@ pub(super) async fn create_headless_session(
     }
 
     // Headless sessions never auto-claim coordinator; only TUI-connected sessions do.
-    let is_new_coordinator = false;
-    let _ = swarm_coordinators;
-    if is_new_coordinator {
-        let mut members = swarm_members.write().await;
-        if let Some(m) = members.get_mut(&client_session_id) {
-            m.role = "coordinator".to_string();
-        }
-    }
-
     if let Some(ref id) = swarm_id {
         broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
     }
@@ -332,14 +347,7 @@ pub(super) async fn create_headless_session(
         ),
     );
 
-    Ok(serde_json::json!({
-        "session_id": client_session_id,
-        "working_dir": working_dir,
-        "swarm_id": swarm_id,
-        "friendly_name": friendly_name,
-        "is_canary": selfdev_requested,
-    })
-    .to_string())
+    Ok((swarm_id, friendly_name))
 }
 
 /// Whether a resolved provider model satisfies a requested model id.

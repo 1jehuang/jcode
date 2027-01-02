@@ -8,6 +8,9 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod recorded_spend;
+pub use recorded_spend::LiveCoverageRecordedSpend;
+
 const SCHEMA_VERSION: u32 = 2;
 const DEFAULT_RETEST_DAYS: i64 = 14;
 const LEDGER_ENV: &str = "JCODE_LIVE_TEST_LEDGER";
@@ -746,8 +749,8 @@ pub struct LiveVerificationCoverageEntry {
     pub checkpoint_statuses: BTreeMap<String, LiveVerificationStageStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stage_statuses: Vec<String>,
-    /// Token/cost spend recorded for this run (from the producing command's
-    /// `spend` metadata). Present for billable runs (e.g. provider-doctor full).
+    /// Run-level `spend` metadata, including zero-call doctor runs. Keep it
+    /// verbatim so updating the snapshot does not strip new provider fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<Value>,
 }
@@ -857,8 +860,8 @@ pub struct LiveProviderModelCoverageSummary {
     pub known_provider_ids_without_live_model_coverage: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issue_driven_targets: Vec<IssueDrivenLiveProviderTargetSummary>,
-    /// Cumulative token/cost spend recorded across all billable runs in the
-    /// ledger (e.g. provider-doctor full-tier runs).
+    /// Known subtotals from the current deduplicated coverage snapshot, not
+    /// lifetime usage across every event ever appended to the ledger.
     #[serde(default)]
     pub recorded_spend: LiveCoverageRecordedSpend,
     /// Full monitoring roster: every provider jcode knows about (OpenAI-compatible
@@ -891,37 +894,6 @@ pub struct ProviderMonitorEntry {
     pub observed_pairs: usize,
     /// Coarse status string for at-a-glance scanning.
     pub status: String,
-}
-
-/// Cumulative spend aggregated from per-run `spend` metadata in the ledger.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct LiveCoverageRecordedSpend {
-    /// Number of ledger entries that carried spend data.
-    pub runs_with_spend: usize,
-    pub billable_calls: u64,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub total_tokens: u64,
-    /// Sum of provider-reported costs (USD), when any run reported one.
-    pub reported_cost_usd: Option<f64>,
-}
-
-impl LiveCoverageRecordedSpend {
-    fn accumulate(&mut self, spend: &Value) {
-        self.runs_with_spend += 1;
-        let read = |key: &str| spend.get(key).and_then(Value::as_u64).unwrap_or(0);
-        self.billable_calls += read("billable_calls");
-        self.prompt_tokens += read("prompt_tokens");
-        self.completion_tokens += read("completion_tokens");
-        self.total_tokens += read("total_tokens");
-        if let Some(cost) = spend.get("reported_cost_usd").and_then(Value::as_f64) {
-            *self.reported_cost_usd.get_or_insert(0.0) += cost;
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.runs_with_spend == 0
-    }
 }
 
 fn update_coverage(event: &LiveVerificationEvent, path: &Path) -> Result<()> {
@@ -1036,8 +1008,8 @@ pub fn format_provider_test_coverage_report(
     let model_norm = normalize_provider_test_coverage_key(model_query);
     let mut matches = coverage
         .latest
-        .values()
-        .filter(|entry| {
+        .iter()
+        .filter(|(_, entry)| {
             let entry_provider = normalize_provider_test_coverage_key(&entry.provider_id);
             let entry_label = normalize_provider_test_coverage_key(&entry.provider_label);
             let entry_model = entry
@@ -1049,9 +1021,13 @@ pub fn format_provider_test_coverage_report(
                 && (entry_model == model_norm || model_norm == "*")
         })
         .collect::<Vec<_>>();
-    matches.sort_by_key(|entry| entry.recorded_at);
+    // Spend uses the same snapshot as the strict report. A newer offline run
+    // can be the latest verdict without erasing an observed paid response.
+    let spend_entries = latest_coverage_entries_by_provider_model_test(matches.iter().copied());
+    let recorded_spend = LiveCoverageRecordedSpend::from_entries(spend_entries.into_values());
+    matches.sort_by_key(|(_, entry)| entry.recorded_at);
     let mut latest_by_target = BTreeMap::new();
-    for entry in matches {
+    for (_, entry) in matches {
         let key = (
             normalize_provider_test_coverage_key(&entry.provider_id),
             entry
@@ -1122,6 +1098,7 @@ pub fn format_provider_test_coverage_report(
         if entry.jcode_git_dirty { ", dirty" } else { "" }
     ));
 
+    recorded_spend.append_report(&mut out);
     out.push_str("## Checkpoints\n\n");
     for checkpoint in &expected_checkpoints {
         let status = checkpoint_statuses
@@ -1313,9 +1290,20 @@ pub fn strict_live_provider_model_coverage_summary(
     coverage: &LiveVerificationCoverage,
     coverage_source: impl Into<String>,
 ) -> LiveProviderModelCoverageSummary {
+    let mut summary = summarize_coverage_snapshot(coverage, coverage_source);
+    summary.provider_roster = build_provider_roster(&summary.providers);
+    summary
+}
+
+/// Summarize recorded evidence independently of this install's credentials.
+fn summarize_coverage_snapshot(
+    coverage: &LiveVerificationCoverage,
+    coverage_source: impl Into<String>,
+) -> LiveProviderModelCoverageSummary {
     let mut builders: BTreeMap<(String, String), ProviderModelCoverageBuilder> = BTreeMap::new();
     let mut provider_only_entries = BTreeSet::new();
-    let latest_entries = latest_coverage_entries_by_provider_model_test(coverage);
+    let latest_entries = latest_coverage_entries_by_provider_model_test(&coverage.latest);
+    let recorded_spend = LiveCoverageRecordedSpend::from_entries(latest_entries.values().copied());
 
     for (key, entry) in latest_entries {
         let model = entry.model.as_deref().map(str::trim).unwrap_or("*");
@@ -1430,15 +1418,6 @@ pub fn strict_live_provider_model_coverage_summary(
     let total_provider_model_pairs = covered_pairs.len() + uncovered_pairs.len();
     let covered_provider_model_pairs = covered_pairs.len();
     let issue_driven_targets = issue_driven_target_summaries(&covered_pairs, &uncovered_pairs);
-    let provider_roster = build_provider_roster(&providers);
-
-    // Aggregate recorded spend across the current (deduped) ledger entries.
-    let mut recorded_spend = LiveCoverageRecordedSpend::default();
-    for entry in latest_coverage_entries_by_provider_model_test(coverage).values() {
-        if let Some(spend) = &entry.spend {
-            recorded_spend.accumulate(spend);
-        }
-    }
 
     LiveProviderModelCoverageSummary {
         schema_version: SCHEMA_VERSION,
@@ -1458,13 +1437,13 @@ pub fn strict_live_provider_model_coverage_summary(
         known_provider_ids_without_live_model_coverage,
         issue_driven_targets,
         recorded_spend,
-        provider_roster,
+        provider_roster: Vec::new(),
     }
 }
 
-fn latest_coverage_entries_by_provider_model_test(
-    coverage: &LiveVerificationCoverage,
-) -> BTreeMap<String, &LiveVerificationCoverageEntry> {
+fn latest_coverage_entries_by_provider_model_test<'a>(
+    entries: impl IntoIterator<Item = (&'a String, &'a LiveVerificationCoverageEntry)>,
+) -> BTreeMap<String, &'a LiveVerificationCoverageEntry> {
     /// Coverage entries keyed by (provider identity, model, test name,
     /// expected checkpoints), each holding the latest (coverage key, entry).
     type LatestByTarget<'a> = BTreeMap<
@@ -1472,7 +1451,7 @@ fn latest_coverage_entries_by_provider_model_test(
         (&'a String, &'a LiveVerificationCoverageEntry),
     >;
     let mut latest_by_target_and_checkpoints: LatestByTarget = BTreeMap::new();
-    for (key, entry) in &coverage.latest {
+    for (key, entry) in entries {
         let provider_identity =
             canonical_live_provider_identity(&entry.provider_id, &entry.provider_label);
         let model = entry
@@ -2119,27 +2098,7 @@ pub fn format_strict_live_provider_model_coverage_summary(
         out.push('\n');
     }
 
-    // -- Recorded spend so far. ------------------------------------------------
-    if !summary.recorded_spend.is_empty() {
-        let spend = &summary.recorded_spend;
-        out.push_str("Recorded spend (from billable full-tier runs in this ledger):\n");
-        out.push_str(&format!(
-            "  {} run(s), {} billable API call(s), {} tokens ({} in + {} out)\n",
-            spend.runs_with_spend,
-            spend.billable_calls,
-            spend.total_tokens,
-            spend.prompt_tokens,
-            spend.completion_tokens,
-        ));
-        match spend.reported_cost_usd {
-            Some(cost) => out.push_str(&format!(
-                "  provider-reported cost: ${cost:.6} (only some providers report cost)\n\n"
-            )),
-            None => out.push_str(
-                "  no provider reported a dollar cost; estimate from each provider's token pricing\n\n",
-            ),
-        }
-    }
+    summary.recorded_spend.append_report(&mut out);
 
     // -- Footer: how to act on this report. ------------------------------------
     out.push_str("Next steps:\n");

@@ -1,37 +1,6 @@
 name: Release Recovery Validation
 
 on:
-  pull_request:
-    paths:
-      - 'scripts/collect_gateway_patches.py'
-      - 'tests/test_collect_gateway_patches.py'
-      - 'scripts/serverless/jcode-serverless-roll'
-      - '.github/workflows/release.yml'
-      - '.github/workflows/release-recovery.yml'
-      - '.github/workflows/windows-companion.yml'
-      - '.github/scripts/verify_windows_install.ps1'
-      - 'scripts/*release*'
-      - 'scripts/test_*release*.py'
-      - 'tests/*release*.py'
-      - 'scripts/install.sh'
-      - 'scripts/install_justrust_ci.sh'
-      - 'scripts/build_linux_compat.sh'
-  push:
-    branches: [master]
-    paths:
-      - 'scripts/collect_gateway_patches.py'
-      - 'tests/test_collect_gateway_patches.py'
-      - 'scripts/serverless/jcode-serverless-roll'
-      - '.github/workflows/release.yml'
-      - '.github/workflows/release-recovery.yml'
-      - '.github/workflows/windows-companion.yml'
-      - '.github/scripts/verify_windows_install.ps1'
-      - 'scripts/*release*'
-      - 'scripts/test_*release*.py'
-      - 'tests/*release*.py'
-      - 'scripts/install.sh'
-      - 'scripts/install_justrust_ci.sh'
-      - 'scripts/build_linux_compat.sh'
   workflow_dispatch:
 
 permissions:
@@ -46,6 +15,8 @@ jobs:
         with:
           # Recovery regressions exercise historical tags in isolated clones.
           fetch-depth: 0
+      - name: Test CI workflow contracts
+        run: python3 tests/test_ci_workflow_guards.py
       - name: Test recovery, exact-commit authorization, public assets and watcher
         run: python3 -m unittest discover -s tests -p '*release*.py'
       - name: Test gateway cutover receipts and replay

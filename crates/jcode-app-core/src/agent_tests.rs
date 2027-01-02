@@ -1528,13 +1528,15 @@ fn seed_transient_session_state(agent: &mut Agent) {
         output_tokens: 17,
         cache_read_input_tokens: Some(3),
         cache_creation_input_tokens: Some(5),
+        prompt_tokens: Some(19),
+        pricing: Some(crate::protocol::UsagePricingStatus::Metered { nanos: 7 }),
     };
-    agent.locked_tools = Some(vec![ToolDefinition {
+    agent.locked_tools = Some(Arc::new(vec![ToolDefinition {
         name: "test_tool".to_string(),
         description: "test tool".to_string(),
         input_schema: serde_json::json!({"type": "object"}),
         defer_loading: false,
-    }]);
+    }]));
 }
 
 #[tokio::test]
@@ -2028,8 +2030,8 @@ async fn mcp_exposure_modes_select_eager_or_fixed_definitions() {
     let eager_names: Vec<String> = eager
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
     assert!(eager_names.iter().any(|name| name == "mcp__test__verbose"));
     assert!(!eager_names.iter().any(|name| name == "mcp_search"));
@@ -2040,8 +2042,8 @@ async fn mcp_exposure_modes_select_eager_or_fixed_definitions() {
     let deferred_names: Vec<String> = deferred
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
     assert!(!deferred_names.iter().any(|name| name.starts_with("mcp__")));
     assert!(deferred_names.iter().any(|name| name == "mcp"));
@@ -2059,8 +2061,8 @@ async fn mcp_exposure_modes_select_eager_or_fixed_definitions() {
     let auto_small_names: Vec<String> = auto_small
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
     assert!(
         !auto_small_names
@@ -2073,8 +2075,8 @@ async fn mcp_exposure_modes_select_eager_or_fixed_definitions() {
     let auto_deferred_names: Vec<String> = auto_deferred
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
     assert!(
         !auto_deferred_names
@@ -2085,8 +2087,8 @@ async fn mcp_exposure_modes_select_eager_or_fixed_definitions() {
     let stable_auto_names: Vec<String> = auto_deferred
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
     assert_eq!(auto_deferred_names, stable_auto_names);
     assert!(auto_deferred.mcp_late_register_resolved);
@@ -2104,8 +2106,8 @@ async fn deferred_mcp_surface_ignores_late_per_tool_registration() {
     let before: Vec<String> = agent
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
     agent
         .registry
@@ -2119,8 +2121,8 @@ async fn deferred_mcp_surface_ignores_late_per_tool_registration() {
     let after: Vec<String> = agent
         .tool_definitions()
         .await
-        .into_iter()
-        .map(|tool| tool.name)
+        .iter()
+        .map(|tool| tool.name.clone())
         .collect();
 
     assert_eq!(

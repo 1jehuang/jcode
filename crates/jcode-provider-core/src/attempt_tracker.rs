@@ -22,9 +22,8 @@ use tokio::task::JoinHandle;
 /// Whether an event renders as content on the consumer side, such that
 /// replaying the request after it was emitted would visibly duplicate output.
 ///
-/// Status-style events (connection phases, token usage snapshots, transport
-/// labels) are excluded: consumers overwrite rather than accumulate them, so a
-/// replay is harmless.
+/// Transient connection labels can be overwritten safely. Usage snapshots,
+/// prices, and response attributes instead accumulate within an attempt.
 fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
     match event {
         StreamEvent::TextDelta(_)
@@ -49,17 +48,20 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
         | StreamEvent::ProviderNative { .. }
         // Attribution must be rolled back even if no text arrived, otherwise
         // an attempt lacking model metadata can inherit the failed model ID.
-        | StreamEvent::ResolvedModel { .. } => true,
+        | StreamEvent::ResolvedModel { .. }
+        | StreamEvent::TokenUsage { .. }
+        | StreamEvent::MeteredCost(_)
+        | StreamEvent::CacheWriteTtls(_)
+        | StreamEvent::ServiceTier { .. } => true,
         StreamEvent::ThinkingStart
         | StreamEvent::ThinkingEnd
         | StreamEvent::ThinkingDone { .. }
         | StreamEvent::RetryRollback { .. }
-        | StreamEvent::TokenUsage { .. }
         | StreamEvent::CacheObservation(_)
+        | StreamEvent::InputIncludesCache(_)
         | StreamEvent::ConnectionType { .. }
         | StreamEvent::ConnectionPhase { .. }
         | StreamEvent::StatusDetail { .. }
-        | StreamEvent::ServiceTier { .. }
         | StreamEvent::ServingAccount { .. }
         | StreamEvent::ServingRoute { .. }
         | StreamEvent::Error { .. }
@@ -427,12 +429,6 @@ mod tests {
                 phase: jcode_message_types::ConnectionPhase::Connecting,
             }
         ));
-        assert!(!stream_event_is_replay_visible(&StreamEvent::TokenUsage {
-            input_tokens: Some(1),
-            output_tokens: Some(2),
-            cache_read_input_tokens: None,
-            cache_creation_input_tokens: None,
-        }));
         assert!(!stream_event_is_replay_visible(
             &StreamEvent::StatusDetail {
                 detail: "https".into(),
@@ -441,6 +437,27 @@ mod tests {
         assert!(!stream_event_is_replay_visible(
             &StreamEvent::RetryRollback { attempt: 1, max: 3 }
         ));
+    }
+
+    #[test]
+    fn usage_without_text_requires_an_attempt_boundary_but_is_safe_to_retry() {
+        for event in [
+            StreamEvent::TokenUsage {
+                input_tokens: Some(1),
+                output_tokens: Some(2),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            },
+            StreamEvent::MeteredCost(None),
+            StreamEvent::ServiceTier {
+                tier: "priority".into(),
+                requested: None,
+            },
+            StreamEvent::CacheWriteTtls(Default::default()),
+        ] {
+            assert!(stream_event_is_replay_visible(&event));
+            assert!(!stream_event_commits_work(&event));
+        }
     }
 
     #[tokio::test]

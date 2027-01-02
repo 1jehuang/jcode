@@ -156,6 +156,17 @@ else:
         self.assertNotIn("RUSTUP_TOOLCHAIN", build["env"])
         self.assertFalse(Path(self.env["RECORD"] + ".rustup").exists())
 
+    def test_parallel_release_targets_request_private_source_mirrors(self):
+        # Both GitHub runners use the same absolute checkout path on one tenant.
+        for target in (X86, ARM):
+            with self.subTest(target=target):
+                result = self.run_script(target, JCODE_BUILD_SEMVER="v1.12.0",
+                                         JUSTRUST_HOSTED_MIRROR_ISOLATION="0")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                backend, build = self.records()[-2:]
+                for call in (backend, build):
+                    self.assertEqual(call["env"].get("JUSTRUST_HOSTED_MIRROR_ISOLATION"), "1")
+
     def test_selfdev_identity_forwarded_only_with_valid_run_number(self):
         for suffix in ['0', '01', '18446744073709551616', '4-dev']:
             self.assertNotEqual(self.run_script(JCODE_BUILD_SEMVER=f'v1.2.3-selfdev.{suffix}').returncode, 0)

@@ -77,6 +77,11 @@ pub enum Request {
         /// acknowledges it without starting a model turn.
         #[serde(default, skip_serializing_if = "is_false")]
         no_reply: bool,
+        /// A fresh desktop submission observed this pending hosted turn. Check
+        /// its exact receipt before admission. Never an acknowledgement, retry
+        /// token, provider input or permission to replace an active turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconcile_turn: Option<String>,
     },
 
     /// Cancel current generation
@@ -204,6 +209,13 @@ pub enum Request {
         selfdev: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_session_id: Option<String>,
+        /// Attach only to the named in-memory agent. Never restore or create a session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_live: bool,
+        /// Restore only a vacant, witnessed hosted session matching this
+        /// precondition. Never attach an existing owner or create a new chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_handoff: Option<[u8; 32]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_instance_id: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -407,6 +419,10 @@ pub enum Request {
         /// Automatic retries must revalidate the server's current account pool.
         #[serde(default, skip_serializing_if = "is_false")]
         automatic_failover: bool,
+        /// An accepted manual fallback will resend the failed input. This only
+        /// requests receipt matching, not automatic route authorization.
+        #[serde(default, skip_serializing_if = "is_false")]
+        retry_failed_input: bool,
     },
 
     /// Set or clear the session-scoped subagent model preference.

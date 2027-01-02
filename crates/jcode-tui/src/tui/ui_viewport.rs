@@ -309,6 +309,12 @@ pub(super) fn draw_messages(
         active_file_diff_context(prepared.as_ref(), scroll, visible_height);
 
     let visible_end = (scroll + visible_height).min(total_lines);
+    if !super::secondary_render_active() && content_area.width > 0 {
+        crate::tui::app::client_observation::note_viewport(
+            &prepared.header_rows,
+            scroll..visible_end,
+        );
+    }
     let visible_user_start = lower_bound(wrapped_user_indices, scroll);
     let visible_user_end = lower_bound(wrapped_user_indices, visible_end);
     let visible_user_indices: Vec<usize> = wrapped_user_indices

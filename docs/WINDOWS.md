@@ -142,12 +142,17 @@ For every release that changes Windows behavior:
 
 ## Continuous integration
 
-Windows is covered by:
+`.github/workflows/ci.yml` runs only on dispatch. `Build & Test (windows-latest)` builds the x64 release binary, compiles tests and runs targeted platform tests, runtime and lifecycle end-to-end tests, and installer verification. `Windows ARM64 Release Configuration` checks the ARM64 build configuration. There is no separate PowerShell syntax job.
 
-- `.github/workflows/ci.yml`: release build, test compilation, targeted platform tests, runtime smoke tests, lifecycle end-to-end tests, installer verification, and PowerShell syntax checks.
-- `.github/workflows/windows-onboarding.yml`: installs the public release using the checked-out installer on fresh Windows runners, checks immediate and persistent PATH, and exercises offline upgrades and failed reinstalls in both Windows PowerShell and PowerShell 7.
-- `.github/workflows/windows-smoke.yml`: manually dispatchable x64 and ARM64 smoke validation.
-- `.github/workflows/release.yml`: x64 and ARM64 builds, managed signing required for Windows publication, signature verification, packaging, and checksums. Every platform and architecture publishes independently, so a Windows failure cannot block any successful Unix asset.
+The standalone Windows workflows in `.github/workflows/` run only on manual dispatch:
+
+- `windows-onboarding.yml`: installs the public release using the checked-out installer on fresh Windows runners, checks immediate and persistent PATH, and exercises offline upgrades and failed reinstalls in both Windows PowerShell and PowerShell 7.
+- `windows-smoke.yml`: smoke validation for `target` set to `x64` (default), `arm64` or `both`.
+- `windows-companion.yml`: companion compile checks for both Windows targets.
+- `windows-transport.yml`: native named-pipe tests and packaged companion discovery on x64 and ARM64.
+- `windows-secret-acl.yml`: credential permissions and account refresh regressions.
+
+`.github/workflows/release.yml` still handles x64 and ARM64 release builds, signature verification, packaging and checksums. Managed signing is required by default for Windows publication. Every platform and architecture publishes independently, so a Windows failure cannot block any successful Unix asset.
 
 ## Architecture notes
 

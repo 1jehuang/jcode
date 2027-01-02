@@ -1,7 +1,7 @@
 //! Fold per-session summaries into the global [`ProductivityReport`], including
 //! the shareable "flavor" fields (archetype, badges, power score).
 
-use crate::model::{ProductivityReport, SessionSummary, Tally};
+use crate::model::{ProductivityReport, SessionSummary, Tally, add_tokens};
 use crate::scan::ScanResult;
 use chrono::{Datelike, Local, NaiveDate};
 use std::collections::{BTreeSet, HashMap};
@@ -27,6 +27,8 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
         parse_errors: scan.parse_errors,
         scan_secs: scan.scan_secs,
         cache_hits: scan.cache_hits,
+        token_usage_complete: scan.parse_errors == 0,
+        cache_reads_complete: true,
         ..Default::default()
     };
 
@@ -48,10 +50,25 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
         r.total_tool_calls += s.total_tool_calls();
         r.total_images += s.images as u64;
 
-        r.input_tokens += s.input_tokens;
-        r.output_tokens += s.output_tokens;
-        r.cache_read_tokens += s.cache_read_tokens;
-        r.cache_creation_tokens += s.cache_creation_tokens;
+        let complete = &mut r.token_usage_complete;
+        if s.assistant_msgs != 0 || s.has_omitted_response {
+            *complete &= s.token_usage_complete;
+            r.cache_reads_complete &= s.cache_reads_complete;
+        }
+        // Older in-memory summaries have only raw input, still a lower bound.
+        add_tokens(
+            &mut r.prompt_tokens,
+            s.prompt_tokens.max(s.input_tokens),
+            complete,
+        );
+        add_tokens(&mut r.input_tokens, s.input_tokens, complete);
+        add_tokens(&mut r.output_tokens, s.output_tokens, complete);
+        add_tokens(&mut r.cache_read_tokens, s.cache_read_tokens, complete);
+        add_tokens(
+            &mut r.cache_creation_tokens,
+            s.cache_creation_tokens,
+            complete,
+        );
 
         r.user_chars += s.user_chars;
         r.assistant_chars += s.assistant_chars;
@@ -94,6 +111,8 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
         }
     }
 
+    r.token_usage_complete &= r.assistant_messages != 0;
+    r.cache_reads_complete &= r.token_usage_complete;
     r.user_words = (r.user_chars as f64 / 5.0).round() as u64;
     r.distinct_projects = projects.len() as u64;
     r.avg_session_msgs = if r.total_sessions > 0 {

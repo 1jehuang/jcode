@@ -7,6 +7,27 @@ mod tests;
 /// before aborting them.
 const RELOAD_TASK_GRACE: Duration = Duration::from_secs(10);
 
+/// A completion nobody collected for this long no longer needs a session
+/// woken for it. The task's own status and output files remain.
+const PENDING_COMPLETION_MAX_AGE: chrono::Duration = chrono::Duration::hours(24);
+
+/// Many sessions reconnect at once after a reload, and servers share the
+/// file, so each read-modify-write needs the lock. The wait happens off the
+/// async threads: the holder needs those to finish and release it.
+async fn lock_pending_completions(path: &std::path::Path) -> Result<std::fs::File> {
+    let path = path.with_extension("lock");
+    tokio::task::spawn_blocking(move || {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        lock.lock()?;
+        Ok(lock)
+    })
+    .await?
+}
+
 impl BackgroundTaskManager {
     /// Abort every live in-process task before an exec-based server reload.
     ///
@@ -29,9 +50,17 @@ impl BackgroundTaskManager {
     /// in-process tasks up to `grace` to finish on their own. A reload is
     /// server-wide, so without this one session's reload killed other
     /// sessions' short in-flight work (codemode calls, swarm sends, quick
-    /// auto-backgrounded tools) mid side effect. Self-dev build/test tasks
+    /// auto-backgrounded tools) mid side effect. Running Bash commands are
+    /// passed to the next process image instead. Self-dev build/test tasks
     /// are not waited for: the reload is usually triggered by one of them.
     pub async fn abort_live_tasks_for_reload_with_grace(&self, grace: Duration) -> usize {
+        // Commands that can cross the reload do not need the grace period.
+        let kept = self.hand_off_commands().await;
+        if kept > 0 {
+            crate::logging::info(&format!(
+                "Keeping {kept} background command(s) running across the reload"
+            ));
+        }
         let drained = self.drain_live_tasks_for_reload(grace).await;
         let tasks: Vec<RunningTask> = {
             let mut map = self.tasks.write().await;
@@ -68,7 +97,13 @@ impl BackgroundTaskManager {
             {
                 continue;
             }
-            let error = "Interrupted by server reload: the owning server process was replaced before the task finished".to_string();
+            let remote_bash = is_hosted_bash(&task.tool_name, &task.session_id);
+            let wake_flag = wake_flag && !remote_bash;
+            let error = if remote_bash {
+                lost_bash_receipt("The gateway reloaded before receiving the command result.")
+            } else {
+                "Interrupted by server reload: the owning server process was replaced before the task finished".to_string()
+            };
             let mut final_status = TaskStatusFile {
                 task_id: task.task_id,
                 tool_name: task.tool_name,
@@ -125,19 +160,27 @@ impl BackgroundTaskManager {
 
         pending_completions.extend(drained);
         if !pending_completions.is_empty() {
-            let pending_path = self.output_dir.join("reload-pending-completions.json");
-            let persist = async {
-                let mut existing = read_pending_completions(&pending_path).await?;
-                existing.extend(pending_completions);
-                crate::storage::write_json(&pending_path, &existing)
-            }
-            .await;
-            if let Err(error) = persist {
-                crate::logging::warn(&format!("Cannot persist reload completions: {error:#}"));
-            }
+            self.persist_pending_completions(pending_completions).await;
         }
 
         finalized
+    }
+
+    pub(super) async fn persist_pending_completions(
+        &self,
+        completions: Vec<BackgroundTaskCompleted>,
+    ) {
+        let pending_path = self.output_dir.join("reload-pending-completions.json");
+        let persist = async {
+            let _lock = lock_pending_completions(&pending_path).await?;
+            let mut existing = read_pending_completions(&pending_path).await?;
+            existing.extend(completions);
+            crate::storage::write_json(&pending_path, &existing)
+        }
+        .await;
+        if let Err(error) = persist {
+            crate::logging::warn(&format!("Cannot persist reload completions: {error:#}"));
+        }
     }
 
     /// Wait (bounded) for live non-selfdev tasks to finish naturally. Returns
@@ -197,6 +240,9 @@ impl BackgroundTaskManager {
             if status.status == BackgroundTaskStatus::Running {
                 continue;
             }
+            // The snapshot predates the receipt loss and can still request a wake.
+            let wake =
+                wake && !(is_hosted_bash(&tool_name, &session_id) && status.outcome_unknown());
             let output_file = self.output_dir.join(format!("{task_id}.output"));
             let output = match tokio::fs::read_to_string(&output_file).await {
                 Ok(output) => output,
@@ -233,6 +279,16 @@ impl BackgroundTaskManager {
         session_id: &str,
     ) -> Vec<BackgroundTaskCompleted> {
         let pending_path = self.output_dir.join("reload-pending-completions.json");
+        if !pending_path.exists() {
+            return Vec::new();
+        }
+        let _lock = match lock_pending_completions(&pending_path).await {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot lock reload completions: {error:#}"));
+                return Vec::new();
+            }
+        };
         let entries = match read_pending_completions(&pending_path).await {
             Ok(entries) => entries,
             Err(error) => {
@@ -258,7 +314,28 @@ impl BackgroundTaskManager {
             crate::logging::warn(&format!("Cannot drain reload completions: {error:#}"));
             return Vec::new();
         }
-        matched
+        let mut current = Vec::with_capacity(matched.len());
+        for completed in matched {
+            let status = self
+                .read_status_file(&self.status_path_for(&completed.task_id))
+                .await;
+            let stale = status
+                .and_then(|status| status.completed_at)
+                .is_some_and(|at| {
+                    chrono::DateTime::parse_from_rfc3339(&at).is_ok_and(|at| {
+                        chrono::Utc::now() - at.to_utc() > PENDING_COMPLETION_MAX_AGE
+                    })
+                });
+            if stale {
+                crate::logging::info(&format!(
+                    "Dropping a day-old completion for background task {}",
+                    completed.task_id
+                ));
+            } else {
+                current.push(completed);
+            }
+        }
+        current
     }
 }
 

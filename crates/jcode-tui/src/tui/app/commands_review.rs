@@ -309,7 +309,7 @@ pub(super) fn reset_current_session(app: &mut App) {
     // render state so it cannot outlive the reset (remote /clear at
     // remote/key_handling.rs does the same).
     app.clear_streaming_render_state();
-    app.clear_live_usage_state();
+    app.reset_session_usage();
     // The WHOLE transcript is discarded, so every entry in the process-global
     // ACTIVE_DIAGRAMS registry is now orphaned; drop them so the pinned pane
     // and the Margin info widget (which draws get_active_diagrams()[0])
@@ -675,8 +675,7 @@ fn clone_session_for_review(
 ) -> anyhow::Result<(String, String)> {
     let parent_session_id = current_feedback_target_session_id(app);
     let mut child = Session::create(Some(parent_session_id), Some(session_title.to_string()));
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
+    child.inherit_history(&app.session);
     child.working_dir = app.session.working_dir.clone();
     child.model = Some(initial_model);
     child.provider_key = provider_key_override.or_else(|| app.session.provider_key.clone());
@@ -691,8 +690,7 @@ fn clone_session_for_review(
 pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     let parent_session_id = active_session_id(app);
     let mut child = Session::create(Some(parent_session_id.clone()), None);
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
+    child.inherit_history(&app.session);
     child.system_prompt = app.session.system_prompt.clone();
     child.tool_allowlist = app.session.tool_allowlist.clone();
     child.working_dir = app.session.working_dir.clone();
@@ -706,6 +704,7 @@ pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, Str
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
     child.save_fork(&parent_session_id, app.session.display_name())?;
+    crate::server::initialize_split_session(&child.id)?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 

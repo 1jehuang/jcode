@@ -277,7 +277,7 @@ fn crash_resume_hint_lines(
     if crashed.len() == 1 {
         vec![
             format!(
-                "{yellow}💥 Session {bold}{session_label}{reset}{yellow} crashed. Resume with:{reset}  jcode --resume {id}"
+                "{yellow}Session {bold}{session_label}{reset}{yellow} was interrupted locally. Resume with:{reset}  jcode --resume {id}"
             ),
             // Always mention the picker. Showing only the ID form reads as
             // "write this down or lose the session", when bare
@@ -287,7 +287,7 @@ fn crash_resume_hint_lines(
     } else {
         vec![
             format!(
-                "{yellow}💥 {} sessions crashed recently. Most recent: {bold}{session_label}{reset}",
+                "{yellow}{} sessions were interrupted locally. Most recent: {bold}{session_label}{reset}",
                 crashed.len()
             ),
             format!("{yellow}   Resume with:{reset}  jcode --resume {id}"),
@@ -316,6 +316,8 @@ mod crash_resume_hint_tests {
         let lines = crash_resume_hint_lines(&[session("ses_koala_123", "koala")], "", "", "");
         let joined = lines.join("\n");
 
+        assert!(joined.contains("was interrupted locally"), "{joined}");
+        assert!(!joined.contains("crashed"), "{joined}");
         assert!(
             joined.contains("jcode --resume ses_koala_123"),
             "the direct resume command must still be offered: {joined}"
@@ -341,7 +343,11 @@ mod crash_resume_hint_tests {
         );
         let joined = lines.join("\n");
 
-        assert!(joined.contains("2 sessions crashed"), "{joined}");
+        assert!(
+            joined.contains("2 sessions were interrupted locally"),
+            "{joined}"
+        );
+        assert!(!joined.contains("crashed"), "{joined}");
         assert!(joined.contains("jcode --resume ses_koala_123"), "{joined}");
         assert!(joined.contains("List all:"), "{joined}");
     }

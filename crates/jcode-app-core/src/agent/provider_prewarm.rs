@@ -11,6 +11,9 @@ impl Agent {
         self.provider.set_session_id(&self.session.id);
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
+            if self.provider.name() == "serverless" {
+                self.provider.prewarm(&[], "").await;
+            }
             return;
         }
         let tools = self.tool_definitions_for_debug().await;

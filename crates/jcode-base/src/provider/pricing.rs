@@ -122,14 +122,19 @@ pub(crate) fn openrouter_pricing_from_model_pricing(
     confidence: RouteCostConfidence,
     note: Option<String>,
 ) -> Option<RouteCheapnessEstimate> {
-    core_pricing::openrouter_pricing_from_token_prices(
+    let mut estimate = core_pricing::openrouter_pricing_from_token_prices(
         pricing.prompt.as_deref(),
         pricing.completion.as_deref(),
         pricing.input_cache_read.as_deref(),
         source,
         confidence,
         note,
-    )
+    )?;
+    estimate.cache_write_price_per_mtok_micros = pricing
+        .input_cache_write
+        .as_deref()
+        .and_then(core_pricing::usd_per_token_str_to_micros_per_mtok);
+    Some(estimate)
 }
 
 pub(crate) fn openrouter_route_pricing(
@@ -216,6 +221,16 @@ pub fn metered_pricing_for_source_with_tier(
         return static_estimate;
     }
 
+    // Standard-only catalogs cannot establish a premium or discounted price.
+    if service_tier.is_some_and(|tier| {
+        !matches!(
+            tier.trim().to_ascii_lowercase().as_str(),
+            "" | "default" | "standard" | "standard_only" | "auto"
+        )
+    }) {
+        return None;
+    }
+
     // 2. OpenRouter's own caches carry per-endpoint pricing, which is more
     // precise than any catalog average for the route actually used.
     if source_key == "openrouter"
@@ -237,69 +252,21 @@ pub fn metered_pricing_for_source_with_tier(
             "models.dev pricing catalog (inferred from other providers)",
         ),
     };
-    Some(RouteCheapnessEstimate::metered(
+    let mut estimate = RouteCheapnessEstimate::metered(
         RouteCostSource::ModelsDevCatalog,
         confidence,
         usd_to_micros(cost.input_usd_per_mtok),
         usd_to_micros(cost.output_usd_per_mtok),
         cost.cache_read_usd_per_mtok.map(usd_to_micros),
         Some(note.to_string()),
-    ))
+    );
+    estimate.cache_write_price_per_mtok_micros = cost.cache_write_usd_per_mtok.map(usd_to_micros);
+    Some(estimate)
 }
 
-/// Estimated USD for one request's reported token usage on a per-token route.
-///
-/// `source_key` uses the activity-ledger convention (`claude:api-key`,
-/// `openai:api-key`, `openrouter`, `openai-compatible:<id>`). Returns `None`
-/// when the route cannot be priced, so callers can show "unknown" instead of
-/// a misleading `$0`.
-///
-/// Providers report usage in two conventions. Anthropic splits cache reads and
-/// writes out of `input`. OpenAI counts both inside `input`. Others are
-/// inferred: cache writes or reads larger than input imply split accounting.
-pub fn metered_usage_cost_usd(
-    source_key: &str,
-    model: &str,
-    input: u64,
-    output: u64,
-    cache_read: u64,
-    cache_creation: u64,
-) -> Option<f64> {
-    let estimate = metered_pricing_for_source(source_key, model)?;
-    let per_tok = |micros: u64| micros as f64 / 1_000_000.0 / 1_000_000.0;
-    let input_price = per_tok(estimate.input_price_per_mtok_micros?);
-    let output_price = per_tok(estimate.output_price_per_mtok_micros?);
-    let read_price = estimate
-        .cache_read_price_per_mtok_micros
-        .map(per_tok)
-        .unwrap_or(input_price);
-    let anthropic = source_key.starts_with("claude");
-    let openai = source_key.starts_with("openai:");
-    let split = anthropic || (!openai && (cache_creation > 0 || cache_read > input));
-    let fresh = if split {
-        input
-    } else {
-        input
-            .saturating_sub(cache_read)
-            .saturating_sub(cache_creation)
-    };
-    let write_multiplier = if anthropic {
-        if super::anthropic::is_cache_ttl_1h() {
-            2.0
-        } else {
-            1.25
-        }
-    } else if openai {
-        1.25
-    } else {
-        1.0
-    };
-    let cost = fresh as f64 * input_price
-        + output as f64 * output_price
-        + cache_read as f64 * read_price
-        + cache_creation as f64 * input_price * write_multiplier;
-    cost.is_finite().then_some(cost)
-}
+#[path = "usage_pricing.rs"]
+mod usage_pricing;
+pub use usage_pricing::{UsagePricing, metered_usage_cost_usd};
 
 pub(crate) fn cheapness_for_route(
     model: &str,
@@ -323,18 +290,14 @@ pub(crate) fn cheapness_for_route(
                     None
                 }
             }
-            (DualAuthProvider::OpenAI, AuthMode::ApiKey) => Some(
+            (DualAuthProvider::OpenAI, AuthMode::ApiKey) => {
                 metered_pricing_for_source("openai:api-key", model)
-                    .unwrap_or_else(|| openai_oauth_pricing(model)),
-            ),
+            }
             (DualAuthProvider::OpenAI, AuthMode::Oauth) => {
                 // An "OAuth" route still bills per token when only an API key is
                 // actually configured, so honor the live effective auth mode.
                 if openai_effective_auth_mode() == "api-key" {
-                    Some(
-                        metered_pricing_for_source("openai:api-key", model)
-                            .unwrap_or_else(|| openai_oauth_pricing(model)),
-                    )
+                    metered_pricing_for_source("openai:api-key", model)
                 } else {
                     Some(openai_oauth_pricing(model))
                 }
@@ -388,7 +351,7 @@ mod tests {
         assert!(metered_usage_cost_usd("cursor", "whatever", 1, 1, 0, 0).is_none());
     }
 
-    fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
+    pub(super) fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
         let prev_home = jcode_env::var_os("JCODE_HOME");
@@ -503,13 +466,16 @@ mod tests {
     }
 
     #[test]
-    fn cheapness_for_openai_route_falls_back_to_subscription_for_unpriced_api_key_models() {
+    fn api_key_models_are_metered_or_unpriced_never_subscriptions() {
         with_clean_provider_test_env(|| {
             env::set_var("OPENAI_API_KEY", "test-key");
             let estimate = cheapness_for_route("gpt-4.1-mini", "OpenAI", "openai-oauth")
                 .expect("cheapness estimate");
-            assert_eq!(estimate.billing_kind, RouteBillingKind::Subscription);
-            assert_eq!(estimate.source, RouteCostSource::PublicPlanPricing);
+            assert_eq!(estimate.billing_kind, RouteBillingKind::Metered);
+            assert_eq!(estimate.source, RouteCostSource::PublicApiPricing);
+            for method in ["openai-api", "openai-oauth"] {
+                assert!(cheapness_for_route("unknown-future-id", "OpenAI", method).is_none());
+            }
         });
     }
 

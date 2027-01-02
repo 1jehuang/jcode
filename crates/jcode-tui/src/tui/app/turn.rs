@@ -26,7 +26,7 @@ impl App {
         &mut self,
         terminal: &mut DefaultTerminal,
         event_stream: &mut EventStream,
-        bus_receiver: Option<&mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>>,
+        bus_receiver: Option<&mut crate::bus::BusReceiver>,
     ) -> Result<()> {
         let view = wait::InlineView {
             terminal: Some(terminal),
@@ -39,7 +39,7 @@ impl App {
         &mut self,
         mut view: wait::InlineView<'_>,
         event_stream: &mut (impl futures::Stream<Item = std::io::Result<Event>> + Unpin),
-        mut bus_receiver: Option<&mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>>,
+        mut bus_receiver: Option<&mut crate::bus::BusReceiver>,
     ) -> Result<()> {
         let eager_stream_redraw = !crate::perf::tui_policy().enable_decorative_animations;
         let mut redraw_period = crate::tui::redraw_interval(self);
@@ -169,6 +169,7 @@ impl App {
             let mut response_session_id = None;
             let static_part = split_prompt.static_part.clone();
             let dynamic_part = split_prompt.dynamic_part.clone();
+            let request = receipts::InlineRequest::capture(self);
             self.begin_kv_cache_request(
                 &request_messages[..cache_signature_len],
                 &tools,
@@ -200,29 +201,32 @@ impl App {
                     .try_flatten(),
                 )
             };
+            let mut request_start = Instant::now();
             let mut stream = open_stream();
             let mut text_content = String::new();
+            let mut provider_block = None;
             let mut tool_calls: Vec<ToolCall> = Vec::new();
             let mut pending_tools = PendingStreamingTools::default();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
             let mut call_output_tokens_seen: u64 = 0;
             // Latest provider-reported usage for this API call, for usage_report.
-            let mut call_usage = jcode_provider_core::SimpleCompletionUsage::default();
             let mut serving_auth = None;
-            let model_at_request_start = provider.model();
             let mut sdk_tool_results = receipts::Receipts::new();
-            let provider_name = provider.name().to_string();
+            self.stream_message_ended = false;
+            let mut call_usage = request.new_usage();
             let store_reasoning_content =
-                crate::provider::stores_reasoning_content_for_context(&provider_name);
-            let mut reasoning_content = String::new();
-            let mut reasoning_signature = String::new();
+                crate::provider::stores_reasoning_content_for_context(&request.provider);
+            let mut reasoning =
+                crate::message::StreamedReasoning::new(&request.provider, store_reasoning_content);
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
                 crate::message::provider_native::ProviderNativeItems::default();
             let mut openai_native_compaction: Option<(String, usize)> = None;
 
-            // Stream with input handling
+            // wait_inline handles the interrupt and clears cancel_requested.
+            // Keep its outcome until this attempt's measurements are settled.
+            let mut wait_cancelled = false;
             let stream_result: Result<()> = loop {
                 if self.cancel_requested || self.interleave_message.is_some() {
                     break Ok(());
@@ -232,6 +236,16 @@ impl App {
                     redraw_period = desired_redraw;
                     redraw_interval = super::run_shell::redraw_timer(redraw_period);
                 }
+                // A terminal can disappear mid-stream. Leave through settlement,
+                // not through `?` on run_inline_turn, even for redraw errors.
+                macro_rules! attempt_try {
+                    ($result:expr) => {
+                        match $result {
+                            Ok(value) => value,
+                            Err(error) => break Err(error),
+                        }
+                    };
+                }
                 tokio::select! {
                     // Cheap single-cell spinner refresh between full redraws. This
                     // keeps the thinking/connecting spinner feeling responsive
@@ -239,8 +253,8 @@ impl App {
                     // the ~1 Hz passive-liveness rate) by patching just the status
                     // cell. Only active while there is no streaming text to reveal.
                     _ = status_spinner_interval.tick(), if view.spinner.spinner_only_available(self) => {
-                        if !view.spin(self)? {
-                            view.draw(self)?;
+                        if !attempt_try!(view.spin(self)) {
+                            attempt_try!(view.draw(self));
                             super::run_shell::reset_status_spinner_interval(&mut status_spinner_interval, self);
                         }
                     }
@@ -251,19 +265,19 @@ impl App {
                         self.apply_stream_ops(ops);
                         // Poll for background compaction completion during streaming
                         self.poll_compaction_completion();
-                        view.draw(self)?;
+                        attempt_try!(view.draw(self));
                         super::run_shell::reset_status_spinner_interval(&mut status_spinner_interval, self);
                     }
                     Some(bus_event) = async { Some(bus_receiver.as_mut()?.recv().await) } => {
                         if matches!(bus_event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                             bus_receiver = None;
                         } else if super::local::handle_bus_event(self, bus_event) {
-                            view.draw(self)?;
+                            attempt_try!(view.draw(self));
                         }
                     }
                     Some(event) = event_stream.next() => {
                         if self.handle_inline_event(event) && !self.cancel_requested {
-                            view.draw(self)?;
+                            attempt_try!(view.draw(self));
                         }
                     }
                     stream_event = stream.next() => {
@@ -275,10 +289,7 @@ impl App {
                                     crate::tui::app::incident_log::IncidentKind::Error,
                                     format!("stream error: {error}"),
                                 );
-                                let recovery = match inference.recovery(error) {
-                                    Ok(recovery) => recovery,
-                                    Err(error) => break Err(error),
-                                };
+                                let recovery = attempt_try!(inference.recovery(error));
                                 // Drop the failed transport before probing or waiting.
                                 drop(stream);
                                 let (tx, notices) = tokio::sync::mpsc::unbounded_channel();
@@ -289,20 +300,16 @@ impl App {
                                     Duration::from_secs(20),
                                     || crate::logging::watchdog::beat("turn.network_recovery"),
                                 );
-                                let outcome = self.wait_inline(
+                                let outcome = attempt_try!(self.wait_inline(
                                     event_stream,
                                     bus_receiver.as_deref_mut(),
                                     |app| view.draw(app),
                                     Some(notices),
                                     wait,
-                                ).await?.unwrap_or(crate::network_retry::NetworkRecoveryOutcome::Cancelled);
-                                let (attempt, max) = match recovery.retry(outcome) {
-                                    Ok(Some(retry)) => retry,
-                                    Ok(None) => {
-                                        inference.rollback(self);
-                                        return Ok(());
-                                    }
-                                    Err(error) => break Err(error),
+                                ).await).unwrap_or(crate::network_retry::NetworkRecoveryOutcome::Cancelled);
+                                let Some((attempt, max)) = attempt_try!(recovery.retry(outcome)) else {
+                                    wait_cancelled = true;
+                                    break Ok(());
                                 };
                                 stream = open_stream();
                                 StreamEvent::RetryRollback { attempt, max }
@@ -340,7 +347,7 @@ impl App {
                                         });
                                     }
                                     if eager_stream_redraw {
-                                        view.draw(self)?;
+                                        attempt_try!(view.draw(self));
                                     }
                                 }
                             }
@@ -357,7 +364,7 @@ impl App {
                                         self.replace_streaming_text(corrected);
                                     }
                                     if eager_stream_redraw {
-                                        view.draw(self)?;
+                                        attempt_try!(view.draw(self));
                                     }
                                 }
                             }
@@ -398,7 +405,7 @@ impl App {
                                     input: serde_json::Value::Null,
                                     intent: None, thought_signature: None, });
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::ToolInputDelta(delta) => {
@@ -459,7 +466,7 @@ impl App {
 
                                     tool_calls.push(tool);
                                     if eager_stream_redraw {
-                                        view.draw(self)?;
+                                        attempt_try!(view.draw(self));
                                     }
                                 }
                             }
@@ -482,6 +489,14 @@ impl App {
                                     }
                                 }
                             }
+                            StreamEvent::InputIncludesCache(inclusive) => { call_usage.input_includes_cache.get_or_insert(inclusive); }
+                            StreamEvent::MeteredCost(nanos) => {
+                                self.cost.remote_call.response_only = request.response_only;
+                                self.observe_local_receipt(nanos);
+                            }
+                            StreamEvent::CacheWriteTtls(ttls) => {
+                                self.cost.remote_call.cache_write_ttls = Some(ttls);
+                            }
                             StreamEvent::TokenUsage {
                                 input_tokens,
                                 output_tokens,
@@ -497,34 +512,19 @@ impl App {
                                 ) {
                                     continue;
                                 }
+                                self.cost.remote_call.response_only = request.response_only;
                                 self.preview_local_usage(&call_usage);
-                                let mut usage_changed = self
-                                    .apply_stream_usage_input_report(
-                                        call_usage.input_tokens,
-                                        call_usage.cache_read_input_tokens,
-                                        call_usage.cache_creation_input_tokens,
-                                    );
                                 if let Some(output) = output_tokens.and(call_usage.output_tokens) {
                                     self.streaming.streaming_output_tokens = output;
                                     self.accumulate_streaming_output_tokens(
                                         output,
                                         &mut call_output_tokens_seen,
                                     );
-                                    usage_changed = true;
                                 }
-                                if usage_changed {
-                                    self.update_compaction_usage_from_stream();
-                                    if let Some(context_tokens) = self.current_stream_context_tokens() {
-                                        self.check_context_warning(context_tokens);
-                                    }
+                                if let Some(context_tokens) = self.current_stream_context_tokens() {
+                                    self.check_context_warning(context_tokens);
                                 }
-                                self.broadcast_debug(crate::tui::backend::DebugEvent::TokenUsage {
-                                    input_tokens: self.streaming.streaming_input_tokens,
-                                    output_tokens: self.streaming.streaming_output_tokens,
-                                    cache_read_input_tokens: self.streaming.streaming_cache_read_tokens,
-                                    cache_creation_input_tokens: self
-                                        .streaming.streaming_cache_creation_tokens,
-                                });
+                                self.broadcast_stream_usage();
                             }
                             StreamEvent::CacheObservation(observation) => {
                                 if let Some(request) = &mut self.kv_cache.pending_kv_cache_request
@@ -543,7 +543,7 @@ impl App {
                                 // The provider records the serving identity before yielding this event.
                                 self.refresh_serverless_identity(serving_account.as_ref());
                                 serving_account = self.serving_account();
-                                view.draw(self)?;
+                                attempt_try!(view.draw(self));
                             }
                             StreamEvent::SoftInterruptRelayed { .. } => {}
                             StreamEvent::ConnectionPhase { phase } => {
@@ -565,26 +565,33 @@ impl App {
                                     ProcessingStatus::Connecting(phase)
                                 };
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::StatusDetail { detail } => {
                                 self.apply_status_detail(detail);
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::ServiceTier { tier, requested } => {
+                                if tier != "auto" {
+                                    self.cost.remote_call.tier = Some(tier.clone());
+                                }
                                 self.remote_reported_service_tier = Some((requested, tier.clone()));
                                 self.status_detail = Some(format!("Provider tier: {tier}"));
                             }
                             StreamEvent::TextDone => {}
                             StreamEvent::MessageEnd { stop_reason } => {
                                 self.streaming.response_output.finish(stop_reason.as_deref());
+                                provider_block = stop_reason.and_then(|reason| {
+                                    jcode_core::provider_block::ProviderBlock::from_stop_reason(&reason)
+                                        .map(|block| (block, reason))
+                                });
                                 self.pause_streaming_tps(true);
                                 self.stream_message_ended = true;
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::ServingRoute { ref model, .. } | StreamEvent::ResolvedModel { ref model } => {
@@ -593,7 +600,7 @@ impl App {
                                 }
                                 let family = self.provider.serving_provider().unwrap_or_else(|| self.provider.display_name());
                                 if self.observe_serving_route(family, model, serving_auth) {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                                 if matches!(event, StreamEvent::ResolvedModel { .. }) {
                                     call_usage.resolved_model = jcode_provider_core::nonempty_response_model(Some(model)).map(str::to_string);
@@ -604,17 +611,12 @@ impl App {
                                     crate::tui::app::incident_log::IncidentKind::Retry,
                                     format!("transport fault, replaying attempt {attempt}/{max}"),
                                 );
-                                self.settle_local_call(&call_usage);
+                                self.finish_inline_attempt(
+                                    std::mem::replace(&mut call_usage, request.new_usage()),
+                                    false, &request, request_start.elapsed(),
+                                ).await;
+                                request_start = Instant::now();
                                 serving_auth = None;
-                                self.serving_route = None;
-                                self.upstream_provider = None;
-                                // Account for any observed failed-attempt usage, then
-                                // clear its response model before the next attempt.
-                                crate::telemetry::record_simple_completion_usage(
-                                    Some(&self.session.id), &provider_name, &model_at_request_start,
-                                    crate::telemetry::UsageSource::Agent,
-                                    std::mem::take(&mut call_usage),
-                                );
                                 // Transient transport fault mid-stream; the provider is
                                 // replaying the request from the top. Discard the partial
                                 // attempt (accumulators + on-screen streaming render) so
@@ -628,11 +630,11 @@ impl App {
                                     tool_calls.len(),
                                 ));
                                 text_content.clear();
+                                provider_block = None;
                                 tool_calls.clear();
                                 pending_tools.clear();
                                 generated_image_contexts.clear();
-                                reasoning_content.clear();
-                                reasoning_signature.clear();
+                                reasoning.clear();
                                 provider_native_items.clear();
                                 openai_native_compaction = None;
                                 call_output_tokens_seen = 0;
@@ -646,7 +648,7 @@ impl App {
                                     },
                                 );
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::SessionId(sid) => {
@@ -665,13 +667,11 @@ impl App {
                                 self.status = ProcessingStatus::Thinking(start);
                                 self.broadcast_debug(crate::tui::backend::DebugEvent::ThinkingStart);
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::ThinkingSignatureDelta(signature) => {
-                                if store_reasoning_content {
-                                    reasoning_signature.push_str(&signature);
-                                }
+                                reasoning.push_signature(&signature);
                             }
                             StreamEvent::ThinkingDelta(thinking_text) => {
                                 self.note_output_for_cost(&thinking_text);
@@ -700,15 +700,16 @@ impl App {
                                 // Always capture reasoning text so it can be
                                 // persisted as a history-only trace, regardless
                                 // of provider replay support.
-                                reasoning_content.push_str(&thinking_text);
+                                reasoning.push_text(&thinking_text);
                                 // When reasoning text is hidden, the status flip to
                                 // "thinking…" is the only visible signal, so repaint
                                 // promptly on the first delta.
                                 if entered_thinking && eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::ThinkingEnd => {
+                                reasoning.end_block(text_content.len(), &mut provider_native_items);
                                 self.pause_streaming_tps(true);
                                 self.thinking_start = None;
                                 self.thinking_buffer.clear();
@@ -883,7 +884,7 @@ impl App {
                                 }
                                 self.status = ProcessingStatus::Streaming;
                                 if eager_stream_redraw {
-                                    view.draw(self)?;
+                                    attempt_try!(view.draw(self));
                                 }
                             }
                             StreamEvent::NativeToolCall {
@@ -891,10 +892,7 @@ impl App {
                                 tool_name,
                                 input,
                             } => {
-                                let sender = match native_requests.claim(&request_id, provider.native_result_sender()) {
-                                    Ok(sender) => sender,
-                                    Err(error) => break Err(error),
-                                };
+                                let sender = attempt_try!(native_requests.claim(&request_id, provider.native_result_sender()));
                                 let ctx = crate::tool::ToolContext {
                                     session_id: self.session_id().to_string(),
                                     message_id: self.session_id().to_string(),
@@ -908,54 +906,59 @@ impl App {
                                 self.poke_timing.guard = Default::default();
                                 self.status = ProcessingStatus::RunningTool(tool_name.clone());
                                 let execute = receipts::execute_native(self.registry.clone(), sender, ctx, tool_name.clone(), input.clone());
-                                let Some(result) = self.wait_inline(
+                                let Some(result) = attempt_try!(self.wait_inline(
                                     event_stream,
                                     bus_receiver.as_deref_mut(),
                                     |app| view.draw(app),
                                     None,
                                     execute,
-                                ).await? else {
-                                    return Ok(());
+                                ).await) else {
+                                    wait_cancelled = true;
+                                    break Ok(());
                                 };
                                 if let Err(mut error) = result {
                                     if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
-                                        self.checkpoint_uncertain_callback(request_id, tool_name, input, &mut error)?;
+                                        attempt_try!(self.checkpoint_uncertain_callback(request_id, tool_name, input, &mut error));
                                     }
                                     break Err(error);
                                 }
                                 self.status = ProcessingStatus::Streaming;
                             }
                         }
-                        if self.checkpoint_inline_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)? {
+                        if attempt_try!(self.checkpoint_inline_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)) {
                             inference.checkpoint(self);
                         }
                     }
                 }
             };
 
-            // Record before the interleave early-continue: an interrupted call
-            // still consumed whatever the provider reported.
-            self.settle_local_call(&call_usage);
-            crate::telemetry::record_simple_completion_usage(
-                Some(&self.session.id),
-                &provider_name,
-                &model_at_request_start,
-                crate::telemetry::UsageSource::Agent,
-                call_usage,
-            );
-
-            let interrupted = self.cancel_requested || self.interleave_message.is_some();
+            let interrupted =
+                wait_cancelled || self.cancel_requested || self.interleave_message.is_some();
             let result = stream_result.and_then(|()| {
                 if interrupted {
                     return Ok(());
                 }
-                if !sdk_tool_results.is_empty() && !tool_calls.is_empty() {
+                // A remote agent may relay unmatched display-only results.
+                if !sdk_tool_results.is_empty() && !inference.provider_owned {
                     anyhow::bail!(
                         "{INFERENCE_NO_REPLAY}: unmatched tool receipt, skipping local execution"
                     );
                 }
                 inference.prepare_calls(&mut tool_calls, &pending_tools, &mut executed)
             });
+            // Rejected attempts may incur usage, but cannot replace context.
+            let stored_usage = self
+                .finish_inline_attempt(
+                    call_usage,
+                    result.is_ok() && !interrupted,
+                    &request,
+                    request_start.elapsed(),
+                )
+                .await;
+            if wait_cancelled {
+                inference.rollback(self);
+                return Ok(());
+            }
             if let Err(error) = result {
                 inference.discard_drafts(self, false);
                 self.clear_streaming_render_state();
@@ -989,13 +992,7 @@ impl App {
                     cache_control: None,
                 });
             }
-            crate::message::push_reasoning_blocks(
-                &mut content_blocks,
-                &provider_name,
-                &reasoning_content,
-                Some(&reasoning_signature),
-                store_reasoning_content,
-            );
+            reasoning.append_remaining(&mut content_blocks);
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
             }
@@ -1009,10 +1006,20 @@ impl App {
                     timestamp: Some(chrono::Utc::now()),
                     tool_duration_ms: None,
                 });
-                let message_id = self.session.add_message(Role::Assistant, content_clone);
-                let _ = self.session.save();
+                let message_id = self.session.add_message_ext(
+                    Role::Assistant,
+                    content_clone,
+                    None,
+                    stored_usage,
+                );
+                self.session.save().context(INFERENCE_NO_REPLAY)?;
                 Some(message_id)
             } else {
+                if !interrupted {
+                    self.session
+                        .record_omitted_response()
+                        .context(INFERENCE_NO_REPLAY)?;
+                }
                 None
             };
 
@@ -1069,6 +1076,16 @@ impl App {
                         tool_data: None,
                     });
                     self.push_turn_footer(duration);
+                }
+                // Inline mode has no daemon to send ProviderGuardrail. Only
+                // surface the accepted attempt, after any partial answer.
+                if let Some((block, reason)) = provider_block {
+                    self.push_provider_guardrail(
+                        block,
+                        &format!(
+                            "Provider guardrail stopped the response (stop_reason: {reason})."
+                        ),
+                    );
                 }
             } else {
                 // Had tool calls - only display text that came AFTER the last tool

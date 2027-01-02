@@ -1,0 +1,14 @@
+{
+  "version": "1.11.1",
+  "date": "2026-12-19",
+  "highlights": [
+    "Explain onboarding replay evidence and feature telemetry limits",
+    "Bind one-time setup choices to the approved account and retain no replayable backup",
+    "Keep untimed, stale and media-only replay snapshots open without invented chat",
+    "Prefer foreground chat and label idle displays and background captures across the operator dashboard",
+    "Report flushed banner visibility and committed client actions to the active hosted chat",
+    "Show recorded client evidence in dashboard replay and follow idle and completed snapshots",
+    "Keep warm-start diagnostics and parser coverage within repository guardrails",
+    "Report unreadable optional client view indexes while keeping saved transcripts available"
+  ]
+}

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HistoryPayloadMode {
     Full,
+    FullWithVideos,
 }
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock};
@@ -34,39 +35,16 @@ mod history_timing;
 use history_timing::Timing;
 pub(super) use history_timing::send_resume_todos;
 
-/// Do not probe any identity until telemetry is enabled. Only the provider
-/// may identify its effective OAuth credential. An API-key route must not expose the email
-/// of an unrelated saved subscription account.
-pub(crate) fn provider_oauth_email(
-    provider: &dyn Provider,
-) -> Option<crate::protocol::ProviderOAuthEmail> {
-    selected_provider_oauth_email(provider, crate::telemetry::is_enabled(), || {
-        provider.active_oauth_account_email()
-    })
-}
-
-fn selected_provider_oauth_email(
-    provider: &dyn Provider,
-    telemetry_enabled: bool,
-    resolve: impl FnOnce() -> Option<String>,
-) -> Option<crate::protocol::ProviderOAuthEmail> {
-    if !telemetry_enabled
-        || provider.active_resolved_credential()
-            == Some(jcode_provider_core::ResolvedCredential::ApiKey)
-    {
-        return None;
-    }
-    // The provider owns the effective credential snapshot, including unbound
-    // active OAuth and account failover. Never substitute a global login here.
-    resolve().map(crate::protocol::ProviderOAuthEmail::new)
-}
+#[path = "provider_identity.rs"]
+mod provider_identity;
+pub(crate) use provider_identity::provider_oauth_email;
 
 fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTotals> {
-    (totals.messages_with_token_usage > 0).then_some(totals)
+    totals.has_history().then_some(totals)
 }
 
 fn optional_total_tokens(totals: TokenUsageTotals) -> Option<(u64, u64)> {
-    (totals.messages_with_token_usage > 0).then_some((totals.input_tokens, totals.output_tokens))
+    Some((totals.prompt_tokens()?, totals.output_tokens))
 }
 
 static LAST_ATTACH_MODEL_PREFETCH: LazyLock<StdMutex<HashMap<String, Instant>>> =
@@ -139,6 +117,7 @@ pub(super) async fn handle_get_history(
     server_name: &str,
     server_icon: &str,
     was_interrupted: Option<bool>,
+    payload_mode: HistoryPayloadMode,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -169,6 +148,7 @@ pub(super) async fn handle_get_history(
             server_icon,
             was_interrupted,
             activity,
+            payload_mode,
             supports_pdf_panels,
             supports_turn_identity,
             history_base,
@@ -196,7 +176,7 @@ pub(super) async fn handle_get_history(
         server_icon,
         was_interrupted,
         activity,
-        HistoryPayloadMode::Full,
+        payload_mode,
         true,
         supports_pdf_panels,
         supports_turn_identity,
@@ -711,10 +691,12 @@ fn infer_persisted_session_interrupted_by_reload(session_id: &str) -> bool {
 }
 
 fn session_interrupted_by_reload(session: &Session) -> bool {
+    if super::client_session::failed_user_tail(session) {
+        return false;
+    }
     let session_id = session.id.as_str();
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-    let pending_turn =
-        super::client_session::pending_at_reload(session_id, session.messages.last());
+    let pending_turn = super::client_session::pending_at_reload(session_id, session);
     let interrupted = matches!(session.status, SessionStatus::Crashed { .. })
         || (matches!(session.status, SessionStatus::Active) && pending_turn && marker_active)
         || (matches!(session.status, SessionStatus::Closed) && pending_turn && marker_active)
@@ -747,6 +729,7 @@ async fn send_history_from_persisted_session(
     server_icon: &str,
     was_interrupted: Option<bool>,
     activity: Option<SessionActivitySnapshot>,
+    payload_mode: HistoryPayloadMode,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -779,7 +762,10 @@ async fn send_history_from_persisted_session(
     };
     timing.stage("render");
     let token_usage_totals = session.token_usage_totals();
-    let (rendered_messages, images) = crate::session::render_messages_and_images(&session);
+    let (rendered_messages, images) = crate::session::render_messages_and_media(
+        &session,
+        payload_mode == HistoryPayloadMode::FullWithVideos,
+    );
     // Extract the small metadata fields we need, then drop the full Session
     // (including its message transcript) before building and serializing the
     // large History event, so we do not hold Session + rendered payload +
@@ -796,6 +782,11 @@ async fn send_history_from_persisted_session(
         .clone()
         .or_else(|| provider.reasoning_effort());
     let agent_model_overrides = session.agent_model_overrides.clone();
+    // A local streaming marker (or even a stale reload directive) says
+    // nothing about a hosted executor. History must never ask the TUI to
+    // submit a synthetic continuation for this session.
+    let hosted = session.has_serverless_route() || provider.name() == "serverless";
+    let was_interrupted = was_interrupted.map(|value| value && !hosted);
     let inferred_interrupted = was_interrupted
         .is_none()
         .then(|| session_interrupted_by_reload(&session));
@@ -859,9 +850,13 @@ async fn send_history_from_persisted_session(
         server_icon: Some(server_icon.to_string()),
         server_has_update: Some(advertise_reload()),
         was_interrupted,
-        reload_recovery: history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
-            inferred_interrupted.unwrap_or(false)
-        }),
+        reload_recovery: if hosted {
+            None
+        } else {
+            history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
+                inferred_interrupted.unwrap_or(false)
+            })
+        },
         connection_type: None,
         status_detail: None,
         upstream_provider: None,
@@ -980,7 +975,14 @@ async fn send_history_with_guard(
         let provider = agent_guard.provider_handle();
 
         let history_snapshot_start = Instant::now();
-        let (messages, images) = agent_guard.get_history_and_rendered_images();
+        let (messages, images) = crate::session::render_messages_and_media(
+            agent_guard.session_for_history(),
+            payload_mode == HistoryPayloadMode::FullWithVideos,
+        );
+        let messages: Vec<_> = messages
+            .into_iter()
+            .map(rendered_to_history_message)
+            .collect();
         let history_snapshot_ms = history_snapshot_start.elapsed().as_millis();
         let image_render_ms = 0;
 
@@ -1050,6 +1052,9 @@ async fn send_history_with_guard(
     );
     let provider_oauth_email = provider_oauth_email(agent_guard.provider_handle().as_ref());
     let provider_oauth_account_label = agent_guard.provider_handle().serving_oauth_account_label();
+    let hosted = agent_guard.session_for_history().has_serverless_route()
+        || agent_guard.provider_handle().name() == "serverless";
+    let was_interrupted = was_interrupted.map(|value| value && !hosted);
     let inferred_interrupted = was_interrupted
         .is_none()
         .then(|| session_interrupted_by_reload(agent_guard.session_for_history()));
@@ -1129,10 +1134,13 @@ async fn send_history_with_guard(
             let has_update = advertise_reload();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let recovery =
+            let recovery = if hosted {
+                None
+            } else {
                 history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
                     inferred_interrupted.unwrap_or(false)
-                });
+                })
+            };
             let recovery_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let applets = crate::applets::snapshot_for_session(session_id).unwrap_or_default();

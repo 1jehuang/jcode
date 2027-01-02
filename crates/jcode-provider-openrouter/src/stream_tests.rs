@@ -108,6 +108,27 @@ fn resolved_model_reports_changed_actual_model() {
 }
 
 #[test]
+fn nested_cache_writes_are_a_single_subset_of_prompt_tokens() {
+    for extra in ["", ",\"cache_creation_input_tokens\":7"] {
+        let mut stream = test_stream();
+        stream.buffer = format!(
+            r#"data: {{"usage":{{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{{"cached_tokens":30,"cache_write_tokens":7}}{extra}}}}}
+
+"#
+        );
+        assert!(matches!(
+            stream.parse_next_event(),
+            Some(StreamEvent::TokenUsage {
+                input_tokens: Some(100),
+                output_tokens: Some(10),
+                cache_read_input_tokens: Some(30),
+                cache_creation_input_tokens: Some(7),
+            })
+        ));
+    }
+}
+
+#[test]
 fn cache_creation_only_usage_is_not_dropped() {
     for tokens in [0, 3000] {
         let mut stream = test_stream();
