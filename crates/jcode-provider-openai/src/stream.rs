@@ -1086,37 +1086,86 @@ impl OpenAIResponsesStream {
             return Some(event);
         }
 
-        while let Some(pos) = self.buffer.find("\n\n") {
-            let event_str = self.buffer[..pos].to_string();
-            self.buffer = self.buffer[pos + 2..].to_string();
-
-            let mut data_lines = Vec::new();
-            for line in event_str.lines() {
-                if let Some(data) = jcode_core::util::sse_data_line(line) {
-                    data_lines.push(data);
-                }
-            }
-
-            if data_lines.is_empty() {
-                continue;
-            }
-
-            let data = data_lines.join("\n");
-            if let Some(event) = parse_event(
-                &data,
-                &mut self.response_text,
-                &mut self.saw_thinking_delta,
-                &mut self.streaming_tool_calls,
-                &mut self.completed_tool_items,
-                &mut self.pending,
-                &mut self.metadata,
-            ) {
+        while let Some((end, next)) = find_event_boundary(&self.buffer) {
+            let event_str = self.buffer[..end].to_string();
+            self.buffer = self.buffer[next..].to_string();
+            if let Some(event) = self.parse_event_block(&event_str) {
                 return Some(event);
             }
         }
 
         None
     }
+
+    /// Parse whatever is left when the stream ends as a final event. Servers
+    /// and proxies may close right after the last `data:` line, without the
+    /// blank line that normally terminates an event (#2913).
+    fn flush_trailing_event(&mut self) -> Option<StreamEvent> {
+        if let Some(event) = self.pending.pop_front() {
+            return Some(event);
+        }
+        let trailing = std::mem::take(&mut self.buffer);
+        self.parse_event_block(&trailing)
+    }
+
+    fn parse_event_block(&mut self, event_str: &str) -> Option<StreamEvent> {
+        let mut data_lines = Vec::new();
+        for line in sse_event_lines(event_str) {
+            if let Some(data) = jcode_core::util::sse_data_line(line) {
+                data_lines.push(data);
+            }
+        }
+
+        if data_lines.is_empty() {
+            return None;
+        }
+
+        let data = data_lines.join("\n");
+        parse_event(
+            &data,
+            &mut self.response_text,
+            &mut self.saw_thinking_delta,
+            &mut self.streaming_tool_calls,
+            &mut self.completed_tool_items,
+            &mut self.pending,
+            &mut self.metadata,
+        )
+    }
+}
+
+/// Split an SSE event block into lines. Accepts LF, CRLF and bare CR line
+/// terminators, all of which the SSE specification allows (#2911).
+fn sse_event_lines(event: &str) -> impl Iterator<Item = &str> {
+    event.split(['\r', '\n']).filter(|line| !line.is_empty())
+}
+
+/// Locate the next complete SSE event in `buffer`, accepting LF, CRLF and bare
+/// CR blank lines as event terminators. Returns `(event_end, next_start)` byte
+/// offsets, or `None` while no complete event has arrived yet (#2911).
+fn find_event_boundary(buffer: &str) -> Option<(usize, usize)> {
+    let bytes = buffer.as_bytes();
+    let mut index = 0;
+    let mut line_start = 0;
+    let mut previous_line_end = 0;
+    while index < bytes.len() {
+        let terminator_len = match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => 2,
+            b'\r' | b'\n' => 1,
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        if index == line_start {
+            // A blank line ends the event; its content stops where the last
+            // non-empty line stopped.
+            return Some((previous_line_end, index + terminator_len));
+        }
+        previous_line_end = index;
+        index += terminator_len;
+        line_start = index;
+    }
+    None
 }
 
 #[path = "stream_usage.rs"]
@@ -1152,6 +1201,9 @@ impl Stream for OpenAIResponsesStream {
                     return Poll::Ready(Some(Err(anyhow::Error::new(e).context("Stream error"))));
                 }
                 Poll::Ready(None) => {
+                    if let Some(event) = self.flush_trailing_event() {
+                        return Poll::Ready(Some(Ok(event)));
+                    }
                     let this = &mut *self;
                     this.response_text.finish(None, &mut this.pending);
                     return Poll::Ready(this.pending.pop_front().map(Ok));
