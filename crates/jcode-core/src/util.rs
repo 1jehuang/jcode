@@ -83,6 +83,25 @@ pub fn sse_data_line(line: &str) -> Option<&str> {
         .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
 }
 
+/// Pop the next complete SSE event off the front of `buffer`.
+///
+/// Accepts both `\n\n` and `\r\n\r\n` event delimiters. Only handling `\n\n`
+/// meant CRLF streams accumulated many events into one blob (see #565).
+/// Draining in place avoids the O(buffer^2) copy of reassigning the buffer.
+pub fn take_sse_event(buffer: &mut String) -> Option<String> {
+    let crlf = buffer.find("\r\n\r\n");
+    let lf = buffer.find("\n\n");
+    let (pos, sep_len) = match (crlf, lf) {
+        (Some(c), Some(l)) if c <= l => (c, 4),
+        (Some(c), None) => (c, 4),
+        (_, Some(l)) => (l, 2),
+        (None, None) => return None,
+    };
+    let event = buffer[..pos].to_string();
+    buffer.drain(..pos + sep_len);
+    Some(event)
+}
+
 /// Incremental UTF-8 decoder for byte streams whose chunk boundaries are not
 /// guaranteed to fall on character boundaries.
 ///

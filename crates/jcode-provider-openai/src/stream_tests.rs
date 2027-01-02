@@ -99,6 +99,24 @@ fn responses_empty_chunks_do_not_reset_transport_idle() {
 }
 
 #[test]
+fn crlf_delimited_events_are_parsed() {
+    use futures::StreamExt;
+    let input = futures::stream::iter([Ok(Bytes::from(concat!(
+        "event: response.output_text.delta\r\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\r\n\r\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\r\n\r\n",
+    )))]);
+    let events: Vec<_> =
+        futures::executor::block_on_stream(OpenAIResponsesStream::new(input).map(Result::unwrap))
+            .collect();
+    assert!(matches!(events.first(), Some(StreamEvent::TextDelta(text)) if text == "hi"));
+    assert!(matches!(
+        events.last(),
+        Some(StreamEvent::MessageEnd { .. })
+    ));
+}
+
+#[test]
 fn cache_response_evidence_records_native_diagnosis_without_response_contents() {
     let response = serde_json::json!({
         "id": "resp_private_identifier", "model": "gpt-6.1-sol", "service_tier": "default",
