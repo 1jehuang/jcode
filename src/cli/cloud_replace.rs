@@ -214,6 +214,50 @@ fn validate_destination(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Rename an existing folder to a unique sibling, so nothing in it is overwritten.
+fn set_aside(root: &Path) -> Result<PathBuf> {
+    validate_destination(root)?;
+    let parent = root.parent().context("repository path has no parent")?;
+    let filename = root
+        .file_name()
+        .context("repository path has no filename")?;
+    let backup = parent.join(format!(
+        "{}.jcode-backup-{}",
+        filename.to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::rename(root, &backup).context("preserve existing cloud checkout")?;
+    Ok(backup)
+}
+
+/// Without Git no rescue ref can hold these files, so keep the whole folder.
+pub(super) fn set_aside_folder_without_git(root: &Path) -> Result<()> {
+    let occupied = match std::fs::read_dir(root) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("inspect {} on the cloud host", root.display()));
+        }
+    };
+    if occupied {
+        // A live session may own a checkout further down in this folder.
+        reject_owners(root).with_context(|| {
+            format!(
+                "{} on the cloud host is not a Git checkout and cannot be set aside",
+                root.display()
+            )
+        })?;
+        let backup = set_aside(root)?;
+        eprintln!(
+            "[cloud receive] {} was not a Git checkout; kept it as {}",
+            root.display(),
+            backup.display()
+        );
+    }
+    Ok(())
+}
+
 fn install(repo: &RepoManifest, bundle: &Path, id: &str) -> Result<Option<PathBuf>> {
     let root = Path::new(&repo.root);
     validate_destination(root)?;
@@ -257,17 +301,7 @@ fn install(repo: &RepoManifest, bundle: &Path, id: &str) -> Result<Option<PathBu
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error).context("cannot inspect checkout before backup"),
     };
-    let backup = if exists {
-        let backup = parent.join(format!(
-            "{}.jcode-backup-{}",
-            filename.to_string_lossy(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::rename(root, &backup).context("preserve existing cloud checkout")?;
-        Some(backup)
-    } else {
-        None
-    };
+    let backup = if exists { Some(set_aside(root)?) } else { None };
     if let Err(error) = std::fs::rename(&staged.root, root) {
         if let Some(backup) = &backup {
             std::fs::rename(backup, root).with_context(|| {
