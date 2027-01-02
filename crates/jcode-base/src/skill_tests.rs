@@ -127,6 +127,37 @@ fn copy_skills_dir_skips_skill_already_imported_from_linked_source() {
 }
 
 #[test]
+fn first_run_external_skill_import_requires_explicit_opt_in() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().expect("temp home");
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _opt_in =
+        jcode_env::EnvVarGuard::remove(crate::external_cli_import::IMPORT_EXTERNAL_SKILLS_ENV);
+
+    let external_skill = home.path().join("external/.claude/skills/demo");
+    std::fs::create_dir_all(&external_skill).expect("create external skill dir");
+    std::fs::write(
+        external_skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: External demo\n---\n\nExternal body\n",
+    )
+    .expect("write external skill");
+
+    SkillRegistry::import_from_external();
+    assert!(
+        !home.path().join("skills").exists(),
+        "first-run import must stay disabled without explicit opt-in"
+    );
+
+    let _enabled =
+        jcode_env::EnvVarGuard::set(crate::external_cli_import::IMPORT_EXTERNAL_SKILLS_ENV, "1");
+    SkillRegistry::import_from_external();
+    assert!(
+        home.path().join("skills/demo/SKILL.md").exists(),
+        "explicit opt-in should copy external skills"
+    );
+}
+
+#[test]
 fn allowed_tools_accepts_legacy_string_sequence_and_absence() {
     let temp = tempfile::tempdir().expect("temp dir");
     let cases = [

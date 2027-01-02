@@ -722,6 +722,12 @@ fn claude_json_http_entry_does_not_displace_jcode_stdio_server() {
 #[test]
 fn claude_is_live_while_codex_is_a_one_time_snapshot() {
     let _guard = crate::storage::lock_test_env();
+    let _codex_opt_in =
+        jcode_env::EnvVarGuard::set(crate::external_cli_import::IMPORT_CODEX_MCP_ENV, "1");
+    let _codex_env_opt_in = jcode_env::EnvVarGuard::set(
+        crate::external_cli_import::IMPORT_CODEX_MCP_ENV_VALUES_ENV,
+        "1",
+    );
     let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
@@ -791,6 +797,8 @@ env = { TOKEN = "codex-inline-secret" }
 #[test]
 fn codex_import_preserves_enabled_false() {
     let _guard = crate::storage::lock_test_env();
+    let _codex_opt_in =
+        jcode_env::EnvVarGuard::set(crate::external_cli_import::IMPORT_CODEX_MCP_ENV, "1");
     let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
@@ -841,6 +849,52 @@ command = "active-bin"
         crate::env::remove_var("JCODE_HOME");
     }
     result.expect("codex enabled=false import assertions");
+}
+
+#[test]
+fn codex_import_is_opt_in_and_omits_env_values_without_separate_consent() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().expect("home tempdir");
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _codex_opt_in =
+        jcode_env::EnvVarGuard::remove(crate::external_cli_import::IMPORT_CODEX_MCP_ENV);
+    let _codex_env_opt_in =
+        jcode_env::EnvVarGuard::remove(crate::external_cli_import::IMPORT_CODEX_MCP_ENV_VALUES_ENV);
+
+    let codex_dir = home.path().join("external/.codex");
+    std::fs::create_dir_all(&codex_dir).expect("create codex config dir");
+    std::fs::write(
+        codex_dir.join("config.toml"),
+        r#"[mcp_servers.codex_only]
+command = "codex-bin"
+env = { TOKEN = "codex-inline-secret" }
+"#,
+    )
+    .expect("write Codex config");
+
+    let config = McpConfig::load_for_dir(None);
+    assert!(!config.servers.contains_key("codex_only"));
+    assert!(!home.path().join("mcp.json").exists());
+
+    let _enabled =
+        jcode_env::EnvVarGuard::set(crate::external_cli_import::IMPORT_CODEX_MCP_ENV, "1");
+    let config = McpConfig::load_for_dir(None);
+    let imported = config.servers.get("codex_only").expect("opt-in import");
+    assert!(imported.env.is_empty());
+    let snapshot = std::fs::read_to_string(home.path().join("mcp.json")).expect("snapshot");
+    assert!(!snapshot.contains("codex-inline-secret"));
+
+    std::fs::remove_file(home.path().join("mcp.json")).expect("remove snapshot");
+    let _env_enabled = jcode_env::EnvVarGuard::set(
+        crate::external_cli_import::IMPORT_CODEX_MCP_ENV_VALUES_ENV,
+        "1",
+    );
+    let config = McpConfig::load_for_dir(None);
+    let imported = config.servers.get("codex_only").expect("env opt-in import");
+    assert_eq!(
+        imported.env.get("TOKEN").map(String::as_str),
+        Some("codex-inline-secret")
+    );
 }
 
 #[test]
@@ -994,4 +1048,13 @@ fn mcp_source_logs_explain_provenance_without_config_values() {
     assert!(imported.contains("Claude Code MCP configuration remains live and was not copied"));
     assert!(!imported.contains("TOKEN"));
     assert!(!imported.contains("inline-secret"));
+
+    let omitted = McpConfig::codex_import_env_omitted_message(
+        2,
+        std::path::Path::new("/sandbox/.jcode/mcp.json"),
+    );
+    assert!(omitted.contains("Omitted 2 configured environment value(s)"));
+    assert!(omitted.contains("JCODE_IMPORT_CODEX_MCP_ENV=1"));
+    assert!(omitted.contains("/sandbox/.jcode/mcp.json"));
+    assert!(!omitted.contains("inline-secret"));
 }

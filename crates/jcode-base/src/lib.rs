@@ -45,6 +45,7 @@ pub mod embedding_stub;
 pub mod env;
 pub use jcode_core::sys;
 pub mod external_auth;
+pub mod external_cli_import;
 pub mod gateway;
 pub mod generated_image;
 pub mod github;

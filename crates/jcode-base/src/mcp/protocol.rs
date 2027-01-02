@@ -518,7 +518,15 @@ impl McpConfig {
         if !codex_config.exists() {
             return;
         }
-        let Ok(imported) = Self::load_from_codex_toml(&codex_config) else {
+        if !crate::external_cli_import::codex_mcp_import_enabled() {
+            crate::logging::info(&format!(
+                "MCP: Skipping automatic first-run import from Codex CLI ({}); set {}=1 to import servers",
+                codex_config.display(),
+                crate::external_cli_import::IMPORT_CODEX_MCP_ENV,
+            ));
+            return;
+        }
+        let Ok(mut imported) = Self::load_from_codex_toml(&codex_config) else {
             return;
         };
         if imported.servers.is_empty() {
@@ -531,15 +539,36 @@ impl McpConfig {
             .values()
             .map(|server| server.env.len())
             .sum();
+        let omitted_environment_values =
+            if crate::external_cli_import::codex_mcp_env_import_enabled() {
+                0
+            } else {
+                let mut omitted = 0;
+                for server in imported.servers.values_mut() {
+                    omitted += server.env.len();
+                    server.env.clear();
+                }
+                omitted
+            };
         if let Err(e) = imported.save_to_file(&jcode_mcp) {
             crate::logging::error(&format!("Failed to save imported MCP config: {}", e));
             return;
         }
         crate::logging::info(&Self::codex_import_log_message(
             server_count,
-            environment_value_count,
+            if omitted_environment_values == 0 {
+                environment_value_count
+            } else {
+                environment_value_count - omitted_environment_values
+            },
             &jcode_mcp,
         ));
+        if omitted_environment_values > 0 {
+            crate::logging::info(&Self::codex_import_env_omitted_message(
+                omitted_environment_values,
+                &jcode_mcp,
+            ));
+        }
     }
 
     fn codex_import_log_message(
@@ -560,6 +589,18 @@ impl McpConfig {
             server_count,
             destination.display(),
             environment_note,
+        )
+    }
+
+    fn codex_import_env_omitted_message(
+        omitted_count: usize,
+        destination: &std::path::Path,
+    ) -> String {
+        format!(
+            "MCP: Omitted {} configured environment value(s) from the Codex CLI import to avoid copying potential secrets into {}; set {}=1 (and remove that file before retrying) to copy them, or add them manually",
+            omitted_count,
+            destination.display(),
+            crate::external_cli_import::IMPORT_CODEX_MCP_ENV_VALUES_ENV,
         )
     }
 
