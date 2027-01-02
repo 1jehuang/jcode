@@ -247,6 +247,10 @@ impl WorkspaceMapModel {
             .collect()
     }
 
+    pub fn session_count(&self) -> usize {
+        self.rows.values().map(|row| row.sessions.len()).sum()
+    }
+
     /// Returns visible rows centered on the current workspace.
     ///
     /// Empty rows are omitted unless the row is the current workspace.
