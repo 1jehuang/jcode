@@ -419,7 +419,7 @@ pub async fn run(options: CompanionOptions) -> Result<()> {
         let companion = companion.clone();
         async move {
             loop {
-                let (stream, _) = listener.accept().await?;
+                let (stream, _) = accept_with_retry(async || listener.accept().await).await;
                 let companion = companion.clone();
                 tokio::spawn(async move {
                     if let Err(error) = serve(stream, &companion).await {
@@ -438,7 +438,7 @@ pub async fn run(options: CompanionOptions) -> Result<()> {
         _ = maintenance => Ok(()),
     };
     companion.release_power();
-    // A signal or accept error can win the race with the next tick.
+    // A signal can win the race with the next tick.
     #[cfg(unix)]
     if let Ok(_lock) = lock_socket_dir(&options.socket)
         && socket_identity(&options.socket).is_ok_and(|identity| identity == Some(binding.identity))
@@ -497,6 +497,18 @@ fn bind(path: &Path) -> Result<Binding> {
         #[cfg(unix)]
         identity: socket_identity(path)?.context("companion socket disappeared at bind")?,
     })
+}
+
+async fn accept_with_retry<T>(mut accept: impl AsyncFnMut() -> std::io::Result<T>) -> T {
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            Err(error) => {
+                jcode_base::logging::warn(&format!("companion: accept: {error}"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
 }
 
 async fn serve(stream: jcode_transport::Stream, companion: &Companion) -> Result<()> {
@@ -679,6 +691,36 @@ mod tests {
         companion.set_power_active(true, start);
         companion.set_power_active(false, start);
         assert!(companion.lid.lock().unwrap().active_until.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    #[expect(clippy::await_holding_lock, reason = "isolated test home")]
+    async fn a_failed_accept_does_not_stop_the_companion() {
+        let _lock = jcode_base::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let (mut client, server) = jcode_transport::stream_pair().unwrap();
+        let mut accepts = [
+            Err(std::io::Error::from_raw_os_error(libc::EMFILE)),
+            Ok(server),
+        ]
+        .into_iter();
+        let start = tokio::time::Instant::now();
+        let stream = accept_with_retry(async || accepts.next().unwrap()).await;
+        assert_eq!(accepts.len(), 0);
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+
+        client.write_all(b"{\"op\":\"status\"}\n").await.unwrap();
+        client.shutdown().await.unwrap();
+        serve(stream, &companion()).await.unwrap();
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).await.unwrap();
+        assert!(
+            serde_json::from_str::<CompanionResponse>(&reply)
+                .unwrap()
+                .ok
+        );
     }
 
     #[cfg(unix)]

@@ -32,6 +32,10 @@ jcode-sys = { path = "../jcode-sys" }
 [dev-dependencies]
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true
