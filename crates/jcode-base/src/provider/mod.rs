@@ -1068,15 +1068,8 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
-                    .ok()
-                    .and_then(|name| crate::config::config().providers.get(&name))
-                    .is_some_and(|profile| {
-                        matches!(
-                            profile.provider_type,
-                            crate::config::NamedProviderType::AnthropicCompatible
-                        )
-                    });
+                let switching_from_named_anthropic =
+                    Self::active_named_anthropic_profile().is_some();
                 if switching_from_named_anthropic {
                     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
@@ -1715,10 +1708,8 @@ impl MultiProvider {
             laps.push((name, lap.elapsed().as_millis()));
             lap = std::time::Instant::now();
         };
-        // Ordinary forks inherit the exact credential and model intent. A new
-        // constructor reads process-global auth, and replaying the model
-        // through a setter would turn a provisional selection into a pin.
-        let anthropic = self.anthropic_provider().map(|p| p.fork());
+        // Copy the runtime. Rebuilding it reads the process env that other sessions share.
+        let anthropic = self.anthropic_provider().map(|runtime| runtime.fork());
         mark("anthropic", &mut laps);
         let openai = self.openai_provider().map(|p| p.fork());
         mark("openai", &mut laps);
@@ -2928,7 +2919,19 @@ impl Provider for MultiProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.fork_runtimes())
+        let active = self.active_provider();
+        let current_model = self.model();
+        let provider = self.fork_runtimes();
+        let keeps_claude =
+            active == ActiveProvider::Claude && provider.anthropic_provider().is_some();
+        // Copilot's fork already copied its pin or automatic selection. Replaying
+        // its current model would turn a temporary offline default into a pin.
+        // Re-selecting Claude would rebind the profile env that other sessions share.
+        if active != ActiveProvider::Copilot && !keeps_claude {
+            let switch_request = self.fork_model_switch_request(active, &current_model);
+            let _ = provider.set_model(&switch_request);
+        }
+        Arc::new(provider)
     }
 
     fn fork_for_new_session(&self) -> Arc<dyn Provider> {
@@ -2951,19 +2954,39 @@ impl Provider for MultiProvider {
             let current_model = self.model();
             let switch_request = self.fork_model_switch_request(active, &current_model);
             let automatic = self.catalog_default_pending();
-            if automatic
-                && active == provider.active_provider()
-                && switch_request == provider.fork_model_switch_request(active, &current_model)
-            {
-                return Arc::new(provider);
-            }
-            match provider.set_model(&switch_request) {
-                Ok(()) if automatic => provider.mark_catalog_default_for(&current_model),
-                Ok(()) => (),
+            let selected = if automatic {
+                Ok(())
+            } else {
+                match Self::active_named_anthropic_profile() {
+                    // Bind by name. The prefix `claude` would reach the built-in provider.
+                    Some(profile) if active == ActiveProvider::Claude => {
+                        provider.set_model_on_named_provider_profile(&profile, &current_model)
+                    }
+                    _ => provider.set_model(&switch_request),
+                }
+            };
+            match selected {
                 Err(error) => crate::logging::warn(&format!(
                     "Failed to preserve initial provider model '{}' for new session: {}",
-                    switch_request, error
+                    current_model, error
                 )),
+                Ok(()) if automatic => {
+                    if active == provider.active_provider()
+                        && switch_request
+                            == provider.fork_model_switch_request(active, &current_model)
+                    {
+                        return Arc::new(provider);
+                    }
+                    if let Err(error) = provider.set_model(&switch_request) {
+                        crate::logging::warn(&format!(
+                            "Failed to preserve initial provider model '{}' for new session: {}",
+                            switch_request, error
+                        ));
+                    } else {
+                        provider.mark_catalog_default_for(&current_model);
+                    }
+                }
+                Ok(()) => (),
             }
         }
 
