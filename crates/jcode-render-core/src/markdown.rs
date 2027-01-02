@@ -516,7 +516,9 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 }
             }
             Event::Code(t) => {
-                if in_table {
+                if in_image {
+                    image_alt.push_str(&t);
+                } else if in_table {
                     current_cell.push_str(&t);
                 } else {
                     if let Some(marker) = pending_item_marker.take() {
