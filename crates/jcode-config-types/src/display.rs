@@ -221,7 +221,7 @@ impl Default for DisplayConfig {
             centered: false,
             show_thinking: true,
             compact_thinking: false,
-            reasoning_display: Some(ReasoningDisplayMode::Full),
+            reasoning_display: None,
             diagram_mode: DiagramDisplayMode::default(),
             markdown_spacing: MarkdownSpacingMode::default(),
             show_link_urls: false,
