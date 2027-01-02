@@ -1,3 +1,4 @@
+use super::markdown_links::is_rendered_link_style;
 use super::*;
 
 pub fn render_markdown_lazy(
@@ -105,7 +106,11 @@ fn render_markdown_lazy_with_link_urls(
                     let heading_spans: Vec<Span<'static>> = current_spans
                         .drain(..)
                         .map(|s| {
-                            let mut style = Style::default().fg(color).bold();
+                            let mut style = if is_rendered_link_style(s.style) {
+                                s.style.bold()
+                            } else {
+                                Style::default().fg(color).bold()
+                            };
                             if underline {
                                 style = style.underlined();
                             }

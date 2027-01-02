@@ -1,3 +1,4 @@
+use super::markdown_links::is_rendered_link_style;
 use super::render_support::highlight_code;
 use super::*;
 
@@ -154,13 +155,12 @@ fn render_markdown_with_options(
                     let heading_spans: Vec<Span<'static>> = current_spans
                         .drain(..)
                         .map(|s| {
-                            let mut style = if prose_color.is_some() {
-                                // Text events already carry the prose override. Keep
-                                // semantic code/link/image styles inside headings.
-                                s.style.bold()
-                            } else {
-                                Style::default().fg(color).bold()
-                            };
+                            let mut style =
+                                if prose_color.is_some() || is_rendered_link_style(s.style) {
+                                    s.style.bold()
+                                } else {
+                                    Style::default().fg(color).bold()
+                                };
                             if underline {
                                 style = style.underlined();
                             }
