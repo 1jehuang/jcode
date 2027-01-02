@@ -117,7 +117,7 @@ impl Frame {
         Ok(match *self {
             Self::Result { id, .. } => (id, Kind::Tool, true),
             Self::ReceiptMiss { id } => (id, Kind::Receipt, true),
-            Self::OutputChunk { id, .. } => (id, Kind::Tool, false),
+            Self::OutputChunk { id, .. } | Self::HandoffRequest { id } => (id, Kind::Tool, false),
             Self::EnvInfo { id, .. } => (id, Kind::Probe, true),
             Self::EnvPong { id } => (id, Kind::Ping, true),
             Self::EnvResourcesInfo { id, .. } => (id, Kind::Resources, true),

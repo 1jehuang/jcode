@@ -44,6 +44,7 @@ impl Reader for RemoteVideoReader {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: METHOD.into(),
             bash_terminal_v1: None,
+            outer_handoff: false,
             input: json!({"mime": mime, "data": data, "call": call}),
             session_id: session.to_owned(),
             message_id: String::new(),

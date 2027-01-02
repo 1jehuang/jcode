@@ -1,18 +1,10 @@
-//! Remote execution seam: run workspace tools in a separate execution
-//! environment while the agent runtime (model loop, session state, hooks,
-//! telemetry, context guard) stays where it is.
+//! Run workspace tools remotely while the agent loop stays local.
+//! The registry routes each batch subcall separately. Todo, swarm, memory,
+//! web search and MCP stay with the runtime.
 //!
-//! The runtime sets `JCODE_EXEC_WORKER` to a shell command whose stdin/stdout
-//! start with newline-delimited JSON. A managed sandbox can negotiate Form on
-//! its private probe, reverse workers on HTTP 101. The command is the whole
-//! transport contract, so the same runtime can target a local process
-//! (`jcode server exec-worker`), a container (`docker exec -i box jcode server
-//! exec-worker`), an SSH host, or a serverless sandbox behind a relay.
-//!
-//! Only tools that touch the workspace are routed. Everything else (todo,
-//! swarm, memory, web search, MCP, batch fanout) keeps running in the runtime,
-//! and `batch` subcalls are routed individually because they dispatch through
-//! the registry.
+//! `JCODE_EXEC_WORKER` starts a local, container, SSH or relayed worker.
+//! Its stdin and stdout begin with newline-delimited JSON. Managed sandboxes
+//! negotiate Form on a private probe and reverse workers on HTTP 101.
 //!
 //! There is no interactive stdin forwarding. Hosted Bash keeps its receipt
 //! on the issuing connection. A legacy promotion is not a receipt. Only a
@@ -825,6 +817,7 @@ async fn submit_with_budget(
         message_id: ctx.message_id.clone(),
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
+        outer_handoff: super::handoff::has_outer_owner(),
     };
     let (client, mut request) = if mobile_device::routed(&ctx.session_id) {
         anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
@@ -860,14 +853,20 @@ async fn receive_watched(
     } else {
         OTHER_TOOL_REPLY_TIMEOUT
     };
-    let frame = request.recv_tool(limit).await.map_err(|err| {
+    let unknown = |err: anyhow::Error| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {
             env_hint(session_id)
         };
         anyhow::Error::new(UnknownToolOutcome::new(format!("{err}.{hint}")))
-    })?;
+    };
+    let mut frame = request.recv_tool(limit).await.map_err(unknown)?;
+    // The worker relays its foreground deadline before the final result.
+    while let Frame::HandoffRequest { .. } = frame {
+        super::handoff::request_handoff();
+        frame = request.recv_tool(limit).await.map_err(unknown)?;
+    }
     let Frame::Result {
         output,
         title,

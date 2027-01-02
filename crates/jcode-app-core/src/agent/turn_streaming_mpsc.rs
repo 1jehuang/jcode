@@ -1705,20 +1705,19 @@ impl Agent {
                 logging::info(&format!("Tool starting: {}", tc.name));
                 crate::session_metrics::record_activity(&self.session.id);
                 if inline_output_tap {
-                    // Surface the tool execution on the coordinator's inline
-                    // viewport immediately: workers spend most wall-clock time
-                    // here, where no assistant text streams.
+                    // Surface running tools immediately while assistant text is idle.
                     self.inline_tail.start_tool(&tc.name, &tc.input);
                     self.publish_inline_tail();
                 }
                 let tool_start = Instant::now();
-
                 let foreground = requires_receipt(self.session_id(), &tc.name);
                 // Spawn independently so eligible Alt+B handoffs keep running.
                 let tool_handoff::SpawnedTool {
                     handle: mut tool_handle,
                     bash_handoff,
-                } = tool_handoff::spawn_tool(
+                    handoff,
+                    task_owner,
+                } = tool_handoff::spawn_owned_tool(
                     self.registry.clone(),
                     &tc.name,
                     tc.input.clone(),
@@ -1726,7 +1725,6 @@ impl Agent {
                     foreground,
                 )?;
 
-                // Reset background signal before waiting
                 self.background_tool_signal.reset();
 
                 // A caller-side handoff cannot acknowledge a pending external effect.
@@ -1747,6 +1745,11 @@ impl Agent {
                         Some(Err(crate::tool::remote_exec::UnknownToolOutcome::new(
                             "Tool wait interrupted before its receipt arrived."
                         ).into()))
+                    }
+                    // The call's own request (an explicit shell deadline) can precede the budget.
+                    _ = handoff.notified(), if !foreground => {
+                        handoff_reason = tool_handoff::automatic_handoff_reason(tool_start.elapsed());
+                        None
                     }
                     automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, allow_background, foreground_budget), if !foreground => {
                         handoff_reason = if automatic {
@@ -1783,14 +1786,12 @@ impl Agent {
                 crate::session_metrics::record_activity(&self.session.id);
 
                 if let Some(result) = tool_result {
-                    // Normal tool completion
                     logging::info(&format!(
                         "Tool finished: {} in {:.2}s",
                         tc.name,
                         tool_elapsed.as_secs_f64()
                     ));
                     if inline_output_tap {
-                        // Update the tool marker in place with duration/error.
                         self.inline_tail
                             .finish_tool(tool_elapsed.as_secs_f64(), result.is_err());
                         self.publish_inline_tail();
@@ -1863,9 +1864,7 @@ impl Agent {
                     ));
                     tool_handle.abort();
 
-                    // For selfdev reload and wait-like tools, the interruption is expected:
-                    // selfdev initiated the restart, while wait-like tools should be resumed
-                    // after reload rather than treated as failed work.
+                    // Selfdev and wait interruptions are expected during reload.
                     let (interrupted_msg, is_error) =
                         reload_interrupted_tool_result(tc, tool_elapsed.as_secs_f64());
 
@@ -1891,7 +1890,6 @@ impl Agent {
                     );
                     self.session.save()?;
 
-                    // Add results for any remaining tools too
                     for remaining_tc in &tool_calls[(tool_index + 1)..] {
                         self.add_message(
                             Role::User,
@@ -1905,29 +1903,31 @@ impl Agent {
                     self.session.save()?;
                     return Ok(());
                 } else {
-                    // Budget expired, Alt+B, or an ASAP prompt arrived.
+                    // Budget expired, Alt+B, an ASAP prompt, or the shell's own deadline.
                     logging::info(&format!(
                         "Tool '{}' moved to background after {:.1}s",
                         tc.name,
                         tool_elapsed.as_secs_f64()
                     ));
-
-                    let bg_info = crate::background::global()
-                        .adopt_with_options(
-                            &tc.name,
-                            tool_handoff::handoff_display_name(&tc.input),
-                            &self.session.id,
-                            true,
-                            false,
-                            tool_handle.detach(),
-                        )
-                        .await;
+                    let delivery =
+                        tool_handoff::handoff_delivery(&self.session.id, &tc.name, &tc.input);
+                    let (_, wake) = delivery;
+                    let bg_info = tool_handoff::adopt_tool_with_progress(
+                        &tc.name,
+                        tool_handoff::handoff_display_name(&tc.input),
+                        &self.session.id,
+                        delivery,
+                        tool_handle.detach(),
+                        task_owner,
+                    )
+                    .await;
 
                     let bg_msg = format!(
-                        "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
+                        "Tool '{}' was moved to background {} (task_id: {}).\n\n{}\n{}",
                         tc.name,
                         handoff_reason,
                         bg_info.task_id,
+                        crate::tool::background_delivery_notice(wake),
                         crate::tool::BACKGROUND_WAIT_GUIDANCE
                     );
 
@@ -1976,9 +1976,7 @@ impl Agent {
                 &tools,
             )?;
 
-            // === INJECTION POINT D: All tools done, before next API call ===
-            // This is the safest point for non-urgent injection since all tool_results
-            // have been added and the conversation is in a valid state.
+            // Point D is after every tool result has been recorded.
             if let PostToolInterruptOutcome::SoftInterrupt { injected, point } =
                 self.take_post_tool_soft_interrupt(&lease.swarm_nudge, &tools)
             {
