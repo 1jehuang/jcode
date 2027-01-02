@@ -60,16 +60,17 @@ pub use catalog_routes::{
 pub use jcode_provider_core::attempt_tracker;
 pub use jcode_provider_core::cli_provider_arg_for_session_key;
 pub use jcode_provider_core::{
-    ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS, CHATGPT_WEB_MODEL, CHEAPNESS_REFERENCE_INPUT_TOKENS,
-    CHEAPNESS_REFERENCE_OUTPUT_TOKENS, CredentialMode, DEFAULT_CONTEXT_LIMIT, EventStream,
-    JCODE_USER_AGENT, ModelCapabilities, ModelCatalogRefreshSummary, ModelRoute,
-    ModelRouteApiMethod, NativeCompactionResult, NativeToolResult, NativeToolResultSender,
-    PremiumMode, Provider, RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence,
-    RouteCostSource, RouteSelection, RuntimeKey, SimpleCompletionUsage, dedupe_model_routes,
-    explicit_model_provider_prefix, fresh_transport_client, grok_build_model_spec,
-    inferred_reasoning_efforts, model_name_for_provider, normalize_copilot_model_name,
-    oauth_account_label, provider_from_model_key, reasoning::default_reasoning_effort,
-    shared_http_client, summarize_model_catalog_refresh,
+    ALL_CLAUDE_MODELS, ALL_OPENAI_MODELS, ActiveProvider, AuthMode, AuthRoute, CHATGPT_WEB_MODEL,
+    CHEAPNESS_REFERENCE_INPUT_TOKENS, CHEAPNESS_REFERENCE_OUTPUT_TOKENS, CredentialMode,
+    DEFAULT_CONTEXT_LIMIT, DualAuthProvider, EventStream, JCODE_USER_AGENT, ModelCapabilities,
+    ModelCatalogRefreshSummary, ModelRoute, ModelRouteApiMethod, NativeCompactionResult,
+    NativeToolResult, NativeToolResultSender, PremiumMode, Provider, ResolvedCredential,
+    RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource, RouteSelection,
+    RuntimeKey, SimpleCompletionUsage, dedupe_model_routes, explicit_model_provider_prefix,
+    fresh_transport_client, grok_build_model_spec, inferred_reasoning_efforts,
+    model_name_for_provider, normalize_copilot_model_name, oauth_account_label,
+    parse_provider_hint, provider_from_model_key, provider_key, provider_key_from_hint,
+    reasoning::default_reasoning_effort, shared_http_client, summarize_model_catalog_refresh,
 };
 pub use jcode_provider_core::{
     FallbackPickOptions, error_looks_like_credential_failure, model_route_provider_labels_match,
@@ -261,7 +262,7 @@ pub use self::models::{
     should_refresh_openai_model_catalog_for_scope,
 };
 pub use self::selection::DefaultModelSelection;
-use self::selection::{ActiveProvider, ProviderAvailability};
+use self::selection::ProviderAvailability;
 use self::state::ProviderState;
 pub use self::state::{ProviderModelSelectionSource, ProviderRuntimeState, ProviderStateEvent};
 pub use session_restore::*;

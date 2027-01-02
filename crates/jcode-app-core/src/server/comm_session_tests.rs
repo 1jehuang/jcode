@@ -734,6 +734,38 @@ fn resolve_swarm_spawn_model_blank_requested_model_falls_back_to_config() {
 }
 
 #[test]
+fn resolve_swarm_spawn_model_keeps_a_copilot_session_worker_on_copilot() {
+    // Regression: a role selector that stored the bare model name was resolved
+    // with the daemon's global provider heuristic, which maps `gpt-*` to native
+    // OpenAI. A Copilot session's worker must stay on the Copilot account.
+    let parent = coordinator_identity(Some("copilot:gpt-5.2"), Some("copilot"), Some("copilot"));
+    let qualified =
+        resolve_swarm_spawn_selection(Some("copilot:gpt-5.2-codex".into()), None, &parent);
+    assert_eq!(qualified.model.as_deref(), Some("copilot:gpt-5.2-codex"));
+    assert_eq!(qualified.provider_key.as_deref(), Some("copilot"));
+
+    // The same choice sent bare lands on native OpenAI instead: that is why the
+    // ACP selectors have to send the qualified spec.
+    let bare = resolve_swarm_spawn_selection(Some("gpt-5.2-codex".into()), None, &parent);
+    assert_eq!(bare.provider_key.as_deref(), Some("openai"));
+}
+
+#[test]
+fn resolve_swarm_spawn_model_keeps_an_account_qualified_worker_on_its_account() {
+    let parent = coordinator_identity(
+        Some("claude-oauth@work:claude-opus-4-6"),
+        Some("claude-oauth@work"),
+        Some("claude-oauth@work"),
+    );
+    let selection = resolve_swarm_spawn_selection(
+        Some("claude-oauth@work:claude-opus-4-6".into()),
+        None,
+        &parent,
+    );
+    assert_eq!(selection.provider_key.as_deref(), Some("claude-oauth@work"));
+}
+
+#[test]
 fn resolve_swarm_spawn_model_omitted_request_trims_configured_model() {
     let selection = resolve_swarm_spawn_selection(
         None,

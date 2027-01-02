@@ -16,6 +16,7 @@ fn unset_deepseek_effort_reports_provider_default_not_medium() {
         model: Some("opencode-go:deepseek-v4.1-flash".to_string()),
         available_models: Vec::new(),
         reasoning_effort: None,
+        ..SessionUiState::default()
     };
     assert_eq!(effort_option(&state)["currentValue"], "high");
 }
@@ -27,6 +28,7 @@ fn explicit_effort_wins_over_provider_default() {
         model: Some("deepseek-v4-flash".to_string()),
         available_models: Vec::new(),
         reasoning_effort: Some("low".to_string()),
+        ..SessionUiState::default()
     };
     assert_eq!(effort_option(&state)["currentValue"], "low");
 }
@@ -38,6 +40,7 @@ fn unset_openai_effort_reports_medium_default() {
         model: Some("gpt-5.4".to_string()),
         available_models: Vec::new(),
         reasoning_effort: None,
+        ..SessionUiState::default()
     };
     assert_eq!(effort_option(&state)["currentValue"], "medium");
 }
@@ -53,6 +56,7 @@ async fn model_changed_effort_replaces_previous_models_effort() {
         model: Some("gpt-5.4".to_string()),
         available_models: Vec::new(),
         reasoning_effort: Some("low".to_string()),
+        ..SessionUiState::default()
     };
 
     let (_server_reader, mut server_writer) = server.into_split();

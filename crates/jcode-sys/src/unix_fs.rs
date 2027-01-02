@@ -173,8 +173,8 @@ pub fn duplicate_inherited_pipe(fd: RawFd) -> io::Result<std::os::fd::OwnedFd> {
             "expected inherited output pipe",
         )
     };
-    // SAFETY: F_GETFD only queries the flags of the supplied descriptor number.
     if fd <= libc::STDERR_FILENO
+        // SAFETY: F_GETFD only queries the flags of the supplied descriptor number.
         || check(unsafe { libc::fcntl(fd, libc::F_GETFD) })? & libc::FD_CLOEXEC != 0
     {
         return Err(invalid());
