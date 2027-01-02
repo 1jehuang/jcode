@@ -36,11 +36,9 @@ pub(crate) struct PromptHistorySearchState {
     /// Empty until the user types a query (readline-style: no results are
     /// shown for an empty query).
     pub(crate) matches: Vec<String>,
-    /// Input-line draft captured when the search opened, restored on cancel
-    /// (Esc) or when the query stops matching anything.
-    pub(crate) original_input: String,
-    /// Cursor position matching `original_input`.
-    pub(crate) original_cursor: usize,
+    /// The whole composer draft, set aside so a previewed prompt can never bind
+    /// its attachments or pastes. Restored on cancel.
+    pub(super) original: super::input::ComposerDraft,
 }
 
 pub(crate) fn history_file_path() -> Option<PathBuf> {
@@ -259,9 +257,12 @@ impl App {
     /// until the user types a query; the current input-line draft is saved so
     /// Esc can restore it after the live preview overwrites the input.
     pub(super) fn open_prompt_history_search(&mut self) {
+        let mut original = super::input::ComposerDraft::default();
+        original.swap(self);
+        self.input = original.input.clone();
+        self.cursor_pos = original.cursor_pos;
         self.prompt_history_search = Some(PromptHistorySearchState {
-            original_input: self.input.clone(),
-            original_cursor: self.cursor_pos,
+            original,
             ..PromptHistorySearchState::default()
         });
     }
@@ -309,18 +310,18 @@ impl App {
                 self.cursor_pos = self.input.len();
             }
             None => {
-                self.input = state.original_input.clone();
-                self.cursor_pos = state.original_cursor;
+                self.input = state.original.input.clone();
+                self.cursor_pos = state.original.cursor_pos;
             }
         }
     }
 
     /// Close the search overlay and restore the input-line draft that was
     /// active when it opened.
-    fn cancel_prompt_history_search(&mut self) {
-        if let Some(state) = self.prompt_history_search.take() {
-            self.input = state.original_input;
-            self.cursor_pos = state.original_cursor;
+    /// Anything that writes to the composer must call this first.
+    pub(super) fn cancel_prompt_history_search(&mut self) {
+        if let Some(mut state) = self.prompt_history_search.take() {
+            state.original.swap(self);
         }
     }
 
@@ -344,8 +345,9 @@ impl App {
                     .prompt_history_search
                     .as_ref()
                     .and_then(|state| state.matches.get(state.selected).cloned());
-                self.prompt_history_search = None;
+                self.cancel_prompt_history_search();
                 if let Some(prompt) = selected {
+                    self.remember_input_undo_state();
                     self.input = prompt;
                     self.cursor_pos = self.input.len();
                     self.reset_tab_completion();

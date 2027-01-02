@@ -241,6 +241,7 @@ impl App {
             "RECOVERY_DRAFT_RESTORE",
             "held_payload",
         );
+        self.cancel_prompt_history_search();
         let restored = payload.raw_input.unwrap_or(payload.content);
         let image_indices: Vec<Option<usize>> = payload
             .images
@@ -1149,12 +1150,26 @@ impl App {
     /// "token refresh needed" / auth error). Only restores when the input box is
     /// empty, so we never clobber text the user has already started typing.
     pub(super) fn restore_failed_input_to_box(&mut self) {
+        // The typed text alone would drop attachments; restore the held payload.
+        if self
+            .rate_limit_pending_message
+            .as_ref()
+            .is_some_and(|pending| !pending.is_system && !pending.images.is_empty())
+        {
+            let composer_was_empty = self.input.is_empty();
+            self.restore_terminal_remote_retry_input();
+            if composer_was_empty {
+                self.restored_failed_input = Some(self.input.clone());
+            }
+            return;
+        }
         let Some(prompt) = self.last_submitted_input.take() else {
             return;
         };
         if prompt.trim().is_empty() {
             return;
         }
+        self.cancel_prompt_history_search();
         if !self.input.is_empty() {
             // User already started a new prompt; do not overwrite it.
             return;

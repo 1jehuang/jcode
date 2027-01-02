@@ -309,7 +309,12 @@ pub(in crate::tui::app) fn handle_server_event(
                         app,
                         crate::network_retry::hosted_turn_stop(message),
                     );
-                    if !held && !recover_rejected_queued_continuation(app) {
+                    if !held
+                        && !recover_rejected_queued_continuation(
+                            app,
+                            message == "Already processing a message",
+                        )
+                    {
                         app.restore_failed_input_to_box();
                     }
                     app.clear_pending_remote_retry();

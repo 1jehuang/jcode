@@ -168,7 +168,10 @@ fn drafts_media_queues_and_pending_turns_veto_without_draining_work() {
         veto!(pasted_contents, vec!["paste".into()]);
         veto!(stashed_input, Some(Default::default()));
         veto!(history_draft, Some(("draft".into(), 5)));
-        veto!(input_undo_stack, vec![("recover me".into(), 0)]);
+        veto!(
+            input_undo_stack,
+            vec![("recover me".into(), 0, Default::default())]
+        );
         veto!(pending_images, vec![video.clone()]);
         veto!(detached_images, [(0, video.clone())].into());
         veto!(queued_images, vec![video.clone()]);
