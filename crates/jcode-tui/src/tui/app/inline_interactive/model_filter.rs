@@ -44,6 +44,13 @@ fn parse_query(filter: &str) -> Option<(String, Effort)> {
     Some((words.join(" "), effort))
 }
 
+pub(super) fn requested_level(filter: &str) -> Option<&'static str> {
+    match parse_query(filter)?.1 {
+        Effort::Only(level) => Some(level),
+        _ => None,
+    }
+}
+
 fn compact_rows(entries: &[PickerEntry]) -> Vec<usize> {
     // Entries are already ranked, but variants of one route need not be
     // adjacent. Keep the route's position even if its saved effort comes later.
@@ -87,7 +94,17 @@ pub(super) fn filtered_rows(entries: &[PickerEntry], filter: &str) -> Vec<usize>
         Effort::Only(level) => entries
             .iter()
             .enumerate()
-            .filter_map(|(i, entry)| (entry.effort.as_deref() == Some(level)).then_some(i))
+            .filter_map(|(i, entry)| {
+                let matches = entry.effort.as_deref().map_or_else(
+                    || {
+                        entry.active_option().is_some_and(|route| {
+                            super::model_route_effort_levels(&entry.name, route).contains(&level)
+                        })
+                    },
+                    |effort| effort == level,
+                );
+                matches.then_some(i)
+            })
             .collect(),
     };
     if query.is_empty() {
