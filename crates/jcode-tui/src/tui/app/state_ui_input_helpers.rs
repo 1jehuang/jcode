@@ -230,6 +230,47 @@ impl App {
         suggestions
     }
 
+    /// Suggestions for the current `@...` mention query, using a briefly cached
+    /// scan of the session working directory.
+    pub(super) fn file_mention_suggestions(&self, query: &str) -> Vec<(String, &'static str)> {
+        let Some(root) = self
+            .session
+            .working_dir
+            .as_deref()
+            .filter(|dir| !dir.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+        else {
+            return Vec::new();
+        };
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let now = std::time::Instant::now();
+        let mut cache = self.file_mention_cache.borrow_mut();
+        let refresh = cache.as_ref().is_none_or(|entry| {
+            entry.root != root
+                || now.saturating_duration_since(entry.built_at)
+                    >= super::file_mentions::CACHE_TTL
+        });
+        if refresh {
+            let files = super::file_mentions::collect_files(&root);
+            *cache = Some(super::file_mentions::FileMentionCache {
+                root,
+                built_at: now,
+                files,
+            });
+        }
+        let files = &cache.as_ref().expect("file mention cache is populated").files;
+        super::file_mentions::filter_files(files, query)
+            .into_iter()
+            .map(|path| {
+                let kind = super::file_mentions::file_kind(&path);
+                (format!("@{path}"), kind)
+            })
+            .collect()
+    }
+
     /// Get command suggestions based on current input (or base input for cycling)
     pub(super) fn get_suggestions_for(&self, input: &str) -> Vec<(String, &'static str)> {
         let cursor = if input == self.input {
@@ -237,6 +278,12 @@ impl App {
         } else {
             input.len()
         };
+        if let Some(mention) = super::file_mentions::active_mention_token(input, cursor) {
+            if self.is_processing || crate::tui::is_ssh_remote() {
+                return Vec::new();
+            }
+            return self.file_mention_suggestions(&mention.query);
+        }
         let input = super::slash_command_parser::active_token_before_cursor(input, cursor)
             .map_or(input, |(start, end)| &input[start..end]);
         let input = input.trim_start();
@@ -1173,6 +1220,26 @@ impl App {
         if cmd == self.input.trim() {
             return false;
         }
+        if let Some(range) =
+            super::file_mentions::active_mention_token(&self.input, self.cursor_pos)
+        {
+            let current = &self.input[range.start..range.end];
+            if current == cmd {
+                return false;
+            }
+            self.remember_input_undo_state();
+            let mut replacement = cmd.clone();
+            if range.end == self.input.len() && !replacement.ends_with(' ') {
+                replacement.push(' ');
+            }
+            self.input
+                .replace_range(range.start..range.end, replacement.as_str());
+            self.cursor_pos = range.start + replacement.len();
+            self.tab_completion_state = None;
+            self.command_suggestion_selected = 0;
+            self.sync_model_picker_preview_from_input();
+            return true;
+        }
 
         self.remember_input_undo_state();
         self.input = cmd;
@@ -1209,6 +1276,12 @@ impl App {
 
     /// Autocomplete current input - cycles through suggestions on repeated Tab
     pub fn autocomplete(&mut self) -> bool {
+        if let Some(range) =
+            super::file_mentions::active_mention_token(&self.input, self.cursor_pos)
+        {
+            let suggestions = self.get_suggestions_for(&self.input);
+            return self.autocomplete_active_mention_token(range, suggestions);
+        }
         if let Some(range) =
             super::slash_command_parser::active_token_before_cursor(&self.input, self.cursor_pos)
         {
@@ -1272,6 +1345,33 @@ impl App {
         self.cursor_pos = self.input.len();
         self.tab_completion_state = Some((base, selected));
         self.command_suggestion_selected = 0;
+        true
+    }
+
+    fn autocomplete_active_mention_token(
+        &mut self,
+        range: super::file_mentions::MentionToken,
+        suggestions: Vec<(String, &'static str)>,
+    ) -> bool {
+        if suggestions.is_empty() {
+            self.tab_completion_state = None;
+            return false;
+        }
+        let selected = self
+            .command_suggestion_selected
+            .min(suggestions.len().saturating_sub(1));
+        let (command, _) = &suggestions[selected];
+        let mut replacement = command.clone();
+        if range.end == self.input.len() && !replacement.ends_with(' ') {
+            replacement.push(' ');
+        }
+        self.remember_input_undo_state();
+        self.input
+            .replace_range(range.start..range.end, replacement.as_str());
+        self.cursor_pos = range.start + replacement.len();
+        self.tab_completion_state = None;
+        self.command_suggestion_selected = 0;
+        self.sync_model_picker_preview_from_input();
         true
     }
 

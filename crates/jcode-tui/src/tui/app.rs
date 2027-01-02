@@ -83,6 +83,7 @@ mod copy_selection;
 mod debug;
 mod dictation;
 mod event_wrappers;
+mod file_mentions;
 mod handterm_native_scroll;
 pub(crate) mod helpers;
 mod hosted_input;
@@ -993,6 +994,8 @@ pub struct App {
     /// Monotonic frame counter bounding the lifetime of
     /// `command_suggestions_cache` to a single frame.
     command_suggestions_epoch: std::cell::Cell<u64>,
+    /// Short-lived project file index backing `@file` mention suggestions.
+    file_mention_cache: RefCell<Option<file_mentions::FileMentionCache>>,
     cursor_pos: usize,
     scroll_offset: usize,
     /// Pauses auto-scroll when user scrolls up during streaming
