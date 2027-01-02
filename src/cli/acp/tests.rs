@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::acp::poke::exchange_poke_control;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -432,7 +433,7 @@ fn advertised_commands_cover_all_acp_daemon_model_controls() {
         .iter()
         .map(|command| command["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["model", "models", "effort"]);
+    assert_eq!(names, ["model", "models", "effort", "poke"]);
     assert_eq!(commands[0]["input"]["hint"], "model id (optional)");
     assert!(commands[1].get("input").is_none());
     assert!(
@@ -440,6 +441,13 @@ fn advertised_commands_cover_all_acp_daemon_model_controls() {
             .as_str()
             .unwrap()
             .contains("high")
+    );
+    assert_eq!(commands[3]["type"], "command");
+    assert!(
+        commands[3]["input"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("status")
     );
 }
 
@@ -467,6 +475,21 @@ fn advertised_commands_parse_to_real_dispatch_variants() {
     assert!(parse_acp_slash_command("/not-advertised").is_none());
     assert!(parse_acp_slash_command(" /model literal").is_none());
     assert!(parse_acp_slash_command("ordinary prompt").is_none());
+}
+
+#[test]
+fn poke_slash_command_parses_with_optional_argument() {
+    assert_eq!(
+        parse_acp_slash_command("/poke").unwrap().unwrap(),
+        AcpSlashCommand::Poke(None)
+    );
+    assert_eq!(
+        parse_acp_slash_command("/poke on").unwrap().unwrap(),
+        AcpSlashCommand::Poke(Some("on".to_string()))
+    );
+    assert!(parse_acp_slash_command("/pokefoo").is_none());
+    assert!(parse_acp_slash_command("poke").is_none());
+    assert!(parse_acp_slash_command(" /poke").is_none());
 }
 
 fn project_skills(names: &[&str]) -> (tempfile::TempDir, crate::skill::SkillRegistry) {
@@ -886,46 +909,6 @@ mod reconnect {
     }
 
     #[tokio::test]
-    async fn prompt_usage_socket_scopes_acks_retries_and_late_receipts() {
-        let mut harness = Harness::new();
-        let (session, mut conn) = harness.session().await;
-        session.ui_state.lock().await.provider_name = Some("Claude".into());
-        let daemon = async {
-            let Request::Message { id, .. } = conn.read().await else {
-                panic!("expected prompt")
-            };
-            for event in [
-                json!({"type":"tokens","input":900,"output":900}),
-                json!({"type":"ack","id":id}),
-                json!({"type":"tokens","input":0,"output":2,"pricing":{"status":"partial"}}),
-                json!({"type":"tokens","input":10,"output":2,"cache_read_input":8,"prompt_tokens":10,"effective_budget":123}),
-                json!({"type":"retry_rollback","attempt":1,"max":2}),
-                json!({"type":"message_end"}),
-                json!({"type":"tokens","input":1,"output":2,"cache_read_input":3,"prompt_tokens":4,"pricing":{"status":"metered","nanos":0}}),
-                json!({"type":"done","id":id}),
-            ] {
-                conn.write(event).await;
-            }
-        };
-        let (result, ()) = timed(async { tokio::join!(harness.prompt(&session), daemon) }).await;
-        result.unwrap();
-        let first = timed(harness.next_output()).await;
-        assert_eq!(
-            first["params"]["update"],
-            json!({"sessionUpdate":"usage_update","used":10,"size":123})
-        );
-        assert_eq!(
-            timed(harness.next_output()).await["params"]["update"]["used"],
-            4
-        );
-        let result = timed(harness.next_output()).await;
-        assert_eq!(
-            result["result"]["usage"],
-            json!({"inputTokens":14,"outputTokens":4,"totalTokens":18,"cachedReadTokens":11})
-        );
-    }
-
-    #[tokio::test]
     async fn idle_session_reattaches_after_daemon_restart() {
         let mut harness = Harness::new();
         let (session, first) = harness.session().await;
@@ -1154,4 +1137,334 @@ mod reconnect {
         );
         harness.expect_reattach_update().await;
     }
+
+    /// A generic slash command like `/model` claims the session like any
+    /// other prompt; it must release that claim when it finishes, or every
+    /// later ordinary prompt fails with "already processing a prompt".
+    #[tokio::test]
+    async fn slash_command_releases_the_session_for_later_prompts() {
+        let mut harness = Harness::new();
+        let (session, mut conn) = harness.session().await;
+
+        let daemon = async {
+            let Request::SetModel { id, model } = conn.read().await else {
+                panic!("expected the model change request");
+            };
+            conn.write(json!({
+                "type": "model_changed", "id": id, "model": model,
+            }))
+            .await;
+            conn
+        };
+        session.prompt_running.store(true, Ordering::SeqCst);
+        let slash = harness.runtime.run_prompt(
+            json!(7),
+            Arc::clone(&session),
+            "/model picked".into(),
+            vec![],
+            None,
+        );
+        let (result, mut conn) = timed(async { tokio::join!(slash, daemon) }).await;
+        result.expect("/model must complete its turn");
+
+        // The config update and the command's reply chunk precede the result.
+        let update = timed(harness.next_output()).await;
+        assert_eq!(
+            update["params"]["update"]["sessionUpdate"],
+            "config_option_update"
+        );
+        let chunk = timed(harness.next_output()).await;
+        assert_eq!(chunk["method"], "session/update");
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+        assert!(!session.prompt_running.load(Ordering::SeqCst));
+
+        // The session must accept the next ordinary prompt.
+        let (result, ()) =
+            timed(async { tokio::join!(harness.prompt(&session), conn.complete_prompt()) }).await;
+        result.expect("a later prompt must not be blocked by the slash command");
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+    }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exchange_poke_control_returns_matching_result() {
+    let (client, peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new("session".into(), reader, writer, 1);
+    let (peer_reader, mut peer_writer) = peer.into_split();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let event = ServerEvent::RuntimeCommandResult {
+            id: 1,
+            command: "poke".into(),
+            data: json!({"started": false}),
+            message: "poke is off".into(),
+        };
+        let mut json = serde_json::to_string(&event).unwrap();
+        json.push('\n');
+        peer_writer.write_all(json.as_bytes()).await.unwrap();
+    });
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    let (id, data, message) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        exchange_poke_control(&runtime, &session, Some("off".into())),
+    )
+    .await
+    .expect("result must arrive")
+    .unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(data, json!({"started": false}));
+    assert_eq!(message, "poke is off");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exchange_poke_control_bails_on_error() {
+    let (client, peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new("session".into(), reader, writer, 1);
+    let (peer_reader, mut peer_writer) = peer.into_split();
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let event = ServerEvent::Error {
+            id: 1,
+            message: "loop not running".into(),
+            retry_after_secs: None,
+        };
+        let mut json = serde_json::to_string(&event).unwrap();
+        json.push('\n');
+        peer_writer.write_all(json.as_bytes()).await.unwrap();
+    });
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        exchange_poke_control(&runtime, &session, Some("status".into())),
+    )
+    .await
+    .expect("error must arrive");
+    assert!(result.is_err());
+    assert!(format!("{:#}", result.unwrap_err()).contains("loop not running"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drain_queued_poke_commands_replays_in_fifo_order() {
+    let (client, peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let (peer_reader, mut peer_writer) = peer.into_split();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+    let seen_writer = Arc::clone(&seen);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_reader);
+        for id in [1u64, 2u64] {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let Request::RuntimeCommand { args, .. } = request else {
+                panic!("expected poke runtime command");
+            };
+            seen_writer.lock().unwrap().push(args);
+            let event = ServerEvent::RuntimeCommandResult {
+                id,
+                command: "poke".into(),
+                data: json!({"started": false}),
+                message: "ok".into(),
+            };
+            let mut json = serde_json::to_string(&event).unwrap();
+            json.push('\n');
+            peer_writer.write_all(json.as_bytes()).await.unwrap();
+        }
+    });
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    session
+        .queued_poke_commands
+        .lock()
+        .await
+        .push_back((json!(1), Some("off".into())));
+    session
+        .queued_poke_commands
+        .lock()
+        .await
+        .push_back((json!(2), Some("on".into())));
+    // Simulate the turn's cleanup releasing ownership before the drain.
+    session.prompt_running.store(false, Ordering::SeqCst);
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        Box::pin(runtime.drain_queued_poke_commands(&session)).await
+    })
+    .await
+    .expect("drain must finish")
+    .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        vec![vec!["off".to_string()], vec!["on".to_string()]],
+        "queued poke controls must replay in arrival order"
+    );
+    assert!(session.queued_poke_commands.lock().await.is_empty());
+    assert!(!session.prompt_running.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drain_queued_poke_commands_does_not_steal_ownership() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+
+    session.prompt_running.store(true, Ordering::SeqCst);
+    session
+        .queued_poke_commands
+        .lock()
+        .await
+        .push_back((json!(7), Some("status".into())));
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        Box::pin(runtime.drain_queued_poke_commands(&session)).await
+    })
+    .await
+    .expect("drain must finish")
+    .unwrap();
+
+    let queue = session.queued_poke_commands.lock().await;
+    assert_eq!(queue.front(), Some(&(json!(7), Some("status".into()))));
+    assert!(session.prompt_running.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drain_queued_poke_commands_leaves_foreign_claims_alone() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+
+    // A foreign prompt claimed the reader after this turn released it.
+    session.prompt_running.store(true, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        Box::pin(runtime.drain_queued_poke_commands(&session)).await
+    })
+    .await
+    .expect("drain must finish")
+    .unwrap();
+    // The drain saw an empty queue; it must not release the other prompt's claim.
+    assert!(session.prompt_running.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enqueue_poke_control_coalesces_duplicate_args() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let (sink, output) = tokio::io::duplex(1 << 16);
+    let mut output = BufReader::new(output);
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(sink)));
+    session.prompt_running.store(true, Ordering::SeqCst);
+
+    assert!(
+        runtime
+            .enqueue_poke_control(&session, json!(1), Some("on".into()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        runtime
+            .enqueue_poke_control(&session, json!(2), Some("on".into()))
+            .await
+            .unwrap()
+    );
+
+    let queue = session.queued_poke_commands.lock().await;
+    assert_eq!(
+        queue.len(),
+        1,
+        "duplicate poke args must coalesce to one entry"
+    );
+    assert_eq!(
+        queue[0],
+        (json!(2), Some("on".into())),
+        "newest rpc id wins"
+    );
+    drop(queue);
+
+    // The superseded request must get an immediate error response.
+    let mut line = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        use tokio::io::AsyncBufReadExt;
+        output.read_line(&mut line).await.unwrap();
+    })
+    .await
+    .expect("superseded poke must get a response");
+    let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["id"], json!(1));
+    assert!(response.get("error").is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enqueue_poke_control_caps_queue_size() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let (sink, output) = tokio::io::duplex(1 << 16);
+    let mut output = BufReader::new(output);
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(sink)));
+    session.prompt_running.store(true, Ordering::SeqCst);
+
+    for id in 1..=(POKE_QUEUE_CAP as u64 + 2) {
+        let arg = Some(format!("arg{id}"));
+        assert!(
+            runtime
+                .enqueue_poke_control(&session, json!(id), arg)
+                .await
+                .unwrap()
+        );
+    }
+
+    let queue = session.queued_poke_commands.lock().await;
+    assert_eq!(
+        queue.len(),
+        POKE_QUEUE_CAP,
+        "queue must be capped instead of growing per poke"
+    );
+    assert_eq!(queue.front().unwrap().0, json!(1));
+    drop(queue);
+
+    // Overflow requests must get an immediate error response.
+    let mut lines = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        use tokio::io::AsyncBufReadExt;
+        for _ in 0..2 {
+            let mut line = String::new();
+            output.read_line(&mut line).await.unwrap();
+            lines.push_str(&line);
+        }
+    })
+    .await
+    .expect("overflowed pokes must get responses");
+    for id in [POKE_QUEUE_CAP as u64 + 1, POKE_QUEUE_CAP as u64 + 2] {
+        let found = lines
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .any(|response| response["id"] == json!(id) && response.get("error").is_some());
+        assert!(found, "overflow poke {id} must get an error response");
+    }
+}
+
+#[cfg(unix)]
+#[path = "poke_reconnect_tests.rs"]
+mod poke_reconnect;

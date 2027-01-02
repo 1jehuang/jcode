@@ -8,18 +8,27 @@ pub(super) const CONFIG_ID_EFFORT: &str = "reasoning_effort";
 pub(super) fn acp_available_commands() -> Vec<Value> {
     vec![
         json!({
+            "type": "command",
             "name": "model",
             "description": "Switch the model for this session, or show the current model",
             "input": { "hint": "model id (optional)" },
         }),
         json!({
+            "type": "command",
             "name": "models",
             "description": "List models available from the active provider",
         }),
         json!({
+            "type": "command",
             "name": "effort",
             "description": "Set reasoning effort, or show the current effort",
             "input": { "hint": "none|minimal|low|medium|high|xhigh|max (optional)" },
+        }),
+        json!({
+            "type": "command",
+            "name": "poke",
+            "description": "Control the auto-continuation loop: on/off/status/continue/pause. Bare /poke restarts it and continues now.",
+            "input": { "type": "text", "hint": "on|off|status|continue|pause (optional)" },
         }),
     ]
 }
