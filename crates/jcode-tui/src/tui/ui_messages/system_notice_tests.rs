@@ -58,3 +58,33 @@ fn assert_one_line_reminder(reminder: &str, expected: &str) {
         }
     }
 }
+
+#[test]
+fn rate_limit_retry_notice_keeps_upstream_response_multiline() {
+    // The retry notice carries the countdown plus the full upstream 429
+    // response. It must render as several rows with the headers and reason
+    // visible, not folded into one clipped row.
+    let content = format!(
+        "⏳ Rate limit hit. Will auto-retry in 30 seconds...\nOpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  headers: retry-after: 30, x-ratelimit-remaining: 0\n  response: {{\"error\":{{\"code\":429,\"message\":\"Rate limit exceeded\"}}}}"
+    );
+    let msg = DisplayMessage::system(content).with_title("Account router");
+    let lines = render_system_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+    let text: Vec<String> = lines.iter().map(extract_line_text).collect();
+    let joined = text.join("\n");
+    assert!(lines.len() > 1, "must render multiline, got: {text:?}");
+    assert!(
+        joined.contains("Will auto-retry in 30 seconds"),
+        "got: {joined}"
+    );
+    assert!(
+        joined.contains("retry-after: 30"),
+        "headers must stay visible: {joined}"
+    );
+    assert!(
+        joined.contains("Rate limit exceeded"),
+        "upstream reason must stay visible: {joined}"
+    );
+    for line in &lines {
+        assert!(line.width() <= 100, "line exceeds width: {}", line.width());
+    }
+}

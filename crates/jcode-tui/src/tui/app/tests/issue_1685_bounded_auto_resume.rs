@@ -58,6 +58,27 @@ fn issue_1685_openference_json_rate_limit_uses_retry_after_seconds_not_max_rpm()
         .saturating_duration_since(std::time::Instant::now());
     assert!(wait <= std::time::Duration::from_secs(2), "{wait:?}");
     assert!(wait > std::time::Duration::from_secs(1), "{wait:?}");
+    let notice = app
+        .display_messages()
+        .last()
+        .expect("account router 429 notice");
+    assert_eq!(notice.title.as_deref(), Some("Account router"));
+    assert!(
+        notice.content.contains("\"max_rpm\":25"),
+        "429 notice should preserve full response body: {}",
+        notice.content
+    );
+}
+
+#[test]
+fn compact_provider_failure_preserves_full_429_response() {
+    let long_429 = format!(
+        "OpenAI-compatible chat request failed\n  endpoint: https://openrouter.ai/api/v1/chat/completions\n  model: anthropic/claude-sonnet-4.6\n  auth: OPENROUTER_API_KEY\n  status: 429 Too Many Requests\n  headers: retry-after: 30, x-ratelimit-remaining: 0\n  response: {{\"error\":{{\"code\":429,\"message\":\"Provider returned error\",\"metadata\":{{\"provider_name\":\"Anthropic\",\"raw\":\"{}\"}}}}}}",
+        "detailed-upstream-reason-".repeat(12)
+    );
+    assert!(long_429.len() > 400);
+    let shown = App::compact_provider_failure(&long_429);
+    assert_eq!(shown, long_429);
 }
 
 #[test]

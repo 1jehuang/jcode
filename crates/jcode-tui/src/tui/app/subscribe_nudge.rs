@@ -404,11 +404,20 @@ impl App {
     /// Rate-limit notice line, with the weekly-gated subscribe nudge appended
     /// when the gate allows (user is blocked on tokens right now).
     /// Returns `(message, nudged)` so the caller can preserve the status notice.
-    pub(super) fn rate_limit_notice_with_nudge(&mut self, reset_secs: u64) -> (String, bool) {
+    pub(super) fn rate_limit_notice_with_nudge(
+        &mut self,
+        reset_secs: u64,
+        cause: &str,
+    ) -> (String, bool) {
         let mut line = format!(
             "⏳ Rate limit hit. Will auto-retry in {} seconds...",
             reset_secs
         );
+        let trimmed = cause.trim();
+        if !trimmed.is_empty() && super::helpers::rate_limit_parse::is_http_429_failure(trimmed) {
+            line.push('\n');
+            line.push_str(trimmed);
+        }
         let nudged = self.claim_subscribe_nudge(SubscribeNudgeTrigger::RateLimited);
         if nudged {
             line.push_str(&format!("\n{}", RATE_LIMIT_NUDGE_LINE));

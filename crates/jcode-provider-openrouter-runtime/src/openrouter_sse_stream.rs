@@ -161,13 +161,16 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
         402 => {
             "Hint: the provider reported a billing limit. Check your credit balance and spending limits in the provider dashboard, or switch models or providers with /model."
         }
-        429 => {
+        429 if is_local => {
             "Hint: the provider rate limited the request. Wait before trying again or switch models with /model."
         }
         // Local servers (Ollama, LM Studio) answer 404 for a model that is
         // not installed or loaded, which their own hint already explains.
         404 if !is_local => {
             "Hint: the endpoint or model was not found. Check that the base URL includes the API version (usually /v1) and that the model exists on the provider."
+        }
+        429 if !is_local => {
+            "Hint: the provider rate limited the request (HTTP 429). Check the response headers and body above for the reason or retry window."
         }
         // The provider answered, so this is server-side overload or failure,
         // not connectivity (#1596). Retry policy is decided by the caller.
@@ -327,6 +330,33 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
     // Do not spend a tiny remaining allowance on a likely truncated answer,
     // or reserve a large fraction of a new account's balance on a first chat.
     (affordable >= MIN_USEFUL_OUTPUT && affordable < requested).then_some(affordable.min(4096))
+}
+
+fn format_rate_limit_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let mut parts: Vec<String> = headers
+        .iter()
+        .filter_map(|(name, value)| {
+            let key = name.as_str();
+            let relevant = key.eq_ignore_ascii_case("retry-after")
+                || key.starts_with("x-ratelimit")
+                || key.starts_with("ratelimit")
+                || key.eq_ignore_ascii_case("x-request-id")
+                || key.eq_ignore_ascii_case("cf-ray");
+            if !relevant {
+                return None;
+            }
+            let Ok(val) = value.to_str() else {
+                return None;
+            };
+            let val = val.trim();
+            (!val.is_empty()).then(|| format!("{key}: {val}"))
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.sort();
+    Some(parts.join(", "))
 }
 
 // ============================================================================
@@ -601,6 +631,11 @@ async fn stream_response(
             .headers()
             .contains_key(reqwest::header::RETRY_AFTER);
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
+        let rate_limit_headers = if status.as_u16() == 429 {
+            format_rate_limit_headers(response.headers())
+        } else {
+            None
+        };
         let Some(body) = while_consumer_open(
             &tx,
             jcode_base::util::http_error_body(response, "HTTP error"),
@@ -630,13 +665,18 @@ async fn stream_response(
         } else {
             http_status_hint(status.as_u16(), &api_base, &model, &body)
         };
+        let headers_line = match rate_limit_headers {
+            Some(hdrs) => format!("\n  headers: {hdrs}"),
+            None => String::new(),
+        };
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!(
-                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}\n{}",
+                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}{}\n  response: {}\n{}",
                 url,
                 model,
                 auth.label(),
                 status,
+                headers_line,
                 body,
                 hint
             ),
@@ -1078,5 +1118,41 @@ mod tests {
             http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "")
                 .contains("ollama serve")
         );
+        let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m", "");
+        assert!(rate_hint.contains("rate limited"), "{rate_hint}");
+        assert!(!rate_hint.contains("network connectivity"), "{rate_hint}");
+        // A hosted 429 explains where the reason lives; a local one keeps the
+        // short advice, since local servers have no provider rate-limit window.
+        assert!(rate_hint.contains("HTTP 429"), "{rate_hint}");
+        assert!(
+            rate_hint.contains("response headers and body"),
+            "{rate_hint}"
+        );
+        let local_rate_hint = http_status_hint(429, "http://localhost:11434/v1", "llama3.2", "");
+        assert!(
+            local_rate_hint.contains("rate limited"),
+            "{local_rate_hint}"
+        );
+        assert!(
+            local_rate_hint.contains("Wait before trying again"),
+            "{local_rate_hint}"
+        );
+    }
+
+    #[test]
+    fn format_rate_limit_headers_keeps_relevant_headers_only() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.insert("retry-after", "15".parse().unwrap());
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-request-id", "req_123".parse().unwrap());
+        let formatted = format_rate_limit_headers(&headers).expect("headers formatted");
+        assert!(formatted.contains("retry-after: 15"), "{formatted}");
+        assert!(
+            formatted.contains("x-ratelimit-remaining: 0"),
+            "{formatted}"
+        );
+        assert!(formatted.contains("x-request-id: req_123"), "{formatted}");
+        assert!(!formatted.contains("content-type"), "{formatted}");
     }
 }

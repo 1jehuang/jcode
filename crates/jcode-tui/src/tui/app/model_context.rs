@@ -1220,7 +1220,7 @@ impl App {
         } else if (crate::provider::error_looks_like_credential_failure(cause)
             || jcode_provider_core::is_definitive_usage_exhaustion(cause)
             || cause.contains("selected account is missing from the cloud vault")
-            || cause.to_ascii_lowercase().contains("rate limit"))
+            || super::helpers::rate_limit_parse::cause_is_rate_limited(cause))
             && !self
                 .display_messages()
                 .iter()
