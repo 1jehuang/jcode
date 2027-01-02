@@ -41,6 +41,18 @@ fn parses_inline_code() {
 }
 
 #[test]
+fn image_alt_text_keeps_inline_code_in_the_label() {
+    let doc = parse_markdown("![Run `jcode --help` first](screen.png)");
+    assert_eq!(
+        doc.blocks[0].lines[0].spans,
+        [StyledSpan::new(
+            "[image: Run jcode --help first] (screen.png)",
+            StyleRole::Dim,
+        )]
+    );
+}
+
+#[test]
 fn parses_inline_math_into_unicode_math_span() {
     let doc = parse_markdown(r"Euler: $e^{i\pi} + 1 = 0$");
     let math = doc.blocks[0].lines[0]
