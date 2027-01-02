@@ -181,6 +181,7 @@ pub(in crate::tui::app) fn restore_prepared_remote_input(
         prepared.raw_input.len(),
         prepared.images.len()
     ));
+    app.cancel_prompt_history_search();
     app.input = prepared.recovery_text().to_owned();
     app.cursor_pos = app.input.len();
     app.pending_images = prepared.images;
@@ -445,10 +446,10 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     app.pending_images.clear();
     app.submit_input();
 
-    let expanded_prompt = app
-        .current_skills_snapshot()
-        .resolve_invocation(&prepared.expanded)
-        .and_then(|invocation| invocation.prompt)
+    // Read the prompt of the skill already chosen: expanding a paste must not
+    // let a longer skill name swallow the user's words.
+    let expanded_prompt = invocation
+        .prompt_from_input(&prepared.expanded)
         .unwrap_or(trailing_prompt)
         .to_string();
     submit_prepared_remote_input(
@@ -559,6 +560,7 @@ pub(in crate::tui::app) fn finish_remote_split_launch(app: &mut App) {
 }
 
 fn set_transcript_input(app: &mut App, text: String) {
+    app.clear_input_selection();
     app.input_typing_undo = None;
     app.input = text;
     app.cursor_pos = app.input.len();
@@ -723,6 +725,7 @@ pub(in crate::tui::app) fn apply_transcript_event(
         return;
     }
 
+    app.cancel_prompt_history_search();
     match mode {
         TranscriptMode::Insert => {
             input::insert_input_text(app, &text);
@@ -803,6 +806,7 @@ pub(in crate::tui::app) async fn apply_remote_transcript_event(
         return Ok(());
     }
 
+    app.cancel_prompt_history_search();
     match mode {
         TranscriptMode::Send => {
             let text = transcript_send_text(&text);

@@ -93,6 +93,7 @@ mod idle_hibernation;
 mod inline_interactive;
 mod input;
 mod input_help;
+mod input_selection;
 mod jarvis;
 mod jarvis_listen;
 mod jarvis_status;
@@ -1767,8 +1768,10 @@ pub struct App {
     // A reload snapshot can precede the first authoritative provider label.
     reload_input_unclassified: bool,
     // Undo history for in-progress input editing (Ctrl+Z)
-    input_undo_stack: Vec<(String, usize)>,
+    input_undo_stack: Vec<input::InputUndoEntry>,
     input_typing_undo: Option<(Instant, usize)>,
+    input_selection_anchor: Option<input_selection::InputSelectionAnchor>,
+    input_selection_clicks: input_selection::ClickCounter,
     // Draft replaced by an explicit jump into prompt history (Ctrl+Up),
     // restored when Down walks back past the newest entry
     history_draft: Option<(String, usize)>,

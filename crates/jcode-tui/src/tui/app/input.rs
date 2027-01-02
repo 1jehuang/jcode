@@ -83,6 +83,11 @@ impl PreparedInput {
     /// has the compact payload list. Restore the matching wire text if a slot
     /// moved, otherwise preserve the original spelling and slash commands.
     pub(super) fn recovery_text(&self) -> &str {
+        // The composer's paste payloads are consumed with the draft, so a
+        // collapsed label alone cannot be resubmitted.
+        if has_collapsed_paste(&self.raw_input, &self.expanded) {
+            return &self.expanded;
+        }
         if self.raw_input != self.expanded
             && self.images.iter().enumerate().any(|(i, (mime, _))| {
                 let marker = attachment::marker(mime, i + 1);
@@ -94,6 +99,12 @@ impl PreparedInput {
             &self.raw_input
         }
     }
+}
+
+/// True when `raw` shows a paste label whose text only `expanded` carries.
+/// Slash invocations are excluded: their expanded form is the prompt alone.
+fn has_collapsed_paste(raw: &str, expanded: &str) -> bool {
+    raw != expanded && raw.contains("[pasted ") && !raw.trim_start().starts_with('/')
 }
 
 // Roughly 500k English words at ~6 bytes/word including spaces. This is still
@@ -355,6 +366,7 @@ pub(super) fn handle_paste(app: &mut App, text: String) {
     if app.append_ssh_login_input(&text) {
         return;
     }
+    app.cancel_prompt_history_search();
     paste_guard::note_paste();
     if crate::tui::is_ssh_remote() {
         // Text paths refer to the remote machine. Do not stat/read laptop
@@ -476,13 +488,55 @@ pub(super) fn handle_text_paste(app: &mut App, text: String) {
         insert_input_text(app, &text);
         return;
     }
-    if expand_matching_paste(app, &text) {
+    if app.input_selection().is_none() && expand_matching_paste(app, &text) {
         return;
     }
 
     let placeholder = paste_placeholder(&text);
-    app.pasted_contents.push(text);
+    // The newest paste owns the last matching label. Collapsing one in front of
+    // an identical label would claim that label's text, so insert it in full.
+    if app
+        .input
+        .get(app.cursor_pos..)
+        .is_some_and(|rest| rest.contains(&placeholder))
+    {
+        insert_input_text(app, &text);
+        return;
+    }
     insert_input_text(app, &placeholder);
+    app.pasted_contents.push(text);
+}
+
+/// Map each saved paste to its label in `input` as it stands, last first, so an
+/// inserted payload can never become the target of another replacement.
+fn paste_placeholder_spans(pasted_contents: &[String], input: &str) -> Vec<(usize, usize, usize)> {
+    let mut search_ends = std::collections::HashMap::new();
+    let mut spans: Vec<_> = pasted_contents
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, content)| {
+            let label = paste_placeholder(content);
+            let search_end = search_ends.entry(label.clone()).or_insert(input.len());
+            let start = input[..*search_end].rfind(&label)?;
+            *search_end = start;
+            Some((start, start + label.len(), index))
+        })
+        .collect();
+    spans.sort_unstable_by_key(|&(start, _, _)| std::cmp::Reverse(start));
+    spans
+}
+
+/// Typing inside a label would orphan its text. Expand it and edit the text.
+fn expand_paste_for_edit(app: &mut App) {
+    if let Some((start, end, index)) = paste_placeholder_spans(&app.pasted_contents, &app.input)
+        .into_iter()
+        .find(|&(start, end, _)| start < app.cursor_pos && app.cursor_pos < end)
+    {
+        let content = app.pasted_contents.remove(index);
+        app.input.replace_range(start..end, &content);
+        app.cursor_pos = start + content.len();
+    }
 }
 
 fn expand_matching_paste(app: &mut App, text: &str) -> bool {
@@ -494,29 +548,17 @@ fn expand_matching_paste(app: &mut App, text: &str) -> bool {
         return false;
     };
 
-    let placeholder = paste_placeholder(text);
-    // Placeholders only encode a line count. Skip placeholders belonging to
-    // newer stored pastes with the same shape so equal-length, different text
-    // cannot cause the wrong placeholder to expand.
-    let newer_same_placeholder_count = app.pasted_contents[content_index + 1..]
-        .iter()
-        .filter(|content| paste_placeholder(content) == placeholder)
-        .count();
-    let Some(placeholder_start) = app
-        .input
-        .rmatch_indices(placeholder.as_str())
-        .map(|(position, _)| position)
-        .nth(newer_same_placeholder_count)
+    let Some((placeholder_start, end, _)) =
+        paste_placeholder_spans(&app.pasted_contents, &app.input)
+            .into_iter()
+            .find(|&(_, _, index)| index == content_index)
     else {
         return false;
     };
 
     app.follow_chat_bottom_for_typing();
     app.remember_input_undo_state();
-    app.input.replace_range(
-        placeholder_start..placeholder_start + placeholder.len(),
-        text,
-    );
+    app.input.replace_range(placeholder_start..end, text);
     app.cursor_pos = placeholder_start + text.len();
     app.pasted_contents.remove(content_index);
     app.reset_tab_completion();
@@ -722,12 +764,16 @@ fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
     // to reconcile the transcript viewport.
     app.follow_chat_bottom_for_typing();
 
+    let replaced_selection = app.replace_input_selection_for_insert();
     let at_end = app.cursor_pos == app.input.len();
 
     // A habitual space typed after an auto-inserted picker separator would
     // only add noise. Swallow it so command + space + filter still produces
     // a single separator.
-    if text == " " && at_end && matches!(app.input.trim_start(), "/login " | "/model " | "/models ")
+    if !replaced_selection
+        && text == " "
+        && at_end
+        && matches!(app.input.trim_start(), "/login " | "/model " | "/models ")
     {
         app.input_typing_undo = None;
         return;
@@ -738,9 +784,10 @@ fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
         && app.input_typing_undo.is_some_and(|(last, end)| {
             end == app.cursor_pos && last.elapsed() < Duration::from_secs(1)
         });
-    if !same_burst {
+    if !same_burst && !replaced_selection {
         app.remember_input_undo_state();
     }
+    expand_paste_for_edit(app);
 
     // After a picker command is fully typed (or completed without a trailing
     // space), the next printable character starts its filter. Insert the
@@ -1159,15 +1206,18 @@ pub(super) fn try_queue_command(app: &mut App) -> bool {
 
 /// Keep draft text, undo history and attachment slots together. In particular,
 /// submitting another prompt must never consume a stashed draft's videos.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct ComposerDraft {
-    input: String,
-    cursor_pos: usize,
-    pending_images: Vec<(String, String)>,
+    pub(super) input: String,
+    pub(super) cursor_pos: usize,
+    pub(super) pending_images: Vec<(String, String)>,
     detached_images: std::collections::HashMap<usize, (String, String)>,
-    pasted_contents: Vec<String>,
-    undo: Vec<(String, usize)>,
+    pub(super) pasted_contents: Vec<String>,
+    undo: Vec<InputUndoEntry>,
 }
+
+/// Composer text, cursor and the paste payloads its labels stand for.
+pub(super) type InputUndoEntry = (String, usize, std::sync::Arc<[String]>);
 
 impl ComposerDraft {
     pub(super) fn swap(&mut self, app: &mut App) {
@@ -1198,7 +1248,7 @@ impl ComposerDraft {
             + self
                 .undo
                 .iter()
-                .map(|(text, _)| text.capacity())
+                .map(|(text, _, _)| text.capacity())
                 .sum::<usize>()
     }
 }
@@ -1240,11 +1290,8 @@ pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
 
 fn expand_paste_placeholders_with(pasted_contents: &[String], input: &str) -> String {
     let mut result = input.to_string();
-    for content in pasted_contents.iter().rev() {
-        let placeholder = paste_placeholder(content);
-        if let Some(pos) = result.rfind(&placeholder) {
-            result.replace_range(pos..pos + placeholder.len(), content);
-        }
+    for (start, end, index) in paste_placeholder_spans(pasted_contents, input) {
+        result.replace_range(start..end, &pasted_contents[index]);
     }
     result
 }
@@ -3077,11 +3124,16 @@ pub(super) fn stage_local_interleave(
     app.set_status_notice("⏭ Sending now (interleave)");
 }
 
-fn attach_image(app: &mut App, media_type: String, base64_data: String) {
+pub(super) fn attach_image(app: &mut App, media_type: String, base64_data: String) {
+    app.cancel_prompt_history_search();
+    let replaced_selection = app.replace_input_selection_for_insert();
     let size_kb = base64_data.len() / 1024;
     app.pending_images.push((media_type.clone(), base64_data));
     let placeholder = attachment::marker(&media_type, app.pending_images.len());
-    app.remember_input_undo_state();
+    if !replaced_selection {
+        app.remember_input_undo_state();
+    }
+    expand_paste_for_edit(app);
     app.input.insert_str(app.cursor_pos, &placeholder);
     app.cursor_pos += placeholder.len();
     app.sync_model_picker_preview_from_input();
@@ -3148,6 +3200,26 @@ impl App {
             let (expected, n) = slots.get(index).copied().flatten()?;
             (expected == kind).then_some(n)
         })
+    }
+
+    /// Remove `start..end`, widened to whole attachment markers, and return it.
+    pub(super) fn remove_input_range(&mut self, mut start: usize, mut end: usize) -> String {
+        for (index, (mime, data)) in self.pending_images.iter().enumerate() {
+            if data.is_empty() {
+                continue;
+            }
+            let marker = attachment::marker(mime, index + 1);
+            for (at, _) in self.input.match_indices(&marker) {
+                if at < end && at + marker.len() > start {
+                    start = start.min(at);
+                    end = end.max(at + marker.len());
+                }
+            }
+        }
+        let removed = self.input.drain(start..end).collect();
+        self.cursor_pos = start;
+        self.sync_model_picker_preview_from_input();
+        removed
     }
 
     pub(super) fn take_pending_image_payloads(&mut self) -> Vec<(String, String)> {
@@ -4028,7 +4100,11 @@ impl App {
         // while editing, but sent turns should show the actual pasted content.
         // Remember the typed prompt so we can restore it to the input box if this
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
-        self.last_submitted_input = Some(self.compact_attachment_markers(raw_input));
+        self.last_submitted_input = Some(if has_collapsed_paste(&raw_input, &input) {
+            input.clone()
+        } else {
+            self.compact_attachment_markers(raw_input)
+        });
         self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;
