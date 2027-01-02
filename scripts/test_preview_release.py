@@ -582,7 +582,9 @@ class PreviewWorkflowTests(unittest.TestCase):
             binary.chmod(0o755)
             subprocess.run(["bash", "-c", body], cwd=root, check=True,
                            env={**os.environ, "TARGET": "aarch64-unknown-linux-gnu",
-                                "ARTIFACT": arm_runtime.MEMBER, "RUNNER_OS": "Linux"})
+                                "ARTIFACT": arm_runtime.MEMBER, "RUNNER_OS": "Linux",
+                                # Keep macOS tar from adding a ._ entry.
+                                "COPYFILE_DISABLE": "1"})
             self.assertFalse((root / "should-not-execute").exists())
             with tarfile.open(root / "dist/jcode-linux-aarch64.tar.gz") as archive:
                 self.assertEqual(archive.getnames(), [arm_runtime.MEMBER])
