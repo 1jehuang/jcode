@@ -371,15 +371,33 @@ pub fn catalog_headers_fingerprint(
     profile: Option<&crate::config::NamedProviderConfig>,
     source_label: &str,
 ) -> String {
-    let overrides =
-        crate::provider_catalog::resolved_provider_http_header_overrides(global, profile, source_label)
-            .unwrap_or_default();
+    // Invalid header config cannot produce a fingerprint; log it and hash the
+    // empty set the refresh path also falls back to, so readers stay in
+    // lockstep with the fetcher instead of inventing a mismatch.
+    let overrides = match crate::provider_catalog::resolved_provider_http_header_overrides(
+        global,
+        profile,
+        source_label,
+    ) {
+        Ok(overrides) => overrides,
+        Err(err) => {
+            crate::logging::warn(&format!(
+                "Ignoring invalid provider header overrides from {source_label} when fingerprinting the model catalog: {err}"
+            ));
+            Default::default()
+        }
+    };
     match resolved_provider_random_header_candidates(global, profile, source_label) {
         Ok(candidates) => {
             let every = effective_random_headers_rotation_requests(global, profile);
             http_header_overrides_fingerprint(&overrides, &candidates, every)
         }
-        Err(_) => http_header_overrides_fingerprint(&overrides, &BTreeMap::new(), 0),
+        Err(err) => {
+            crate::logging::warn(&format!(
+                "Ignoring invalid provider random header overrides from {source_label} when fingerprinting the model catalog: {err}"
+            ));
+            http_header_overrides_fingerprint(&overrides, &BTreeMap::new(), 0)
+        }
     }
 }
 
