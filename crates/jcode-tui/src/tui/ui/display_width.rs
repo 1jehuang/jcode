@@ -92,6 +92,9 @@ mod tests {
         assert_eq!(display_col_slice_copy("你好世界", 0, 8), "你好世界");
         assert_eq!(display_col_slice_copy("你好世界", 2, 5), "好世");
         assert_eq!(display_col_slice_copy("a🙂bc", 0, 2), "a🙂");
+        assert_eq!(display_col_slice_copy("a👍🏽b", 0, 2), "a👍🏽");
+        assert_eq!(display_col_slice_copy("a👍🏽b", 0, 3), "a👍🏽");
+        assert_eq!(display_col_slice_copy("a👍🏽b", 0, 4), "a👍🏽b");
         assert_eq!(display_col_slice_copy("abc", 0, 2), "ab");
         assert_eq!(display_col_slice_copy("你好", 1, 1), "");
     }
