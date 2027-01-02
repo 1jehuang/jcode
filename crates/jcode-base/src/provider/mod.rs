@@ -2471,13 +2471,13 @@ impl Provider for MultiProvider {
     }
 
     async fn prefetch_models(&self) -> Result<()> {
-        self.refresh_catalogs(false).await
+        self.refresh_catalogs(false, None).await
     }
 
     async fn refresh_model_catalog(&self) -> Result<ModelCatalogRefreshSummary> {
         let before_models = self.available_models_display();
         let before_routes = self.model_routes();
-        self.refresh_catalogs(true).await?;
+        self.refresh_catalogs(true, None).await?;
         Ok(summarize_model_catalog_refresh(
             before_models,
             self.available_models_display(),

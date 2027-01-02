@@ -1072,7 +1072,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return local.prefetch_models().await;
         }
         if let Some(desktop) = self.desktop() {
-            return desktop.refresh(&self.current_keys(), false).await;
+            return desktop.refresh(self, false).await;
         }
         routing_catalog::refresh(&Self::vault_provider_keys(), false).await
     }
@@ -1083,7 +1083,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         }
         let before = self.model_catalog_snapshot();
         if let Some(desktop) = self.desktop() {
-            desktop.refresh(&self.current_keys(), true).await?;
+            desktop.refresh(self, true).await?;
         } else {
             routing_catalog::refresh(&Self::vault_provider_keys(), true).await?;
         }

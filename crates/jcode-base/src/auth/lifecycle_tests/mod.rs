@@ -344,12 +344,51 @@ fn grok_build_login_selects_subscription_route_and_preserves_prefix() {
     let selected = provider_model_to_select_after_auth(&activation, Some("grok-4.6"), &routes);
     assert_eq!(selected.as_deref(), Some("grok-build:grok-4.6"));
     assert!(validate_catalog_invariants(&activation, selected.as_deref(), &routes).ok());
+    assert!(validate_catalog_invariants(&activation, Some("grok-4.6"), &routes).ok());
+    assert_eq!(
+        provider_model_to_select_after_auth(&activation, Some("grok-4.6"), &routes[1..]),
+        None
+    );
     for model in ["grok-4.6", "grok-build:grok-4.6"] {
         assert_eq!(
             activation.model_switch_request("OpenRouter", model),
             "grok-build:grok-4.6"
         );
     }
+}
+
+#[test]
+fn qualified_catalog_matches_only_the_exact_transport_and_model() {
+    let activation = AuthActivationResult {
+        provider_id: Some("ollama".into()),
+        ..Default::default()
+    };
+    let routes = [route(
+        "ollama:example:8b",
+        "Ollama",
+        "openai-compatible:ollama",
+        true,
+    )];
+    for (selected, expected) in [
+        ("example:8b", true),
+        ("ollama:example:8b", true),
+        ("example", false),
+        ("8b", false),
+        ("lmstudio:example:8b", false),
+    ] {
+        assert_eq!(
+            validate_catalog_invariants(&activation, Some(selected), &routes).ok(),
+            expected,
+            "{selected}"
+        );
+    }
+    let bare = route("example:8b", "Ollama", "openai-compatible:ollama", true);
+    assert!(!route_has_model(&bare, "8b"));
+    assert!(route_has_model(&bare, "ollama:example:8b"));
+    let pinned = route("shared", "OpenAI", "openai-oauth@work", true);
+    assert!(route_has_model(&pinned, "openai-oauth@work:shared"));
+    assert!(!route_has_model(&pinned, "openai-oauth@personal:shared"));
+    assert!(!route_has_model(&pinned, "openai-api:shared"));
 }
 
 #[test]

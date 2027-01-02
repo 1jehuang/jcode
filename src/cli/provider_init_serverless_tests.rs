@@ -285,6 +285,20 @@ async fn serverless_native_session_grok_login_and_live_catalog_refresh() -> Resu
     assert_eq!(spec, "grok-build:grok-99.8");
     session.set_model(&spec)?;
     assert_eq!(session.model(), "grok-99.8");
+    let report = lifecycle::validate_catalog_invariants(
+        &login,
+        Some(&session.model()),
+        &session.model_routes(),
+    );
+    assert!(report.ok(), "{report:?}");
+    assert!(
+        !lifecycle::validate_catalog_invariants(
+            &login,
+            Some("not-in-the-catalog"),
+            &session.model_routes()
+        )
+        .ok()
+    );
     assert_eq!(
         session.active_route_api_method().as_deref(),
         Some("grok-build-acp")
@@ -306,12 +320,14 @@ async fn serverless_native_session_grok_login_and_live_catalog_refresh() -> Resu
     );
     let fork = session.fork();
 
-    // A vault-only login has no local OpenAI token. Check actual requests and
-    // picker state independently of any aggregate native refresh error.
-    let _ = with_catalog(&http, Some("grok-99.9"), session.refresh_model_catalog()).await?;
+    // No local OpenAI token exists for the inactive vault-only account. Its
+    // failure must not turn a successful desktop refresh into a UI error.
+    with_catalog(&http, Some("grok-99.9"), session.refresh_model_catalog()).await??;
     let fresh = picker_route(session, "grok-build:grok-99.9")?;
     // Do not select it yet: keeping the current model alone would mask cache loss.
-    let _ = with_catalog(&http, None, session.refresh_model_catalog()).await?;
+    let failed = with_catalog(&http, None, session.refresh_model_catalog()).await?;
+    let err = failed.expect_err("failure of the selected desktop catalog must be reported");
+    assert!(err.to_string().contains("grok-build"), "{err}");
     let retained = picker_route(session, &fresh.routed_model_spec())?;
     session.set_route_selection(&retained)?;
     assert_eq!(session.model(), "grok-99.9");

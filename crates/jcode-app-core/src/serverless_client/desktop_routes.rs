@@ -82,18 +82,43 @@ impl Desktop {
         });
     }
 
-    pub(super) async fn refresh(&self, keys: &[String], force: bool) -> Result<()> {
+    pub(super) async fn refresh(
+        &self,
+        relay: &ServerlessGatewayProvider,
+        force: bool,
+    ) -> Result<()> {
+        let worker_key = {
+            let selected = relay.lock_selection();
+            selected.bound.as_ref().map(|provider| {
+                selected
+                    .route
+                    .as_ref()
+                    .and_then(|route| route.api_method.as_deref())
+                    .and_then(|method| {
+                        jcode_provider_core::route_pool_key_for_provider(method, provider.name())
+                    })
+                    .unwrap_or_else(|| provider.name().to_owned())
+            })
+        };
+        let keys = relay.current_keys();
         let catalog = self.catalog();
-        let (vault, local) = tokio::join!(routing_catalog::refresh(keys, force), async {
-            if force {
-                catalog.refresh_model_catalog().await.map(|_| ())
-            } else {
-                catalog.prefetch_models().await
-            }
-        });
+        let (vault, local) = tokio::join!(
+            routing_catalog::refresh(&keys, force),
+            catalog.refresh_catalogs(force, worker_key.as_deref()),
+        );
         // Both catalogs may have new entries even on partial failure.
         crate::bus::Bus::global().publish_models_updated();
-        vault.and(local)
+        // Follow local refresh semantics: a missing inactive credential is
+        // not a failure of the selected transport's catalog.
+        let (active, other) = if worker_key.is_some() {
+            (local, vault)
+        } else {
+            (vault, local)
+        };
+        if other.is_err() {
+            crate::logging::warn("Could not refresh all inactive serverless model catalogs");
+        }
+        active
     }
 
     pub(super) fn routes(&self, keys: &[String]) -> Vec<ModelRoute> {
