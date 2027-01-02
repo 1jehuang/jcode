@@ -37,7 +37,8 @@ Usage
 -----
   python3 scripts/repro_live_duplicate.py [--binary PATH] [--keep] [-v]
 
-Exit code 0 = no duplication detected, 2 = duplication reproduced.
+Exit code 0 = no duplication detected, 2 = duplication reproduced,
+3 = the run proves nothing (failed self-test or a stage without a reading).
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+STAGES = ("fresh-resume", "second-attach", "post-reload", "detach-reattach")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -433,6 +435,11 @@ def run_self_test(debug_sock: Path, session_id: str, verbose: bool) -> bool:
     return r.duplicates.get(marker, 0) == 2
 
 
+def unchecked_stages(results: list[StageResult]) -> list[str]:
+    checked = {r.stage.split("/")[0] for r in results if not r.error}
+    return [stage for stage in STAGES if stage not in checked]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -594,6 +601,9 @@ def main() -> int:
                 for marker, cnt in sorted(r.duplicates.items()):
                     print(f"        {marker}: rendered x{cnt} (expected x1)")
             return 2
+        elif missing := unchecked_stages(results):
+            print(f"  ⛔ INCOMPLETE: no usable reading for {', '.join(missing)}")
+            return 3
         else:
             print("  🟢 no duplication detected across all stages")
             print(f"     stages checked: {len(results)}")
