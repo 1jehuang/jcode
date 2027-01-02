@@ -335,7 +335,9 @@ mod tests {
         let mut openai = sourced(ProviderUsage::default(), "openai:api-key");
         openai.provider_name = "OpenAI (ChatGPT)".into();
         let reports = [api, openai];
-        assert!(active_anthropic_usage_report(&reports).is_none());
+        // Claude quota is published only from the credential-scoped cache; an
+        // API-key card must still never count as a Claude OAuth report.
+        assert!(!is_anthropic_oauth_report(&reports[0]));
         assert!(active_openai_usage_report(&reports).is_none());
     }
 

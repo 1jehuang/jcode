@@ -668,16 +668,21 @@ fn saved_evidence_survives_errors_but_not_recovery_expiry_or_reset() {
     );
 
     // Warm Claude RAM can be older than a more recent disk observation.
-    let claude = "label:claude-1";
+    let token = "warm-quota-fixture";
+    let label = crate::auth::claude::upsert_account(usage::credential_cache_tests::account(
+        "claude-1", token,
+    ))
+    .unwrap();
+    let claude = cache::anthropic_usage_cache_key(token, Some(&label));
     cache::store_anthropic_usage(
-        claude.into(),
+        claude.clone(),
         UsageData {
             last_success_at: Some(old),
             ..Default::default()
         },
     );
     disk_cache::store_success(
-        claude,
+        &claude,
         &UsageData {
             five_hour: 1.0,
             five_hour_resets_at: Some(SHORT.into()),
@@ -690,7 +695,7 @@ fn saved_evidence_survives_errors_but_not_recovery_expiry_or_reset() {
     let before = usage::routing_usage_generation();
     usage::hydrate_persisted_account_usage();
     assert_eq!(
-        usage::account_exhaustion_reset_unix_ms(Anthropic, "claude-1"),
+        usage::account_exhaustion_reset_unix_ms(Anthropic, &label),
         Some(ms(SHORT))
     );
     let hydrated = usage::routing_usage_generation();
