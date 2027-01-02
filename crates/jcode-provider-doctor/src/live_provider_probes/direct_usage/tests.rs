@@ -12,6 +12,7 @@ fn profile(id: &str) -> ResolvedOpenAiCompatibleProfile {
         setup_url: String::new(),
         default_model: None,
         requires_api_key: true,
+        auth_header: None,
     }
 }
 

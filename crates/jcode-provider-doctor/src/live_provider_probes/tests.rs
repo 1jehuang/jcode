@@ -31,6 +31,47 @@ fn non_gemini_openai_compat_leaves_model_ids_untouched() {
     );
 }
 
+#[test]
+fn apply_provider_auth_honors_custom_header_and_skips_empty_key() {
+    let resolved = ResolvedOpenAiCompatibleProfile {
+        id: "custom".to_string(),
+        display_name: "custom".to_string(),
+        api_base: "https://provider.invalid/v1".to_string(),
+        api_key_env: "CUSTOM_KEY".to_string(),
+        env_file: String::new(),
+        setup_url: String::new(),
+        default_model: None,
+        requires_api_key: true,
+        auth_header: Some("x-api-key".to_string()),
+    };
+    let client = reqwest::Client::new();
+    let request = apply_provider_auth(
+        client.get("https://provider.invalid/v1/models"),
+        &resolved,
+        "secret",
+    )
+    .build()
+    .expect("request");
+    assert_eq!(
+        request
+            .headers()
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok()),
+        Some("secret")
+    );
+    assert!(request.headers().get("authorization").is_none());
+
+    let request = apply_provider_auth(
+        client.get("https://provider.invalid/v1/models"),
+        &resolved,
+        "   ",
+    )
+    .build()
+    .expect("request");
+    assert!(request.headers().get("x-api-key").is_none());
+    assert!(request.headers().get("authorization").is_none());
+}
+
 fn tool_call_with_signature(signature: Option<&str>) -> NativeClaudeToolCall {
     NativeClaudeToolCall {
         id: "call_1".to_string(),

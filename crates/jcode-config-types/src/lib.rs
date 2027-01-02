@@ -506,7 +506,7 @@ pub struct NamedProviderModelConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NamedProviderConfig {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", alias = "provider_type", alias = "provider-type")]
     pub provider_type: NamedProviderType,
     pub base_url: String,
     pub api: Option<String>,

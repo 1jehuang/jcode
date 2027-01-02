@@ -44,34 +44,53 @@ pub async fn run_provider_doctor_command(
         };
     }
 
-    let profile =
-        crate::provider_catalog::openai_compatible_profile_by_id(provider).with_context(|| {
-            format!(
-                "`{provider}` is not a known OpenAI-compatible provider. \
-                 Run `jcode provider-test-coverage` to see provider ids, or check your spelling."
-            )
-        })?;
-    let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+    let resolved = match crate::provider_catalog::resolve_doctor_openai_compatible_profile(provider)
+    {
+        Some(resolved) => resolved,
+        None => {
+            if crate::config::config()
+                .providers
+                .get(provider)
+                .is_some_and(|profile| {
+                    matches!(
+                        profile.provider_type,
+                        crate::config::NamedProviderType::AnthropicCompatible
+                    )
+                })
+            {
+                anyhow::bail!(
+                    "`{provider}` is an Anthropic-compatible named profile; \
+                     provider-doctor currently diagnoses OpenAI-compatible profiles only"
+                );
+            }
+            return Err(anyhow!(
+                "`{provider}` is not a known OpenAI-compatible provider or configured \
+                 [providers.{provider}] profile. Run `jcode provider-test-coverage` to see \
+                 provider ids, or check your spelling."
+            ));
+        }
+    };
 
-    // Resolve the API key when the tier needs one.
-    let api_key = if tier.requires_api_key() {
-        let key = crate::provider_catalog::load_api_key_from_env_or_config(
-            &resolved.api_key_env,
-            &resolved.env_file,
-        )
-        .with_context(|| {
-            format!(
-                "no API key found for `{provider}` (looked in env `{}` and `{}`). \
-                 Run `jcode login --provider {provider}`, or use `--tier offline` to check wiring only.",
-                resolved.api_key_env, resolved.env_file
-            )
-        })?;
+    // Resolve the API key when the tier and profile need one.
+    let api_key = if tier.requires_api_key() && resolved.requires_api_key {
+        let key = crate::provider_catalog::load_doctor_openai_compatible_api_key(provider, &resolved)
+            .with_context(|| {
+                let source = if resolved.env_file.trim().is_empty() {
+                    format!("env `{}`", resolved.api_key_env)
+                } else {
+                    format!("env `{}` and `{}`", resolved.api_key_env, resolved.env_file)
+                };
+                format!(
+                    "no API key found for `{provider}` (looked in {source}). \
+                     Run `jcode login --provider {provider}`, or use `--tier offline` to check wiring only."
+                )
+            })?;
         Some(key)
     } else {
         None
     };
 
-    let report = run_provider_e2e(profile, api_key.as_deref(), model, tier).await?;
+    let report = run_provider_e2e(resolved, api_key.as_deref(), model, tier).await?;
 
     emit_report(&report, emit_json);
 
@@ -230,4 +249,62 @@ fn report_to_json(report: &DoctorReport) -> String {
         "checks": checks,
     }))
     .unwrap_or_else(|_| "{}".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn named_openai_compatible_profile_runs_offline_doctor() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().expect("temp home");
+        crate::env::set_var("JCODE_HOME", home.path());
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"
+[providers.mlx-serve]
+provider_type = "openai-compatible"
+base_url = "http://127.0.0.1:8080/v1"
+auth = "none"
+default_model = "qwen3-coder"
+"#,
+        )
+        .expect("write config");
+        crate::config::invalidate_config_cache();
+
+        let result = run_provider_doctor_command("mlx-serve", None, "offline", true).await;
+        assert!(result.is_ok(), "offline doctor failed: {result:?}");
+
+        crate::config::invalidate_config_cache();
+        crate::env::remove_var("JCODE_HOME");
+    }
+
+    #[tokio::test]
+    async fn anthropic_compatible_named_profile_reports_unsupported() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().expect("temp home");
+        crate::env::set_var("JCODE_HOME", home.path());
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"
+[providers.claude-proxy]
+provider_type = "anthropic-compatible"
+base_url = "https://anthropic.example.com"
+"#,
+        )
+        .expect("write config");
+        crate::config::invalidate_config_cache();
+
+        let error = run_provider_doctor_command("claude-proxy", None, "offline", true)
+            .await
+            .expect_err("Anthropic-compatible profiles are not supported yet");
+        assert!(
+            error.to_string().contains("Anthropic-compatible"),
+            "unexpected error: {error}"
+        );
+
+        crate::config::invalidate_config_cache();
+        crate::env::remove_var("JCODE_HOME");
+    }
 }
