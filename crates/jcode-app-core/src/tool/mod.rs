@@ -1524,9 +1524,17 @@ impl Registry {
         if paths.is_empty() {
             return;
         }
+        if remote_exec::routes(name, &ctx.session_id) {
+            // Routed edits run on the worker; formatting host paths here would
+            // rewrite the wrong machine (or nothing at all).
+            return;
+        }
         let root = ctx.working_dir.clone().unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
         });
+        // Hold the same per-path locks the edit tools use for the formatter
+        // run, so a parallel edit cannot overlap its read and write.
+        let _locks = file_lock::lock_all(paths.clone()).await;
         let feedback = crate::format::auto_format_feedback(&paths, &root).await;
         Self::append_tool_feedback(output, &feedback);
     }

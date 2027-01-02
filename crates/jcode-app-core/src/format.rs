@@ -145,11 +145,6 @@ pub(crate) fn project_has_formatter_config(path: &Path, root: &Path, language: &
                 {
                     return true;
                 }
-                if dir.join("node_modules/.bin/prettier").is_file()
-                    || dir.join("node_modules/.bin/biome").is_file()
-                {
-                    return true;
-                }
             }
             _ => {}
         }
@@ -200,14 +195,46 @@ fn rust_edition_for(path: &Path, root: &Path) -> String {
     "2021".to_string()
 }
 
-fn find_local_binary(path: &Path, root: &Path, name: &str) -> Option<String> {
+/// Which Python formatter the project actually configured. A `[tool.black]`
+/// project must not silently run ruff just because ruff is installed.
+fn python_project_formatter(path: &Path, root: &Path) -> Option<&'static str> {
+    let mut ruff = false;
+    let mut black = false;
     for dir in ancestors_in_root(path, root) {
-        let candidate = dir.join("node_modules/.bin").join(name);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
+        if dir.join("ruff.toml").is_file() || dir.join(".ruff.toml").is_file() {
+            ruff = true;
+        }
+        if let Some(text) = read_text(&dir.join("pyproject.toml")) {
+            if text.contains("[tool.ruff") {
+                ruff = true;
+            }
+            if text.contains("[tool.black") {
+                black = true;
+            }
         }
     }
-    None
+    match (ruff, black) {
+        (true, _) => Some("ruff"),
+        (false, true) => Some("black"),
+        (false, false) => None,
+    }
+}
+
+/// Which JavaScript/JSON formatter the project configured. Biome markers must
+/// select biome instead of falling back to prettier's rules.
+fn js_project_formatter(path: &Path, root: &Path) -> Option<&'static str> {
+    let mut biome = false;
+    for dir in ancestors_in_root(path, root) {
+        if dir.join("biome.json").is_file() || dir.join("biome.jsonc").is_file() {
+            biome = true;
+        }
+        if let Some(text) = read_text(&dir.join("package.json"))
+            && text.contains("\"@biomejs/biome\"")
+        {
+            biome = true;
+        }
+    }
+    if biome { Some("biome") } else { None }
 }
 
 fn builtin_formatter(language: &str, path: &Path, root: &Path, relative: &str) -> Option<FormatterPlan> {
@@ -227,21 +254,20 @@ fn builtin_formatter(language: &str, path: &Path, root: &Path, relative: &str) -
                 relative.to_string(),
             ],
         )),
-        "python" => {
-            if command_available("ruff") {
-                Some(plan(
-                    "ruff",
-                    "ruff".to_string(),
-                    vec!["format".to_string(), relative.to_string()],
-                ))
-            } else {
-                Some(plan(
-                    "black",
-                    "black".to_string(),
-                    vec![relative.to_string()],
-                ))
-            }
-        }
+        "python" => match python_project_formatter(path, root) {
+            Some("black") => Some(plan("black", "black".to_string(), vec![relative.to_string()])),
+            Some(_) => Some(plan(
+                "ruff",
+                "ruff".to_string(),
+                vec!["format".to_string(), relative.to_string()],
+            )),
+            None if command_available("ruff") => Some(plan(
+                "ruff",
+                "ruff".to_string(),
+                vec!["format".to_string(), relative.to_string()],
+            )),
+            None => Some(plan("black", "black".to_string(), vec![relative.to_string()])),
+        },
         "go" => Some(plan(
             "gofmt",
             "gofmt".to_string(),
@@ -258,13 +284,19 @@ fn builtin_formatter(language: &str, path: &Path, root: &Path, relative: &str) -
             vec!["-w".to_string(), relative.to_string()],
         )),
         "typescript" | "javascript" | "prettier" => {
-            let command =
-                find_local_binary(path, root, "prettier").unwrap_or_else(|| "prettier".to_string());
-            Some(plan(
-                "prettier",
-                command,
-                vec!["--write".to_string(), relative.to_string()],
-            ))
+            if js_project_formatter(path, root) == Some("biome") {
+                Some(plan(
+                    "biome",
+                    "biome".to_string(),
+                    vec!["format".to_string(), "--write".to_string(), relative.to_string()],
+                ))
+            } else {
+                Some(plan(
+                    "prettier",
+                    "prettier".to_string(),
+                    vec!["--write".to_string(), relative.to_string()],
+                ))
+            }
         }
         _ => None,
     }
@@ -493,7 +525,7 @@ pub(crate) async fn auto_format_feedback(paths: &[PathBuf], root: &Path) -> Stri
         };
         let chars = line.chars().count() + 1;
         if lines.len() >= 6 || total_chars + chars > 2000 {
-            break;
+            continue;
         }
         total_chars += chars;
         lines.push(line);
@@ -630,6 +662,45 @@ mod tests {
         let file = root.join("crates/demo/src/lib.rs");
         std::fs::write(&file, "").unwrap();
         assert_eq!(rust_edition_for(&file, root), "2024");
+    }
+
+    #[test]
+    fn builtin_formatter_matches_the_configured_tool() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("py/src")).unwrap();
+        std::fs::write(
+            root.join("py/pyproject.toml"),
+            "[tool.black]\nline-length = 88\n",
+        )
+        .unwrap();
+        let py = root.join("py/src/a.py");
+        std::fs::write(&py, "x = 1\n").unwrap();
+        let plan = builtin_formatter("python", &py, root, "py/src/a.py").unwrap();
+        assert_eq!(plan.name, "black");
+
+        std::fs::write(root.join("py/ruff.toml"), "line-length = 100\n").unwrap();
+        let plan = builtin_formatter("python", &py, root, "py/src/a.py").unwrap();
+        assert_eq!(plan.name, "ruff");
+
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/biome.json"), "{}\n").unwrap();
+        let js = root.join("web/a.ts");
+        std::fs::write(&js, "const x = 1;\n").unwrap();
+        let plan = builtin_formatter("typescript", &js, root, "web/a.ts").unwrap();
+        assert_eq!(plan.name, "biome");
+        assert_eq!(plan.command, "biome");
+        assert_eq!(plan.args, vec!["format", "--write", "web/a.ts"]);
+
+        // Without biome markers: prettier from PATH, never a repo-local binary.
+        let plain = root.join("plain/a.ts");
+        std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+        std::fs::write(&plain, "const x = 1;\n").unwrap();
+        std::fs::create_dir_all(root.join("plain/node_modules/.bin")).unwrap();
+        std::fs::write(root.join("plain/node_modules/.bin/prettier"), "").unwrap();
+        let plan = builtin_formatter("typescript", &plain, root, "plain/a.ts").unwrap();
+        assert_eq!(plan.name, "prettier");
+        assert_eq!(plan.command, "prettier");
     }
 
     #[test]
