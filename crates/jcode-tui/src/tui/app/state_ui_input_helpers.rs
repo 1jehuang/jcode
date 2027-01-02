@@ -1170,13 +1170,17 @@ impl App {
         let Some((cmd, _)) = suggestions.get(self.command_suggestion_selected).cloned() else {
             return false;
         };
-        if cmd == self.input.trim() {
+        // Replace only the token being completed: trailing attachment markers stay.
+        let (start, end) =
+            super::slash_command_parser::active_token_before_cursor(&self.input, self.cursor_pos)
+                .unwrap_or((0, self.input.len()));
+        if cmd == self.input[start..end].trim() {
             return false;
         }
 
         self.remember_input_undo_state();
-        self.input = cmd;
-        self.cursor_pos = self.input.len();
+        self.input.replace_range(start..end, &cmd);
+        self.cursor_pos = start + cmd.len();
         self.tab_completion_state = None;
         self.command_suggestion_selected = 0;
         self.sync_model_picker_preview_from_input();
@@ -1344,7 +1348,18 @@ impl App {
 
     pub(super) fn remember_input_undo_state(&mut self) {
         self.input_typing_undo = None;
-        let snapshot = (self.input.clone(), self.cursor_pos.min(self.input.len()));
+        // Share one copy of the paste payloads until they change.
+        let pasted = self
+            .input_undo_stack
+            .last()
+            .filter(|entry| *entry.2 == *self.pasted_contents)
+            .map(|entry| entry.2.clone())
+            .unwrap_or_else(|| self.pasted_contents.as_slice().into());
+        let snapshot = (
+            self.input.clone(),
+            self.cursor_pos.min(self.input.len()),
+            pasted,
+        );
         if self.input_undo_stack.last() == Some(&snapshot) {
             return;
         }
@@ -1362,12 +1377,13 @@ impl App {
 
     pub(super) fn undo_input_change(&mut self) {
         self.input_typing_undo = None;
-        if let Some((input, cursor_pos)) = self.input_undo_stack.pop() {
+        if let Some((input, cursor_pos, pasted)) = self.input_undo_stack.pop() {
             // The composer now holds a restored draft, so the copy stashed by a
             // history jump is stale: a later Down must not resurrect it.
             self.history_draft = None;
             self.input = input;
             self.cursor_pos = cursor_pos.min(self.input.len());
+            self.pasted_contents = pasted.to_vec();
             self.reset_tab_completion();
             self.sync_model_picker_preview_from_input();
             self.set_status_notice("↶ Input restored");

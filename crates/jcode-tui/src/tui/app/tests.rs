@@ -1885,3 +1885,6 @@ mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;
+
+include!("tests/attachment_drafts.rs");
+include!("tests/clear_attachment_draft.rs");
