@@ -1,4 +1,5 @@
-use super::ModelCatalogRefreshSummary;
+use super::{ModelCatalogRefreshSummary, ServerEvent, mpsc};
+use crate::protocol::NotificationType;
 
 pub(super) fn format_auth_catalog_refresh_complete(
     provider_name: Option<&str>,
@@ -37,4 +38,25 @@ pub(super) fn format_auth_catalog_refresh_complete(
         )
     };
     format!("{title}\n{catalog_status}")
+}
+
+pub(super) fn send_catalog_activity(
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    message: &str,
+) {
+    if client_event_tx
+        .send(ServerEvent::Notification {
+            from_session: "jcode".to_string(),
+            from_name: Some("Jcode".to_string()),
+            notification_type: NotificationType::Message {
+                scope: Some("catalog_activity".to_string()),
+                channel: None,
+                tldr: None,
+            },
+            message: message.to_string(),
+        })
+        .is_err()
+    {
+        crate::logging::debug("Catalog activity receiver disconnected");
+    }
 }

@@ -20,7 +20,7 @@ async fn recv_final_catalog_notification(rx: &mut mpsc::UnboundedReceiver<Server
             {
                 ServerEvent::Notification {
                     notification_type:
-                        NotificationType::Message {
+                        crate::protocol::NotificationType::Message {
                             scope: Some(scope), ..
                         },
                     message,
@@ -627,7 +627,7 @@ async fn newer_auth_refresh_supersedes_older_final_completion_for_the_same_sessi
             !matches!(
                 event,
                 ServerEvent::Notification {
-                    notification_type: NotificationType::Message { scope: Some(scope), .. },
+                    notification_type: crate::protocol::NotificationType::Message { scope: Some(scope), .. },
                     ..
                 } if scope == "catalog_activity"
             ),

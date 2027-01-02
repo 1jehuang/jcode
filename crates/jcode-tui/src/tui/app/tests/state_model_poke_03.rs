@@ -1492,7 +1492,7 @@ fn test_model_picker_waits_for_async_post_login_catalog_activation() {
 fn test_login_completed_surfaces_new_provider_models_in_local_model_picker() {
     let mut app = create_auth_refresh_test_app();
 
-    app.handle_login_completed(crate::bus::LoginCompleted {
+    app.handle_prepared_login_completed(crate::bus::LoginCompleted {
         provider: "copilot".to_string(),
         success: true,
         message: "Authenticated as **octocat** via GitHub Copilot.\n\nCopilot models are now available in `/model`."

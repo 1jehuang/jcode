@@ -250,9 +250,13 @@ pub(super) async fn start_scriptable_login(
         }
         LoginProviderTarget::Copilot => {
             let client = crate::provider::shared_http_client();
-            let device_resp = auth::copilot::initiate_device_flow(&client).await?;
+            let login = super::copilot_host::login_state(options, false)?;
+            let device_resp =
+                auth::copilot::initiate_device_flow_with_endpoints(&client, &login.endpoints()?)
+                    .await?;
             (
                 PendingScriptableLogin::Copilot {
+                    login: Some(login),
                     device_code: device_resp.device_code.clone(),
                     user_code: device_resp.user_code.clone(),
                     verification_uri: device_resp.verification_uri.clone(),
@@ -699,22 +703,53 @@ pub(super) async fn complete_scriptable_copilot_login(
     options: &LoginOptions,
 ) -> Result<LoginFlowOutcome> {
     let pending_path = pending_login_path("copilot", options.flow_id.as_deref())?;
+    let (pending, pending_before) = super::copilot_host::pending_snapshot(&pending_path)?;
     let PendingScriptableLogin::Copilot {
+        login,
         device_code,
         interval,
         ..
-    } = load_pending_login(&pending_path, "copilot")?
+    } = pending
     else {
         anyhow::bail!("Pending Copilot login state is invalid.");
     };
 
+    let login = match login {
+        Some(login) => login,
+        None => {
+            anyhow::ensure!(
+                !auth::copilot::CopilotEndpoints::load()?.is_enterprise(),
+                "Legacy pending Copilot login belongs to github.com; start a new login after changing hosts"
+            );
+            auth::copilot::CopilotLogin::begin(Some("github.com"))?
+        }
+    };
+    let endpoints = login.endpoints()?;
+    if let Some(host) = options.copilot_enterprise_url.as_deref() {
+        anyhow::ensure!(
+            auth::copilot::CopilotEndpoints::from_enterprise_url(Some(host))? == endpoints,
+            "--enterprise-url must match the pending Copilot login host"
+        );
+    }
     let client = crate::provider::shared_http_client();
-    let token = auth::copilot::poll_for_access_token(&client, &device_code, interval).await?;
-    let username = auth::copilot::fetch_github_username(&client, &token)
+    let token = tokio::time::timeout(
+        std::time::Duration::from_secs(30 * 60),
+        auth::copilot::poll_for_access_token_with_endpoints(
+            &client,
+            &device_code,
+            interval,
+            &endpoints,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Copilot login timed out; start a new login"))??;
+    if !options.no_validate {
+        auth::copilot::exchange_github_token_with_endpoints(&client, &token, &endpoints).await?;
+    }
+    let username = auth::copilot::fetch_github_username_with_endpoints(&client, &token, &endpoints)
         .await
         .unwrap_or_else(|_| "unknown".to_string());
-    auth::copilot::save_github_token(&token, &username)?;
-    clear_pending_login(&pending_path);
+    super::copilot_host::commit_pending(&pending_path, &pending_before, &login, &token, &username)?;
     crate::telemetry::record_auth_success(provider_id, "oauth_device_code");
     emit_scriptable_auth_success(
         options.json,

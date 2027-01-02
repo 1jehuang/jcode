@@ -61,7 +61,12 @@ pub(crate) enum PendingLogin {
     /// Waiting for user to paste a Cursor API key.
     CursorApiKey,
     /// GitHub Copilot device flow in progress (polling in background)
-    Copilot,
+    Copilot {
+        attempt: String,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        approved:
+            std::sync::Arc<std::sync::Mutex<Option<super::auth_copilot::ApprovedCopilotLogin>>>,
+    },
     /// Native Muse subscription device flow in progress (polling in background).
     ///
     /// The background task never persists credentials itself. It places
@@ -124,7 +129,7 @@ impl PendingLogin {
                 ))
             }
             Self::CursorApiKey => Some(("cursor".to_string(), "api_key".to_string())),
-            Self::Copilot => Some(("copilot".to_string(), "device_code".to_string())),
+            Self::Copilot { .. } => Some(("copilot".to_string(), "device_code".to_string())),
             Self::MuseSubscription { .. } => {
                 Some(("muse-subscription".to_string(), "device_code".to_string()))
             }

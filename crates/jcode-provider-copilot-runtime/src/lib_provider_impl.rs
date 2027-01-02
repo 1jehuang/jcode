@@ -59,7 +59,7 @@ impl Provider for CopilotApiProvider {
         tokio::spawn(async move {
             provider
                 .stream_request(
-                    &provider.api_base,
+                    &provider.endpoints.api_base,
                     canonical_payload,
                     uses_responses_api,
                     is_user_initiated,

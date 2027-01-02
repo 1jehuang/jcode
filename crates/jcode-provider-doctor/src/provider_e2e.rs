@@ -1381,7 +1381,7 @@ impl NativeProviderKind {
                     Ok(runtime) => runtime,
                     Err(_) => jcode_provider_copilot_runtime::CopilotApiProvider::new_with_token(
                         String::new(),
-                    ),
+                    )?,
                 };
                 std::sync::Arc::new(runtime)
             }
@@ -1921,7 +1921,6 @@ fn run_wiring_checks_for_contract(
         .collect();
 
     let auth = AuthChanged {
-        provider: jcode_base::protocol::AuthProviderId::new(auth_provider_id),
         credential_source: None,
         auth_method: None,
         expected_runtime: Some(RuntimeProviderKey::new(contract.expected_runtime)),
@@ -1929,6 +1928,7 @@ fn run_wiring_checks_for_contract(
             .expected_namespace
             .as_deref()
             .map(CatalogNamespace::new),
+        ..AuthChanged::new(auth_provider_id)
     };
     let activation = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
 

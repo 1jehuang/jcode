@@ -8,7 +8,9 @@
 /// no hint the server fell back to the session's currently active provider,
 /// mislabeling the catalog-refresh message ("OpenAI credentials are active"
 /// after an Anthropic API-key login) and skipping the post-login model switch.
-pub(super) fn auth_provider_hint_for_login_provider(provider: &str) -> Option<&'static str> {
+pub(in crate::tui::app) fn auth_provider_hint_for_login_provider(
+    provider: &str,
+) -> Option<&'static str> {
     let provider = provider.trim();
     // Azure's runtime id ("azure-openai") differs from its login descriptor id
     // ("azure"); keep the dedicated mapping used across the auth lifecycle.
@@ -31,12 +33,13 @@ pub(super) fn auth_provider_hint_for_login_provider(provider: &str) -> Option<&'
     }
 }
 
-pub(super) fn auth_changed_event_for_login_provider(
+pub(in crate::tui::app) fn auth_changed_event_for_login_provider(
     provider: &str,
 ) -> Option<crate::protocol::AuthChanged> {
     use crate::provider_catalog::LoginProviderTarget;
     let provider_id = auth_provider_hint_for_login_provider(provider)?;
     let mut auth = crate::protocol::AuthChanged::new(provider_id);
+    auth.preserve_model = provider_id == "copilot";
     // These fields are informational; the server routes off `provider` and the
     // `expected_*` hints. Reflect the descriptor's auth kind so OAuth logins are
     // not recorded as API-key pastes.

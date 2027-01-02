@@ -8,7 +8,15 @@ pub fn activate_auth_change(request: &AuthActivationRequest) -> AuthActivationRe
     // that snapshot after activation so catalog rebuilding sees the new auth.
     crate::auth::AuthStatus::invalidate_cache();
     let provider_label = provider_display_label(provider_id.as_deref());
-    let activated_model = apply_auth_provider_runtime(provider_id.as_deref());
+    let activated_model = if request
+        .auth
+        .as_ref()
+        .is_some_and(|auth| auth.preserve_model)
+    {
+        None
+    } else {
+        apply_auth_provider_runtime(provider_id.as_deref())
+    };
     AuthActivationResult {
         provider_id,
         provider_label,
