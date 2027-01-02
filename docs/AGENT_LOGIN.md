@@ -12,6 +12,7 @@ Add `--no-validate` to skip the live provider check (offline/CI).
 
 ```sh
 jcode login --provider openrouter --api-key-env OPENROUTER_API_KEY --json   # key from env, not argv
+jcode login --provider xindu --api-key-env XINDU_API_KEY --json
 echo "$KEY" | jcode login --provider anthropic-api --api-key - --json        # key from stdin
 jcode login --provider bedrock --api-key-env AWS_BEDROCK_KEY --region us-west-2
 jcode login --provider azure --api-base https://res.openai.azure.com --model gpt-4.1 --api-key-env AZ_KEY
@@ -21,6 +22,12 @@ jcode login --provider openai-compatible --api-base http://localhost:11434/v1 --
 
 `--provider gemini` with a key saves a Gemini Developer API key. OAuth-only
 providers reject `--api-key` with a pointer to the flow below.
+
+For Xindu, [get an API key](https://xindu.xyz) and select `--provider xindu`
+or pick Xindu in `/model`. A key alone does not change the default provider.
+Jcode fetches the key's catalog from `https://xindu.xyz/v1/models`. On the
+built-in endpoint, `gpt-6.3-astra` uses Responses and other models use Chat
+Completions. Model availability depends on the key.
 
 ## Zero-command setup
 

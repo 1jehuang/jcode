@@ -164,6 +164,19 @@ pub fn openai_compatible_profiles() -> &'static [OpenAiCompatibleProfile] {
     &OPENAI_COMPAT_PROFILES
 }
 
+impl OpenAiCompatibleProfile {
+    /// A saved Xindu key allows manual selection without changing the default route.
+    pub fn permits_auto_selection(&self) -> bool {
+        self.id != XINDU_PROFILE.id
+    }
+}
+
+pub fn auto_detectable_profiles() -> impl Iterator<Item = &'static OpenAiCompatibleProfile> {
+    openai_compatible_profiles()
+        .iter()
+        .filter(|profile| profile.permits_auto_selection())
+}
+
 pub fn login_providers() -> &'static [LoginProviderDescriptor] {
     &LOGIN_PROVIDERS
 }
@@ -540,6 +553,31 @@ mod tests {
     fn minimax_profile_uses_official_openai_compatible_configuration() {
         assert_eq!(MINIMAX_PROFILE.api_base, "https://api.minimax.io/v1");
         assert_eq!(MINIMAX_PROFILE.api_key_env, "MINIMAX_API_KEY");
+    }
+
+    #[test]
+    fn xindu_uses_its_own_credentials_and_setup_link() {
+        let profile = XINDU_PROFILE;
+        assert_eq!(profile.api_base, "https://xindu.xyz/v1");
+        assert_eq!(profile.api_key_env, "XINDU_API_KEY");
+        assert_eq!(profile.env_file, "xindu.env");
+        assert_eq!(profile.setup_url, "https://xindu.xyz");
+        const { assert!(XINDU_PROFILE.requires_api_key) };
+        assert!(openai_compatible_profiles().contains(&profile));
+        assert!(!auto_detectable_profiles().any(|candidate| *candidate == profile));
+        assert!(auto_detectable_profiles().any(|candidate| *candidate == NOVITA_PROFILE));
+        for providers in [
+            cli_login_providers(),
+            tui_login_providers(),
+            server_bootstrap_login_providers(),
+            auto_init_login_providers(),
+            auth_status_login_providers(),
+        ] {
+            assert_eq!(
+                resolve_login_selection("xindu", &providers),
+                Some(XINDU_LOGIN_PROVIDER)
+            );
+        }
     }
 
     #[test]

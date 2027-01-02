@@ -590,6 +590,11 @@ fn maybe_persist_default_provider_after_login(
     provider: LoginProviderDescriptor,
     options: &LoginOptions,
 ) {
+    if let LoginProviderTarget::OpenAiCompatible(profile) = provider.target
+        && !profile.permits_auto_selection()
+    {
+        return;
+    }
     let cfg = crate::config::Config::load();
     if cfg.provider.default_provider.is_some() {
         return;
@@ -896,20 +901,10 @@ fn login_openai_compatible_flow(
 
     let auth_method = if resolved.requires_api_key {
         eprintln!("API key env variable: {}\n", resolved.api_key_env);
-        if options.openai_compatible_api_key.is_none() {
+        if !options.supplies_api_key() {
             existing_key_notice::announce_existing_api_key(&resolved);
         }
-        let key = match options.openai_compatible_api_key.as_deref() {
-            Some(value) => resolve_auth_input(value.trim())?.trim().to_string(),
-            None => {
-                eprint!("Paste your {} API key: ", resolved.display_name);
-                io::stdout().flush()?;
-                read_secret_line()?
-            }
-        };
-        if key.is_empty() {
-            anyhow::bail!("No API key provided.");
-        }
+        let key = obtain_api_key(options, &resolved.display_name)?;
         resolved = crate::provider_catalog::resolve_openai_compatible_profile_with_api_key_hint(
             *profile,
             Some(&key),
@@ -985,6 +980,9 @@ fn login_openai_compatible_flow(
         eprintln!("Default model hint: {}", default_model);
     }
     crate::telemetry::record_auth_success(&resolved.id, auth_method);
+    if resolved.requires_api_key && options.json {
+        emit_key_login_success(options, &resolved.id, &resolved.env_file)?;
+    }
     Ok(())
 }
 

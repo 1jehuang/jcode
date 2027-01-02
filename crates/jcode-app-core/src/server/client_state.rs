@@ -1320,20 +1320,19 @@ pub(super) fn spawn_model_prefetch_update(provider: Arc<dyn Provider>, agent: Ar
             )
         };
 
-        let needs_capability_refresh = provider.model_capabilities_need_refresh();
+        let debounced = should_debounce_attach_model_prefetch(&provider_name);
+        let needs_capability_refresh = !debounced && provider.model_capabilities_need_refresh();
         // Nonempty names may be built-in fallbacks, not a discovered catalog.
         // Let each provider apply its own freshness policy rather than making
         // static defaults permanently suppress discovery for the whole picker.
 
-        if should_debounce_attach_model_prefetch(&provider_name) {
+        // Debounce the request, not delivery of cached routes to a new subscriber.
+        if debounced {
             crate::logging::info(&format!(
                 "Skipping attach-time model prefetch for {} because a recent refresh already ran",
                 provider_name
             ));
-            return;
-        }
-
-        if let Err(error) = provider.prefetch_models().await {
+        } else if let Err(error) = provider.prefetch_models().await {
             crate::logging::debug(&format!(
                 "Attach-time model prefetch failed for {provider_name}: {error}"
             ));
@@ -1360,3 +1359,7 @@ pub(super) fn spawn_model_prefetch_update(provider: Arc<dyn Provider>, agent: Ar
 #[cfg(test)]
 #[path = "client_state_tests.rs"]
 mod client_state_tests;
+
+#[cfg(test)]
+#[path = "client_state_reattach_tests.rs"]
+mod reattach_tests;

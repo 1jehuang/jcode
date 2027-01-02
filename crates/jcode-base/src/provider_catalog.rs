@@ -565,6 +565,11 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("gpt-oss-120b");
             push("zai-glm-4.7");
         }
+        "xindu" => {
+            push("gpt-6.3-astra");
+            push("claude-opus-5-6");
+            push("gemini-4-argon");
+        }
         // Keep coding models selectable while Novita's live catalog refreshes.
         "novita" => {
             push("zai-org/glm-5.3");

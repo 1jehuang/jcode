@@ -71,6 +71,17 @@ fn test_provider_choice_arg_values() {
 }
 
 #[test]
+fn xindu_cli_selects_the_builtin_profile() {
+    use clap::ValueEnum;
+    let choice = ProviderChoice::from_str("xindu", false).unwrap();
+    assert_eq!(choice.as_arg_value(), "xindu");
+    assert_eq!(
+        profile_for_choice(&choice),
+        Some(provider_catalog::XINDU_PROFILE)
+    );
+}
+
+#[test]
 fn novita_cli_aliases_select_the_builtin_profile() {
     use clap::ValueEnum;
     for input in ["novita", "novita-ai", "novita.ai"] {
