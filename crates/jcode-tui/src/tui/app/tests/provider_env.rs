@@ -12,6 +12,20 @@ impl ProviderEnvGuard {
             "JCODE_OPENAI_COMPAT_DEFAULT_MODEL",
             "JCODE_OPENAI_COMPAT_LOCAL_ENABLED",
             "OPENAI_COMPAT_API_KEY",
+            // A named provider profile exports the openrouter runtime keys. If
+            // they leak in, OpenRouterTransportState resolves to the direct
+            // gateway instead of the openrouter API, which silently changes the
+            // provider suggestions a test sees.
+            "JCODE_OPENROUTER_API_BASE",
+            "JCODE_OPENROUTER_API_KEY_NAME",
+            "JCODE_OPENROUTER_ENV_FILE",
+            "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
+            "JCODE_OPENROUTER_PROVIDER_FEATURES",
+            "JCODE_OPENROUTER_MODEL_CATALOG",
+            "JCODE_OPENROUTER_STATIC_MODELS",
+            "JCODE_OPENROUTER_CACHE_NAMESPACE",
+            "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+            "JCODE_OPENROUTER_TRANSPORT_STATE",
         ];
         for profile in crate::provider_catalog::openai_compatible_profiles() {
             if !keys.contains(&profile.api_key_env) {

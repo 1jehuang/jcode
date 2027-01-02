@@ -430,6 +430,26 @@ fn ensure_test_jcode_home_if_unset() {
     crate::env::set_var("JCODE_HOME", shared_test_jcode_home());
 }
 
+#[must_use]
+fn picker_env_guard() -> std::sync::MutexGuard<'static, ()> {
+    let guard = crate::storage::lock_test_env();
+    ensure_test_jcode_home_if_unset();
+    clear_persisted_test_ui_state();
+    crate::tui::ui::clear_test_render_state_for_tests();
+    guard
+}
+
+#[must_use]
+fn is_foreign_activation(event: &crate::bus::BusEvent, session_id: &str) -> bool {
+    matches!(
+        event,
+        crate::bus::BusEvent::ProviderModelActivated {
+            session_id: event_session,
+            ..
+        } if event_session != session_id
+    )
+}
+
 fn clear_persisted_test_ui_state() {
     // Only wipe ambient files in the *shared* per-process test home, and only
     // while `JCODE_HOME` still points at it. `create_test_app` runs from ~800
@@ -445,6 +465,16 @@ fn clear_persisted_test_ui_state() {
         let _ = std::fs::remove_file(ambient_dir.join("state.json"));
         let _ = std::fs::remove_file(ambient_dir.join("directives.json"));
         let _ = std::fs::remove_file(ambient_dir.join("visible_cycle.json"));
+        // A sibling handling AvailableModelsUpdated persists the remote model
+        // catalog here. The next remote app with an empty catalog hydrates it
+        // back (overwriting remote_provider_model), so model-picker tests
+        // must not inherit another test's Copilot/OpenAI catalog.
+        let _ = std::fs::remove_file(
+            shared_test_jcode_home()
+                .join("config")
+                .join("jcode")
+                .join("remote_model_catalog_cache.json"),
+        );
     }
     crate::tui::app::helpers::clear_ambient_info_cache_for_tests();
     crate::auth::AuthStatus::invalidate_cache();
