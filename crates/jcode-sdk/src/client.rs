@@ -748,11 +748,16 @@ impl JcodeClient {
     /// Subscribe to stream events, optionally filtered to one session.
     ///
     /// Frames that arrive between reads are buffered, so a consumer that does
-    /// slow work in the loop body does not silently drop deltas.
+    /// slow work in the loop body does not silently drop deltas. After a
+    /// disconnect the stream ends at once.
     pub fn events(&self, session_id: Option<&str>) -> EventStream {
         let (tx, rx) = channel();
         let id = self.inner.next_sub.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut subs) = self.inner.subscribers.lock() {
+        // The reader sets `closed` before it clears this list for the last time,
+        // so a sink added after that would never be dropped.
+        if let Ok(mut subs) = self.inner.subscribers.lock()
+            && !self.is_closed()
+        {
             subs.push((id, session_id.map(str::to_string), tx));
         }
         EventStream {

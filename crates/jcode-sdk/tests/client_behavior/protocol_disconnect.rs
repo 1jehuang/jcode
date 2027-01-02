@@ -26,3 +26,19 @@ fn malformed_frames_fail_pending_requests_and_preserve_protocol_reason() {
         );
     }
 }
+
+#[test]
+fn events_opened_after_a_disconnect_end_at_once() {
+    let client = fake_harness(|_, writer| {
+        writer.write_all(b"not JSON\n").unwrap();
+        writer.flush().unwrap();
+    });
+    let before = client.events(None);
+    client.ping().expect_err("the malformed frame disconnects");
+    assert!(before.next().is_none());
+
+    let after = client.events(None);
+    let (ended, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || drop(ended.send(after.next())));
+    assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(None));
+}
