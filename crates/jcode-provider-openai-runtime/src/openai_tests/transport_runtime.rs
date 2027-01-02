@@ -648,3 +648,53 @@ async fn persistent_ws_rechecks_identity_after_presend_backpressure() {
         .expect("stale socket must close before generation")
         .unwrap();
 }
+
+#[tokio::test]
+async fn fresh_ws_error_event_keeps_the_server_retry_delay() {
+    let _env_lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", &format!("http://{addr}/v1"));
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        let error = serde_json::json!({"type":"error", "error":{
+            "code":"rate_limit_exceeded", "message":"Slow down.", "retry_after":4
+        }});
+        ws.send(WsMessage::Text(error.to_string())).await.unwrap();
+        while ws.next().await.is_some() {}
+    });
+    let (tx, _rx) = mpsc::channel(64);
+    let start = std::time::Instant::now();
+    let failure = tokio::time::timeout(
+        Duration::from_secs(10),
+        openai_stream_runtime::stream_response_websocket_persistent(
+            Arc::new(RwLock::new(prewarm_test_credentials())),
+            None,
+            &serde_json::json!({"model":"gpt-5.6-sol", "input":[]}),
+            tx,
+            Arc::new(Mutex::new(None)),
+            0,
+        ),
+    )
+    .await
+    .expect("an error event ends the attempt")
+    .unwrap_err();
+    server.abort();
+    let error = failure.into_error();
+    assert_eq!(
+        error.to_string(),
+        "Stream error: rate_limit_exceeded: Slow down."
+    );
+    let delay = jcode_provider_core::retry_after::retry_after_from_error(&error)
+        .expect("lost the server's retry delay");
+    let requested = Duration::from_secs(4);
+    assert!(
+        (requested.saturating_sub(start.elapsed())..=requested).contains(&delay),
+        "{delay:?}"
+    );
+}
