@@ -478,6 +478,24 @@ pub fn configured_reasoning_efforts(
 ) -> Option<Vec<String>> {
     configured_reasoning_efforts_in(
         provider_name,
+        None,
+        model_name,
+        &crate::config::config().providers,
+    )
+}
+
+/// Same as [`configured_reasoning_efforts`], but with the session's stable
+/// route key when the caller has it. A display label is not unique: two
+/// profiles may share `display_name`, and the label-only lookup used to pick
+/// the first one in map order, offering the wrong effort ladder.
+pub fn configured_reasoning_efforts_for_route(
+    provider_name: Option<&str>,
+    route_key: Option<&str>,
+    model_name: Option<&str>,
+) -> Option<Vec<String>> {
+    configured_reasoning_efforts_in(
+        provider_name,
+        route_key,
         model_name,
         &crate::config::config().providers,
     )
@@ -485,6 +503,7 @@ pub fn configured_reasoning_efforts(
 
 pub(super) fn configured_reasoning_efforts_in(
     provider_name: Option<&str>,
+    route_key: Option<&str>,
     model_name: Option<&str>,
     providers: &std::collections::BTreeMap<String, crate::config::NamedProviderConfig>,
 ) -> Option<Vec<String>> {
@@ -493,8 +512,19 @@ pub(super) fn configured_reasoning_efforts_in(
     if provider.is_empty() || model.is_empty() {
         return None;
     }
-    let provider_lower = provider.to_ascii_lowercase();
     let model_lower = model.to_ascii_lowercase();
+    // The route key names the profile that actually serves the session, so it
+    // decides before any label does.
+    if let Some(route_key) = route_key.map(str::trim).filter(|key| !key.is_empty()) {
+        let route_lower = route_key.to_ascii_lowercase();
+        for (profile_name, profile_config) in providers {
+            if profile_name.to_ascii_lowercase() != route_lower {
+                continue;
+            }
+            return profile_reasoning_efforts_for_model(profile_config, &model_lower);
+        }
+    }
+    let provider_lower = provider.to_ascii_lowercase();
     // Prefer an exact profile-key match: when two profiles share the same
     // `display_name`, the label-only match would pick the first one in map
     // order, which may not be the profile serving the session (greptile F12).
@@ -502,11 +532,11 @@ pub(super) fn configured_reasoning_efforts_in(
         if profile_name.to_ascii_lowercase() != provider_lower {
             continue;
         }
-        if let Some(efforts) = profile_reasoning_efforts_for_model(profile_config, &model_lower) {
-            return Some(efforts);
-        }
-        return None;
+        return profile_reasoning_efforts_for_model(profile_config, &model_lower);
     }
+    // A label shared by several profiles cannot identify one of them, and
+    // guessing would advertise another profile's ladder.
+    let mut label_match: Option<&crate::config::NamedProviderConfig> = None;
     for (profile_name, profile_config) in providers {
         let profile_label = profile_config
             .display_name
@@ -517,12 +547,14 @@ pub(super) fn configured_reasoning_efforts_in(
         if profile_label.to_ascii_lowercase() != provider_lower {
             continue;
         }
-        if let Some(efforts) = profile_reasoning_efforts_for_model(profile_config, &model_lower) {
-            return Some(efforts);
+        if label_match.is_some() {
+            return None;
         }
-        return None;
+        label_match = Some(profile_config);
     }
-    None
+    label_match.and_then(|profile_config| {
+        profile_reasoning_efforts_for_model(profile_config, &model_lower)
+    })
 }
 
 fn profile_reasoning_efforts_for_model(

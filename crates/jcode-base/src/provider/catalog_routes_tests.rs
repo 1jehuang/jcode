@@ -622,12 +622,12 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
     ];
     // Profile key matches.
     assert_eq!(
-        configured_reasoning_efforts_in(Some("mockgw"), Some("mock-model"), &providers),
+        configured_reasoning_efforts_in(Some("mockgw"), None, Some("mock-model"), &providers),
         Some(expected.clone())
     );
     // Case-insensitive model id.
     assert_eq!(
-        configured_reasoning_efforts_in(Some("mockgw"), Some("Mock-Model"), &providers),
+        configured_reasoning_efforts_in(Some("mockgw"), None, Some("Mock-Model"), &providers),
         Some(expected.clone())
     );
     // Profile display_name matches too (the server reports display_name
@@ -641,16 +641,16 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
         },
     );
     assert_eq!(
-        configured_reasoning_efforts_in(Some("Mock Gateway"), Some("mock-model"), &labeled),
+        configured_reasoning_efforts_in(Some("Mock Gateway"), None, Some("mock-model"), &labeled),
         Some(expected)
     );
     // Unknown profile or model: fall through to built-in inference.
     assert_eq!(
-        configured_reasoning_efforts_in(Some("other"), Some("mock-model"), &providers),
+        configured_reasoning_efforts_in(Some("other"), None, Some("mock-model"), &providers),
         None
     );
     assert_eq!(
-        configured_reasoning_efforts_in(Some("mockgw"), Some("other-model"), &providers),
+        configured_reasoning_efforts_in(Some("mockgw"), None, Some("other-model"), &providers),
         None
     );
     // A profile whose model has no map and no reasoning override falls
@@ -667,7 +667,7 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
         },
     );
     assert_eq!(
-        configured_reasoning_efforts_in(Some("mockgw"), Some("mock-model"), &unmapped),
+        configured_reasoning_efforts_in(Some("mockgw"), None, Some("mock-model"), &unmapped),
         None
     );
 
@@ -699,7 +699,7 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
         efforts
     };
     assert_eq!(
-        configured_reasoning_efforts_in(Some("mockgw"), Some("mock-model"), &override_only),
+        configured_reasoning_efforts_in(Some("mockgw"), None, Some("mock-model"), &override_only),
         Some(expected_override)
     );
     // `reasoning = false` must not invent a ladder.
@@ -716,7 +716,7 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
         },
     );
     assert_eq!(
-        configured_reasoning_efforts_in(Some("mockgw"), Some("mock-model"), &disabled),
+        configured_reasoning_efforts_in(Some("mockgw"), None, Some("mock-model"), &disabled),
         // Explicit empty list, not `None`: a matched model with
         // `reasoning = false` must disable effort controls outright instead
         // of letting the client's model-family inference re-offer them
@@ -746,10 +746,62 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
     assert_eq!(
         configured_reasoning_efforts_in(
             Some("mockgw"),
+            None,
             Some("mock-model"),
             &all_disabled_providers
         ),
         Some(Vec::new())
+    );
+}
+
+#[test]
+fn shared_display_label_resolves_efforts_from_the_route_key() {
+    use crate::config::{NamedProviderConfig, NamedProviderModelConfig};
+
+    /// A profile whose only enabled rung is `rung_key`, so the resolved
+    /// ladder identifies which profile answered.
+    fn profile(rung_key: &'static str) -> NamedProviderConfig {
+        let rung = crate::config::ReasoningEffortRungConfig {
+            reasoning_effort: Some(rung_key.to_string()),
+            disabled: false,
+        };
+        let mut map = crate::config::ReasoningEffortMapConfig::default();
+        match rung_key {
+            "high" => map.high = Some(rung),
+            "medium" => map.medium = Some(rung),
+            other => panic!("unexpected rung key {other}"),
+        }
+        NamedProviderConfig {
+            display_name: Some("Gateway".to_string()),
+            base_url: "http://127.0.0.1:18923/v1".to_string(),
+            models: vec![NamedProviderModelConfig {
+                id: "mock-model".to_string(),
+                reasoning_map: Some(map),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert("a".to_string(), profile("high"));
+    providers.insert("b".to_string(), profile("medium"));
+
+    // Both profiles report the same label, so the label alone cannot pick one:
+    // the route key decides instead of the first entry in map order. The
+    // shared ladder appends the swarm rung to every configured map.
+    assert_eq!(
+        configured_reasoning_efforts_in(Some("Gateway"), Some("b"), Some("mock-model"), &providers),
+        Some(vec!["medium".to_string(), "swarm".to_string()])
+    );
+    assert_eq!(
+        configured_reasoning_efforts_in(Some("Gateway"), Some("a"), Some("mock-model"), &providers),
+        Some(vec!["high".to_string(), "swarm".to_string()])
+    );
+    // Without a route key the shared label is ambiguous and must not guess.
+    assert_eq!(
+        configured_reasoning_efforts_in(Some("Gateway"), None, Some("mock-model"), &providers),
+        None
     );
 }
 

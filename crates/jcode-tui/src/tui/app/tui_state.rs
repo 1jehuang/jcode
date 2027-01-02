@@ -134,6 +134,18 @@ impl App {
         (provider, model)
     }
 
+    /// Stable route key for the session, used to resolve which configured
+    /// profile serves it. A display label is shared between profiles, so the
+    /// label alone cannot pick the effort ladder.
+    pub(super) fn remote_effort_route_key(&self) -> Option<String> {
+        self.session
+            .provider_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(ToString::to_string)
+    }
+
     /// Available reasoning efforts for the active remote provider/model.
     ///
     /// For Antigravity, uses the live remote catalog routes when available so
@@ -177,8 +189,9 @@ impl App {
                 .map(ToString::to_string)
                 .collect();
         }
-        if let Some(efforts) = crate::provider::configured_reasoning_efforts(
+        if let Some(efforts) = crate::provider::configured_reasoning_efforts_for_route(
             provider_name.as_deref(),
+            self.remote_effort_route_key().as_deref(),
             provider_model.as_deref(),
         ) {
             return efforts;

@@ -167,7 +167,15 @@ pub(super) fn lines(
 ) -> Vec<Line<'static>> {
     #[cfg(test)]
     if let Some(inventory) = test_inventory_override() {
-        return inventory_lines(auth, active, &inventory, provider_name, selected_label);
+        return inventory_lines(
+            auth,
+            active,
+            &inventory,
+            provider_name,
+            selected_label,
+            serving_key,
+            budget,
+        );
     }
     inventory_lines(
         auth,
