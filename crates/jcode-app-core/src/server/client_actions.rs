@@ -4,7 +4,7 @@ use super::client_lifecycle::process_reserved_message_streaming_mpsc;
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmMember, SwarmState,
     VersionedPlan, broadcast_swarm_status, fanout_session_event, persist_swarm_state_for,
-    queue_soft_interrupt_for_session, remove_session_channel_subscriptions,
+    queue_soft_interrupt_with_images_for_session, remove_session_channel_subscriptions,
     remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
 };
 use crate::agent::Agent;
@@ -109,15 +109,23 @@ pub(super) async fn handle_notify_session(
     let queued_interrupt = if ran_immediately {
         false
     } else {
-        queue_soft_interrupt_for_session(
-            &session_id,
-            message.clone(),
-            false,
-            SoftInterruptSource::System,
-            ctx.soft_interrupt_queues,
-            ctx.sessions,
+        // `PersistedOnly` means the message reached disk but no live agent
+        // consumed it: for a dead session the caller needs the Error so a
+        // scheduled-task runner falls back to a headless resume instead of
+        // believing the task reached a live session.
+        matches!(
+            queue_soft_interrupt_with_images_for_session(
+                &session_id,
+                message.clone(),
+                Vec::new(),
+                false,
+                SoftInterruptSource::System,
+                ctx.soft_interrupt_queues,
+                ctx.sessions,
+            )
+            .await,
+            super::state::QueueOutcome::Delivered
         )
-        .await
     };
 
     if ran_immediately || notified || queued_interrupt {

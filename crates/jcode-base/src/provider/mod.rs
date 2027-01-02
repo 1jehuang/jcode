@@ -149,6 +149,17 @@ pub fn set_active_provider(provider: Arc<dyn Provider>) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
 }
 
+/// Deep-fork a runtime whose `Provider::fork` already isolates model state
+/// (Gemini, Copilot API). Both keep their model in an internal
+/// `Arc<RwLock<String>>`; their `fork` implementations construct a fresh
+/// lock seeded from the current model, so `set_model` on the fork cannot leak
+/// back into the main agent's selection. Sidecar completions rely on this:
+/// `complete_via_provider` calls `set_model(memory_model)` on a forked handle,
+/// and the main conversation model must stay untouched.
+fn fork_shared_model_runtime(runtime: Arc<dyn Provider>) -> Arc<dyn Provider> {
+    runtime.fork()
+}
+
 /// Fetch the registered active provider, if any. Returns a forked handle so the
 /// caller gets an independent provider instance (per the [`Provider::fork`]
 /// contract) that will not interfere with the main agent's model selection.
@@ -1722,9 +1733,9 @@ impl MultiProvider {
         mark("anthropic", &mut laps);
         let openai = self.openai_provider().map(|p| p.fork());
         mark("openai", &mut laps);
-        let copilot_api = self.copilot_provider().map(|p| p.fork());
+        let copilot_api = self.copilot_provider().map(fork_shared_model_runtime);
         let antigravity_provider = self.antigravity_provider().map(|p| p.fork());
-        let gemini_provider = self.gemini_provider().map(|p| p.fork());
+        let gemini_provider = self.gemini_provider().map(fork_shared_model_runtime);
         mark("copy", &mut laps);
         let cursor_provider = self.cursor_provider().map(|p| p.fork());
         mark("cursor", &mut laps);

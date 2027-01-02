@@ -97,6 +97,7 @@ fn sample_picker() -> crate::tui::InlineInteractiveState {
             is_current: true,
             is_default: false,
             is_favorite: false,
+            is_memory_model: false,
             recommended: true,
             recommendation_rank: 0,
             usage_score: 0,
@@ -123,7 +124,7 @@ fn model_suggestions_align_provider_and_method_columns() {
     picker.filtered.push(1);
     for preview in [false, true] {
         picker.preview = preview;
-        let lines = model_suggestion_lines(&picker, 3);
+        let lines = model_suggestion_lines(&picker, 3, 120);
         let texts: Vec<String> = lines
             .iter()
             .take(2)
@@ -150,9 +151,9 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     hidden.name = "x".repeat(200);
     hidden.options[0].provider = "y".repeat(200);
     picker.entries.push(hidden);
-    let baseline = model_suggestion_lines(&picker, 1);
+    let baseline = model_suggestion_lines(&picker, 1, 120);
     picker.filtered.push(1);
-    let lines = model_suggestion_lines(&picker, 1);
+    let lines = model_suggestion_lines(&picker, 1, 120);
     // The only difference is the remaining-results indicator.
     assert_eq!(
         lines[0].spans[..lines[0].spans.len() - 1],
@@ -160,12 +161,12 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     );
     picker.filtered = vec![1, 0];
     picker.selected = 1;
-    let scrolled = model_suggestion_lines(&picker, 1);
+    let scrolled = model_suggestion_lines(&picker, 1, 120);
     assert_eq!(
         scrolled[0].spans[..scrolled[0].spans.len() - 1],
         baseline[0].spans
     );
-    assert!(model_suggestion_lines(&picker, 0).is_empty());
+    assert!(model_suggestion_lines(&picker, 0, 120).is_empty());
 }
 
 fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractiveState {
@@ -186,6 +187,7 @@ fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractive
         is_current: true,
         is_default: false,
         is_favorite: false,
+        is_memory_model: false,
         recommended: false,
         recommendation_rank: usize::MAX,
         usage_score: 0,
@@ -212,6 +214,7 @@ fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractive
             is_current: false,
             is_default: false,
             is_favorite: false,
+            is_memory_model: false,
             recommended: false,
             recommendation_rank: usize::MAX,
             usage_score: 0,
@@ -254,6 +257,7 @@ fn sample_agent_target_picker() -> crate::tui::InlineInteractiveState {
             is_current: false,
             is_default: false,
             is_favorite: false,
+            is_memory_model: false,
             recommended: false,
             recommendation_rank: usize::MAX,
             usage_score: 0,
@@ -393,6 +397,35 @@ fn oauth_row_displays_email_instead_of_account_label() {
 }
 
 #[test]
+fn model_suggestion_hint_row_fits_the_surface_width() {
+    let picker = sample_picker();
+    // The hotkey row is chrome: it must never wrap past the surface. It fits and
+    // ends with an ellipsis when the terminal is too narrow for the whole hint.
+    for width in [40usize, 60, 80, 120] {
+        let lines = model_suggestion_lines(&picker, 12, width);
+        let hint_row = lines
+            .iter()
+            .map(|line| line.to_string())
+            .find(|text| text.contains("Alt+M") || text.contains('…'))
+            .unwrap_or_else(|| panic!("no hint row at width {width}"));
+        assert!(
+            display_width(&hint_row) <= width,
+            "hint row exceeds {width} cells: {hint_row}"
+        );
+    }
+    // Shortening only kicks in when the row would overflow: a wide surface still
+    // advertises every shortcut, including the memory-model chord.
+    let wide = model_suggestion_lines(&picker, 12, 200);
+    assert!(wide.iter().any(|line| line.to_string().contains("Alt+M")));
+    assert!(
+        !wide
+            .iter()
+            .any(|line| line.to_string().contains('…')),
+        "a wide surface must not shorten the hint"
+    );
+}
+
+#[test]
 fn oauth_email_is_visible_in_unselected_suggestion_rows_and_width_scan() {
     let mut picker = sample_picker();
     picker.entries.push(picker.entries[0].clone());
@@ -400,7 +433,7 @@ fn oauth_email_is_visible_in_unselected_suggestion_rows_and_width_scan() {
     picker.selected = 1;
     picker.entries[0].options[0].api_method = "claude-oauth@personal".into();
     picker.entries[0].options[0].detail = "account f***n@example.com".into();
-    let lines = model_suggestion_lines(&picker, 6);
+    let lines = model_suggestion_lines(&picker, 6, 120);
     assert!(
         lines
             .iter()
@@ -424,6 +457,22 @@ fn picker_entry_display_name_labels_recently_added_models_as_new() {
     entry.options[0].detail = "recently added · https://llm.comtegra.cloud/v1".to_string();
 
     assert!(picker_entry_display_name(entry).contains(" new"));
+}
+
+#[test]
+fn picker_entry_display_name_memory_mark_wins_over_recently_added_new_badge() {
+    let mut picker = sample_picker();
+    let entry = &mut picker.entries[0];
+    entry.is_current = false;
+    entry.is_memory_model = true;
+    entry.options[0].detail = "recently added · https://llm.comtegra.cloud/v1".to_string();
+
+    let name = picker_entry_display_name(entry);
+    assert!(name.contains(" 🧠"), "memory mark missing in {name:?}");
+    assert!(
+        !name.contains(" new"),
+        "new badge should not hide the memory mark in {name:?}"
+    );
 }
 
 #[test]
@@ -459,6 +508,9 @@ fn model_picker_keybind_hint_mentions_default_and_favorites() {
 
     assert!(hint.contains("Ctrl+O set default"));
     assert!(hint.contains("Ctrl+N favorite"));
+    // The marking chord must advertise the verb so it reads as a toggle on
+    // the highlighted row, not as opening another picker.
+    assert!(hint.contains("Alt+M mark memory model"));
 }
 
 #[test]

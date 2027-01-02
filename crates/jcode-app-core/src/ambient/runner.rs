@@ -404,13 +404,43 @@ impl AmbientRunnerHandle {
         agent.set_debug(session.is_debug);
         agent.restore_session(session_id)?;
 
+        // The notify path already persisted this reminder as a soft interrupt
+        // before reporting the dead-session Error that triggered this resume.
+        // Running the formatted reminder again would leave the saved copy on
+        // disk, so a later reconnect delivers the task a second time.
+        // Consume the saved copy exactly once: drain the store, run the
+        // matching System interrupts, and only use the formatted reminder
+        // when nothing matching was persisted.
         let reminder = ambient::format_scheduled_session_message(item);
-        let _ = agent
-            .run_once_capture_with_display_role(
-                &reminder,
-                Some(crate::session::StoredDisplayRole::System),
-            )
-            .await?;
+        let task_line = item.task_description.as_deref().unwrap_or(&item.context);
+        let saved = crate::soft_interrupt_store::take(session_id)?;
+        let matching: Vec<String> = saved
+            .iter()
+            .filter(|msg| {
+                matches!(msg.source, SoftInterruptSource::System)
+                    && msg.images.is_empty()
+                    && msg.content.contains(task_line)
+            })
+            .map(|msg| msg.content.clone())
+            .collect();
+        if !saved.is_empty() && matching.is_empty() {
+            // Non-matching interrupts belong to a different flow; put them
+            // back so their original consumers still find them.
+            crate::soft_interrupt_store::overwrite(session_id, &saved)?;
+        }
+        let prompts: Vec<String> = if matching.is_empty() {
+            vec![reminder]
+        } else {
+            matching
+        };
+        for prompt in prompts {
+            let _ = agent
+                .run_once_capture_with_display_role(
+                    &prompt,
+                    Some(crate::session::StoredDisplayRole::System),
+                )
+                .await?;
+        }
         agent.mark_closed();
         Ok(())
     }

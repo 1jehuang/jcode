@@ -41,6 +41,7 @@ fn model_picker_entry() -> crate::tui::PickerEntry {
         is_current: true,
         is_default: false,
         is_favorite: false,
+        is_memory_model: false,
         recommended: true,
         recommendation_rank: 0,
         usage_score: 0,
@@ -252,7 +253,7 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
     let picker = state.inline_interactive_state.as_mut().unwrap();
     picker.filter = "gpt".to_string();
     picker.column = 1;
-    let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(picker, 10);
+    let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(picker, 10, 120);
     let text = lines
         .iter()
         .map(ToString::to_string)

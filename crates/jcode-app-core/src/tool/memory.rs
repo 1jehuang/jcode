@@ -47,10 +47,11 @@ impl MemoryTool {
     /// manager is built once in `new()` with `project_dir: None`, which made
     /// project writes silently no-op and reads come back empty (issue #491).
     fn scoped_manager(&self, ctx: &ToolContext) -> MemoryManager {
-        match ctx.working_dir.as_deref() {
+        let scoped = match ctx.working_dir.as_deref() {
             Some(dir) if !dir.as_os_str().is_empty() => self.manager.clone().with_project_dir(dir),
             _ => self.manager.clone(),
-        }
+        };
+        scoped.with_writer(ctx.session_id.clone())
     }
 }
 
@@ -156,11 +157,16 @@ impl Tool for MemoryTool {
                 if let Some(tags) = input.tags {
                     entry = entry.with_tags(tags);
                 }
+                // The store generates the entry id inside `remember_in_graph`;
+                // a returned id different from this fresh id means an exact
+                // duplicate matched an existing entry.
+                let created_id = entry.id.clone();
                 let id = if scope == "global" {
                     manager.remember_global(entry)?
                 } else {
                     manager.remember_project(entry)?
                 };
+                let deduped = id != created_id;
                 // The agent just wrote this memory itself; the content is in
                 // the transcript (tool call + result), so auto-recall should
                 // not inject it back into this session.
@@ -175,10 +181,17 @@ impl Tool for MemoryTool {
                     category: category.to_string(),
                 });
                 memory::set_state(MemoryState::Idle);
-                Ok(ToolOutput::new(format!(
-                    "Remembered {} ({}): \"{}\" [id: {}]",
-                    category, scope, content, id
-                )))
+                if deduped {
+                    Ok(ToolOutput::new(format!(
+                        "Remembered {} ({}): \"{}\" [id: {}] (dedup: exact duplicate matched an existing entry)",
+                        category, scope, content, id
+                    )))
+                } else {
+                    Ok(ToolOutput::new(format!(
+                        "Remembered {} ({}): \"{}\" [id: {}]",
+                        category, scope, content, id
+                    )))
+                }
             }
             "recall" => {
                 let limit = input.limit.unwrap_or(10);
@@ -331,9 +344,16 @@ impl Tool for MemoryTool {
                 } else {
                     let mut out = format!("Memories ({}):\n\n", all.len());
                     for e in all {
+                        // Tags ride along so optimization passes can copy
+                        // them onto replacements (same category and tags rule).
+                        let tags = if e.tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  tags: {}\n", e.tags.join(", "))
+                        };
                         out.push_str(&format!(
-                            "- [{}] {}\n  id: {}\n\n",
-                            e.category, e.content, e.id
+                            "- [{}] {}\n  id: {}\n{}\n",
+                            e.category, e.content, e.id, tags
                         ));
                     }
                     Ok(ToolOutput::new(out))
@@ -597,6 +617,36 @@ mod tests {
             .await
             .unwrap();
         assert!(empty.output.starts_with("No memories found"));
+    }
+
+    #[tokio::test]
+    async fn local_memory_list_shows_tags() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _env = OfflineEnv::new(home.path());
+        let project = tempfile::tempdir().unwrap();
+        let tool = MemoryTool::new();
+        let ctx = || test_ctx(Some(project.path().to_path_buf()));
+        let remembered = tool
+            .execute(
+                json!({"action":"remember", "content":"local-probe tagged fact", "scope":"global", "tags":["rust", "ci"]}),
+                ctx(),
+            )
+            .await
+            .unwrap()
+            .output;
+        assert!(remembered.contains("local-probe tagged fact"));
+        let listed = tool
+            .execute(json!({"action":"list", "scope":"global"}), ctx())
+            .await
+            .unwrap()
+            .output;
+        // The list must surface tags so optimization passes can copy them
+        // onto replacements (same category and tags rule).
+        assert!(
+            listed.contains("tags: rust, ci"),
+            "list output should include tags: {listed}"
+        );
     }
 
     #[tokio::test]

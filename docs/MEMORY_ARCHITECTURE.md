@@ -130,6 +130,59 @@ controlled by `memory_sidecar_enabled` and `memory_model`. It is not needed to
 recall existing memories and can be disabled entirely. The old
 `memory_rerank_*` and `memory_embedding_*` settings do not affect Jev recall.
 
+### Extraction Sidecar Backend Selection
+
+Which LLM backend the extraction sidecar uses is configurable via
+`memory_sidecar_backend` under `[agents]` in `config.toml` (env override:
+`JCODE_MEMORY_SIDECAR_BACKEND`), with a `memory_sidecar_fallback` policy
+(env override: `JCODE_MEMORY_SIDECAR_FALLBACK`) for the unmarked case.
+
+| Value             | Description                                                                 |
+|-------------------|-----------------------------------------------------------------------------|
+| `"auto"` (default) | Auto-select: OpenAI > Claude > active provider, based on which credentials exist. |
+| `"openai"`        | Force the OpenAI Responses API backend (requires Codex credentials).       |
+| `"claude"`        | Force the Claude Messages API backend (requires Claude credentials).        |
+| `"provider"`      | Dispatch through the active agent provider via `complete_simple`. Works with any provider (Copilot, Gemini, Cursor, Bedrock, OpenRouter, custom OpenAI-compatible, etc.). |
+
+When set to `"provider"`, the optional `memory_model` (under `[agents]`) is
+applied to the active provider via `set_model` before `complete_simple`, so the
+configured model is actually used. In `"auto"` mode `memory_model` only routes
+to OpenAI/Claude backends (other values fall back to auto-select). The TUI
+model picker can also mark a session-level memory model (Alt+M), which takes
+priority over the config value.
+
+## Store optimization
+
+Long-term memory grows without a built-in cleanup pass: verbose entries,
+near-duplicates, and stale facts accumulate until the user prunes by hand.
+`/memory_optimize` runs one model turn that does that maintenance using the
+normal memory tools.
+
+- `/memory_optimize run` (or bare `/memory_optimize`) queues the optimization
+  turn now, interrupting any in-flight turn like other slash commands.
+- `/memory_optimize on` / `off` toggle automatic passes for the session;
+  `/memory_optimize status` shows effective state and the last automatic pass.
+
+Automatic passes are configured under `[memory_optimize]` in the config file
+and default to off:
+
+```toml
+[memory_optimize]
+enabled = true           # queue automatic passes
+idle_secs = 1800         # idle window that may trigger a pass; 0 disables
+trigger_on_bg_wait = true # also treat a running background task as a window
+min_interval_secs = 86400 # minimum spacing between automatic passes
+```
+
+When enabled, the TUI checks once per minute while idle and queues a single
+optimization turn. A pass never fires while the session is processing, has
+pending turns or queued work, or when the memory feature itself is off for the
+session. Cooldown state lives in `~/.jcode/memory/optimize_state.json` and is
+shared across sessions, so the cooldown is global. Remote/SSH clients cannot
+queue passes. The optimization prompt is conservative: entries are compressed
+and merged only after a replacement is remembered, preferences and corrections
+are never dropped, and every identifier is copied verbatim.
+
 ## Privacy
 
 Storage remains local, but Jev recall is remote inference: the focused query and

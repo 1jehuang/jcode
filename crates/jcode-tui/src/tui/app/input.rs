@@ -4103,6 +4103,16 @@ impl App {
         self.pending_turn = true;
     }
 
+    /// A queued optimization pass owns its undo journal from the moment its
+    /// turn starts. Arming at queue time lost the journal whenever the queued
+    /// pass followed an interrupted turn: that turn's `finish_turn` discarded
+    /// the journal before the pass could run.
+    pub(super) fn arm_queued_memory_optimize_journal(&mut self, queued: &str) {
+        if crate::memory_optimize::is_optimize_prompt(queued) {
+            super::commands::arm_memory_optimize_journal(self);
+        }
+    }
+
     /// Process all queued messages (combined into a single request)
     /// Loops until queue is empty (in case more messages are queued during processing)
     pub(super) async fn process_queued_messages(
@@ -4147,6 +4157,7 @@ impl App {
                 merge_turn_reminders(turn_reminder, self.take_cloud_recovery_reminder());
 
             if has_combined {
+                self.arm_queued_memory_optimize_journal(&combined);
                 let combined = crate::prompt::with_swarm_user_message_reminder(
                     &combined,
                     self.provider.reasoning_effort().as_deref(),
@@ -4201,6 +4212,14 @@ impl App {
                         self.handle_turn_error(err_str);
                     }
                 }
+            }
+            // The pass committed: drop its undo journal now. `finish_turn`
+            // discards it too, but this loop can dispatch the next queued
+            // prompt first, and that prompt's failure would then undo the
+            // finished optimization's writes.
+            if self.memory_optimize.armed {
+                self.memory_optimize.armed = false;
+                crate::memory::discard();
             }
             // Loop will check if more messages were queued during this turn
         }

@@ -77,7 +77,9 @@ fn picker_entry_display_name(entry: &crate::tui::PickerEntry) -> String {
         .options
         .iter()
         .any(|option| option.detail.contains("recently added"));
-    let suffix = if is_new && !entry.is_current {
+    let suffix = if entry.is_memory_model {
+        format!(" 🧠{}", default_marker)
+    } else if is_new && !entry.is_current {
         format!(" new{}", default_marker)
     } else if entry.is_favorite {
         format!(" ♥{}", default_marker)
@@ -234,7 +236,7 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
         Some(
-            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
+            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Alt+M mark memory model · Shift+Tab switch active model to next favorite",
         )
     } else {
         None
@@ -461,6 +463,7 @@ fn fuzzy_match_positions(pattern: &str, text: &str) -> Vec<usize> {
 pub(super) fn model_suggestion_lines(
     picker: &crate::tui::InlineInteractiveState,
     available_rows: usize,
+    width: usize,
 ) -> Vec<Line<'static>> {
     if available_rows == 0 {
         return Vec::new();
@@ -596,8 +599,10 @@ pub(super) fn model_suggestion_lines(
         let shortcuts = hint
             .map(|hint| format!(" ·{}", hint.trim_start_matches(" keys:")))
             .unwrap_or_default();
+        // The hint sits on one chrome row, so it must fit the surface instead of
+        // running past the right edge on narrow terminals.
         lines.push(Line::from(Span::styled(
-            format!("{filter}{navigation}{shortcuts}"),
+            truncate_display(&format!("{filter}{navigation}{shortcuts}"), width),
             dim,
         )));
     }
