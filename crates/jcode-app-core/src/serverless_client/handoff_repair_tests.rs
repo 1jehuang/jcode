@@ -120,7 +120,9 @@ async fn live_vault_repair(renewal: bool) -> Result<()> {
     let wrong = reupload_local_vault(
         &provider.gateway_url,
         "openai",
-        Some((&context, "other:openai:0.sig")),
+        "other:openai:0.sig",
+        Some(&context),
+        None,
     )
     .await
     .unwrap_err();

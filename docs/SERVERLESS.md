@@ -9,6 +9,21 @@ design below give historical context and the direction for the managed service.
 If a laptop goes offline, see [Keeping the original serverless chat](SERVERLESS_CONTINUITY.md)
 for phone follow-ups, workspace loss, uncertain writes and desktop recovery.
 
+## Switching providers on a desktop
+
+In a desktop serverless chat, use `/login` and then `/model` to choose the new
+provider. The picker combines the uploaded OpenAI and Anthropic accounts with
+the desktop's local provider catalog. Login updates the catalog in other open
+chats too, but does not change their selections. You can switch back to a
+specific saved account without starting a new chat.
+
+Native turns use the hosted vault. For a desktop provider such as Grok Build
+or a private OpenAI-compatible endpoint, the gateway delegates inference to
+the connected desktop for that turn. The provider credentials stay there.
+The desktop must stay connected, and a missing saved endpoint cannot silently
+fall back to a native account with the same model name. Mobile and read-only
+relays do not acquire desktop logins.
+
 ## Choosing an execution environment
 
 The agent runs on the serverless gateway, with or without a workspace. Opening

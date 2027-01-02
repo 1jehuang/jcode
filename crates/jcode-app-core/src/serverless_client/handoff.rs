@@ -1042,7 +1042,12 @@ impl Submission<'_> {
                 .and_then(|r| r.api_method.as_deref())
                 .is_some_and(|method| {
                     jcode_provider_core::oauth_account_label(method).is_some()
-                        && ServerlessGatewayProvider::vault_provider_keys()
+                        && native
+                            .grant_lifecycle
+                            .map_or_else(
+                                ServerlessGatewayProvider::vault_provider_keys,
+                                |lifecycle| lifecycle.vault_keys(),
+                            )
                             .iter()
                             .any(|key| {
                                 ServerlessGatewayProvider::pool_key_to_api_method(key) == method
@@ -1054,7 +1059,13 @@ impl Submission<'_> {
         {
             return;
         }
-        let repair = reupload_local_vault(self.gateway_url, provider, Some((context, self.grant)));
+        let repair = reupload_local_vault(
+            self.gateway_url,
+            provider,
+            self.grant,
+            Some(context),
+            native.grant_lifecycle,
+        );
         tokio::select! {
             biased;
             _ = self.cancel.stopped() => {}

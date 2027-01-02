@@ -508,6 +508,9 @@ impl MultiProvider {
             // Otherwise a `gemini-*` model restores as a bare id and lands on
             // the Gemini runtime instead of Antigravity.
             match ModelRouteApiMethod::parse_for_provider(api_method, provider_key.unwrap_or("")) {
+                ModelRouteApiMethod::JcodeSubscription if provider_key == Some("serverless") => {
+                    return format!("jcode:{model}");
+                }
                 ModelRouteApiMethod::JcodeSubscription => return model.to_string(),
                 ModelRouteApiMethod::GrokBuild => {
                     return crate::provider::grok_build_model_spec(model);
@@ -524,8 +527,13 @@ impl MultiProvider {
                 ModelRouteApiMethod::Cursor => return format!("cursor:{model}"),
                 ModelRouteApiMethod::Bedrock => return format!("bedrock:{model}"),
                 ModelRouteApiMethod::Antigravity => return format!("antigravity:{model}"),
+                ModelRouteApiMethod::CodeAssistOAuth => return format!("gemini:{model}"),
                 ModelRouteApiMethod::OpenAiCompatible { profile_id: None }
-                | ModelRouteApiMethod::CodeAssistOAuth
+                    if provider_key == Some("serverless") =>
+                {
+                    return format!("openai-compatible:{model}");
+                }
+                ModelRouteApiMethod::OpenAiCompatible { profile_id: None }
                 | ModelRouteApiMethod::RemoteCatalog
                 | ModelRouteApiMethod::Current
                 | ModelRouteApiMethod::Other(_) => {}

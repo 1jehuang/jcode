@@ -1,6 +1,73 @@
 use super::*;
 
 impl MultiProvider {
+    /// Bind one route for reverse inference. The session owns this runtime,
+    /// not the catalog or a router that can fail over onto another account.
+    pub fn bind_worker_route(
+        &self,
+        choice: &RouteSelection,
+        onboarding: bool,
+    ) -> Result<Arc<dyn Provider>> {
+        let fork = self.fork_runtimes();
+        match &choice.runtime_key {
+            // A model name alone is ambiguous across Gemini, Antigravity,
+            // custom profiles and the OpenRouter aggregator.
+            RuntimeKey::Gemini | RuntimeKey::CodeAssistOAuth => {
+                fork.set_model_on_provider(ActiveProvider::Gemini, &choice.model)?;
+            }
+            RuntimeKey::OpenRouter => {
+                let runtime = match fork.openrouter_provider() {
+                    // Direct transports can share a historical method with
+                    // the aggregator. Keep their endpoint and opaque ID.
+                    Some(p)
+                        if p.direct_openai_compatible_route_parts()
+                            .is_some_and(|(_, method, _)| method == choice.api_method) =>
+                    {
+                        p.set_model(&choice.model)?;
+                        return Ok(p);
+                    }
+                    Some(p) if p.supports_provider_routing_features() => p,
+                    _ => external::instantiate_openrouter_runtime(
+                        external::OpenRouterRuntimeSpec::OpenRouterApiKey,
+                    )?,
+                };
+                runtime.set_model(&choice.routed_model_spec())?;
+                return Ok(runtime);
+            }
+            RuntimeKey::OpenAiCompatible { profile_id: None } => {
+                let runtime = fork
+                    .openrouter_provider()
+                    .filter(|p| {
+                        !p.supports_provider_routing_features()
+                            && p.direct_openai_compatible_route_parts()
+                                .is_none_or(|(_, method, _)| method == choice.api_method)
+                    })
+                    .context("No configured local endpoint for this model")?;
+                runtime.set_model(&choice.model)?;
+                return Ok(runtime);
+            }
+            _ if onboarding => fork.set_onboarding_route(choice)?,
+            _ => fork.set_route_selection(choice)?,
+        }
+        // An Anthropic-compatible named profile is a private endpoint, not
+        // the native Claude credential selected by a model name heuristic.
+        let named_anthropic = matches!(
+            &choice.runtime_key,
+            RuntimeKey::OpenAiCompatible { profile_id: Some(id) }
+                if crate::config::config().providers.get(id).is_some_and(|p|
+                    matches!(p.provider_type, crate::config::NamedProviderType::AnthropicCompatible))
+        );
+        anyhow::ensure!(
+            !matches!(
+                fork.active_provider(),
+                ActiveProvider::OpenAI | ActiveProvider::Claude
+            ) || (fork.active_provider() == ActiveProvider::Claude && named_anthropic),
+            "A native account cannot be substituted for a desktop route"
+        );
+        fork.active_execution_provider()
+            .context("The selected desktop provider is unavailable")
+    }
+
     /// Resolve the concrete runtime, including a named profile occupying the
     /// OpenRouter slot, so media checks and prewarming use the same route.
     pub(super) fn active_execution_provider(&self) -> Option<Arc<dyn Provider>> {

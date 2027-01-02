@@ -250,13 +250,15 @@ fn serving_events(
     events: impl futures::Stream<Item = RelayItem> + Send + 'static,
 ) -> crate::provider::EventStream {
     use tokio_stream::StreamExt;
-    let local = gateway_family.is_none() && provider.inference.is_some();
+    // The stream was bound when the turn started. Neither the daemon launch
+    // mode nor a later picker switch can change which receipts it may trust.
+    let local = gateway_family.is_none();
     let family = gateway_family.unwrap_or("").to_owned();
     let slot = provider.serving.clone();
     let execution = provider.execution.clone();
     let generation = execution.generation();
     let epoch = provider.lock_serving().begin_call();
-    let byok = provider.inference.is_none() && matches!(family.as_str(), "openai" | "anthropic");
+    let byok = matches!(family.as_str(), "openai" | "anthropic");
     let mut confirmed_account = false;
     let mut confirmed_model = false;
     Box::pin(
