@@ -347,6 +347,26 @@ fn picker_header_count_str(filtered_count: usize, total: usize) -> String {
     }
 }
 
+fn picker_detail_reserve(picker: &crate::tui::InlineInteractiveState, spare: usize) -> usize {
+    if picker.kind != crate::tui::PickerKind::Login {
+        return 0;
+    }
+    let wanted = picker
+        .filtered
+        .iter()
+        .take(200)
+        .filter_map(|&fi| picker.entries[fi].active_option())
+        .filter_map(|route| route_detail_display_text(&route.detail, !route.available))
+        .map(|detail| display_width(&detail) + 2)
+        .max()
+        .unwrap_or(0);
+    if spare < wanted.min(10) {
+        0
+    } else {
+        wanted.min(spare)
+    }
+}
+
 fn picker_render_width(picker: &crate::tui::InlineInteractiveState, max_width: usize) -> usize {
     let marker_width = 3usize;
     let is_preview = picker.preview;
@@ -435,7 +455,8 @@ fn picker_render_width(picker: &crate::tui::InlineInteractiveState, max_width: u
         .min(model_cap)
         .min(model_budget.max(min_model_width.min(model_budget)));
 
-    marker_width + provider_width + via_width + model_width
+    let content_width = marker_width + provider_width + via_width + model_width;
+    content_width + picker_detail_reserve(picker, max_width.saturating_sub(content_width))
 }
 
 pub(super) fn format_elapsed(secs: f32) -> String {
@@ -733,7 +754,11 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
     }
     let account_state_width = (max_account_state_len + 1).clamp(7, 10);
     let account_title_width = width.saturating_sub(marker_width + account_state_width);
-    let model_width = width.saturating_sub(marker_width + provider_width + via_width);
+    let fixed_width = marker_width + provider_width + via_width;
+    let detail_reserve =
+        picker_detail_reserve(picker, width.saturating_sub(fixed_width + max_model_len));
+    let model_width = width.saturating_sub(fixed_width + detail_reserve);
+    let detail_width = detail_reserve.saturating_sub(2);
 
     let (col_labels, col_logical) = picker.header_layout(is_preview);
     let col_widths: [usize; 3] = if is_account_picker {
@@ -808,13 +833,6 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
             ));
         }
     }
-
-    let row_base_width = if is_account_picker {
-        marker_width + account_title_width + account_state_width
-    } else {
-        marker_width + provider_width + via_width + model_width
-    };
-    let detail_width = width.saturating_sub(row_base_width).saturating_sub(2);
 
     let selected_route_notice = picker
         .filtered
