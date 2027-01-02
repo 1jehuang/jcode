@@ -1424,6 +1424,7 @@ impl App {
                 | "/rewind"
                 | "/compact"
                 | "/compact mode"
+                | "/init"
                 | "/alignment"
                 | "/latex"
                 | "/compact-notifications"
