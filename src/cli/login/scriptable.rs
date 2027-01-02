@@ -816,20 +816,25 @@ const CANCELLED_FLOW_TTL_MS: i64 = 30 * 60 * 1000;
 pub(super) fn lock_pending_login(path: &Path) -> Result<std::fs::File> {
     let parent = path.parent().context("Pending login path has no parent")?;
     crate::storage::ensure_dir(parent)?;
+    let file = open_pending_login_lock(path)?;
+    file.lock().context("Failed to lock pending login flow")?;
+    // Keep the lock inode stable. Removing it could split simultaneous waiters.
+    Ok(file)
+}
+
+fn open_pending_login_lock(path: &Path) -> Result<std::fs::File> {
     let lock_path = path.with_extension("lock");
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
         .open(&lock_path)
         .context("Failed to open pending login lock")?;
     crate::storage::harden_secret_file_permissions(&lock_path);
-    file.lock().context("Failed to lock pending login flow")?;
-    // Keep the lock inode stable. Removing it could split simultaneous waiters.
     Ok(file)
 }
 
@@ -954,18 +959,45 @@ pub(super) fn clear_pending_login(path: &Path) {
 
 pub(super) fn cleanup_stale_pending_login_files() -> Result<()> {
     let dir = pending_login_dir()?;
-    if !dir.exists() {
+    if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Ok(());
     }
-    for entry in std::fs::read_dir(&dir)? {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => continue,
-        };
+    sweep_pending_logins(std::fs::read_dir(&dir)?, false);
+    let flows = dir.join("flows");
+    if flows.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        && let Ok(flows) = std::fs::read_dir(flows)
+    {
+        for flow in flows.flatten() {
+            if flow.file_type().is_ok_and(|kind| kind.is_dir())
+                && let Ok(files) = std::fs::read_dir(flow.path())
+            {
+                sweep_pending_logins(files, true);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sweep_pending_logins(entries: std::fs::ReadDir, scoped: bool) {
+    for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json")
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
             continue;
         }
+        // The caller may already hold a flow lock.
+        let _lock = if scoped {
+            let Ok(lock) = open_pending_login_lock(&path) else {
+                continue;
+            };
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            Some(lock)
+        } else {
+            None
+        };
         let Ok(data) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -976,7 +1008,6 @@ pub(super) fn cleanup_stale_pending_login_files() -> Result<()> {
             let _ = std::fs::remove_file(&path);
         }
     }
-    Ok(())
 }
 
 pub(super) fn current_time_ms() -> i64 {

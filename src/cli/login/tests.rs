@@ -373,6 +373,76 @@ fn scoped_test_record() -> PendingScriptableLoginRecord {
 }
 
 #[test]
+fn expired_scoped_logins_are_swept_unless_in_use() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let path = |flow| pending_login_path("gemini", Some(flow)).unwrap();
+    let record = |expires_at_ms| PendingScriptableLoginRecord {
+        expires_at_ms,
+        ..scoped_test_record()
+    };
+    for flow in ["expired", "in-use"] {
+        crate::storage::write_json_secret(&path(flow), &record(0)).unwrap();
+    }
+    persist_pending_login(&path("live"), &record(i64::MAX), true).unwrap();
+    let in_use = lock_pending_login(&path("in-use")).unwrap();
+    load_pending_login(&path("live"), "gemini").unwrap();
+    assert!(!path("expired").exists());
+    assert!(path("expired").with_extension("lock").is_file());
+    assert!(path("in-use").exists());
+    drop(in_use);
+    load_pending_login(&path("live"), "gemini").unwrap();
+    assert!(!path("in-use").exists());
+    assert!(path("live").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn expired_scoped_logins_are_kept_if_the_lock_cannot_open() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let path = pending_login_path("gemini", Some("blocked")).unwrap();
+    let record = PendingScriptableLoginRecord {
+        expires_at_ms: 0,
+        ..scoped_test_record()
+    };
+    crate::storage::write_json_secret(&path, &record).unwrap();
+    std::os::unix::fs::symlink("lock-target/missing", path.with_extension("lock")).unwrap();
+    cleanup_stale_pending_login_files().unwrap();
+    assert!(path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn expired_scoped_logins_are_not_swept_through_directory_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let dir = pending_login_dir().unwrap();
+    let flows = dir.join("flows");
+    let outside = temp.path().join("outside");
+    let path = outside.join("flow/gemini.json");
+    let record = PendingScriptableLoginRecord {
+        expires_at_ms: 0,
+        ..scoped_test_record()
+    };
+    crate::storage::write_json_secret(&path, &record).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    symlink(&outside, &flows).unwrap();
+    cleanup_stale_pending_login_files().unwrap();
+    assert!(path.exists());
+    std::fs::remove_file(&flows).unwrap();
+    std::fs::create_dir(&flows).unwrap();
+    symlink(outside.join("flow"), flows.join("linked")).unwrap();
+    cleanup_stale_pending_login_files().unwrap();
+    assert!(path.exists());
+}
+
+#[test]
 fn scoped_cancel_before_begin_fences_late_writes_and_expires() {
     let temp = tempfile::TempDir::new().unwrap();
     let path = pending_login_path_in(temp.path(), "gemini", Some("cancelled-first")).unwrap();
