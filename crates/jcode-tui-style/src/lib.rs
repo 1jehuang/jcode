@@ -2,6 +2,7 @@
 pub mod color;
 pub mod harmony;
 pub mod palette;
+pub mod terminal_modes;
 pub mod theme;
 pub mod theme_mode;
 
@@ -31,6 +32,14 @@ pub(crate) static STYLE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(
 /// Always prefer this over `ratatui::restore()` on cleanup and orphan-exit
 /// paths. See issue #599 (and #129, the same class via another path).
 pub fn restore_terminal_quietly() {
+    // Own the full restore here. `ratatui::try_restore` is only
+    // `disable_raw_mode` + leave-alternate-screen, and crossterm's
+    // Windows mouse restore rewrites the whole console mode from a
+    // stale snapshot; clearing the mouse bit in place first and then
+    // setting cooked bits in place guarantees the shell inherits a
+    // sane mode (VT input kept) no matter what ran before.
+    let _ = terminal_modes::disable_mouse_capture();
+    terminal_modes::disable_raw_mode().ok();
     if let Err(error) = ratatui::try_restore() {
         jcode_logging::warn(&format!("failed to restore terminal: {error}"));
     }
@@ -92,7 +101,10 @@ pub fn init_terminal() -> std::io::Result<ratatui::DefaultTerminal> {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| install_panic_hook_with(restore_terminal_quietly));
 
-    terminal::enable_raw_mode()?;
+    // terminal_modes sets VT input together with raw mode on Windows:
+    // crossterm's raw mode alone leaves hosts that never enabled VT input
+    // echoing escape bytes as `^[` sequences.
+    terminal_modes::enable_raw_mode()?;
     execute!(std::io::stdout(), terminal::EnterAlternateScreen)?;
     ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))
 }
