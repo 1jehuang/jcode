@@ -152,3 +152,90 @@ mod tests {
         let _ = proc_thread_run_state(pid, threads[0]);
     }
 }
+
+/// BSD process identity, including owner, parent and start time.
+pub fn proc_bsdinfo(pid: i32) -> Option<libc::proc_bsdinfo> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>();
+    // SAFETY: proc_pidinfo receives a writable buffer of the exact struct size.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size as i32,
+        )
+    };
+    if written != size as i32 {
+        return None;
+    }
+    // SAFETY: the full struct was initialized successfully by proc_pidinfo.
+    Some(unsafe { info.assume_init() })
+}
+
+/// The kernel's per-user temporary directory, independent of environment overrides.
+pub fn darwin_user_temp_dir() -> Option<PathBuf> {
+    let mut buffer = [0_u8; 4096];
+    // SAFETY: confstr writes at most buffer.len() bytes to the supplied buffer.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    parse_macos_temp_directory(&buffer, length)
+}
+
+fn parse_macos_temp_directory(buffer: &[u8], length: usize) -> Option<PathBuf> {
+    if length <= 1 || length > buffer.len() {
+        return None;
+    }
+    let Ok(value) = std::ffi::CStr::from_bytes_with_nul(&buffer[..length]) else {
+        return None;
+    };
+    let Ok(value) = value.to_str() else {
+        return None;
+    };
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(test)]
+mod browser_identity_tests {
+    use super::*;
+    #[test]
+    fn darwin_temp_directory_parser_rejects_invalid_confstr_results() {
+        let path = b"/var/folders/user/T/\0";
+        assert_eq!(
+            parse_macos_temp_directory(path, path.len()),
+            Some(PathBuf::from("/var/folders/user/T/"))
+        );
+        for (bytes, length) in [
+            (&b"\0"[..], 1),
+            (&b"relative\0"[..], 9),
+            (&b"/missing-terminator"[..], 19),
+            (&b"/embedded\0nul\0"[..], 14),
+            (&b"/\xff\0"[..], 3),
+            (&b"/ok\0"[..], 0),
+            (&b"/ok\0"[..], 100),
+        ] {
+            assert!(parse_macos_temp_directory(bytes, length).is_none());
+        }
+    }
+
+    #[test]
+    fn process_identity_uses_kernel_owner_and_start_time() {
+        let info = proc_bsdinfo(std::process::id() as i32).unwrap();
+        assert_eq!(info.pbi_uid, crate::getuid());
+        assert_eq!(info.pbi_ppid, crate::getppid() as u32);
+        assert!(info.pbi_start_tvsec > 0);
+        assert!(proc_bsdinfo(0).is_none());
+        assert!(proc_bsdinfo(-1).is_none());
+        assert!(darwin_user_temp_dir().unwrap().is_absolute());
+    }
+}

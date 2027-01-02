@@ -31,3 +31,8 @@ pub mod macos_frameworks;
 pub mod windows;
 #[cfg(windows)]
 pub mod windows_job;
+
+#[cfg(unix)]
+mod cargo_gate;
+#[cfg(unix)]
+pub use cargo_gate::prevent_inherited_cargo_gate;

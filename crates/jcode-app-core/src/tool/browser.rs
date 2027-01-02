@@ -10,6 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "browser_fast.rs"]
 mod browser_fast;
+#[path = "browser_safari.rs"]
+mod safari_provider;
+static SAFARI_PROVIDER: safari_provider::SafariProvider = safari_provider::SafariProvider;
 
 pub struct BrowserTool;
 
@@ -166,7 +169,7 @@ impl BrowserProvider for FirefoxBridgeProvider {
 
     fn supported_browsers(&self) -> &'static [&'static str] {
         &[
-            "auto", "firefox", "chrome", "chromium", "edge", "brave", "safari",
+            "auto", "firefox", "chrome", "chromium", "edge", "brave", "opera", "safari",
         ]
     }
 
@@ -281,7 +284,7 @@ impl Tool for BrowserTool {
             "browser".into(),
             json!({
                 "type": "string",
-                "enum": ["auto", "firefox", "chrome", "chromium", "edge", "brave", "safari"]
+                "enum": ["auto", "firefox", "chrome", "chromium", "edge", "brave", "opera", "safari"]
             }),
         );
         properties.insert(
@@ -354,6 +357,38 @@ impl Tool for BrowserTool {
             );
         }
         let provider = resolve_provider(params.browser.as_deref())?;
+
+        #[cfg(target_os = "macos")]
+        if provider.id() == "firefox_agent_bridge"
+            && !matches!(params.action.as_str(), "status" | "setup")
+        {
+            // Deny before readiness probes, setup or any native-host dispatch.
+            let (action, scope) = if params.action == "handoff" {
+                let creates_tab = params.new_tab == Some(true)
+                    || (params.tab_id.is_none()
+                        && params.url.is_some()
+                        && params.new_tab != Some(false));
+                let mut scope = if creates_tab {
+                    json!({"url": params.url})
+                } else {
+                    json!({"tabId": params.tab_id})
+                };
+                if let Some(window_id) = params.window_id {
+                    scope["windowId"] = json!(window_id);
+                }
+                let action = if creates_tab {
+                    "newSession"
+                } else {
+                    "getContent"
+                };
+                (action.to_string(), scope)
+            } else {
+                let (action, scope, _) = bridge_request(&params.action, &params)?;
+                (action, scope)
+            };
+            let scope = if scope.is_null() { json!({}) } else { scope };
+            require_safe_macos_bridge_command(&action, &scope)?;
+        }
 
         match params.action.as_str() {
             "status" => provider.status_for(params.browser.as_deref(), &ctx).await,
@@ -462,6 +497,13 @@ fn attach_browser_metadata(
 
 fn resolve_provider(browser: Option<&str>) -> Result<&'static dyn BrowserProvider> {
     let browser = browser.unwrap_or("auto");
+    if browser == "safari"
+        || (browser == "auto"
+            && crate::browser::resolve_target_browser(None)
+                .is_ok_and(|target| target.kind == BrowserKind::Safari))
+    {
+        return Ok(&SAFARI_PROVIDER);
+    }
     if FIREFOX_PROVIDER.supported_browsers().contains(&browser) {
         return Ok(&FIREFOX_PROVIDER);
     }
@@ -517,6 +559,16 @@ async fn firefox_status(
     let status = crate::browser::ensure_browser_ready_noninteractive_for(target).await?;
     let mut metadata = status_metadata(provider, &status);
     let name = target.kind.display_name();
+    if status.responding
+        && status.connected_browser.is_some()
+        && let Err(error) = ready_in_requested_browser(&status, target.kind, true)
+    {
+        metadata["ready"] = json!(false);
+        metadata["browser_mismatch"] = json!(true);
+        return Ok(ToolOutput::new(error.to_string())
+            .with_title("browser status")
+            .with_metadata(metadata));
+    }
 
     if status.ready {
         let answering = answering_browser_name(&status, target.kind);
@@ -625,6 +677,9 @@ async fn ensure_firefox_ready(
         crate::browser::auto_update_before_action(target.kind).await
     };
     let mut status = crate::browser::ensure_browser_ready_noninteractive_for(target).await?;
+    if status.responding && status.connected_browser.is_some() {
+        ready_in_requested_browser(&status, target.kind, explicit)?;
+    }
     if status.ready {
         return ready_in_requested_browser(&status, target.kind, explicit)
             .map(|note| note.or(update_note));
@@ -638,6 +693,9 @@ async fn ensure_firefox_ready(
         crate::browser::try_launch_browser_for_bridge_with(&status, target.kind).await?
     {
         launched = true;
+        if refreshed.responding && refreshed.connected_browser.is_some() {
+            ready_in_requested_browser(&refreshed, target.kind, explicit)?;
+        }
         if refreshed.ready {
             ready_in_requested_browser(&refreshed, target.kind, explicit)?;
             return Ok(Some(format!(
@@ -696,16 +754,14 @@ fn ready_in_requested_browser(
         .connected_browser
         .as_deref()
         .and_then(BrowserKind::parse)
-        .unwrap_or(BrowserKind::Firefox);
-    if answering == requested || answering.family() == requested.family() {
+        .ok_or_else(|| anyhow::anyhow!("The browser bridge did not report a recognizable browser identity. Refusing to control an unverified browser when browser='{}' was explicitly requested.", requested.id()))?;
+    if answering == requested {
         return Ok(None);
     }
     anyhow::bail!(
-        "The browser bridge is currently connected to {}, not {}. Only one browser can own the bridge at a time. Omit `browser` to use {}, or close {} and run action='setup' with browser='{}'.",
+        "The browser bridge is currently connected to {}, not {}. Refusing to control a different browser. Check action='status' with browser='{}' and repair that browser's integration only if needed. No unrelated browsers or tabs need to be closed.",
         answering.display_name(),
         requested.display_name(),
-        answering.display_name(),
-        answering.display_name(),
         requested.id()
     )
 }
@@ -807,9 +863,13 @@ async fn recover_slow_navigation(
 
 #[path = "browser_request.rs"]
 mod request;
-use request::bridge_request;
 #[cfg(test)]
 use request::build_press_script;
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+use request::require_safe_bridge_session_fallback;
+use request::{agent_window_id, bridge_request, explain_bridge_error};
+#[cfg(any(target_os = "macos", test))]
+use request::{macos_bridge_params_json, require_safe_macos_bridge_command};
 
 async fn firefox_run_bridge_command(
     action: &str,
@@ -817,6 +877,8 @@ async fn firefox_run_bridge_command(
     browser: Option<&str>,
     _ctx: &ToolContext,
 ) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    let params_json = macos_bridge_params_json(action, params.clone())?;
     let bin = crate::browser::browser_binary_path();
     if !bin.exists() {
         anyhow::bail!(
@@ -824,9 +886,11 @@ async fn firefox_run_bridge_command(
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     let params_json = serde_json::to_string(&params)?;
     // jcode manages the session daemon unless the user pinned BROWSER_SESSION.
-    let managed_session = cfg!(not(windows)) && jcode_env::var("BROWSER_SESSION").is_err();
+    let managed_session =
+        cfg!(all(unix, not(target_os = "macos"))) && jcode_env::var("BROWSER_SESSION").is_err();
     // A session bound to its own window scopes untargeted listings to that
     // window, which hid every tab the user already had open (and logged in)
     // from the agent (#1743). List all windows instead. Explicit tab_id
@@ -895,81 +959,6 @@ async fn reset_session_off_worker(session_id: &str, browser: Option<&str>) {
     }
 }
 
-/// Window the agent's session daemon is bound to. Never starts a daemon (that
-/// would open a window just to list tabs).
-async fn agent_window_id(
-    bin: &std::path::Path,
-    browser: Option<&str>,
-    ctx: &ToolContext,
-) -> Option<i64> {
-    let (session_id, owned_browser) = (ctx.session_id.clone(), browser.map(str::to_owned));
-    let running = tokio::task::spawn_blocking(move || {
-        crate::browser::browser_session_running(&session_id, owned_browser.as_deref())
-    })
-    .await
-    .unwrap_or(false);
-    if !running {
-        return None;
-    }
-    // Window attribution is optional. A failed lookup must not prevent listing
-    // tabs, but retain diagnostics for both transport and bridge failures.
-    let out = match run_bridge_cli(bin, "getActiveTab", "{}", browser, true, ctx).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
-            crate::logging::debug(&format!(
-                "Browser window lookup failed: {}",
-                browser_error_diagnostic(&anyhow::Error::msg(error))
-            ));
-            return None;
-        }
-        Err(error) => {
-            crate::logging::debug(&format!(
-                "Browser window lookup transport failed: {}",
-                browser_error_diagnostic(&error)
-            ));
-            return None;
-        }
-    };
-    match serde_json::from_str::<Value>(&out) {
-        Ok(value) => value["windowId"].as_i64(),
-        Err(error) => {
-            crate::logging::debug(&format!(
-                "Browser window lookup returned invalid JSON: {error}"
-            ));
-            None
-        }
-    }
-}
-
-/// Turn bare bridge failures into errors the agent can act on.
-fn explain_bridge_error(action: &str, details: &str) -> String {
-    let lower = details.to_ascii_lowercase();
-    if lower.contains("timed out waiting for page load") {
-        return format!(
-            "{details}\nThe page started loading but never reported complete, which is common on dashboards that keep network requests open. It is usually usable already: read it with action='snapshot' or action='get_content' before retrying, or pass wait=false to open."
-        );
-    }
-    if lower.contains("websocket error") || lower.contains("connection refused") {
-        return format!(
-            "Could not reach the browser bridge for action '{action}': {details}\nThe browser may have closed or the extension may be disabled. Check action='status'."
-        );
-    }
-    if lower.contains("cannot access a chrome://")
-        || lower.contains("cannot access contents of")
-        || lower.contains("extensions gallery cannot be scripted")
-    {
-        return format!(
-            "{details}\nBrowsers do not let extensions script their own internal pages (chrome://, about:, the extension store). Open a normal web page or target another tab_id."
-        );
-    }
-    if lower.contains("receiving end does not exist") {
-        return format!(
-            "{details}\nThe page's content script is not loaded yet (the tab may still be loading, or it was open before the extension started). Wait briefly and retry, or reload the tab with action='open'."
-        );
-    }
-    details.to_string()
-}
-
 /// Run one bridge CLI call. `Ok(Err(details))` is a bridge-reported failure.
 async fn run_bridge_cli(
     bin: &std::path::Path,
@@ -985,16 +974,22 @@ async fn run_bridge_cli(
     command.stdin(std::process::Stdio::null());
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::piped());
-    crate::browser::apply_bridge_browser_env(&mut command, browser);
+    crate::browser::apply_bridge_browser_env_async(&mut command, browser).await;
 
-    #[cfg(not(windows))]
-    if use_session
-        && let Some(session_name) =
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if use_session {
+        if let Some(session_name) =
             crate::browser::ensure_browser_session_for_async(&ctx.session_id, browser).await
-    {
-        command.env("BROWSER_SESSION", session_name);
+        {
+            command.env("BROWSER_SESSION", session_name);
+        } else {
+            command.env_remove("BROWSER_SESSION");
+            require_safe_bridge_session_fallback(action, &serde_json::from_str(params_json)?)?;
+        }
     }
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
+    command.env_remove("BROWSER_SESSION");
+    #[cfg(any(windows, target_os = "macos"))]
     let _ = (use_session, ctx);
 
     let output = command
@@ -1197,6 +1192,10 @@ fn format_interactables_result(result: &Value) -> String {
 #[cfg(test)]
 #[path = "browser_tests.rs"]
 mod browser_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "browser_macos_live_tests.rs"]
+mod browser_macos_live_tests;
 
 #[cfg(test)]
 #[path = "browser_task_contract_tests.rs"]
