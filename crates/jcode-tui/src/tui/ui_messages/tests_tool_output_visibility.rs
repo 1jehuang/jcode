@@ -107,3 +107,17 @@ fn render_tool_message_hides_bash_output() {
     assert!(!rendered.iter().any(|line| line.contains("<class 'zip'>")));
     assert!(!rendered.iter().any(|line| line.contains("[('p', 'b')")));
 }
+
+#[test]
+fn render_agentgrep_output_body_counts_hidden_source_lines_not_rows() {
+    // Each line needs two rows, so the 400-row cap shows 200 of 300 lines.
+    let content = vec!["x".repeat(30); 300].join("\n");
+    let lines = super::super::render_agentgrep_output_body(&content, 26);
+    assert_eq!(lines.len(), 401);
+    assert!(extract_line_text(&lines[400]).contains("100 more lines"));
+
+    // The cap can also land inside one long line.
+    let lines = super::super::render_agentgrep_output_body(&"x".repeat(20 * 500), 26);
+    assert_eq!(lines.len(), 401);
+    assert!(extract_line_text(&lines[400]).contains("1 more lines"));
+}
