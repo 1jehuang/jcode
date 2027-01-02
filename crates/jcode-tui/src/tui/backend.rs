@@ -1,7 +1,6 @@
 //! Backend abstraction for TUI runtime transports.
 //!
-//! This module provides a unified interface for message processing across
-//! local harnesses and server-backed remote clients.
+//! Local harnesses and remote clients share a message processing interface.
 //!
 //! Also provides debug socket events for exposing full TUI state.
 
@@ -14,6 +13,7 @@ use poll_policy::{
 mod debug_events;
 mod focus;
 mod model_requests;
+mod route_selection;
 #[path = "backend_screen.rs"]
 mod screen;
 mod ssh_sessions;

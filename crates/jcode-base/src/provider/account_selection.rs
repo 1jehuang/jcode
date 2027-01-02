@@ -19,6 +19,13 @@ impl MultiProvider {
         let Some(runtime) = runtime else {
             return Ok(());
         };
+        if let Some(pin) = runtime.oauth_account_pin() {
+            if runtime.credential_mode() == CredentialMode::Auto {
+                runtime.set_oauth_account_pin(&pin)?;
+                runtime.set_credential_mode(CredentialMode::OAuth)?;
+            }
+            return Ok(());
+        }
         // A generic `*-oauth:model` pins the billing method, not the login.
         // OpenAI can still hold a different login than today's global default.
         // Never attribute an unidentified external credential to a saved user.
@@ -140,6 +147,16 @@ impl MultiProvider {
             }
             ActiveProvider::OpenAI
         };
+        self.set_model_on_oauth_account(target, Some(label), model, None)
+    }
+
+    pub(super) fn set_model_on_oauth_account(
+        &self,
+        target: ActiveProvider,
+        account: Option<&str>,
+        model: &str,
+        fingerprint: Option<&str>,
+    ) -> Result<()> {
         self.reconcile_auth_if_provider_missing(target);
         let runtime = match target {
             ActiveProvider::Claude => self.anthropic_provider(),
@@ -148,9 +165,23 @@ impl MultiProvider {
         }
         .ok_or_else(|| anyhow!("{} runtime is not configured", Self::provider_label(target)))?;
         let replacement = runtime.fork();
-        replacement.set_oauth_account(Some(label))?;
+        replacement.set_oauth_account(account)?;
         replacement.set_credential_mode(CredentialMode::OAuth)?;
-        replacement.set_model(&model_name_for_provider(target, model.trim()))?;
+        let model = model_name_for_provider(target, model.trim());
+        if let Some(fingerprint) = fingerprint {
+            replacement.set_route_selection_verified(
+                &RouteSelection {
+                    model: model.into_owned(),
+                    runtime_key: RuntimeKey::ClaudeOAuth,
+                    api_method: "claude-oauth".into(),
+                    provider_label: "Claude".into(),
+                    detail: String::new(),
+                },
+                fingerprint,
+            )?;
+        } else {
+            replacement.set_model(&model)?;
+        }
         let slot = match target {
             ActiveProvider::Claude => &self.anthropic,
             ActiveProvider::OpenAI => &self.openai,
@@ -171,5 +202,97 @@ impl MultiProvider {
         (runtime.credential_mode() == CredentialMode::OAuth)
             .then(|| runtime.oauth_account_label())
             .flatten()
+    }
+}
+
+impl MultiProvider {
+    pub(super) fn select_saved_oauth_account(&self, label: Option<&str>) -> Result<()> {
+        let active = self.active_provider();
+        if let Some(label) = label {
+            let method = match active {
+                ActiveProvider::Claude => "claude-oauth",
+                ActiveProvider::OpenAI => "openai-oauth",
+                _ => anyhow::bail!("This provider does not support saved OAuth accounts"),
+            };
+            return self.set_model_on_saved_account(method, label, &self.model());
+        }
+        let runtime = match active {
+            ActiveProvider::Claude => self.anthropic_provider(),
+            ActiveProvider::OpenAI => self.openai_provider(),
+            _ => None,
+        };
+        if let Some(runtime) = runtime {
+            runtime.set_oauth_account(None)?;
+        }
+        self.invalidate_routes_memo();
+        Ok(())
+    }
+}
+
+// Retain identity evidence without reconstructing a pin from its display label.
+impl MultiProvider {
+    pub(super) fn fork_model_switch_request(
+        &self,
+        active: ActiveProvider,
+        current_model: &str,
+    ) -> String {
+        if let Some(label) = self.selected_account_for_provider(active) {
+            let method = if active == ActiveProvider::Claude {
+                "claude-oauth"
+            } else {
+                "openai-oauth"
+            };
+            return format!("{method}@{label}:{current_model}");
+        }
+        let prefix = match active {
+            ActiveProvider::Claude => {
+                if let Some(anthropic) = self.anthropic_provider() {
+                    // OAuth/ApiKey emit their canonical model prefix; Auto keeps
+                    // the bare provider key (route without pinning a credential).
+                    anthropic
+                        .credential_mode()
+                        .auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
+                        .map(|route| route.model_prefix())
+                        .unwrap_or("claude")
+                } else {
+                    "claude"
+                }
+            }
+            ActiveProvider::OpenAI => {
+                if let Some(openai) = self.openai_provider() {
+                    openai
+                        .credential_mode()
+                        .auth_route(jcode_provider_core::DualAuthProvider::OpenAI)
+                        .map(|route| route.model_prefix())
+                        .unwrap_or("openai")
+                } else {
+                    "openai"
+                }
+            }
+            ActiveProvider::Copilot => "copilot",
+            ActiveProvider::Antigravity => "antigravity",
+            ActiveProvider::Gemini => "gemini",
+            ActiveProvider::Cursor => "cursor",
+            ActiveProvider::Bedrock => "bedrock",
+            ActiveProvider::OpenRouter => {
+                if let Some(openrouter) = self.active_openrouter_execution_provider()
+                    && let Some((_provider, api_method, _detail)) =
+                        openrouter.direct_openai_compatible_route_parts()
+                    && let Some(profile_id) = api_method
+                        .strip_prefix("openai-compatible:")
+                        .map(str::trim)
+                        .filter(|profile_id| !profile_id.is_empty())
+                {
+                    return format!("{profile_id}:{current_model}");
+                }
+                if let Some(openrouter) = self.openrouter_provider()
+                    && let Some(provider_pin) = openrouter.explicit_provider_pin_for_current_model()
+                {
+                    return format!("openrouter:{current_model}@{provider_pin}");
+                }
+                "openrouter"
+            }
+        };
+        format!("{prefix}:{current_model}")
     }
 }

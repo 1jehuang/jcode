@@ -1,4 +1,7 @@
 use crate::id::{extract_session_name, new_id, new_memorable_session_id_avoiding};
+mod startup_snapshot;
+use startup_snapshot::SessionStartupStub;
+
 use crate::message::{ContentBlock, Message, Role};
 pub use crate::storage::{
     SessionCounts, SessionPresence, active_session_ids, find_active_session_id_by_pid,
@@ -126,6 +129,8 @@ pub struct Session {
     /// "openai-compatible:nvidia-nim", "openai-api").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_api_method: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_pins: BTreeMap<String, jcode_provider_core::AccountPin>,
     /// This relay route is an automatic pool source, not a manual account pin.
     /// A label alone (including in older snapshots) never grants permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -229,81 +234,6 @@ fn uncached_provider_messages() -> PersistVectorMode {
     PersistVectorMode::Full
 }
 
-#[derive(Debug, Deserialize)]
-struct SessionStartupStub {
-    id: String,
-    #[serde(default)]
-    created_from_phone: bool,
-    #[serde(default)]
-    parent_id: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    custom_title: Option<String>,
-    #[serde(default)]
-    system_prompt: Option<String>,
-    #[serde(default)]
-    tool_allowlist: Option<Vec<String>>,
-    #[serde(default)]
-    omitted_response_after: BTreeSet<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    #[serde(default)]
-    compaction: Option<std::sync::Arc<StoredCompactionState>>,
-    #[serde(default)]
-    provider_session_id: Option<String>,
-    #[serde(default)]
-    provider_key: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    route_api_method: Option<String>,
-    #[serde(default)]
-    allow_account_failover: bool,
-    #[serde(default)]
-    allow_model_fallback: bool,
-    #[serde(default)]
-    reasoning_effort: Option<String>,
-    #[serde(default)]
-    context_cap: Option<usize>,
-    #[serde(default)]
-    subagent_model: Option<String>,
-    #[serde(default)]
-    agent_model_overrides: AgentModelOverrides,
-    #[serde(default)]
-    improve_mode: Option<SessionImproveMode>,
-    #[serde(default)]
-    autoreview_enabled: Option<bool>,
-    #[serde(default)]
-    autojudge_enabled: Option<bool>,
-    #[serde(default)]
-    is_canary: bool,
-    #[serde(default)]
-    testing_build: Option<String>,
-    #[serde(default)]
-    runtime: Option<String>,
-    #[serde(default)]
-    working_dir: Option<String>,
-    #[serde(default)]
-    original_working_dir: Option<String>,
-    #[serde(default)]
-    short_name: Option<String>,
-    #[serde(default)]
-    status: SessionStatus,
-    #[serde(default)]
-    last_pid: Option<u32>,
-    #[serde(default)]
-    last_active_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    is_debug: bool,
-    #[serde(default)]
-    saved: bool,
-    #[serde(default)]
-    save_label: Option<String>,
-    #[serde(default)]
-    migration_epoch: u64,
-}
-
 const MAX_SESSION_JOURNAL_BYTES: u64 = 512 * 1024;
 
 /// Max number of environment snapshots to retain per session
@@ -367,6 +297,7 @@ impl Session {
         session.provider_key = stub.provider_key;
         session.model = stub.model;
         session.route_api_method = stub.route_api_method;
+        session.account_pins = stub.account_pins;
         session.allow_account_failover = stub.allow_account_failover;
         session.allow_model_fallback = stub.allow_model_fallback;
         session.reasoning_effort = stub.reasoning_effort;
@@ -580,6 +511,7 @@ impl Session {
             provider_key: self.provider_key.clone(),
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
+            account_pins: Some(self.account_pins.clone()),
             allow_account_failover: self.allow_account_failover,
             allow_model_fallback: self.allow_model_fallback,
             model: self.model.clone(),
@@ -816,6 +748,9 @@ impl Session {
         self.omitted_response_after
             .extend(meta.omitted_response_after);
         self.provider_key = meta.provider_key;
+        if let Some(pins) = meta.account_pins {
+            self.account_pins = pins;
+        }
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
             self.allow_account_failover = meta.allow_account_failover;
@@ -879,6 +814,7 @@ impl Session {
             provider_key: None,
             model: None,
             route_api_method: None,
+            account_pins: BTreeMap::new(),
             allow_account_failover: false,
             allow_model_fallback: false,
             reasoning_effort: None,

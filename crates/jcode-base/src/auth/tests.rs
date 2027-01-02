@@ -1047,6 +1047,7 @@ fn refreshable_token_state_covers_the_full_expiry_state_space() {
     }
 }
 
+include!("account_record_status_tests.rs");
 #[test]
 fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     let _sandbox = super::test_sandbox::AuthTestSandbox::new().unwrap();
@@ -1090,6 +1091,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
         ),
     ] {
         let saved_label = claude::upsert_account(claude::AnthropicAccount {
+            record_id: None,
             label: label.clone(),
             access: "readiness-access".into(),
             refresh: refresh.into(),

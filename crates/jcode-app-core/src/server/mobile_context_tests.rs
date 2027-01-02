@@ -270,6 +270,7 @@ fn local_identity_is_only_the_effective_oauth_credential() {
 fn hosted_receipt_beats_pin_and_never_uses_unrelated_active_login() -> Result<()> {
     let _sandbox = AuthTestSandbox::new()?;
     let account = |label: &str, email: &str| codex::OpenAiAccount {
+        record_id: None,
         label: label.into(),
         email: Some(email.into()),
         access_token: "fixture".into(),

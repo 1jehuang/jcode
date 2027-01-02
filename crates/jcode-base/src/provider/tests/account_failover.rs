@@ -705,6 +705,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
         for label in ["claude-1", "claude-2", "claude-3"] {
             auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                record_id: None,
                 label: label.into(),
                 access: "access".into(),
                 refresh: "refresh".into(),
