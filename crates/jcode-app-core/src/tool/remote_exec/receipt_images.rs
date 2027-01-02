@@ -1,4 +1,4 @@
-//! The gateway echoes tool receipts as text. Keep the images we just sent
+//! The gateway echoes tool receipts as text. Keep the photos and clips we sent
 //! on this reverse connection until the owning call is checkpointed. Never
 //! reopen a path from the model, the receipt, or an assistant Markdown link.
 use crate::message::ToolCall;
@@ -31,19 +31,26 @@ impl ReceiptImages {
         if output.images.is_empty() || output.output.is_empty() {
             return;
         }
-        let images = output
+        // The model may receive a larger movie than the phone can display.
+        // Validate each clip once, before counting or copying its base64.
+        let mut videos = crate::session::RenderedVideoBudget::default();
+        let images: Vec<_> = output
             .images
             .iter()
-            .filter(|i| i.media_type.starts_with("image/") && !i.data.is_empty());
+            .filter(|i| {
+                (i.media_type.starts_with("image/") && !i.data.is_empty())
+                    || videos.accept(&i.media_type, &i.data)
+            })
+            .collect();
         let bytes = id.len()
             + output.output.len()
             + images
-                .clone()
+                .iter()
                 .map(|i| {
                     i.data.len() + i.media_type.len() + i.label.as_ref().map_or(0, String::len)
                 })
                 .sum::<usize>();
-        if bytes > MAX_BYTES || images.clone().next().is_none() {
+        if bytes > MAX_BYTES || images.is_empty() {
             return;
         }
         let mut size = bytes + queue.iter().map(|e| e.bytes).sum::<usize>();
@@ -57,7 +64,7 @@ impl ReceiptImages {
         queue.push_back(Pending {
             id,
             output: output.output.clone(),
-            images: images.cloned().collect(),
+            images: images.into_iter().cloned().collect(),
             bytes,
         });
     }
@@ -139,6 +146,39 @@ mod tests {
         pending.remember(call.id.clone(), &photo);
         assert_eq!(pending.take(&call, &photo.output).len(), 1);
         assert!(pending.take(&call, &photo.output).is_empty());
+    }
+
+    #[test]
+    fn only_displayable_clips_follow_the_matching_receipt() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let pending = ReceiptImages::default();
+        let call = read("clip");
+        let mov = "AAAAGGZ0eXBxdCAg";
+        let webm = "GkXfow==";
+        let mut large = STANDARD.decode(mov).unwrap();
+        large.resize(1024 * 1024 + 1, 0);
+        let output = ToolOutput::new("read media")
+            .with_image("video/mp4", STANDARD.encode(large))
+            .with_image("video/webm", mov)
+            .with_image("video/3gpp", mov)
+            .with_image("video/quicktime", mov)
+            .with_image("image/png", "aQ==")
+            .with_image("video/webm", webm);
+        pending.remember(call.id.clone(), &output);
+        assert!(pending.take(&read("other"), &output.output).is_empty());
+        let media = pending.take(&call, &output.output);
+        assert_eq!(
+            media
+                .iter()
+                .map(|i| (i.media_type.as_str(), i.data.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("video/quicktime", mov),
+                ("image/png", "aQ=="),
+                ("video/webm", webm)
+            ]
+        );
+        assert!(pending.take(&call, &output.output).is_empty());
     }
 
     #[test]

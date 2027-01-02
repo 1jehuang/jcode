@@ -24,6 +24,7 @@ jobs:
       - name: Check native Form workspace specification and generated bindings
         run: |
           python3 -B -m unittest discover -s verification/hosted/form
+          python3 -B crates/jcode-form-wire/form/extract.py
           python3 -B verification/hosted/form/verify.py --artifacts "$RUNNER_TEMP/form-results"
       - name: Retain Form proofs and decision certificates
         if: always()

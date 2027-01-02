@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
 
 mod elapsed_review;
+mod handoff;
 mod model;
 mod ownership;
 mod preview;
@@ -29,7 +30,9 @@ mod progress;
 mod scoped;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
+mod wait;
 
+pub use handoff::{CommandHandoff, HandoffOffer, PipeHandoff, ReloadedCommand, ReloadedTasks};
 pub use model::{
     BackgroundCleanupResult, BackgroundTaskEventKind, BackgroundTaskEventRecord,
     BackgroundTaskInfo, BackgroundTaskWaitReason, BackgroundTaskWaitResult,
@@ -40,6 +43,9 @@ use model::{
     EXIT_MARKER_PREFIX, RunningTask, normalize_delivery, progress_equivalent,
     progress_event_record, progress_wait_reason, push_task_event, task_dir, terminal_event_record,
 };
+
+/// First elapsed-runtime checkpoint for command notifications and foreground waits.
+pub const REVIEW_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// Stopping the owner of a receipt need not stop the underlying process.
 pub enum CancelOutcome {
@@ -94,6 +100,13 @@ pub struct BackgroundTaskManager {
     /// Status files already seen in a terminal state by [`Self::sweep`]. A
     /// finished task never runs again, so the periodic sweep skips them.
     settled: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
+    /// Makes noticing a detached exit and reporting it one step, so two
+    /// readers cannot both report it or lose its exit code to each other.
+    detached_exit: Arc<Mutex<()>>,
+    /// Detached commands started or inherited by this process.
+    detached: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Tasks inherited from the previous process image.
+    resumed: std::sync::Mutex<std::collections::HashSet<String>>,
     output_dir: PathBuf,
 }
 
@@ -113,6 +126,9 @@ impl BackgroundTaskManager {
             progress_updates: Arc::new(Mutex::new(())),
             stall_watchdogs: Arc::new(RwLock::new(HashMap::new())),
             settled: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            detached_exit: Arc::new(Mutex::new(())),
+            detached: Default::default(),
+            resumed: Default::default(),
             output_dir,
         }
     }
@@ -235,6 +251,21 @@ impl BackgroundTaskManager {
             return status;
         };
 
+        // The task directory is shared by every server on the machine. Only
+        // the parent can read the exit code, and only its bus reaches the
+        // session that is waiting, so leave the exit for the owner to report.
+        if status.owner_pid.is_some_and(|owner| {
+            owner != std::process::id() && crate::platform::is_process_running(owner)
+        }) {
+            return status;
+        }
+        let _exit = self.detached_exit.lock().await;
+        match self.read_status_file(status_path).await {
+            Some(current) if current.status == BackgroundTaskStatus::Running => status = current,
+            Some(current) => return current,
+            None => {}
+        }
+
         let reaped_exit = crate::platform::try_reap_child_process(pid).ok().flatten();
 
         if reaped_exit.is_none() && crate::platform::is_process_running(pid) {
@@ -272,6 +303,7 @@ impl BackgroundTaskManager {
         );
 
         Self::write_status_file(status_path, &status).await;
+        self.track_detached(&status.task_id, false);
 
         status.publish_completion(output_path, status.completion_preview(output));
 
@@ -283,8 +315,11 @@ impl BackgroundTaskManager {
     ///
     /// Rules, deliberately conservative because the task dir is shared by
     /// every jcode process on the machine:
-    /// - Terminal, detached, or pid-bearing files are never orphans here
-    ///   (detached reconciliation is `finalize_detached_status_if_needed`).
+    /// - Terminal or detached files are never orphans here (detached
+    ///   reconciliation is `finalize_detached_status_if_needed`).
+    /// - A pid on a non-detached file means the command is being handed to
+    ///   its owner's next process image. It is an orphan only if that owner
+    ///   died on the way.
     /// - Files owned by this exact process image are never orphans: the
     ///   initial status file is written before the task lands in the live
     ///   map, so "Running + not in map + my instance" can simply mean the
@@ -298,13 +333,15 @@ impl BackgroundTaskManager {
     ///   alone; only the explicit startup sweep in
     ///   [`Self::reconcile_orphaned_tasks`] handles those.
     fn status_is_reconcilable_orphan(status: &TaskStatusFile) -> bool {
-        if status.status != BackgroundTaskStatus::Running || status.detached || status.pid.is_some()
-        {
+        if status.status != BackgroundTaskStatus::Running || status.detached {
             return false;
         }
         let Some(owner_pid) = status.owner_pid else {
             return false;
         };
+        if status.pid.is_some() {
+            return !crate::platform::is_process_running(owner_pid);
+        }
         if status.owner_instance.as_deref() == Some(model::process_instance_token()) {
             return false;
         }
@@ -434,9 +471,10 @@ impl BackgroundTaskManager {
             completed_at: None,
             duration_secs: None,
             pid: Some(pid),
-            // Detached processes outlive this server, so no in-process owner:
-            // reconciliation must never clobber them.
-            owner_pid: None,
+            // The parent, which alone can report the exit. It keeps this PID
+            // across reloads. The process may still outlive it, so there is
+            // no owning instance to reconcile against.
+            owner_pid: Some(std::process::id()),
             owner_instance: None,
             detached: true,
             notify,
@@ -446,6 +484,7 @@ impl BackgroundTaskManager {
             stall_wake_seconds: None,
         };
         Self::write_status_file(&info.status_file, &status).await;
+        self.track_detached(&info.task_id, true);
         self.arm_elapsed_review(tool_name, &info.task_id);
         Self::publish_task_started_activity(
             &info.task_id,
@@ -488,25 +527,65 @@ impl BackgroundTaskManager {
         F: FnOnce(PathBuf) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<TaskResult>> + Send,
     {
-        let runtime_activity = crate::runtime_activity::global()
-            .enter_session(session_id)
-            .await;
-        let (notify, wake) = normalize_delivery(notify, wake);
-        let task_id = Self::new_task_id(session_id);
-        let output_path = self.output_dir.join(format!("{}.output", task_id));
-        let status_path = self.output_dir.join(format!("{}.status.json", task_id));
-        let started_at_rfc3339 = chrono::Utc::now().to_rfc3339();
+        let status = self.new_running_status(tool_name, display_name, session_id, notify, wake);
+        self.launch(status, false, None, execute_fn).await
+    }
 
-        // Write initial status file
-        let initial_status = TaskStatusFile {
-            task_id: task_id.clone(),
+    /// Like [`Self::spawn_with_notify`], for a command that can be passed to
+    /// the next process image when the server reloads.
+    pub async fn spawn_with_handoff<F, Fut>(
+        &self,
+        tool_name: &str,
+        display_name: Option<String>,
+        session_id: &str,
+        notify: bool,
+        wake: bool,
+        execute_fn: F,
+    ) -> BackgroundTaskInfo
+    where
+        F: FnOnce(PathBuf, HandoffOffer) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<TaskResult>> + Send,
+    {
+        let status = self.new_running_status(tool_name, display_name, session_id, notify, wake);
+        let (handle, offer) = handoff::channel();
+        self.launch(status, false, Some(handle), |path| execute_fn(path, offer))
+            .await
+    }
+
+    /// Continue a task inherited from the previous process image, under the
+    /// same ID, start time, delivery settings and history.
+    pub async fn resume_with_handoff<F, Fut>(&self, status: TaskStatusFile, execute_fn: F)
+    where
+        F: FnOnce(PathBuf, HandoffOffer) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<TaskResult>> + Send,
+    {
+        let (task_id, stall) = (status.task_id.clone(), status.stall_wake_seconds);
+        let (handle, offer) = handoff::channel();
+        self.launch(status, true, Some(handle), |path| execute_fn(path, offer))
+            .await;
+        if let Some(seconds) = stall {
+            self.arm_stall_watchdog(&task_id, seconds).await;
+        }
+    }
+
+    fn new_running_status(
+        &self,
+        tool_name: &str,
+        display_name: Option<String>,
+        session_id: &str,
+        notify: bool,
+        wake: bool,
+    ) -> TaskStatusFile {
+        let (notify, wake) = normalize_delivery(notify, wake);
+        TaskStatusFile {
+            task_id: Self::new_task_id(session_id),
             tool_name: tool_name.to_string(),
-            display_name: display_name.clone(),
+            display_name,
             session_id: session_id.to_string(),
             status: BackgroundTaskStatus::Running,
             exit_code: None,
             error: None,
-            started_at: started_at_rfc3339.clone(),
+            started_at: chrono::Utc::now().to_rfc3339(),
             completed_at: None,
             duration_secs: None,
             pid: None,
@@ -518,15 +597,50 @@ impl BackgroundTaskManager {
             progress: None,
             event_history: Vec::new(),
             stall_wake_seconds: None,
-        };
+        }
+    }
+
+    async fn launch<F, Fut>(
+        &self,
+        mut initial_status: TaskStatusFile,
+        resumed: bool,
+        handoff: Option<handoff::HandoffHandle>,
+        execute_fn: F,
+    ) -> BackgroundTaskInfo
+    where
+        F: FnOnce(PathBuf) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<TaskResult>> + Send,
+    {
+        let runtime_activity = crate::runtime_activity::global()
+            .enter_session(&initial_status.session_id)
+            .await;
+        // Take ownership as this process image. Clearing the pid ends transit.
+        initial_status.pid = None;
+        initial_status.owner_pid = Some(std::process::id());
+        initial_status.owner_instance = Some(model::process_instance_token().to_string());
+        let task_id = initial_status.task_id.clone();
+        let output_path = self.output_dir.join(format!("{}.output", task_id));
+        let status_path = self.output_dir.join(format!("{}.status.json", task_id));
+        let started_at_rfc3339 = initial_status.started_at.clone();
         Self::write_status_file(&status_path, &initial_status).await;
-        Self::publish_task_started_activity(
-            &task_id,
+        let TaskStatusFile {
             tool_name,
-            display_name.as_deref(),
+            display_name,
             session_id,
             notify,
-        );
+            wake,
+            ..
+        } = initial_status;
+        let (tool_name, session_id) = (tool_name.as_str(), session_id.as_str());
+        if !resumed {
+            Self::publish_task_started_activity(
+                &task_id,
+                tool_name,
+                display_name.as_deref(),
+                session_id,
+                notify,
+            );
+        }
 
         let output_path_clone = output_path.clone();
         let status_path_clone = status_path.clone();
@@ -534,7 +648,10 @@ impl BackgroundTaskManager {
         let tool_name_owned = tool_name.to_string();
         let display_name_owned = display_name.clone();
         let session_id_owned = session_id.to_string();
-        let started_at = Instant::now();
+        let started_at = Self::status_duration_secs(&started_at_rfc3339, Utc::now())
+            .filter(|_| resumed)
+            .and_then(|elapsed| Instant::now().checked_sub(Duration::from_secs_f64(elapsed)))
+            .unwrap_or_else(Instant::now);
         let started_at_rfc3339_for_task = started_at_rfc3339.clone();
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let status_updates = Arc::clone(&self.progress_updates);
@@ -644,6 +761,7 @@ impl BackgroundTaskManager {
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
             handle,
+            handoff,
         };
 
         self.tasks
@@ -874,6 +992,7 @@ impl BackgroundTaskManager {
             started_at_rfc3339: initial_status.started_at.clone(),
             delivery_flags: delivery_flags_tx,
             handle: wrapper_handle,
+            handoff: None,
         };
 
         self.tasks
@@ -947,6 +1066,12 @@ impl BackgroundTaskManager {
         }
 
         paths.len()
+    }
+
+    /// Automatic upgrades wait for every relay's in-process tasks. This is
+    /// deliberately independent of persisted tasks owned by another process.
+    pub async fn has_live_tasks(&self) -> bool {
+        !self.tasks.read().await.is_empty()
     }
 
     /// Runtime-owned futures cannot cross a serverless generation boundary.
@@ -1030,157 +1155,6 @@ impl BackgroundTaskManager {
     pub async fn output(&self, task_id: &str) -> Option<String> {
         let output_path = self.output_path_for(task_id);
         fs::read_to_string(&output_path).await.ok()
-    }
-
-    /// Wait for a task to finish, emit progress, or reach the caller's maximum wait.
-    ///
-    /// This combines bus-driven wakeups with a light periodic status reconciliation so
-    /// detached tasks, missed broadcast messages, or crash/reload edges still return no
-    /// later than `max_wait` and can notice completion without active polling by the agent.
-    pub async fn wait(
-        &self,
-        task_id: &str,
-        max_wait: Duration,
-        return_on_progress: bool,
-    ) -> Option<BackgroundTaskWaitResult> {
-        let mut bus_rx = Bus::global().subscribe();
-        let initial = self.status(task_id).await?;
-        if initial.status != BackgroundTaskStatus::Running {
-            return Some(BackgroundTaskWaitResult {
-                reason: BackgroundTaskWaitReason::AlreadyFinished,
-                task: initial,
-                progress_event: None,
-                event_record: None,
-            });
-        }
-        if max_wait.is_zero() {
-            return Some(BackgroundTaskWaitResult {
-                reason: BackgroundTaskWaitReason::Timeout,
-                task: initial,
-                progress_event: None,
-                event_record: None,
-            });
-        }
-
-        let mut last_progress = initial.progress.clone();
-        let deadline = TokioInstant::now() + max_wait;
-        let timeout = tokio::time::sleep_until(deadline);
-        tokio::pin!(timeout);
-        let interval = self.wait_recheck_interval(std::slice::from_ref(&initial));
-        let mut poll = tokio::time::interval_at(TokioInstant::now() + interval, interval);
-        poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
-        loop {
-            tokio::select! {
-                _ = &mut timeout => {
-                    let task = self.status(task_id).await?;
-                    let reason = if task.status == BackgroundTaskStatus::Running {
-                        BackgroundTaskWaitReason::Timeout
-                    } else {
-                        BackgroundTaskWaitReason::Finished
-                    };
-                    return Some(BackgroundTaskWaitResult {
-                        reason,
-                        task,
-                        progress_event: None,
-                        event_record: None,
-                    });
-                }
-                _ = poll.tick() => {
-                    let task = self.status(task_id).await?;
-                    if task.status != BackgroundTaskStatus::Running {
-                        return Some(BackgroundTaskWaitResult {
-                            reason: BackgroundTaskWaitReason::Finished,
-                            task,
-                            progress_event: None,
-                            event_record: None,
-                        });
-                    }
-                    if return_on_progress && task.progress != last_progress {
-                        let event_record = task.event_history.last().cloned();
-                        return Some(BackgroundTaskWaitResult {
-                            reason: progress_wait_reason(event_record.as_ref()),
-                            progress_event: None,
-                            task,
-                            event_record,
-                        });
-                    }
-                    last_progress = task.progress.clone();
-                }
-                event = bus_rx.recv() => {
-                    match event {
-                        Ok(BusEvent::BackgroundTaskCompleted(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
-                            let task = self.status(task_id).await?;
-                            return Some(BackgroundTaskWaitResult {
-                                reason: BackgroundTaskWaitReason::Finished,
-                                task,
-                                progress_event: None,
-                                event_record: None,
-                            });
-                        }
-                        Ok(BusEvent::BackgroundTaskProgress(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
-                            if return_on_progress {
-                                let task = self.status(task_id).await?;
-                                let event_record = task.event_history.last().cloned();
-                                return Some(BackgroundTaskWaitResult {
-                                    reason: progress_wait_reason(event_record.as_ref()),
-                                    task,
-                                    progress_event: Some(event),
-                                    event_record,
-                                });
-                            }
-                        }
-                        Ok(BusEvent::BackgroundTaskStalled(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
-                            // A stall is always worth returning: the caller
-                            // should decide whether to keep waiting or act.
-                            let task = self.status(task_id).await?;
-                            return Some(BackgroundTaskWaitResult {
-                                reason: BackgroundTaskWaitReason::Stalled,
-                                task,
-                                progress_event: None,
-                                event_record: None,
-                            });
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            let task = self.status(task_id).await?;
-                            if task.status != BackgroundTaskStatus::Running {
-                                return Some(BackgroundTaskWaitResult {
-                                    reason: BackgroundTaskWaitReason::Finished,
-                                    task,
-                                    progress_event: None,
-                                    event_record: None,
-                                });
-                            }
-                            if return_on_progress && task.progress != last_progress {
-                                let event_record = task.event_history.last().cloned();
-                                return Some(BackgroundTaskWaitResult {
-                                    reason: progress_wait_reason(event_record.as_ref()),
-                                    progress_event: None,
-                                    task,
-                                    event_record,
-                                });
-                            }
-                            last_progress = task.progress.clone();
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                            let task = self.status(task_id).await?;
-                            let reason = if task.status == BackgroundTaskStatus::Running {
-                                BackgroundTaskWaitReason::Timeout
-                            } else {
-                                BackgroundTaskWaitReason::Finished
-                            };
-                            return Some(BackgroundTaskWaitResult {
-                                reason,
-                                task,
-                                progress_event: None,
-                                event_record: None,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
     }
 
     /// How often a stall watchdog samples output size and progress state.

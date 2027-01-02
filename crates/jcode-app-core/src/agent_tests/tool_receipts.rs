@@ -106,14 +106,21 @@ async fn asap_keeps_explicit_background_bash_receipt() {
 }
 
 #[tokio::test]
-async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
-    check_lost_receipt(Loss::Worker).await;
-    check_lost_receipt(Loss::NativeWorker).await;
+async fn non_hosted_receipt_loss_still_stops_before_siblings() {
+    check_lost_receipt(Loss::Worker, false).await;
+    check_lost_receipt(Loss::NativeWorker, false).await;
+}
+
+#[tokio::test]
+async fn hosted_receipt_loss_reaches_the_live_model_without_replaying() {
+    check_lost_receipt(Loss::Worker, true).await;
+    check_lost_receipt(Loss::NativeWorker, true).await;
 }
 
 #[tokio::test]
 async fn lost_native_receiver_after_dispatch_preserves_uncertainty_without_replay() {
-    check_lost_receipt(Loss::NativeReceiver).await;
+    check_lost_receipt(Loss::NativeReceiver, false).await;
+    check_lost_receipt(Loss::NativeReceiver, true).await;
 }
 
 enum Loss {
@@ -122,7 +129,7 @@ enum Loss {
     NativeReceiver,
 }
 
-async fn check_lost_receipt(loss: Loss) {
+async fn check_lost_receipt(loss: Loss, hosted: bool) {
     use crate::tool::remote_exec;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, duplex, split};
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
@@ -130,7 +137,7 @@ async fn check_lost_receipt(loss: Loss) {
     for streaming in [false, true] {
         let (sender, replies) = tokio_mpsc::channel(2);
         let mut replies = Some(replies);
-        let (mut agent, tx, log) = setup_with(Some(sender), callback).await;
+        let (mut agent, tx, log) = setup_in_scope(Some(sender), callback, hosted).await;
         agent
             .registry
             .register("write".into(), Arc::new(CaptureTool(log.clone())))
@@ -188,9 +195,9 @@ async fn check_lost_receipt(loss: Loss) {
             tx.send(Ok(event)).await.unwrap();
         }
         drop(tx);
+        let (events, mut live) = tokio_mpsc::unbounded_channel();
         let turn = async {
             if streaming {
-                let (events, _rx) = tokio_mpsc::unbounded_channel();
                 agent.run_turn_streaming_mpsc(events).await
             } else {
                 agent.run_turn(false).await.map(drop)
@@ -201,9 +208,15 @@ async fn check_lost_receipt(loss: Loss) {
                 .await
                 .unwrap();
         remote_exec::unregister_session_worker(&session).await;
-        let error = result.unwrap_err();
-        assert_eq!(turn_stop(&format!("{error:#}")), Some(TurnStop::Unknown));
-        assert!(error.is::<UnknownToolOutcome>(), "{error:#}");
+        let continued = hosted && !matches!(loss, Loss::NativeReceiver);
+        if continued {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(turn_stop(&format!("{error:#}")), Some(TurnStop::Unknown));
+            assert!(error.is::<UnknownToolOutcome>(), "{error:#}");
+            assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+        }
         if let Some((mut peer, id)) = peer {
             // Drain to EOF: the exact request can be cancelled, never issued again.
             let mut tail = String::new();
@@ -215,13 +228,34 @@ async fn check_lost_receipt(loss: Loss) {
                 serde_json::from_str::<Value>(&tail).unwrap(),
                 json!({"type":"cancel","id":id})
             );
+        } else if continued && callback {
+            let mut replies = replies.unwrap();
+            let loss = replies.try_recv().unwrap();
+            assert_eq!(loss.request_id, "remote");
+            assert!(loss.is_error && loss.result.error.unwrap().contains("outcome unknown"));
+            let next = replies.try_recv().unwrap();
+            assert_eq!(next.request_id, "callback");
+            assert!(!next.is_error && replies.try_recv().is_err());
+            assert_eq!(*log.lock().unwrap(), [json!({"run":1})]);
+            continue;
         } else {
             assert!(
                 replies.unwrap().try_recv().is_err(),
                 "uncertainty is not a provider receipt"
             );
         }
-        assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+        if continued && streaming {
+            let mut errors = Vec::new();
+            while let Ok(event) = live.try_recv() {
+                if let ServerEvent::ToolDone {
+                    id, error: Some(_), ..
+                } = event
+                {
+                    errors.push(id);
+                }
+            }
+            assert_eq!(errors, ["remote", "sibling"]);
+        }
         let prior = if callback {
             vec![]
         } else {
@@ -252,18 +286,20 @@ async fn check_lost_receipt(loss: Loss) {
         } else {
             assert_eq!(results.len(), 3);
             assert!(results.contains(&("prior", &"ok".to_string())));
+            let reason = if continued { "not run" } else { "missing" };
             assert!(
                 results
                     .iter()
-                    .any(|&(id, content)| id == "sibling" && content.contains("missing"))
+                    .any(|&(id, content)| id == "sibling" && content.contains(reason))
             );
         }
-        assert!(
-            !saved
+        assert_eq!(
+            saved
                 .messages
                 .iter()
                 .flat_map(|m| &m.content)
-                .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == "done"))
+                .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == "done")),
+            continued
         );
     }
 }

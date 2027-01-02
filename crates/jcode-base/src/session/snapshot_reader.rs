@@ -62,17 +62,20 @@ impl super::Session {
         read_journal: impl FnOnce() -> Option<Vec<u8>>,
         mut visit: impl FnMut(StoredMessage) -> Option<()>,
     ) -> Option<(Self, Vec<u8>)> {
-        let file = std::fs::File::open(path).ok()?;
-        if file.metadata().ok()?.len() < MIN_BYTES {
+        let Ok(file) = std::fs::File::open(path) else {
+            return None;
+        };
+        if !file.metadata().is_ok_and(|meta| meta.len() >= MIN_BYTES) {
             return None;
         }
-        let mut header: Self = read(file, 1024 * 1024, |batch| {
+        let Ok(mut header) = read::<Self>(file, 1024 * 1024, |batch| {
             for raw in batch {
                 visit(serde_json::from_str(raw.get())?).context("requires full snapshot")?;
             }
             Ok(())
-        })
-        .ok()?;
+        }) else {
+            return None;
+        };
         if header.is_debug || !header.messages.is_empty() {
             return None;
         }
@@ -81,8 +84,10 @@ impl super::Session {
         let journal = read_journal()?;
         if !journal.is_empty() {
             for line in journal.strip_suffix(b"\n")?.split(|byte| *byte == b'\n') {
-                let entry: super::journal::SessionJournalEntry =
-                    serde_json::from_slice(line).ok()?;
+                let Ok(entry) = serde_json::from_slice::<super::journal::SessionJournalEntry>(line)
+                else {
+                    return None;
+                };
                 // Leave stale checkpoints and torn or glued entries to the
                 // normal loader. Replay compatibility fields exactly as there.
                 if entry.meta.updated_at <= header.updated_at || entry.meta.is_debug {
@@ -97,7 +102,9 @@ impl super::Session {
         }
         // A missing title needs a search for the first visible user prompt.
         header.title.as_ref()?;
-        header.refresh_agent_model_overrides().ok()?;
+        if header.refresh_agent_model_overrides().is_err() {
+            return None;
+        }
         header.persist_state.transcript_stripped = true;
         Some((header, journal))
     }

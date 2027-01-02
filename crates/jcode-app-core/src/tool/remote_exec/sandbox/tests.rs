@@ -1,6 +1,15 @@
 use super::*;
 use tokio::io::DuplexStream;
 
+#[test]
+fn ordinary_cloud_permits_cannot_grant_speech() {
+    let session = "sandbox-routing::mobile::without-voice";
+    assert!(!allowed("speak"));
+    assert!(check(session, "speak").is_err());
+    let _turn = enter(session, false, true, true);
+    assert!(check(session, "speak").is_err());
+}
+
 async fn device(session: &str, name: &str) -> DuplexStream {
     let (stream, peer) = tokio::io::duplex(1024);
     let (reader, writer) = tokio::io::split(stream);
@@ -24,12 +33,13 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
             id,
             working_dir,
             health_only: false,
+            wire_form_v1: true,
         }) = transport::read_frame(&mut reader).await?
         else {
             anyhow::bail!("no probe");
         };
         let mut peer = reader.into_inner();
-        let answer = serde_json::json!({"type":"env_info", "id":id,"info":{"os":"linux", "arch":"x86_64", "working_dir":working_dir}});
+        let answer = serde_json::json!({"type":"env_info", "id":id, "status_v1":true, "info":{"os":"linux", "arch":"x86_64", "working_dir":working_dir}});
         peer.write_all(format!("{answer}\n").as_bytes()).await?;
         Ok(peer)
     };
@@ -49,6 +59,64 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
     )?;
     select(session);
     Ok(peer)
+}
+
+#[tokio::test]
+async fn sandbox_worker_wire_requires_the_private_probe_id() -> Result<()> {
+    let session = "sandbox-routing::wire";
+    let _turn = enter(session, false, true, true);
+    for correct_id in [false, true] {
+        let (stream, peer) = tokio::io::duplex(4096);
+        let mut peer = BufReader::new(peer);
+        let install = attach(
+            session.into(),
+            "/guest".into(),
+            Guest {
+                id: [1; 32],
+                github: None,
+            },
+            stream,
+            Duration::from_secs(60),
+            (),
+        );
+        let handshake = async {
+            let Some(Frame::ProbeEnv {
+                id,
+                wire_form_v1: true,
+                ..
+            }) = Wire::Json.read(&mut peer).await?
+            else {
+                anyhow::bail!("missing offer")
+            };
+            let reply_id = if correct_id { id } else { id + 1 };
+            let answer = serde_json::json!({"type":"env_info", "id":reply_id, "wire_form_v1_ack":true, "info":{"os":"linux", "arch":"test", "working_dir":"/guest"}});
+            peer.write_all(format!("{answer}\n").as_bytes()).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (installed, sent) = tokio::join!(install, handshake);
+        sent?;
+        if !correct_id {
+            assert!(installed.is_err());
+            assert!(client(session).is_none());
+            continue;
+        }
+        installed?;
+        let (worker, _) = client(session).unwrap();
+        let mut request = worker.submit(Frame::EnvPing { id: 100 })?;
+        assert!(matches!(
+            Wire::FormV1.read(&mut peer).await?,
+            Some(Frame::EnvPing { id: 100 })
+        ));
+        let mut bytes = Vec::new();
+        Wire::FormV1.encode(&Frame::EnvPong { id: 100 }, &mut bytes)?;
+        peer.write_all(&bytes).await?;
+        assert!(matches!(
+            request.recv(Duration::from_secs(5)).await?,
+            Frame::EnvPong { id: 100 }
+        ));
+        assert!(release(session)?);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -170,7 +238,7 @@ async fn viewer_loss_rechecks_a_fresh_link_once_and_only_for_its_own_turn() -> R
         None,
         jcode_serverless::gateway::WorkerCapabilities {
             probe: true,
-            bash_terminal: false,
+            ..Default::default()
         },
     )
     .await;
@@ -241,6 +309,7 @@ async fn release_refuses_pending_work_and_idle_does_not_fail_over() -> Result<()
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: None,
         health_only: false,
+        wire_form_v1: false,
     })?;
     assert!(release(session).is_err());
     tokio::time::sleep(Duration::from_millis(140)).await;
@@ -270,6 +339,39 @@ async fn release_refuses_pending_work_and_idle_does_not_fail_over() -> Result<()
     );
     assert!(switch_env(session, "laptop").await?.active);
     assert_eq!(client_for(session).await?.1, Some("/device".into()));
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_neither_probes_an_idle_guest_nor_extends_or_blocks_release() -> Result<()> {
+    let session = "sandbox-routing::diagnostics-idle";
+    let _turn = enter(session, false, true, true);
+    let mut peer = BufReader::new(guest(session, Duration::from_secs(60)).await?);
+    let (worker, _) = client(session).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(59), transport::read_frame(&mut peer))
+            .await
+            .is_err()
+    );
+    let ping = worker.submit(Frame::EnvPing { id: 1001 })?;
+    assert!(matches!(
+        transport::read_frame(&mut peer).await?,
+        Some(Frame::EnvPing { id: 1001 })
+    ));
+    drop(ping);
+    let _snapshot = worker.submit(Frame::EnvResources {
+        id: 1002,
+        session_id: session.into(),
+    })?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!worker.online());
+    let _peer = guest(session, Duration::from_secs(60)).await?;
+    let _pending = client(session)
+        .unwrap()
+        .0
+        .submit(Frame::EnvPing { id: 1003 })?;
+    assert!(release(session)?);
     unregister_session_worker(session).await;
     Ok(())
 }

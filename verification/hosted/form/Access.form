@@ -1,4 +1,4 @@
-import Projection
+import Search
 import Workspace
 
 # Connect trace induction to both lifecycles. Even with arbitrary interleaved
@@ -37,6 +37,10 @@ theorem ws_upload_ok : Holds (wsSend wsOtherDrop yes yes two) by decide
 theorem ws_no_implicit : Holds (notB (wsCall wsReady no)) by decide
 theorem ws_no_inherit : Holds (notB (wsCall (lsWrite wsReady one one) yes)) by decide
 theorem ws_no_reconnect : Holds (notB (wsCall wsReused yes)) by decide
+theorem ws_claim_ok : Holds (wsClaim wsReady wsOtherDrop one wsFirstTurn wsOriginal yes yes yes
+    (wsReceiptKey one one two two one one) yes yes) by decide
+theorem ws_no_second_claim : Holds (notB (wsClaim wsReady wsReady one wsFirstTurn wsOriginal
+    yes yes yes yes no yes)) by decide
 theorem ws_no_owner_git : Holds (notB (wsSend wsReady no yes two)) by decide
 theorem ws_wrong_peer : Holds (notB (wsSend wsReady yes yes one)) by decide
 theorem ws_upload_cancelled : Holds (notB (wsSend wsReady yes no two)) by decide

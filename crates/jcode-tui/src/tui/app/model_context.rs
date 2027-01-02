@@ -5,6 +5,7 @@ pub(super) use model_commands::*;
 mod fallback_recovery;
 
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
 
 /// Reroute target offered after a provider guardrail/refusal stop. Guardrail
 /// refusals are model-side policy stops, so retrying the same model rarely
@@ -1182,10 +1183,41 @@ impl App {
         }
     }
 
+    /// Keep the diagnostic in the existing message for Copy. The title holds
+    /// the redacted summary, just like a restored notice from another client.
+    pub(super) fn push_provider_guardrail(&mut self, block: ProviderBlock, message: &str) {
+        let mut notice = DisplayMessage::system(format!("[guardrail] {message}"));
+        notice.title = Some(block.detail().into());
+        self.push_display_message(notice);
+    }
+
     /// Attach router chrome to the originating notice only, not to every
     /// subsequent retry/fallback message that mentions the same failure.
     pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
-        if (crate::provider::error_looks_like_credential_failure(cause)
+        // TurnStopped can be followed by Error with the same diagnostic but
+        // no stop reason. Don't echo it as an unredacted second error.
+        if notice.role == "error"
+            && self.display_messages().last().is_some_and(|last| {
+                last.role == "system"
+                    && last.content.strip_prefix("[guardrail] ") == Some(cause)
+                    && last
+                        .title
+                        .as_deref()
+                        .and_then(ProviderBlock::from_detail)
+                        .is_some()
+            })
+        {
+            return;
+        }
+        // Compaction can discard the only evidence of a content block, e.g.
+        // the JSON code beside an opaque message. Retain the original for
+        // explicit Copy, not an abbreviated diagnostic with /fix appended.
+        if notice.role == "error"
+            && let Some(block) = ProviderBlock::from_error(cause)
+        {
+            notice.content = cause.to_owned();
+            notice.title = Some(block.detail().into());
+        } else if (crate::provider::error_looks_like_credential_failure(cause)
             || jcode_provider_core::is_definitive_usage_exhaustion(cause)
             || cause.contains("selected account is missing from the cloud vault")
             || cause.to_ascii_lowercase().contains("rate limit"))
@@ -1971,26 +2003,6 @@ impl App {
 mod messages;
 pub(super) use messages::*;
 
-/// Match `/usage <provider>` queries against report names such as
-/// "Anthropic (Claude)" or "OpenAI (ChatGPT)", accepting common aliases.
-pub(super) fn usage_provider_matches(provider_name: &str, query: &str) -> bool {
-    let normalize = |text: &str| -> String {
-        text.chars()
-            .filter(|ch| ch.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-    let name = normalize(provider_name);
-    let query = normalize(query);
-    if query.is_empty() {
-        return true;
-    }
-    let alias = match query.as_str() {
-        "claude" | "anthropic" => "anthropic",
-        "openai" | "chatgpt" | "codex" | "gpt" => "openai",
-        "gemini" | "google" => "gemini",
-        "copilot" | "github" => "copilot",
-        _ => query.as_str(),
-    };
-    name.contains(&query) || name.contains(alias)
-}
+#[path = "model_context_usage.rs"]
+mod usage_match;
+pub(super) use usage_match::usage_provider_matches;

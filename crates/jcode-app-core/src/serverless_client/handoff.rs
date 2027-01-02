@@ -61,7 +61,7 @@ impl FinishedTurn {
 
 pub(super) enum TurnOutcome {
     Finished(FinishedTurn),
-    Handoff(String),
+    Handoff { token: String, reverify: bool },
     // Only the original HTTP response can produce this, never JSON, SSE,
     // a result lookup, a provider error or a failed continuation.
     UploadRefused,
@@ -73,6 +73,8 @@ impl TurnOutcome {
         #[serde(deny_unknown_fields)]
         struct Handoff {
             handoff: String,
+            #[serde(default)]
+            reverify_workspace: bool,
         }
         anyhow::ensure!(
             status == StatusCode::OK,
@@ -87,13 +89,19 @@ impl TurnOutcome {
             "hosted turn outcome unknown: malformed turn response"
         );
         if value.get("handoff").is_some() {
-            let Handoff { handoff } = serde_json::from_str(body)
+            let Handoff {
+                handoff,
+                reverify_workspace,
+            } = serde_json::from_str(body)
                 .context("hosted turn outcome unknown: ambiguous handoff")?;
             anyhow::ensure!(
                 uuid::Uuid::parse_str(&handoff).is_ok() && handoff.len() == 36,
                 "hosted turn outcome unknown: invalid handoff token"
             );
-            return Ok(Self::Handoff(handoff));
+            return Ok(Self::Handoff {
+                token: handoff,
+                reverify: reverify_workspace,
+            });
         }
         serde_json::from_str(body)
             .map(Self::Finished)
@@ -221,10 +229,14 @@ pub(super) async fn submit(
         supersede_stale: recorded.as_ref().and_then(|(_, previous)| *previous),
     };
     let mut resume: Option<String> = None;
+    let mut enrollment = initial.and_then(|p| p.sandbox);
+    let mut reverify = None;
     let mut upload_retry = None;
     let mut tokens = std::collections::HashSet::new();
     loop {
-        let result = turn.attempt(resume.as_deref(), initial.take()).await;
+        let result = turn
+            .attempt(resume.as_deref(), initial.take(), reverify)
+            .await;
         // In particular, a failed resume must not trigger the fresh-turn
         // missing-vault-account retry in ServerlessGatewayProvider::complete.
         let outcome = if resume.is_some() {
@@ -243,6 +255,7 @@ pub(super) async fn submit(
                 );
                 upload_retry = Some(turn.prepare_upload_retry().await?);
                 initial = upload_retry.as_ref();
+                enrollment = initial.and_then(|p| p.sandbox);
             }
             TurnOutcome::Finished(result) => {
                 if let Some(input) = local
@@ -252,7 +265,20 @@ pub(super) async fn submit(
                 }
                 return Ok(result);
             }
-            TurnOutcome::Handoff(token) => {
+            TurnOutcome::Handoff {
+                token,
+                reverify: required,
+            } => {
+                // Only an originally enrolled client can prove the same local
+                // login again. No new account, mobile command, or fallback.
+                if required {
+                    reverify = Some(enrollment.context(
+                        "hosted turn outcome unknown: workspace reauthorization was not negotiated",
+                    )?);
+                } else {
+                    enrollment = None;
+                    reverify = None;
+                }
                 let native = native.context("hosted turn outcome unknown: unsolicited handoff")?;
                 turn.check_cancelled()?;
                 anyhow::ensure!(
@@ -310,6 +336,13 @@ enum PostKind {
     Initial,
     WithoutDevice,
     Resume,
+    WorkspaceResume,
+}
+
+impl PostKind {
+    fn resumed(self) -> bool {
+        matches!(self, Self::Resume | Self::WorkspaceResume)
+    }
 }
 
 // Never reuse a connection to a draining gateway. A dedicated path prevents
@@ -328,8 +361,10 @@ fn turn_post(
     const BASE: &str = "turns.v1,turns.recovery.v1";
     // Even on the same TLS connection the edge can route to a different
     // executor. Never trust a legacy route to enforce a tool restriction.
-    let transport = transport.filter(|_| kind != PostKind::Resume);
-    let path = match (kind == PostKind::Resume, scoped) {
+    let transport = transport.filter(|_| !kind.resumed());
+    let path = match (kind.resumed(), scoped) {
+        (true, false) if kind == PostKind::WorkspaceResume => "workspace-resume",
+        (true, true) if kind == PostKind::WorkspaceResume => "scoped-workspace-resume",
         (false, false) => "turn",
         (true, false) => "resume",
         (false, true) => "scoped-turn",
@@ -357,15 +392,27 @@ fn turn_post(
     {
         let mut post = client
             .post(&url)
-            .header(CAPABILITIES_HEADER, format!("{BASE},{CAP_ENV_SANDBOX_V1}"))
+            .header(
+                CAPABILITIES_HEADER,
+                format!(
+                    "{BASE},{CAP_ENV_SANDBOX_V1},{}",
+                    jcode_serverless::gateway::upgrade::WORKSPACE
+                ),
+            )
             .header(reqwest::header::AUTHORIZATION, bearer);
         // Correlate only this authenticated native submission. Never put the
         // receipt on the shared client, in the turn body, or on a resume.
-        if let Some(command) = input.and_then(|input| input.mobile_command(session)) {
+        if !kind.resumed()
+            && let Some(command) = input.and_then(|input| input.mobile_command(session))
+        {
             post = post.header("x-jcode-mobile-command", command.to_string());
         }
         return Ok((client, post, url));
     }
+    anyhow::ensure!(
+        kind != PostKind::WorkspaceResume,
+        "hosted turn outcome unknown: could not reverify the original workspace login. Check the original chat before continuing."
+    );
     anyhow::ensure!(
         kind != PostKind::WithoutDevice,
         "Device unavailable and sandbox authorization changed before submission. No turn was sent."
@@ -623,6 +670,7 @@ impl Submission<'_> {
         &self,
         resume: Option<&str>,
         prepared: Option<&preflight::Prepared>,
+        reverify: Option<sandbox::Enrollment>,
     ) -> Result<TurnOutcome> {
         self.check_cancelled()?;
         let initial = self.native.filter(|_| resume.is_none());
@@ -645,7 +693,19 @@ impl Submission<'_> {
                 )
             })?;
         }
-        let enrollment = prepared.and_then(|p| p.sandbox);
+        let enrollment = if let Some(original) = reverify {
+            let lifecycle = self
+                .native
+                .and_then(|n| n.grant_lifecycle)
+                .context("hosted turn outcome unknown: workspace login unavailable")?;
+            let current = lifecycle
+                .sandbox_enrollment(self.gateway_url, self.session_id, self.grant, &self.request)
+                .await;
+            Some(current.filter(|now| resume.is_some() && now.same_login(original))
+                .context("hosted turn outcome unknown: workspace authorization changed. Review the original chat before continuing.")?)
+        } else {
+            prepared.and_then(|p| p.sandbox)
+        };
         let mut offline = prepared.is_some_and(|p| p.device_offline);
         if let Some(native) = initial {
             // Health checks and vault repair can outlive the worker attached
@@ -670,7 +730,9 @@ impl Submission<'_> {
             );
             self.check_cancelled()?;
         }
-        let kind = if resume.is_some() {
+        let kind = if reverify.is_some() {
+            PostKind::WorkspaceResume
+        } else if resume.is_some() {
             PostKind::Resume
         } else if offline {
             PostKind::WithoutDevice
@@ -685,13 +747,18 @@ impl Submission<'_> {
             scoped,
             prepared.map(|p| &p.client),
             input,
-            || enrollment?.authorization(initial?.grant_lifecycle?),
+            || enrollment?.authorization(self.native?.grant_lifecycle?),
         )?;
         let mut post = post
             .header(jcode_serverless::gateway::TURN_ID_HEADER, self.turn_id)
+            .header(
+                jcode_serverless::gateway::upgrade::HEADER,
+                jcode_serverless::gateway::upgrade::PROTOCOL.to_string(),
+            )
             .header("x-jcode-client-os", std::env::consts::OS)
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
+            .header(jcode_form_wire::TURN_HEADER, jcode_form_wire::TURN_OFFER)
             .header(SERVING_MODEL_HEADER, "1")
             .header(RESPONSE_USAGE_HEADER, "1")
             .header(SESSION_API_COST_HEADER, "1")
@@ -742,7 +809,7 @@ impl Submission<'_> {
         url: &str,
         kind: PostKind,
     ) -> Result<TurnOutcome> {
-        let resumed = kind == PostKind::Resume;
+        let resumed = kind.resumed();
         // Capture the original device before sending. A sandbox-only turn
         // never acquires a worker merely because it has a live stream.
         let mut repair = if kind == PostKind::WithoutDevice {
@@ -813,24 +880,21 @@ impl Submission<'_> {
                 ("elapsed_ms", sent.elapsed().as_millis().to_string()),
             ],
         );
+        let upgrade_refusal = status == StatusCode::UPGRADE_REQUIRED && resp.url().as_str() == url;
         let body_refusal = self.revision_supported
             && local.is_some()
             && jcode_serverless::gateway::valid_session_id(self.session_id)
             && resp.url().as_str() == url
             && body_refusal_headers(self.gateway_url, kind, status, resp.headers());
-        let streamed = status == StatusCode::OK
-            && resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .is_some_and(|value| {
-                    value.to_str().is_ok_and(|content_type| {
-                        let mime = content_type
-                            .split_once(';')
-                            .map_or(content_type, |(mime, _)| mime);
-                        mime.trim().eq_ignore_ascii_case("text/event-stream")
-                    })
-                });
-        let (status, body) = if streamed {
+        let format = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| match value.to_str() {
+                Ok(mime) => jcode_form_wire::Format::response(mime, true),
+                Err(_) => None,
+            })
+            .filter(|_| status == StatusCode::OK);
+        let (status, body) = if let Some(format) = format {
             // A follow-up can arrive as soon as the final frame is shown.
             // Prepare only the next independent transports during this body.
             // These headers say nothing about the outcome of the current turn.
@@ -861,8 +925,9 @@ impl Submission<'_> {
                 &mut offset,
                 self.sync_missing_route(),
                 can_lookup,
+                format,
             );
-            // The SSE is authoritative. Dropping the watcher also cancels
+            // The stream is authoritative. Dropping the watcher also cancels
             // any in-progress check or upgrade before a handoff or lookup.
             let result = if let Some(watcher) = &mut repair {
                 let watch = watcher.watch(self, client);
@@ -898,6 +963,22 @@ impl Submission<'_> {
                 .context("hosted turn outcome unknown: unreadable turn response")?;
             let body = std::str::from_utf8(&bytes)
                 .context("hosted turn outcome unknown: invalid turn response encoding")?;
+            if upgrade_refusal && let Some(runtime) = upgrade::refusal(body) {
+                // Only the direct initial POST is pre-work. A failed resume
+                // still owns its original pending ID, even with a valid 426.
+                if !observed && let Some(input) = local {
+                    anyhow::ensure!(input.rejected(self.turn_id, false), continuity::UNVERIFIED);
+                }
+                let detail = upgrade::guidance(self.gateway_url, &runtime).await;
+                if observed {
+                    anyhow::bail!(
+                        "hosted turn outcome unknown: {detail} Your message was not resent."
+                    );
+                }
+                anyhow::bail!(
+                    "{detail} The turn was refused before execution. Your message was not resent."
+                );
+            }
             if confirmed_body_refusal(body_refusal, observed, body)
                 && let Some(input) = local
             {
@@ -908,7 +989,7 @@ impl Submission<'_> {
             }
             (status, body.to_owned())
         };
-        let native_vault = streamed
+        let native_vault = format.is_some()
             && self.revision_supported
             && kind == PostKind::Initial
             && local.is_some()
@@ -961,7 +1042,12 @@ impl Submission<'_> {
                 .and_then(|r| r.api_method.as_deref())
                 .is_some_and(|method| {
                     jcode_provider_core::oauth_account_label(method).is_some()
-                        && ServerlessGatewayProvider::vault_provider_keys()
+                        && native
+                            .grant_lifecycle
+                            .map_or_else(
+                                ServerlessGatewayProvider::vault_provider_keys,
+                                |lifecycle| lifecycle.vault_keys(),
+                            )
                             .iter()
                             .any(|key| {
                                 ServerlessGatewayProvider::pool_key_to_api_method(key) == method
@@ -973,7 +1059,13 @@ impl Submission<'_> {
         {
             return;
         }
-        let repair = reupload_local_vault(self.gateway_url, provider, Some((context, self.grant)));
+        let repair = reupload_local_vault(
+            self.gateway_url,
+            provider,
+            self.grant,
+            Some(context),
+            native.grant_lifecycle,
+        );
         tokio::select! {
             biased;
             _ = self.cancel.stopped() => {}

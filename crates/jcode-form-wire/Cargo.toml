@@ -1,0 +1,9 @@
+[package]
+name = "jcode-form-wire"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Form-checked application framing shared by Jcode, the gateway, workers and Mobile"
+
+[lints]
+workspace = true

@@ -24,6 +24,10 @@ use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command as TokioCommand;
 
+#[path = "bash_background.rs"]
+mod background_command;
+pub(crate) use background_command::resume_after_reload;
+
 const MAX_OUTPUT_LEN: usize = 30000;
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
 pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
@@ -987,9 +991,10 @@ impl BashTool {
         };
 
         if shared {
-            // No detached JoinHandle or local background promotion. Cancel,
-            // disconnect and timeout all drop this work. Drain before wait so
-            // the group leader's PID cannot be recycled while the guard is live.
+            // No detached JoinHandle or local background promotion. The
+            // share supervisor owns cancellation, including any negotiated
+            // owner reconnect window. A timeout still drops this work. Drain
+            // before wait to prevent PID reuse while the group guard is live.
             drop(stdin_handle);
             let work = async {
                 #[cfg(unix)]
@@ -1241,137 +1246,27 @@ impl BashTool {
         // after a caller has already replaced or cleared these overrides.
         let session_environment = crate::session_env::session_env(&ctx.session_id);
         let timeout_ms = background_timeout_ms(params.timeout);
-        let timeout_duration = timeout_ms.map(Duration::from_millis);
 
         let wake = params.wake;
         let notify = params.notify || wake;
         let info = crate::background::global()
-            .spawn_with_notify(
+            .spawn_with_handoff(
                 "bash",
                 Some(display_name.clone()),
                 &ctx.session_id,
                 notify,
                 wake,
-				move |output_path| async move {
+                move |output_path, offer| async move {
                     #[cfg(all(test, not(windows)))]
                     tests::wait_for_session_env_launch_gate(&session_id_env).await;
-					let mut cmd = build_shell_command(&command);
-					cmd.envs(cloud_environment);
-					cmd.envs(session_environment);
-					cmd.env("JCODE_SESSION_ID", &session_id_env);
-					// build_shell_command runs the child in its own session
-					// (setsid), so it is already its own process group leader.
-                    cmd.kill_on_drop(true);
-                    configure_background_command_stdio(&mut cmd);
+                    let mut cmd = build_shell_command(&command);
+                    cmd.envs(cloud_environment);
+                    cmd.envs(session_environment);
+                    cmd.env("JCODE_SESSION_ID", &session_id_env);
                     if let Some(ref dir) = working_dir {
                         cmd.current_dir(dir);
                     }
-                    let mut child = cmd
-                        .spawn()
-                        .map_err(|e| anyhow::anyhow!("Failed to spawn command: {}", e))?;
-                    #[cfg(unix)]
-                    let mut process_group_guard = ProcessGroupKillGuard::new(child.id());
-
-                    // Stream output to file
-                    let mut file = tokio::fs::File::create(&output_path)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("Failed to create output file: {}", e))?;
-
-                    // Read stdout and stderr truly concurrently using select!
-                    // Sequential reads can deadlock if the unread pipe fills up.
-                    let stdout = child.stdout.take();
-                    let stderr = child.stderr.take();
-
-                    let mut stdout_lines = stdout.map(|s| BufReader::new(s).lines());
-                    let mut stderr_lines = stderr.map(|s| BufReader::new(s).lines());
-                    let mut stdout_done = stdout_lines.is_none();
-                    let mut stderr_done = stderr_lines.is_none();
-                    let timeout_sleep = timeout_duration.map(tokio::time::sleep);
-                    tokio::pin!(timeout_sleep);
-                    let mut timed_out = false;
-
-	                    while !stdout_done || !stderr_done {
-	                        tokio::select! {
-	                            _ = async {
-	                                match timeout_sleep.as_mut().as_pin_mut() {
-	                                    Some(sleep) => sleep.await,
-	                                    None => std::future::pending().await,
-	                                }
-	                            }, if timeout_duration.is_some() => {
-	                                timed_out = true;
-	                                #[cfg(unix)]
-	                                {
-	                                    if let Some(pid) = child.id() {
-	                                        let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
-	                                    } else {
-	                                        let _ = child.start_kill();
-	                                    }
-	                                }
-	                                #[cfg(not(unix))]
-	                                {
-	                                    let _ = child.start_kill();
-	                                }
-	                                break;
-	                            }
-                            line = async {
-                                match stdout_lines.as_mut() {
-                                    Some(r) => r.next_line().await,
-                                    None => std::future::pending().await,
-                                }
-                            }, if !stdout_done => {
-                                match line {
-                                    Ok(Some(line)) => {
-                                        handle_background_output_line(&output_path, &mut file, &line, false).await;
-                                    }
-                                    _ => { stdout_done = true; }
-                                }
-                            }
-                            line = async {
-                                match stderr_lines.as_mut() {
-                                    Some(r) => r.next_line().await,
-                                    None => std::future::pending().await,
-                                }
-                            }, if !stderr_done => {
-                                match line {
-                                    Ok(Some(line)) => {
-                                        handle_background_output_line(&output_path, &mut file, &line, true).await;
-                                    }
-                                    _ => { stderr_done = true; }
-                                }
-                            }
-                        }
-                    }
-
-                    if timed_out {
-                        let _ = child.wait().await;
-                        #[cfg(unix)]
-                        process_group_guard.disarm();
-                        let msg = timeout_message(timeout_ms.unwrap_or_default());
-                        let timeout_line = format!("\n--- {} ---\n", msg);
-                        file.write_all(timeout_line.as_bytes()).await.ok();
-                        return Ok(TaskResult::failed(Some(124), msg));
-                    }
-
-                    let status = child.wait().await?;
-                    #[cfg(unix)]
-                    process_group_guard.disarm();
-                    let exit_code = status.code();
-
-                    // Write final status line
-                    let status_line = format!(
-                        "\n--- Command finished with exit code: {} ---\n",
-                        exit_code.unwrap_or(-1)
-                    );
-                    file.write_all(status_line.as_bytes()).await.ok();
-
-                    if status.success() {
-                        Ok(TaskResult::completed(exit_code))
-                    } else {
-                        Ok(TaskResult::failed(
-                            exit_code,
-                            format!("Command exited with code {}", exit_code.unwrap_or(-1)),
-                        ))
-                    }
+                    background_command::start(cmd, output_path, timeout_ms, offer).await
                 },
             )
             .await;

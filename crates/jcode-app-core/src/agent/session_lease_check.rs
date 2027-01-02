@@ -15,6 +15,26 @@ impl Agent {
                 model_supported,
                 "Serverless gateway could not restore this session's saved model. The saved model and account pins were kept unchanged. Select the model again with /model before retrying. No inference request was sent."
             );
+            // A private endpoint can serve the same model ID as a vault
+            // account. A failed worker restore must not bill that account.
+            if let Some(saved) = self.session.route_api_method.as_deref() {
+                use jcode_provider_core::ModelRouteApiMethod as Method;
+                let expected = Method::parse(saved);
+                if !expected.is_openai_credential_route()
+                    && !expected.is_anthropic_credential_route()
+                    && !matches!(expected, Method::Current | Method::RemoteCatalog)
+                {
+                    anyhow::ensure!(
+                        self.provider
+                            .active_route_api_method()
+                            .as_deref()
+                            .map(Method::parse)
+                            .as_ref()
+                            == Some(&expected),
+                        "The saved desktop provider is unavailable. Choose a route with /model or reconnect with /login. No inference request was sent."
+                    );
+                }
+            }
         }
         let account_route = self
             .session

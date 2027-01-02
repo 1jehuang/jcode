@@ -1034,7 +1034,8 @@ pub(super) async fn handle_client(
             connection_client_name = Some(name.clone());
         }
         let pending_check = match PendingCheck::prepare(
-            &request, client_is_processing, &mut stopped_submission, &client_session_id, &agent, &sessions,
+            &request, client_is_processing, &mut stopped_submission, &client_session_id,
+            &agent, &sessions, &swarm_members,
         ).await {
             Ok(check) => check,
             Err(message) => {
@@ -1770,6 +1771,9 @@ pub(super) async fn handle_client(
                 }
                 client_subscribed = true;
                 provisional_session = false;
+                // Terminals reattach with Subscribe and may already hold the
+                // transcript, so they never ask for History.
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::GetHistory { id } => {
@@ -1951,16 +1955,7 @@ pub(super) async fn handle_client(
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
-                let resumed_id = client_session_id.clone();
-                tokio::spawn(async move {
-                    let pending = crate::background::global()
-                        .take_reload_pending_completions(&resumed_id)
-                        .await;
-                    for completed in pending {
-                        crate::bus::Bus::global()
-                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
-                    }
-                });
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::ResumeAllSessions { id } => {
@@ -1982,7 +1977,10 @@ pub(super) async fn handle_client(
             }
 
             Request::RefreshModels { id } => {
-                handle_refresh_models(id, &provider, &agent, &client_event_tx).await;
+                // A reattached client still owns a provisional fork. Refresh
+                // the selected session's transport, not that fork's default.
+                let attached = session_control.provider_handle();
+                handle_refresh_models(id, &client_session_id, attached.as_ref().unwrap_or(&provider), &agent, &client_event_tx).await;
             }
 
             Request::SetPremiumMode { id, mode } => {
@@ -2179,12 +2177,13 @@ pub(super) async fn handle_client(
                 auth,
                 prefer_strongest,
             } => {
+                let attached = session_control.provider_handle();
                 handle_notify_auth_changed(
                     id,
                     provider_hint,
                     auth,
                     prefer_strongest,
-                    &provider,
+                    attached.as_ref().unwrap_or(&provider),
                     &provider_template,
                     &sessions,
                     &client_session_id,
@@ -3471,27 +3470,11 @@ use client_processing::{
     start_processing_message, try_available_models_snapshot,
 };
 
-/// Process a message and stream events (mpsc channel - per-client)
 #[cfg(test)]
-pub(super) async fn process_message_streaming_mpsc(
-    agent: Arc<Mutex<Agent>>,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    let mut agent = agent.lock().await;
-    let lease = agent.claim_server_turn()?;
-    process_reserved_message_streaming_mpsc(
-        &mut agent,
-        &lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-    )
-    .await
-}
+#[path = "client_stream_test.rs"]
+mod stream_test;
+#[cfg(test)]
+pub(super) use stream_test::process_message_streaming_mpsc;
 
 /// Execute only with this runtime's non-cloneable turn reservation.
 pub(super) async fn process_reserved_message_streaming_mpsc(

@@ -24,8 +24,20 @@ examples in the parent directory. Use `--artifacts NEW_DIRECTORY` to keep logs.
 - [Projection](Projection.form) proves that after any finite sequence of
   scoped writes, observing one tenant's row agrees with a solo run skipping
   foreign writes. Both runs start from the same row and see the same own events.
-- [Workspace](Workspace.form) checks a laptop's explicit selection and dispatch,
-  and a private Git command's issuance, admission and forwarding. The upload
+- [Search](Search.form) requires a binding and exact account and session match.
+  For a fixed query, any report computed over that row agrees with the solo
+  report regardless of host data. This models a scoped read, not filesystem
+  behavior, timing, or a proof that the Rust reader implements that projection.
+- [Workspace](Workspace.form) checks a laptop's explicit selection, renewal and dispatch,
+  including continued use of the same turn and link across a fresh account check,
+  and a private Git command's issuance, admission and forwarding. An owner
+  job claim needs both live grants, the original selection, a timely unclaimed
+  job and an exact predecessor, chat and request ID. The proofs take timing
+  and consumption as observations, not as guarantees about the timer or lock.
+  The inference gates require a live detached original registration, a matching
+  job and a timely join. A reader can acknowledge only a retained prefix, and
+  consume only its immediate successor. These are decision proofs, not a
+  model of the provider, network, clocks, or disk durability. The upload
   retains the original source but checks liveness again. The proof does not
   revoke work that has already passed its final check.
 - [Access](Access.form) connects both results: any write to the pinned slot
@@ -41,7 +53,7 @@ Edit `Gates.form` and its independent theorems first. Run
 small generated diff, then rerun the normal verification command. **Never
 regenerate in CI.** The default command compares all three files byte for byte.
 
-The nine current gates have 68 Boolean input combinations in total. The
+The ten current gates have 76 Boolean input combinations in total. The
 [exporter](bridge.py) asks Form to evaluate every row, then submits the results
 back to the proof checker as individual positive or negative theorems. A bad
 answer from the evaluator cannot pass this replay. The exporter accepts a
@@ -50,7 +62,7 @@ Changing that restriction requires reviewing the exporter and its tests.
 
 | Consumer | Derived from Form | Independent evidence retained |
 | --- | --- | --- |
-| [Kani](../../kani/isolation.rs) | [Eight expected decisions](../../kani/form_gates.rs) | Calls the actual Rust guards with symbolic identity, deadline and address inputs. Existing scope/frame checks and all 15 source faults remain. |
+| [Kani](../../kani/isolation.rs) | [Nine expected decisions](../../kani/form_gates.rs) | Calls the actual Rust guards with symbolic identity, deadline and address inputs. Includes scope/frame checks and 18 source faults. |
 | [Z3](../workspace.py) | [Binding and Git guards](../form_gates.py) | Shared arrays, projected solo registry, UUID reuse and egress reassignment. |
 | [TLC](../../tla/README.md) | [Binding and Git guards](../../tla/WorkspaceGates.tla) | Interleavings, stale handles, reference grants, fault traces and completion after revocation. |
 

@@ -16,6 +16,19 @@ fn packaged_checkpoint_only_covers_existing_messages_on_our_own_idle_exec() {
     };
     let capture = |state: &ReloadState| IdleCheckpoint::capture(state, &owned, now);
     let checkpoint = capture(&marker).unwrap();
+    let cloud = ReloadState {
+        hash: "cloud".into(),
+        request_id: crate::id::new_id("cloud_upgrade"),
+        ..marker.clone()
+    };
+    assert!(capture(&cloud).unwrap().covers("attached", Some(now)));
+    assert!(
+        capture(&ReloadState {
+            request_id: marker.request_id.clone(),
+            ..cloud
+        })
+        .is_none()
+    );
     let prior = Some(now - chrono::Duration::minutes(5));
     assert!(checkpoint.covers("attached", prior));
     assert!(!checkpoint.covers("unrelated", prior));

@@ -114,9 +114,8 @@ pub(super) fn sync_process_env_from_saved_credentials(
     let Some(provider_id) = provider_id else {
         return;
     };
-    // Only do this for auth changes that plausibly wrote an env file. OAuth
-    // logins do not touch API-key env files, and process-env-preseeded auth
-    // means the env var itself is the intended source of truth.
+    // Jcode device approval writes an account key file, unlike OAuth token
+    // stores. Process-env-preseeded auth must still keep its explicit override.
     let explicit_env_file_login = match request.auth.as_ref() {
         Some(auth) => {
             matches!(
@@ -126,8 +125,11 @@ pub(super) fn sync_process_env_from_saved_credentials(
                 auth.auth_method,
                 Some(crate::protocol::AuthMethod::ProcessEnvPreseeded)
                     | Some(crate::protocol::AuthMethod::OAuthBrowser)
-                    | Some(crate::protocol::AuthMethod::DeviceCode)
-            )
+            ) && (provider_id == "jcode"
+                || !matches!(
+                    auth.auth_method,
+                    Some(crate::protocol::AuthMethod::DeviceCode)
+                ))
         }
         // Legacy hint-only notifications carry no source metadata; syncing is
         // still the safe default because it only runs when the file has a
@@ -144,6 +146,12 @@ pub(super) fn sync_process_env_from_saved_credentials(
         else {
             continue;
         };
+        if provider_id == "jcode" && env_key == crate::subscription_catalog::JCODE_API_KEY_ENV {
+            // The daemon receives login notifications from another process.
+            // Follow the account file, just as the client that saved it does.
+            crate::env::remove_var(&env_key);
+            continue;
+        }
         let env_value = match jcode_env::var(&env_key) {
             Ok(value) => Some(value),
             Err(std::env::VarError::NotPresent) => None,

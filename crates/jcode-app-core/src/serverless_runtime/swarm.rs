@@ -40,6 +40,7 @@ struct WorkerActivity {
 
 #[derive(Default)]
 struct State {
+    moving: bool,
     saved: Snapshot,
     active: HashMap<String, CancellationToken>,
     // Room-scoped display data, independent of the coordinator's connection.
@@ -88,6 +89,48 @@ impl Hub {
         };
         let state = room.state.lock().unwrap_or_else(|e| e.into_inner());
         state.active.is_empty() && state.saved.waits.is_empty()
+    }
+
+    /// A worker could become dispatchable during an async workspace check.
+    /// Serialize the commitment with dispatch, worker completion, and input.
+    /// The old scheduler must never assign a lane after a successful yield.
+    pub(super) fn at_checkpoint(
+        &self,
+        scoped: &str,
+        queue: &SoftInterruptQueue,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        use jcode_serverless::gateway::{handoff::deferred, upgrade::Stage};
+        let room = self
+            .rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(scoped)
+            .and_then(Weak::upgrade);
+        let Some(room) = room else {
+            return deferred(Stage::WaitingForTasks);
+        };
+        let Ok(_spawn) = room.spawn_lock.try_lock() else {
+            return deferred(Stage::WaitingForTasks);
+        };
+        let Ok(mut state) = room.state.lock() else {
+            return false;
+        };
+        if state.moving
+            || !state.attached(scoped, queue)
+            || !state.active.is_empty()
+            || !state.saved.waits.is_empty()
+        {
+            return deferred(Stage::WaitingForTasks);
+        }
+        let Ok(pending) = queue.try_lock() else {
+            return deferred(Stage::WaitingForInput);
+        };
+        if !pending.is_empty() {
+            return deferred(Stage::WaitingForInput);
+        }
+        state.moving = commit();
+        state.moving
     }
 
     fn room(&self, ctx: &TenantContext, session: &str) -> Result<Arc<Room>> {
@@ -240,7 +283,7 @@ fn worker_name(member: &AgentInfo) -> String {
     }
 }
 
-fn deliver(queue: &SoftInterruptQueue, content: String) {
+pub(super) fn deliver(queue: &SoftInterruptQueue, content: String) {
     queue
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -269,6 +312,7 @@ impl Room {
                 }
                 self.detach(&mut state, &previous)?;
             }
+            state.moving = false;
             for notice in &state.saved.notices {
                 deliver(&queue, notice.clone())
             }
@@ -374,6 +418,7 @@ impl Room {
 }
 
 struct Coordinator {
+    todo_events: Arc<todo_events::Listeners>,
     ctx: TenantContext,
     provider: Arc<dyn Provider>,
     tool_scope: Option<Arc<jcode_serverless::gateway::ToolScope>>,
@@ -494,21 +539,39 @@ impl Tool for HostedTodo {
         let mut schema = self.1.parameters_schema();
         // Gateway room wait IDs are not process-backed or daemon-local tasks.
         let fields = &mut schema["properties"]["add"]["items"]["properties"];
-        fields["waiting_on"]["description"] = "Pause on this session's background task IDs only. Hosted swarm wait IDs are not task IDs. null clears.".into();
-        fields["requires_user_auth"]["description"] = "Pause only for user authentication you cannot complete. Approvals, decisions, retries and waits on other agents do not qualify. null clears.".into();
+        let coordinator = self.0.upgrade().is_some_and(|e| e.launch.is_some());
+        fields["waiting_on"]["description"] = if coordinator {
+            "Resume on this session's background task IDs for up to 1h. No swarm IDs. null clears."
+        } else {
+            "This session's background task IDs only. No swarm IDs or auto-resume. null clears."
+        }
+        .into();
         schema
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let endpoint = self.0.upgrade().context("todo turn ended")?;
         let _guard = endpoint.room.spawn_lock.lock().await;
         endpoint.check(&ctx.session_id, false)?;
-        let result = self.1.execute(input, ctx).await?;
+        let result = endpoint
+            .with_todo_events(self.1.execute(input, ctx))
+            .await?;
         endpoint.room.rescan.send_replace(());
         Ok(result)
     }
 }
 
 impl Endpoint {
+    pub(super) async fn with_todo_events<F: std::future::Future>(&self, work: F) -> F::Output {
+        match &self.launch {
+            Some(root) => {
+                todo_events::CURRENT
+                    .scope(root.todo_events.clone(), work)
+                    .await
+            }
+            None => work.await,
+        }
+    }
+
     fn coordinator(
         room: Arc<Room>,
         ctx: TenantContext,
@@ -520,6 +583,7 @@ impl Endpoint {
             caller: room.root.clone(),
             room,
             launch: Some(Coordinator {
+                todo_events: Arc::default(),
                 ctx,
                 provider,
                 tool_scope: None,
@@ -530,9 +594,11 @@ impl Endpoint {
     }
 
     fn current_coordinator(&self, state: &State) -> bool {
-        self.launch
-            .as_ref()
-            .is_some_and(|coordinator| state.attached(&self.room.root, &coordinator.queue))
+        !state.moving
+            && self
+                .launch
+                .as_ref()
+                .is_some_and(|coordinator| state.attached(&self.room.root, &coordinator.queue))
     }
 
     pub(super) fn active_workers_for_root(&self) -> Option<usize> {

@@ -24,6 +24,7 @@ use crate::tui::app::remote::input_dispatch::restore_pending_startup_prompt_echo
 use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
+use jcode_core::provider_block::ProviderBlock;
 
 #[path = "release_comparison.rs"]
 mod release_comparison;
@@ -60,8 +61,10 @@ mod history_dedup_tests;
 mod hosted_reopen_tests;
 
 mod hosted;
+mod stream_state;
 pub(super) use hosted::{hold_for_hosted_receipt, hosted_viewer, take_hosted_refresh};
 use hosted::{hold_unknown_hosted_send, hosted_notice, show_unknown_turn, synced_hosted_session};
+use stream_state::begin_followup_wait;
 
 fn handle_server_event_inner(
     app: &mut App,
@@ -457,7 +460,7 @@ fn handle_server_event_inner(
                 ephemeral_chars,
                 ephemeral_message_count,
             });
-            false
+            begin_followup_wait(app)
         }
         ServerEvent::ConnectionType { connection, cache } => {
             app.note_cache_connection(&connection, cache);
@@ -513,54 +516,9 @@ fn handle_server_event_inner(
             eager_stream_redraw
         }
         ServerEvent::ServiceTierReported { requested, tier } => {
-            // `auto` is an unresolved routing policy, not the tier ultimately
-            // used for a response. It can precede a resolved `default` report
-            // on every request. Do not turn that into a mismatch, replace a
-            // resolved report, or consume an explicit confirmation request.
-            if tier == "auto" {
-                return false;
-            }
-            if !app.cost.remote_call.closed {
-                app.cost.remote_call.tier = Some(tier.clone());
-                if app.cost.remote_call.prior_total.is_some() {
-                    app.reprice_remote_call();
-                }
-            }
-            // An older in-flight response must not confirm a newly requested tier.
-            if app_mod::service_tier_display_label(requested.as_deref().unwrap_or("default"))
-                != app_mod::service_tier_display_label(
-                    app.remote_service_tier.as_deref().unwrap_or("default"),
-                )
-            {
-                return false;
-            }
-            let report = (requested.clone(), tier.clone());
-            let pending = std::mem::take(&mut app.remote_service_tier_confirmation_pending);
-            if app.remote_reported_service_tier.as_ref() == Some(&report) && !pending {
-                return false;
-            }
-            app.remote_reported_service_tier = Some(report);
-            let requested_label = requested.as_deref().unwrap_or("default");
-            let matches = requested_label == tier
-                || (matches!(requested_label, "priority" | "fast")
-                    && matches!(tier.as_str(), "priority" | "fast"))
-                || (matches!(requested_label, "off" | "auto" | "default")
-                    && matches!(tier.as_str(), "default" | "standard"));
-            // Keep the badge current on every report, but only interrupt the
-            // transcript when confirming an explicit speed change.
-            if pending {
-                let message = if matches {
-                    format!("Provider reports service tier: {tier}.")
-                } else {
-                    format!(
-                        "Requested {requested_label}, but provider reports {tier}. Requested speed is not confirmed."
-                    )
-                };
-                app.push_display_message(DisplayMessage::system(message.clone()));
-                app.set_status_notice(message);
-            }
-            true
+            stream_state::reported_tier(app, requested, tier)
         }
+
         ServerEvent::TextDone => false,
         ServerEvent::MessageEnd { stop_reason } => {
             // Some providers send their final counters *after* MessageEnd.
@@ -718,6 +676,21 @@ fn handle_server_event_inner(
             }
             auto_poked
         }
+        ServerEvent::TurnStopped {
+            reason:
+                crate::protocol::TurnStopReason::ProviderGuardrail
+                | crate::protocol::TurnStopReason::Failure,
+            provider_stop_reason,
+            message,
+        } if let Some(block) =
+            ProviderBlock::from_stop(provider_stop_reason.as_deref(), &message) =>
+        {
+            // This is a projection, not a new failure or reroute. The following
+            // Error/Done still owns the turn's state and recovery decisions.
+            app.commit_pending_streaming_assistant_message();
+            app.push_provider_guardrail(block, &message);
+            true
+        }
         ServerEvent::ProviderGuardrail {
             stop_reason,
             message,
@@ -726,18 +699,20 @@ fn handle_server_event_inner(
                 "PROVIDER_GUARDRAIL_EVENT session={:?} stop_reason={:?}",
                 app.remote_session_id, stop_reason
             ));
-            let label = stop_reason
-                .as_deref()
-                .filter(|r| !r.trim().is_empty())
-                .unwrap_or("guardrail");
-            // Mark the turn so the Done handler can count consecutive
-            // guardrail stops and stop auto-poke/overnight loops that would
-            // otherwise re-send the refused request forever.
+            // Keep the existing loop breaker for *all* guardrail events. A
+            // server can also use this event for an empty stream, which must
+            // not get a content warning or a refusal-specific reroute offer.
             app.turn_guardrail_stopped = true;
-            // Plain text prefix: U+1F6E1 shield renders poorly in some
-            // terminals (kitty shows a narrow monochrome glyph).
-            app.push_display_message(DisplayMessage::system(format!("[guardrail] {}", message)));
-            app.set_status_notice(format!("Provider guardrail: {}", label));
+            let Some(block) = ProviderBlock::from_stop(stop_reason.as_deref(), &message) else {
+                app.push_display_message(DisplayMessage::system(message));
+                app.set_status_notice("Provider response stopped");
+                return true;
+            };
+            // Done still owns turn cleanup. Commit any partial answer first
+            // so it doesn't appear below the notice when Done arrives.
+            app.commit_pending_streaming_assistant_message();
+            app.push_provider_guardrail(block, &message);
+            app.set_status_notice(ProviderBlock::TITLE);
             // Guardrail refusals are model-side policy stops: retrying the
             // same model usually refuses again, but a stronger model often
             // handles the same legitimate request. Offer a one-keypress
@@ -1115,7 +1090,10 @@ fn handle_server_event_inner(
             }
             if policy_stop {
                 app.stop_turn_resend();
-                app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
+                app.set_status_notice(format!(
+                    "{}: auto-poke stopped for this turn",
+                    ProviderBlock::TITLE
+                ));
                 return false;
             }
             if request_rejection.is_some() {
@@ -3058,6 +3036,7 @@ fn handle_server_event_inner(
             // The daemon emits one progress notification per dispatched
             // follow-up, not a Done/TurnStarted pair. A skipped poke, worker
             // message or sync-wait notice is not a turn boundary.
+            let mut redraw = false;
             if from_session == "runtime"
                 && from_name.as_deref() == Some("daemon continuation")
                 && matches!(&notification_type, crate::protocol::NotificationType::Message {
@@ -3065,6 +3044,7 @@ fn handle_server_event_inner(
                 } if scope == "runtime")
             {
                 app.note_daemon_poke();
+                redraw = begin_followup_wait(app);
             }
             let sender = from_name
                 .clone()
@@ -3267,7 +3247,7 @@ fn handle_server_event_inner(
                 &presentation.message,
             );
             app.set_status_notice(presentation.status_notice);
-            false
+            redraw
         }
         ServerEvent::Transcript { text, mode } => {
             apply_transcript_event(app, text, mode);

@@ -1045,7 +1045,20 @@ impl Agent {
                         stop_reason
                     ));
                     if print_output {
-                        println!("\n[provider guardrail] {}", notice);
+                        use std::io::IsTerminal;
+                        let terminal = std::io::stdout().is_terminal();
+                        if let Some(block) = crate::output_style::terminal_provider_block(
+                            stop_reason.as_deref(),
+                            &notice,
+                            terminal,
+                        ) {
+                            println!("\n{block}");
+                        } else if terminal {
+                            // An ordinary empty response is not a refusal.
+                            println!("\n{notice}");
+                        } else {
+                            println!("\n[provider guardrail] {notice}");
+                        }
                     }
                     if text_content.trim().is_empty() {
                         text_content = format!("[provider guardrail] {}", notice);
@@ -1079,7 +1092,7 @@ impl Agent {
             let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
-            for (index, tc) in tool_calls.into_iter().enumerate() {
+            for (index, tc) in tool_calls.iter().enumerate() {
                 if self.is_graceful_shutdown() {
                     self.checkpoint_stopped_tools()?;
                     break 'turn_loop;
@@ -1090,7 +1103,7 @@ impl Agent {
                     self.add_message(
                         Role::User,
                         vec![ContentBlock::ToolResult {
-                            tool_use_id: tc.id,
+                            tool_use_id: tc.id.clone(),
                             content: "[Skipped: user interrupted]".into(),
                             is_error: Some(true),
                         }],
@@ -1123,7 +1136,7 @@ impl Agent {
                     self.add_message(
                         Role::User,
                         vec![ContentBlock::ToolResult {
-                            tool_use_id: tc.id,
+                            tool_use_id: tc.id.clone(),
                             content: error_msg,
                             is_error: Some(true),
                         }],
@@ -1222,7 +1235,7 @@ impl Agent {
                             println!("{}", preview.lines().next().unwrap_or("(done)"));
                         }
 
-                        let blocks = tool_output_to_content_blocks(tc.id, output);
+                        let blocks = tool_output_to_content_blocks(tc.id.clone(), output);
                         self.add_message_with_duration(
                             Role::User,
                             blocks,
@@ -1257,11 +1270,11 @@ impl Agent {
                             blocks,
                             Some(tool_elapsed.as_millis() as u64),
                         );
-                        if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
-                            self.checkpoint_stopped_tools()?;
-                            return Err(e);
-                        }
                         tool_results_dirty = true;
+                        if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                            self.finish_uncertain_round(e, &tool_calls[index + 1..], None)?;
+                            break;
+                        }
                     }
                 }
             }

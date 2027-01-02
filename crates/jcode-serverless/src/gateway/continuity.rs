@@ -6,15 +6,17 @@ use super::{TurnCheckpoint, turns::StoredTranscript, valid_session_id};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+pub(super) mod inbox;
 mod observe;
 pub(super) mod phone;
+pub(super) mod receipts;
 mod submit;
-pub(super) use submit::{admit, message};
+pub(super) use submit::{Base, admit, message};
 #[cfg(test)]
 mod tests;
-pub(super) use observe::{Viewer, observe};
+pub(super) use observe::{Viewer, lease_held, observe};
 
-const MAX_COMMITS: usize = 32;
+const LEGACY_WINDOW: usize = 32;
 // Independent of the visible commit tail. Even failed turns and turns that
 // never returned a receipt can have side effects. Keep the last 64 UUIDs.
 const MAX_ATTEMPTS: usize = 64;
@@ -90,27 +92,28 @@ pub(super) fn record(saved: &mut StoredTranscript, cp: &TurnCheckpoint, mobile: 
     };
     let commits = &mut saved.native_commits;
     if commits.len() > saved.turns.len()
-        || commits.len() > MAX_COMMITS
         || commits
             .last()
             .is_some_and(|c| Some(&c.turn_id) != saved.last_turn_id.as_ref())
     {
         commits.clear();
     }
-    if commits.len() == MAX_COMMITS {
-        commits.remove(0);
-    }
     commits.push(Commit {
         turn_id: seal.turn_id,
         mobile,
     });
+    // Never evict the desktop boundary (or an already synced phone turn)
+    // while more phone replies are arriving. Once a desktop commits, older
+    // anchors can no longer advance across it. Keep the legacy tail as well.
+    if commits.len() > LEGACY_WINDOW
+        && let Some(desktop) = commits.iter().rposition(|c| !c.mobile)
+    {
+        commits.drain(..desktop.min(commits.len() - LEGACY_WINDOW));
+    }
 }
 
 fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<TurnCheckpoint>> {
-    ensure!(
-        native_id(id) || super::valid_mobile_id(id),
-        "invalid session"
-    );
+    ensure!(valid_session_id(id), "invalid session");
     let Some(raw) = ctx
         .store()
         .read_optional(format!("sessions/{id}.checkpoint.json"))?
@@ -135,14 +138,18 @@ pub(super) fn prepare_attempt(
     token: &str,
     resume: bool,
 ) -> Result<(Option<TurnCheckpoint>, Vec<String>)> {
-    // Legacy opaque session keys do not participate in chat continuity.
-    if !native_id(id) && !super::valid_mobile_id(id) {
+    // Opaque worker sessions do not gain chat continuity, but a matching
+    // device grant with a turn UUID still needs a durable duplicate fence.
+    let worker = ctx.grant_provider.as_deref() == Some("worker") && uuid(token);
+    if !worker && !native_id(id) && !super::valid_mobile_id(id) {
         return Ok((None, Vec::new()));
     }
-    let mut previous = checkpoint(ctx, id)?;
+    let previous = checkpoint(ctx, id)?;
     let mut ids = Vec::new();
-    if let Some(cp) = previous.as_mut() {
-        ids = std::mem::take(&mut cp.recent_attempt_ids);
+    if let Some(cp) = previous.as_ref() {
+        // Admission must still be able to check the latest attempted ID
+        // on the *old* checkpoint, before appending this request's ID.
+        ids.clone_from(&cp.recent_attempt_ids);
         ensure!(
             ids.len() <= MAX_ATTEMPTS && ids.iter().all(|id| uuid(id)),
             "invalid attempt history"
@@ -200,12 +207,13 @@ fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
     };
     let mut unique = std::collections::HashSet::new();
     ensure!(
-        commits.len() <= MAX_COMMITS
-            && commits.len() <= saved.turns.len()
+        commits.len() <= saved.turns.len()
+            && (commits.len() <= LEGACY_WINDOW || commits[1..].iter().all(|c| c.mobile))
             && saved.last_turn_id.as_ref() == Some(&last.turn_id)
-            && commits
-                .iter()
-                .all(|c| uuid(&c.turn_id) && unique.insert(&c.turn_id)),
+            && commits.iter().all(|c| {
+                c.turn_id.len() == 36
+                    && uuid::Uuid::parse_str(&c.turn_id).is_ok_and(|id| unique.insert(id))
+            }),
         "invalid receipt chain"
     );
     Ok(Some(&last.turn_id))
@@ -262,16 +270,57 @@ fn blocked(
         Outcome::Committed if Some(seal.turn_id.as_str()) == revision => (),
         _ => return Some("interrupted"),
     }
-    if !matches!(cp.provider.as_str(), "openai" | "anthropic")
-        || cp.context.as_ref().is_some_and(|c| {
+    if !phone_provider(cp) || saved.context.as_ref().is_none_or(|c| c.history.is_empty()) {
+        return Some("unsupported");
+    }
+    None
+}
+
+fn phone_provider(cp: &TurnCheckpoint) -> bool {
+    matches!(cp.provider.as_str(), "openai" | "anthropic")
+        && !cp.context.as_ref().is_some_and(|c| {
             c.inference_binding.is_some()
                 || c.worker_owns_loop
                 || c.worker_handles_tools
                 || c.jarvis.is_some()
         })
-        || saved.context.as_ref().is_none_or(|c| c.history.is_empty())
-    {
-        return Some("unsupported");
+}
+
+/// A stopped attempt can be the precondition for *new input*, never the
+/// history revision, a retry or an acknowledgement of a tool's effects.
+/// The observer excludes live owners and handoffs. Admission repeats this
+/// under the exclusive lease, after checking the handoff and replay fences.
+fn stopped_attempt<'a>(cp: &'a TurnCheckpoint, saved: &StoredTranscript) -> Option<&'a str> {
+    if !phone_provider(cp) || cp.pending_dispatch.is_some() || cp.grant_provider.is_some() {
+        return None;
     }
-    None
+    let turn = if cp.in_flight {
+        observe::review_candidate(cp)?
+    } else {
+        let seal = cp.continuity.as_ref()?;
+        if cp.pending_turn_id.is_some()
+            || !matches!(seal.outcome, Outcome::Failed | Outcome::UnknownOutcome)
+        {
+            return None;
+        }
+        &seal.turn_id
+    };
+    // A first attempt may have failed before there was any commit. Never
+    // confuse an incomplete or unanchored existing transcript with that case.
+    let history = if saved.turns.is_empty() {
+        saved.last_turn_id.is_none() && saved.context.is_none()
+    } else {
+        !saved.native_commits.is_empty()
+            && saved
+                .context
+                .as_ref()
+                .is_some_and(|c| !c.history.is_empty())
+    };
+    (history
+        && uuid(turn)
+        && !saved
+            .native_commits
+            .iter()
+            .any(|c| c.turn_id.eq_ignore_ascii_case(turn)))
+    .then_some(turn)
 }

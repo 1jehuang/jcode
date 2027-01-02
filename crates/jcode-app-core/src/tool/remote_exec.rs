@@ -3,7 +3,8 @@
 //! telemetry, context guard) stays where it is.
 //!
 //! The runtime sets `JCODE_EXEC_WORKER` to a shell command whose stdin/stdout
-//! speak the newline-delimited JSON protocol below. The command is the whole
+//! start with newline-delimited JSON. A managed sandbox can negotiate Form on
+//! its private probe, reverse workers on HTTP 101. The command is the whole
 //! transport contract, so the same runtime can target a local process
 //! (`jcode server exec-worker`), a container (`docker exec -i box jcode server
 //! exec-worker`), an SSH host, or a serverless sandbox behind a relay.
@@ -27,6 +28,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(test)]
+pub(crate) mod benchmark;
 mod receipt_images;
 pub(crate) use receipt_images::ReceiptImages;
 
@@ -117,98 +120,17 @@ fn worker_required(session_id: &str) -> bool {
         .contains(session_id)
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Frame {
-    Call {
-        id: u64,
-        name: String,
-        input: Value,
-        session_id: String,
-        message_id: String,
-        tool_call_id: String,
-        working_dir: Option<PathBuf>,
-        /// Total execution limit in ms. Only the gateway may request this
-        /// on a stream offering `bash.terminal.v1`, never the tool input.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bash_terminal_v1: Option<u64>,
-    },
-    Infer {
-        id: u64,
-        binding: String,
-        messages: Vec<crate::message::Message>,
-        tools: Vec<crate::message::ToolDefinition>,
-        system: String,
-        /// The worker acknowledges support by using InferCallback, never a
-        /// generic event that a legacy runtime might execute without a reply.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        callback_v1: Option<inference::Mode>,
-    },
-    InferCallback {
-        id: u64,
-        request_id: String,
-        tool_name: String,
-        input: Value,
-    },
-    InferReceipt {
-        id: u64,
-        request_id: String,
-        content: String,
-        is_error: bool,
-    },
-    InferEvent {
-        id: u64,
-        event: Box<crate::message::StreamEvent>,
-        /// Token counter layout only, never an account, provider or price.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        input_includes_cache: Option<bool>,
-    },
-    InferEnd {
-        id: u64,
-        error: Option<String>,
-    },
-    Cancel {
-        id: u64,
-    },
-    ProbeEnv {
-        id: u64,
-        working_dir: Option<PathBuf>,
-        // Older probe-capable peers ignore this field and send normal EnvInfo.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        health_only: bool,
-    },
-    EnvInfo {
-        id: u64,
-        info: WorkerEnvInfo,
-    },
-    RunHook {
-        id: u64,
-        command: String,
-        stdin_json: String,
-        working_dir: Option<PathBuf>,
-        timeout_ms: u64,
-    },
-    HookResult {
-        id: u64,
-        outcome: RemoteHookOutcome,
-    },
-    OutputChunk {
-        id: u64,
-        stream: String,
-        data: String,
-    },
-    Result {
-        id: u64,
-        output: String,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default)]
-        metadata: Option<Value>,
-        #[serde(default)]
-        images: Vec<WireImage>,
-        #[serde(default)]
-        error: Option<String>,
-    },
+mod frame;
+use frame::Frame;
+
+impl Frame {
+    // Owner Bash produces exactly this metadata after waiting for exit.
+    // Never recover a partial result, handoff or apparent success by text.
+    fn completed_owner_bash(&self) -> bool {
+        matches!(self, Self::Result { metadata: Some(Value::Object(m)), images, error: None, .. }
+            if images.is_empty() && m.len() == 1 && m.get("exit_code").is_some_and(|v|
+                v.is_null() || v.as_i64().is_some_and(|code| i32::try_from(code).is_ok())))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -337,7 +259,14 @@ where
     let name = announced
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let (client, disconnected) = spawn_client_io(reader, writer, None, announced, client_env);
+    let (client, disconnected) = spawn_client_io(
+        BufReader::new(reader),
+        writer,
+        None,
+        announced,
+        client_env,
+        Wire::negotiated(capabilities.form_v1),
+    );
     client.configure(capabilities);
     let config = SessionWorkerConfig {
         command: String::new(),
@@ -593,6 +522,9 @@ pub(crate) fn refresh_activity(session: &str) {
 #[path = "remote_exec/environments.rs"]
 mod environments;
 pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_for_env};
+mod resources;
+mod status;
+pub(crate) use status::environment_status;
 
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
@@ -671,12 +603,17 @@ pub fn has_remote_worker(session_id: &str) -> bool {
 
 mod transport;
 use transport::{Client, spawn_client_io};
+mod wire;
+use wire::Wire;
 mod inference;
+mod inference_jobs;
+mod inference_reader;
 pub(crate) use inference::{Callbacks, infer};
+pub(crate) use inference_jobs::InferenceJobs;
 mod video;
 pub(crate) use video::RemoteVideoReader;
 mod speech;
-pub(crate) use speech::register_speech;
+pub(crate) use speech::{register_mobile_speech, register_speech};
 
 /// Model context and attachments belong to the submitting reverse worker.
 /// Never follow the active workspace, a swarm alias or a command worker.
@@ -844,7 +781,14 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let (client, _) = spawn_client_io(stdout, stdin, Some(child), None, None);
+    let (client, _) = spawn_client_io(
+        BufReader::new(stdout),
+        stdin,
+        Some(child),
+        None,
+        None,
+        Wire::Json,
+    );
     pool.insert(pool_key.to_owned(), Arc::clone(&client));
     Ok((client, config.working_dir))
 }
@@ -916,7 +860,7 @@ async fn receive_watched(
     } else {
         OTHER_TOOL_REPLY_TIMEOUT
     };
-    let frame = request.recv(limit).await.map_err(|err| {
+    let frame = request.recv_tool(limit).await.map_err(|err| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {
@@ -1023,6 +967,7 @@ pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: configured_dir.or(working_dir),
         health_only: false,
+        wire_form_v1: false,
     })?;
     let Frame::EnvInfo { info, .. } = request.recv(std::time::Duration::from_secs(15)).await?
     else {
@@ -1088,9 +1033,9 @@ pub(super) use worker::RequestGroup;
 #[cfg(target_os = "linux")]
 pub use worker::laptop;
 #[cfg(test)]
-pub(crate) use worker::serve_test_share;
-#[cfg(test)]
 use worker::*;
+#[cfg(test)]
+pub(crate) use worker::{TestOwner, serve_test_share};
 pub(crate) use worker::{WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,

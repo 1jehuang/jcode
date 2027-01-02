@@ -499,10 +499,6 @@ pub fn is_enabled() -> bool {
 
 /// Pollers need two flags from the same current read, not an owned copy of
 /// every session's upload progress in every per-run server.
-pub(crate) fn phone_messages_enabled() -> bool {
-    phone_messages_generation().is_some()
-}
-
 pub(crate) fn phone_messages_generation() -> Option<u64> {
     let state = load_state_snapshot();
     (state.enabled && !state.phone_messages_off).then_some(state.generation)

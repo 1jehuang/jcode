@@ -5,14 +5,18 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
+mod native_inbox;
 mod phone;
 mod tool_history;
+mod web_search;
 
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
 const SECOND: &str = "a57c7591-f4e0-45ab-bc30-1c5af41f2092";
 const THIRD: &str = "0d360dbe-10c3-4cdd-9904-38a3852a935c";
 const POST: &str = "/v1/mobile/native-turn";
+
+mod long_gap;
 
 #[cfg(target_os = "linux")]
 mod phone_owner;
@@ -39,6 +43,7 @@ impl Fixture {
         let (entered, release) = (started.clone(), finish.clone());
         let handlers = GatewayHandlers {
             admin_token: Some(SecretString::new("drain-test")),
+            inbox_check: Some(|account, session| Ok(account == "owner" && session == ID)),
             mobile_models: Some(|_| vec![]),
             account_verifier: Some(Arc::new(|token| {
                 Box::pin(async move {
@@ -205,6 +210,9 @@ impl Fixture {
                             jcode_tool_types::UnknownToolOutcome::new("lost receipt"),
                         ));
                     }
+                    if request.prompt == "fail" {
+                        anyhow::bail!("ordinary failure");
+                    }
                     if request.prompt == "lost-inference" {
                         return Err(anyhow::anyhow!("execution worker disconnected")
                             .context("hosted turn outcome unknown: inference worker disconnected or silent")
@@ -230,6 +238,9 @@ impl Fixture {
                         ensure!(context.history[4]["content"][0]["text"] == "local addition");
                     }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
+                    if request.prompt == "search" {
+                        web_search::search(&mut context.history, entered, release).await;
+                    }
                     if request.prompt == "failed-check" {
                         context.history.push(json!({"role":"assistant", "content":[
                             {"type":"tool_use", "id":"x", "name":"edit", "input":{"intent":"Check file"}}
@@ -303,6 +314,12 @@ impl Fixture {
             .json(&json!({"provider":"anthropic", "prompt":prompt, "context":{
                 "system":"desktop-private-policy", "submitting_client_env":"laptop", "tool_scope":{"only":[]}}}))
     }
+    fn fresh(&self, turn: &str, after: &str, revision: Option<&str>) -> RequestBuilder {
+        self.phone(turn, FIRST).json(&json!({
+            "session_id":ID, "revision":revision, "after_turn_id":after,
+            "content":if revision.is_some() {"phone"} else {"new question"}
+        }))
+    }
     async fn wait_for(&self, state: &str) -> Result<Value> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -318,6 +335,116 @@ impl Fixture {
         })
         .await?
     }
+}
+
+#[tokio::test]
+async fn abandoned_desktop_attempt_requires_review_and_never_replays() -> Result<()> {
+    let f = Fixture::start().await?;
+    let root = f._root.path().join("tenants/owner");
+    let path = root.join(format!("sessions/{ID}.checkpoint.json"));
+    let lock = root.join(format!("handoffs/{ID}.lock"));
+    let handoff = root.join(format!("handoffs/{ID}.json"));
+    let view = || async {
+        f.read(ID)
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    // A first native request with no final result and no boot authorization.
+    assert_eq!(f.desktop(FIRST, "lost").send().await?.status(), 409);
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp.as_object_mut().unwrap().remove("continuity");
+    cp["unfinished"] = json!(true);
+    cp["pending_turn_id"] = json!(FIRST);
+    let write = |value: &Value| std::fs::write(&path, value.to_string());
+    write(&cp)?;
+    let owner = std::fs::File::open(&lock)?;
+    owner.try_lock()?;
+    assert_eq!(view().await?["active_turn_id"], FIRST);
+    assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 409);
+    owner.unlock()?;
+    std::fs::write(&handoff, b"{}")?;
+    assert_eq!(view().await?["reason"], "handoff");
+    assert!(f.wait_for("blocked").await?.get("after_turn_id").is_none());
+    std::fs::remove_file(&handoff)?;
+    for (key, value) in [
+        ("pending_dispatch", json!(SECOND)),
+        ("grant_provider", json!("anthropic")),
+        ("recent_attempt_ids", json!([])),
+        ("recent_attempt_ids", json!([FIRST, SECOND])),
+        ("provider", json!("worker")),
+        (
+            "continuity",
+            json!({"turn_id":SECOND,"outcome":"executing"}),
+        ),
+    ] {
+        let mut unsafe_cp = cp.clone();
+        unsafe_cp[key] = value;
+        write(&unsafe_cp)?;
+        let body = view().await?;
+        assert_eq!(body["reason"], "interrupted", "{key}");
+        assert!(body.get("failed_turn_id").is_none());
+        assert!(f.wait_for("blocked").await?.get("after_turn_id").is_none());
+        assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 409);
+    }
+    // Both native formats occur in production. An execution seal has
+    // already consumed the queue slot; neither form is a result.
+    let mut sealed = cp.clone();
+    sealed.as_object_mut().unwrap().remove("pending_turn_id");
+    sealed["continuity"] = json!({"turn_id":FIRST,"outcome":"executing"});
+    for record in [cp, sealed] {
+        write(&record)?;
+        for _ in 0..2 {
+            let body = view().await?;
+            assert_eq!(body["state"], "blocked");
+            assert_eq!(body["reason"], "unknown_outcome");
+            assert_eq!(body["failed_turn_id"], FIRST);
+            assert_eq!(body["committed"], json!([]));
+        }
+        let phone = f.wait_for("blocked").await?;
+        assert_eq!(phone["reason"], "interrupted");
+        assert_eq!(phone["after_turn_id"], FIRST);
+        assert_eq!(std::fs::read_to_string(&path)?, record.to_string());
+        assert_eq!(f.desktop(FIRST, "duplicate").send().await?.status(), 409);
+    }
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.fresh(SECOND, FIRST, None).send().await?.status(), 202);
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(ready["history"]["messages"][0]["content"], "new question");
+    assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_committed_answer_beats_an_unfinished_checkpoint_after_crash() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.desktop(FIRST, "hello").send().await?.status(), 200);
+    let path = f
+        ._root
+        .path()
+        .join(format!("tenants/owner/sessions/{ID}.checkpoint.json"));
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp["unfinished"] = json!(true);
+    cp["continuity"]["outcome"] = json!("executing");
+    std::fs::write(&path, cp.to_string())?;
+    let view: Value = f
+        .read(ID)
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(view["revision"], FIRST);
+    assert_eq!(view["committed"][0]["turn_id"], FIRST);
+    assert!(view.get("failed_turn_id").is_none());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
 }
 
 #[tokio::test]
@@ -429,6 +556,60 @@ async fn scope_and_missing_receipt_never_promote_an_older_success() -> Result<()
     assert_eq!(data["revision"], FIRST);
     assert!(data.get("history").is_none());
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_phone_input_is_not_a_retry_of_a_stopped_turn() -> Result<()> {
+    for prompt in ["lost", "lost-inference", "fail"] {
+        let f = Fixture::start().await?;
+        f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+        assert!(
+            !f.desktop(SECOND, prompt)
+                .send()
+                .await?
+                .status()
+                .is_success()
+        );
+        let stopped = f.wait_for("blocked").await?;
+        assert_eq!(stopped["revision"], FIRST);
+        assert_eq!(stopped["after_turn_id"], SECOND);
+        assert_eq!(stopped["failed_turn_id"], SECOND);
+        assert_eq!(
+            f.fresh(SECOND, SECOND, Some(FIRST)).send().await?.status(),
+            409
+        );
+        assert_eq!(
+            f.fresh(THIRD, FIRST, Some(FIRST)).send().await?.status(),
+            409
+        );
+        assert_eq!(f.fresh(THIRD, SECOND, None).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            f.fresh(THIRD, SECOND, Some(FIRST)).send().await?.status(),
+            202
+        );
+        let ready = f.wait_for("ready").await?;
+        assert_eq!(ready["revision"], THIRD);
+        assert!(ready.get("after_turn_id").is_none());
+        assert_eq!(ready["history"]["messages"][2]["content"], "phone");
+        assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+        assert_eq!(f.desktop(SECOND, prompt).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_stopped_attempt_invalidates_a_fresh_send_with_the_same_parent() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.desktop(FIRST, "lost").send().await?.status(), 409);
+    assert_eq!(f.wait_for("blocked").await?["after_turn_id"], FIRST);
+    assert_eq!(f.desktop(SECOND, "lost").send().await?.status(), 409);
+    assert_eq!(f.fresh(THIRD, FIRST, None).send().await?.status(), 409);
+    assert_eq!(f.fresh(THIRD, SECOND, None).send().await?.status(), 202);
+    assert_eq!(f.wait_for("ready").await?["revision"], THIRD);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
     Ok(())
 }
 

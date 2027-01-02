@@ -1427,10 +1427,10 @@ impl App {
             self.consecutive_guardrail_stops, cleared, had_overnight
         ));
         self.push_display_message(DisplayMessage::system(format!(
-            "🛑 The provider refused {} turns in a row, so we stopped poking. The same request will keep getting refused. Rephrase or narrow the task, then /poke to resume.",
+            "🛑 The provider stopped {} turns in a row, so we stopped poking. If it refused the request, review the content before using /poke to resume.",
             self.consecutive_guardrail_stops
         )));
-        self.set_status_notice("Poke stopped: provider guardrail");
+        self.set_status_notice("Poke stopped: repeated provider stops");
     }
 
     /// Turn-end entry point for automatic continuations. Applies the
@@ -1458,7 +1458,7 @@ impl App {
         if self.guardrail_stops_exhausted_at_turn_end() {
             self.stop_timed_loop();
             if !self.auto_poke_incomplete_todos && self.overnight_auto_poke.is_none() {
-                self.show_local_poke_skip("the provider repeatedly refused the request");
+                self.show_local_poke_skip("the provider repeatedly stopped the turn");
             }
             self.stop_auto_continuation_after_guardrail();
             return false;

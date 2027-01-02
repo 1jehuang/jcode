@@ -11,9 +11,11 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "jcode-sl-";
-// Keep active windows on their original relay. New launches should not
-// silently inherit the serial connection setup of a long-lived v3 process.
-const CURRENT: &[u8] = b"jcode-interactive-relay-v4";
+// The relay, not the launching CLI, owns the reverse worker. A fresh launch
+// needs env.status.v1 even for worker inference. Leave existing windows alone.
+// A new launch must not attach to a relay unable to report a protocol bump.
+const CURRENT: &[u8] = b"jcode-interactive-relay-v6";
+const NATIVE_WORKER_ROUTES: &str = "desktop.worker-routes.v1";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     // A v2 relay can spend the full deadline on one stalled receipt read.
@@ -24,6 +26,9 @@ const NATIVE_PROTOCOLS: &[&str] = &[
     // Old relays promote long commands into a worker-local task. A new
     // client must not silently reuse one and lose its terminal receipt.
     jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
+    // Even with no local overrides, /login and /model need a relay that
+    // can switch from vault inference to a worker-scoped grant.
+    NATIVE_WORKER_ROUTES,
 ];
 #[cfg(any(test, target_os = "linux"))]
 const PREVIOUS: &[u8] = b"jcode-interactive-relay-v2";
@@ -90,10 +95,46 @@ fn select_path(provider: &str, path: PathBuf) -> Result<()> {
 // the same account, a quota update, a different --model nor a different cwd
 // changes the identity. Slot order matters for implicit OAuth selection.
 fn pool_path(provider: &str) -> Result<PathBuf> {
-    // The first reconcile-turn relay competes with its own reopen observer.
-    // Let its existing windows drain without routing new clients to it.
     // This identifies the local relay, not the gateway's live capabilities.
     pool_path_for_relay(provider, CURRENT, NATIVE_PROTOCOLS)
+}
+
+fn worker_binding(key: &str) -> bool {
+    // vars_os preserves spelling even where the provider's lookup ignores case.
+    #[cfg(windows)]
+    let key = &key.to_ascii_uppercase()[..];
+    matches!(
+        key,
+        "OLLAMA_HOST"
+            | "GROK_DEPLOYMENT_KEY"
+            | crate::auth::grok_build::CLI_VERSION_ENV
+            | "XDG_CONFIG_HOME"
+            | "GH_CONFIG_DIR"
+            | "JCODE_PROVIDER"
+            | "JCODE_ACTIVE_PROVIDER"
+            | "JCODE_INITIAL_PROVIDER_EXPLICIT"
+            | "JCODE_NAMED_PROVIDER_PROFILE"
+            | "JCODE_PROVIDER_PROFILE_ACTIVE"
+            | "JCODE_SUBSCRIPTION_ACTIVE"
+            | "JCODE_ALLOW_CODEX_LEGACY_AUTH"
+            | "JCODE_CROSS_PROVIDER_FAILOVER"
+            | "GEMINI_CLIENT_ID"
+            | "GEMINI_CLIENT_SECRET"
+            | "GOOGLE_CLOUD_PROJECT"
+            | "GOOGLE_CLOUD_PROJECT_ID"
+    ) || key.ends_with("_BASE_URL") // includes GROK_CLI_CHAT_PROXY_BASE_URL
+        || key.ends_with("_API_BASE")
+        || key.ends_with("_API_KEY")
+        || key.ends_with("_TOKEN")
+        || key.starts_with("AWS_") // includes AWS_BEARER_TOKEN_BEDROCK and SDK credential sources
+        || key.starts_with("AZURE_") // OpenAI endpoints and Entra developer credentials
+        || key.starts_with("JCODE_BEDROCK_")
+        || key.starts_with("JCODE_GEMINI_")
+        || key.starts_with("JCODE_ANTIGRAVITY_")
+        || key.starts_with("JCODE_OPENROUTER_")
+        || key.starts_with("JCODE_ANTHROPIC_")
+        || key.starts_with("JCODE_OPENAI_COMPAT_")
+        || (key.starts_with("JCODE_") && key.ends_with("_MODEL"))
 }
 
 fn pool_path_for_relay(
@@ -125,6 +166,7 @@ fn pool_path_for_relay(
     // Even a launch without flags may acquire a session/SDK ceiling later.
     // Let existing clients drain, but never reuse a scope-unaware daemon.
     field(jcode_serverless::gateway::CAP_TOOL_SCOPE_V1.as_bytes());
+    let mut uses_worker = false;
     for key in [
         SERVERLESS_URL_ENV,
         SERVERLESS_TENANT_ENV,
@@ -135,9 +177,15 @@ fn pool_path_for_relay(
             !value.trim().is_empty(),
             "Empty serverless launch setting: {key}"
         );
-        if key == SERVERLESS_PROVIDER_ENV && matches!(value.as_str(), "anthropic" | "openai") {
-            for protocol in native_protocols {
-                field(protocol.as_bytes());
+        if key == SERVERLESS_PROVIDER_ENV {
+            uses_worker = value == "worker";
+            if matches!(value.as_str(), "anthropic" | "openai") {
+                // Linux reexec reconstructs vault-only predecessors with
+                // their original protocols. Handoffs use today's bindings.
+                uses_worker = native_protocols.contains(&NATIVE_WORKER_ROUTES);
+                for protocol in native_protocols {
+                    field(protocol.as_bytes());
+                }
             }
         }
         // Only a capable relay can attach account proof to a native turn.
@@ -163,6 +211,15 @@ fn pool_path_for_relay(
     // later launch. Hash explicit overrides only, not rotating gateway grants.
     for key in [
         SERVERLESS_VAULT_KEYS_ENV,
+        "JCODE_NO_AUTO_UPDATE",
+        "JCODE_CLOUD_NO_UPDATE",
+        "JCODE_VERSION",
+        "JCODE_CHANNEL",
+        "JCODE_CHECK_UPDATES",
+        "JCODE_INSTALL_DIR",
+        "JCODE_RELEASE_METADATA_BASE",
+        "JCODE_UPDATE_RELEASE_URL",
+        "JCODE_UPDATE_CHANNEL",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_TOOLS",
@@ -187,23 +244,15 @@ fn pool_path_for_relay(
             field(value.as_encoded_bytes());
         }
     }
-    // Worker inference (unlike vault inference) uses the daemon's local
-    // bindings. Environment defaults are process-wide, unlike CLI model pins.
-    if jcode_env::var(SERVERLESS_PROVIDER_ENV).as_deref() == Ok("worker") {
+    if uses_worker {
+        // GROK_HOME can be relative or default to HOME/USERPROFILE even
+        // when JCODE_HOME is pinned. Bind the path, not rotating OAuth data.
+        if let Some(path) = crate::auth::grok_build::auth_json_path() {
+            field(b"GROK_HOME");
+            field(std::path::absolute(path)?.as_os_str().as_encoded_bytes());
+        }
         let mut overrides: Vec<_> = jcode_env::vars_os()
-            .filter(|(name, _)| {
-                name.to_str().is_some_and(|s| {
-                    matches!(s, "OLLAMA_HOST" | "AWS_PROFILE" | "AWS_ACCESS_KEY_ID")
-                        || s.ends_with("_BASE_URL")
-                        || s.ends_with("_API_BASE")
-                        || s.ends_with("_API_KEY")
-                        || s.ends_with("_TOKEN")
-                        || s.starts_with("JCODE_OPENROUTER_")
-                        || s.starts_with("JCODE_ANTHROPIC_")
-                        || s.starts_with("JCODE_OPENAI_COMPAT_")
-                        || (s.starts_with("JCODE_") && s.ends_with("_MODEL"))
-                })
-            })
+            .filter(|(name, _)| name.to_str().is_some_and(worker_binding))
             .collect();
         overrides.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (key, value) in overrides {
@@ -295,14 +344,37 @@ mod tests {
     }
 
     #[test]
-    fn new_launches_leave_serial_preflight_relays_to_drain() -> Result<()> {
+    fn new_launches_leave_pre_status_relays_to_drain() -> Result<()> {
         let home = AuthTestSandbox::new()?;
         let _env = context(home.root());
         for provider in ["anthropic", "openai", "worker"] {
             let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
-            let old = pool_path_for_relay("auto", b"jcode-interactive-relay-v3", NATIVE_PROTOCOLS)?;
-            assert_ne!(old, pool_path("auto")?);
-            assert!(is_pool_path(&old));
+            let fresh = pool_path("auto")?;
+            for generation in [b"jcode-interactive-relay-v3", b"jcode-interactive-relay-v4"] {
+                let old = pool_path_for_relay("auto", generation, NATIVE_PROTOCOLS)?;
+                assert_ne!(old, fresh);
+                assert!(is_pool_path(&old));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn protocol_update_preferences_are_relay_local() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for key in [
+            "JCODE_CLOUD_NO_UPDATE",
+            "JCODE_NO_AUTO_UPDATE",
+            "JCODE_VERSION",
+            "JCODE_CHECK_UPDATES",
+            "JCODE_UPDATE_CHANNEL",
+            "JCODE_CHANNEL",
+        ] {
+            let _unset = Env::remove(key);
+            let original = pool_path("auto")?;
+            let _pin = Env::set(key, "pinned");
+            assert_ne!(original, pool_path("auto")?, "{key}");
         }
         Ok(())
     }
@@ -415,6 +487,14 @@ mod tests {
                         "desktop.reconcile-turn.v3",
                         jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
                     ],
+                    // The last vault-only desktop relay understood all
+                    // previous native protocols, but not worker switches.
+                    &[
+                        continuity,
+                        "desktop.reconcile-turn.v3",
+                        "desktop.account-quota.v1",
+                        jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
+                    ],
                 ] {
                     for generation in [PREVIOUS, CURRENT] {
                         let old = pool_path_for_relay("auto", generation, protocols)?;
@@ -465,29 +545,81 @@ mod tests {
     }
 
     #[test]
+    fn desktop_worker_bindings_are_isolated_even_on_native_launches() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        let selectors = [
+            ("GROK_HOME", "other-grok-home"),
+            ("GROK_DEPLOYMENT_KEY", "other-deployment"),
+            ("GROK_CLI_CHAT_PROXY_BASE_URL", "https://proxy.invalid"),
+            ("JCODE_GROK_CLI_VERSION", "9.8.7"),
+            ("OLLAMA_HOST", "http://localhost:23456"),
+            ("JCODE_ACTIVE_PROVIDER", "cursor"),
+            ("XAI_API_KEY", "other-key"),
+            ("CURSOR_ACCESS_TOKEN", "other-token"),
+            ("AWS_BEARER_TOKEN_BEDROCK", "other-bearer"),
+            ("JCODE_BEDROCK_PROFILE", "other-profile"),
+            ("AZURE_OPENAI_ENDPOINT", "https://azure.invalid"),
+            ("AZURE_OPENAI_USE_ENTRA", "1"),
+            ("JCODE_GEMINI_FORCE_OAUTH", "1"),
+            ("GOOGLE_CLOUD_PROJECT", "other-project"),
+        ];
+        let _clear = selectors.map(|(key, _)| Env::remove(key));
+        let _deployment = Env::set("GROK_DEPLOYMENT_KEY", "fixture-deployment");
+        for scope in ["anthropic", "openai", "worker"] {
+            let _scope = Env::set(SERVERLESS_PROVIDER_ENV, scope);
+            select("auto")?;
+            let socket = crate::server::socket_path();
+            assert!(is_pool_path(&socket));
+            let _renewed = Env::set(SERVERLESS_GRANT_ENV, "renewed-grant");
+            assert_eq!(launch_provider(&socket)?, "auto");
+            for (key, value) in selectors {
+                let _changed = Env::set(key, value);
+                assert_ne!(pool_path("auto")?, socket, "{scope}: {key}");
+                assert!(launch_provider(&socket).is_err(), "{scope}: {key}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grok_default_auth_root_is_independent_of_jcode_home() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        let _default = Env::remove("GROK_HOME");
+        let _first = Env::set("HOME", home.root().join("first"));
+        let first = pool_path("auto")?;
+        let _second = Env::set("HOME", home.root().join("second"));
+        assert_ne!(pool_path("auto")?, first);
+        Ok(())
+    }
+
+    #[test]
     fn worker_profile_resolves_custom_key_names_and_process_defaults() -> Result<()> {
         let home = AuthTestSandbox::new()?;
         let _env = context(home.root());
-        let _worker = Env::set(SERVERLESS_PROVIDER_ENV, "worker");
         let _profile = Env::set("JCODE_PROVIDER_PROFILE_NAME", "team");
         let _name = Env::set("JCODE_OPENROUTER_API_KEY_NAME", "TEAM_CREDENTIAL");
         let _file = Env::set("JCODE_OPENROUTER_ENV_FILE", "team.env");
         let _model = Env::set("JCODE_OPENROUTER_MODEL", "model-one");
         let _empty = Env::remove("TEAM_CREDENTIAL");
-        home.write_env_file("team.env", "TEAM_CREDENTIAL", "fixture-one")?;
-        select("openai-compatible")?;
-        let socket = crate::server::socket_path();
-        assert_eq!(launch_provider(&socket)?, "openai-compatible");
-        {
-            let _override = Env::set("TEAM_CREDENTIAL", "fixture-two");
+        for scope in ["anthropic", "openai", "worker"] {
+            let _scope = Env::set(SERVERLESS_PROVIDER_ENV, scope);
+            home.write_env_file("team.env", "TEAM_CREDENTIAL", "fixture-one")?;
+            select("openai-compatible")?;
+            let socket = crate::server::socket_path();
+            assert_eq!(launch_provider(&socket)?, "openai-compatible");
+            {
+                let _override = Env::set("TEAM_CREDENTIAL", "fixture-two");
+                assert!(launch_provider(&socket).is_err());
+            }
+            {
+                let _override = Env::set("JCODE_OPENROUTER_MODEL", "model-two");
+                assert!(launch_provider(&socket).is_err());
+            }
+            home.write_env_file("team.env", "TEAM_CREDENTIAL", "fixture-three")?;
             assert!(launch_provider(&socket).is_err());
         }
-        {
-            let _override = Env::set("JCODE_OPENROUTER_MODEL", "model-two");
-            assert!(launch_provider(&socket).is_err());
-        }
-        home.write_env_file("team.env", "TEAM_CREDENTIAL", "fixture-three")?;
-        assert!(launch_provider(&socket).is_err());
         Ok(())
     }
 

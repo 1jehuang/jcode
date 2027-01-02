@@ -20,6 +20,12 @@ PENDING = Path('/etc/jcode-serverless/roll-next')
 HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
 GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1'}
+RUNTIME_UPGRADE = 'runtime.upgrade.v1'
+RESUME_ROUTES = {'handoff.mobile.v1', 'handoff.workspace.v1'}
+MOBILE_CLOUD = 'mobile.cloud.v1'
+MOBILE_OWNER = 'mobile.owner.v1'
+NATIVE_INBOX = 'native.inbox.v1'
+MAX_PHONE_PEERS = 64
 
 
 class Refused(Exception):
@@ -39,8 +45,10 @@ def ctl(*args):
     return run('systemctl', *args)
 
 
-def pid(unit):
+def pid(unit, *, allow_inactive=False):
     value = ctl('show', '-p', 'MainPID', '--value', unit)
+    if allow_inactive and value == '0':
+        return None
     require(value.isdigit() and int(value) > 1, 'gateway is not running')
     return value
 
@@ -109,8 +117,11 @@ def phone_peer(path, revision):
                 'invalid gateway identity')
         return value
 
+    process = pid(path.stem, allow_inactive=True)
+    if process is None:
+        return None
     require(trusted(path) and path.is_file(), 'unsafe generation unit')
-    process = decimal(pid(path.stem), 31)
+    process = decimal(process, 31)
     check_overrides(path.stem)
     proc = PROC / process
     binary = release_binary(revision)
@@ -145,24 +156,49 @@ def phone_peer(path, revision):
     return process, started, port, fd, inode
 
 
-def phone_peers(old, target):
+def phone_peers(old, target, *, current=None, candidate=None):
     # Re-enroll live owners, including draining generations, not the previous unit's hints.
+    strict = current is not None
     peers = []
-    units = SYSTEMD.glob('jcode-serverless-genroll*.service')
+    pinned = None
+    pattern = 'jcode-serverless-genroll*.service'
+    units = set(SYSTEMD.glob(pattern))
+    if strict:
+        # A loaded generation can outlive its unit file. Do not silently omit it.
+        rows = ctl('list-units', '--all', '--plain', '--full', '--no-legend', '--no-pager', pattern)
+        for row in rows.splitlines():
+            name = row.split()[0]
+            require(re.fullmatch(r'jcode-serverless-genroll[^/]*\.service', name),
+                    'unexpected generation listing')
+            units.add(SYSTEMD / name)
     for path in sorted(units, key=lambda p: (p.stem != old, p.name)):
+        if path.stem == candidate or path.stem.endswith('-switch'):
+            continue
         match = re.fullmatch('jcode-serverless-genroll([0-9a-f]{7,40})', path.stem)
         if not match:
+            if strict:
+                require(pid(path.stem, allow_inactive=True) is None, 'unknown live generation')
             continue
         try:
             peer = phone_peer(path, match[1])
         except (Refused, OSError, subprocess.SubprocessError, ValueError, IndexError):
-            continue  # Optional: exited, unsupported or unverifiable owners are never routed to.
+            require(not strict, f'cannot verify live gateway {path.stem}')
+            continue
+        if peer is None:
+            continue
         if int(peer[2]) == target or any(p[0] == peer[0] or p[2] == peer[2] or p[4] == peer[4]
                                          for p in peers):
+            require(not strict, 'conflicting live gateway pins')
             continue
+        if path.stem == old:
+            pinned = (peer[0], int(peer[2]))
+        require(len(peers) < MAX_PHONE_PEERS, 'too many live gateways for mobile ownership')
         peers.append(peer)
-        if len(peers) == 64:
+        if not strict and len(peers) == MAX_PHONE_PEERS:
             break
+    if strict:
+        require(pinned == current, 'current gateway not pinned for mobile ownership, '
+                'migrate unpinnable legacy units during maintenance')
     return ','.join(':'.join(peer) for peer in peers)
 
 
@@ -177,7 +213,7 @@ def restore(switch, target, original):
     require(route()[1] == original, 'rollback failed, inspect route immediately')
 
 
-def request(port, path, token=None, method='GET'):
+def request(port, path, token=None, method='GET', body=None):
     # Caddy's uid, not root, is routed to the current generation.
     if port == FRONT:
         port, _ = route()
@@ -185,17 +221,47 @@ def request(port, path, token=None, method='GET'):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
     try:
         headers = {'X-Jcode-Admin-Token': token} if token else {}
-        conn.request(method, path, headers=headers)
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+        conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         return response.status, response.read()
     finally:
         conn.close()
 
 
+def drain_target(runtime, caps):
+    # Keep health identity immutable. Only the controller may add the routes
+    # it actually verified, including on a reverse drain after rollback.
+    routes = sorted(RESUME_ROUTES & caps)
+    return dict(runtime, handoffs=routes) if routes else runtime
+
+
+def valid_runtime(runtime):
+    numbers = ('protocol', 'min_protocol', 'checkpoint')
+    return (isinstance(runtime, dict) and runtime.keys() == {'revision', 'semver', *numbers}
+            and isinstance(runtime['revision'], str) and re.fullmatch('[0-9a-f]{7,40}', runtime['revision'])
+            and isinstance(runtime['semver'], str) and re.fullmatch('[a-zA-Z0-9.+-]{1,48}', runtime['semver'])
+            and all(type(runtime[k]) is int and 1 <= runtime[k] <= 65535 for k in numbers)
+            and runtime['min_protocol'] <= runtime['protocol'])
+
+
+def check_upgrade(source, target):
+    # Legacy peers speak v1 only. Require a bridge release for incompatible changes.
+    legacy = dict(min_protocol=1, protocol=1, checkpoint=1)
+    source, target = source or legacy, target or legacy
+    require(source['min_protocol'] <= target['protocol'] and target['min_protocol'] <= source['protocol'],
+            'incompatible gateway protocols')
+    require(source['checkpoint'] == target['checkpoint'], 'incompatible gateway checkpoints')
+
+
 def probe(port, token, revision, required=()):
     code, body = request(port, '/health')
     require(code == 200, 'health check failed')
     health = json.loads(body)
+    require(isinstance(health['capabilities'], list)
+            and all(isinstance(cap, str) for cap in health['capabilities']),
+            'invalid gateway capabilities')
     caps = set(health['capabilities'])
     require(health['ok'] is True and caps.issuperset(required),
             'health or capabilities check failed')
@@ -204,20 +270,39 @@ def probe(port, token, revision, required=()):
     code, body = request(port, path, token)
     require(code == 200, 'admin authentication failed')
     status = json.loads(body)
-    require(status['ok'] is True and status['version'] == revision, 'incorrect gateway revision')
+    require(status['ok'] is True and status.get('version') == revision, 'incorrect gateway revision')
     require(not status.get('draining', False), 'gateway is draining')
+    runtime = None
+    if RUNTIME_UPGRADE in caps:
+        runtime = health.get('runtime')
+        require(valid_runtime(runtime) and runtime['revision'] == revision
+                and runtime['semver'] == status.get('runtime_semver'), 'invalid gateway runtime')
+        runtime = drain_target(runtime, caps)
     if required:
-        require(status['resumed_on_boot'] == 0, 'candidate recovered live turns')
+        require(type(status.get('resumed_on_boot')) is int and status['resumed_on_boot'] == 0,
+                'candidate recovered live turns')
+    return caps, status, runtime
+
+
+def reprobe(port, token, revision, approved, required=()):
+    caps, _, runtime = probe(port, token, revision, required)
+    require(runtime == approved, 'gateway runtime changed')
     return caps
 
 
-def drain(port, token, desired):
+def drain(port, token, desired, target=None):
     action = 'drain' if desired else 'undrain'
-    code, body = request(port, '/v1/admin/' + action, token, 'POST')
-    if code == 404 and desired:
+    payload = json.dumps(target).encode() if target is not None else None
+    code, body = request(port, '/v1/admin/' + action, token, 'POST', payload)
+    if code == 404 and desired and target is None:
         print('Legacy gateway: waiting for natural disconnects')
         return False
-    require(code == 200 and json.loads(body)['draining'] is desired, action + ' refused')
+    result = json.loads(body) if code == 200 else None
+    require(isinstance(result, dict) and result.get('draining') is desired, action + ' refused')
+    if target is not None:
+        # Python equality alone would accept true or 1.0 in place of the integer 1.
+        require(result.get('target') == target and valid_runtime({k: v for k, v in result['target'].items() if k != 'handoffs'}),
+                'drain target mismatch')
     return desired
 
 
@@ -226,8 +311,47 @@ def generation(port):
     for path in SYSTEMD.glob('jcode-serverless-gen*.service'):
         if re.search(rf'--bind 127\.0\.0\.1:{port}\b', path.read_text()):
             matches.append(path.stem)
+    if len(matches) > 1:  # A retired unit's private port may have been reused.
+        matches = [unit for unit in matches if pid(unit, allow_inactive=True)]
     require(len(matches) == 1, 'expected one current generation unit')
     return matches[0]
+
+
+def ordered_switch(script, port):
+    """Upgrade the host's switch in place without replacing its health or scope checks."""
+    # A switch can start independently of a roll (e.g. Restart=always after OOM).
+    # Ports strictly increase with each cutover. Keep the entire fallback stack
+    # ordered, even if systemd starts the switches out of order. Do not take the
+    # roll lock here: the roller holds it while waiting for systemctl to return.
+    require(type(port) is int and FRONT < port <= 65535, 'invalid switch port')
+    lock = 'lock_routes() {\n exec 9>>/run/jcode-serverless-switch.lock\n /usr/bin/flock -w 30 9\n}\n'
+    rank = r'''   rules=$(/usr/sbin/iptables -w 10 -t nat -S OUTPUT)
+   position=$(printf '%s\n' "$rules" | awk -v target=PORT '
+    BEGIN { pos = 1; previous = 65536 }
+    /^-A OUTPUT / { row++ }
+    / --dport 8788( |$)/ {
+      if ($0 !~ /^-A OUTPUT .* --comment jcode-gen-[a-z0-9]+ -j REDIRECT --to-ports [1-9][0-9]*$/ ||
+          $NF >= previous || $NF == target) exit 1
+      previous = $NF + 0
+      if (previous > target) pos = row + 1
+    }
+    END { print pos }')
+'''.replace('target=PORT', f'target={port}')
+    case = 'case "${1:-}" in\n'
+    start = '  if ! rule -C 2>/dev/null; then\n'
+    stop = ' stop) if rule -C '
+    insert = '   /usr/sbin/iptables -w 10 -t nat -I OUTPUT '
+    ranked = insert + '"$position" '
+    if lock in script:
+        require(script.count(lock) == 1 and '  lock_routes\n' + start in script and
+                ' stop) lock_routes; if rule -C ' in script and rank + ranked in script and
+                script.count(insert) == 1, 'inconsistent ordered switch')
+        return script
+    require(all(script.count(s) == 1 for s in (case, start, stop, insert)) and
+            start + insert + '1 ' in script, 'unknown switch insertion policy')
+    return (script.replace(case, lock + case).replace(start, '  lock_routes\n' + start)
+            .replace(stop, ' stop) lock_routes; if rule -C ')
+            .replace(insert + '1 ', rank + ranked))
 
 
 def templates(old, new, port, target, revision, previous, peers=''):
@@ -252,7 +376,7 @@ def templates(old, new, port, target, revision, previous, peers=''):
                              wrap, service, flags=re.M)
     require(count == 1 and f'--bind 127.0.0.1:{target}' in service, 'unknown gateway template')
     switch = clone(SYSTEMD / f'{old}-switch.service').replace(previous, revision)
-    script = clone(LIBEXEC / f'{old}-switch').replace(previous, revision)
+    script = ordered_switch(clone(LIBEXEC / f'{old}-switch').replace(previous, revision), target)
     require(f'ExecStart={LIBEXEC}/{new}-switch' in switch and f'--to-ports {target}' in script,
             'unknown switch template')
     require('[Unit]' in switch, 'switch missing unit dependencies')
@@ -270,15 +394,25 @@ def templates(old, new, port, target, revision, previous, peers=''):
             (SYSTEMD / f'{new}-switch.service', switch, 0o644)]
 
 
-def unstage(paths, new):
-    ctl('stop', new)
-    ctl('disable', new)
-    for path in paths:
-        path.unlink()
-    ctl('daemon-reload')
+def guard_restarts(guard):
+    # Disabling a unit prevents boot activation, not an inherited Restart=always.
+    with guard.open('x') as output:
+        output.write('[Service]\nRestart=no\nRestartForceExitStatus=\n')
 
 
-def stage(files, new):
+def check_guard(new):
+    require(ctl('show', '-p', 'Restart', '--value', new) == 'no'
+            and not ctl('show', '-p', 'RestartForceExitStatus', '--value', new),
+            'cannot suppress private gateway restarts')
+
+
+def remove_guard(guard):
+    guard.unlink(missing_ok=True)
+    if guard.parent.exists():
+        guard.parent.rmdir()
+
+
+def stage(files, new, guard):
     created = []
     try:
         for path, body, mode in files:
@@ -286,21 +420,76 @@ def stage(files, new):
                 created.append(path)
                 output.write(body)
             path.chmod(mode)
-        ctl('daemon-reload')
-        ctl('start', new)
+        guard.parent.mkdir()
+        try:
+            guard_restarts(guard)
+            ctl('daemon-reload')
+            check_guard(new)
+        except BaseException:
+            remove_guard(guard)
+            raise
         return created
     except BaseException:
-        if len(created) == len(files):
-            ctl('stop', new)
         for path in created:
             path.unlink()
         ctl('daemon-reload')
         raise
 
 
+def unstage(paths, new, guard, target, original, idle_pid):
+    if idle_pid:
+        try:
+            listener(target, idle_pid)
+            require(pid(new) == idle_pid and route()[1] == original, 'private gateway changed')
+        except Exception:
+            idle_pid = None
+    try:
+        if idle_pid:
+            ctl('stop', new)
+        else:
+            print(f'Retaining private {new} on {target}: possible background work. '
+                  'Inspect unit, jobs and restart guard before retry.', file=sys.stderr)
+            if not guard.exists():  # Failure while restoring the normal restart policy.
+                guard.parent.mkdir(exist_ok=True)
+                guard_restarts(guard)
+    finally:
+        ctl('disable', new)  # Never --now: even a failed start may have launched a worker.
+    if idle_pid:
+        remove_guard(guard)
+    for path in paths:
+        if idle_pid or path != SYSTEMD / f'{new}.service':
+            path.unlink()  # No attempt to activate either switch artifact was made.
+    ctl('daemon-reload')
+    if not idle_pid:
+        check_guard(new)
+
+
 def verify_release(revision):
     binary = release_binary(revision)
     require(revision in run(binary, '--no-selfdev', '--no-update', '--version'), 'wrong binary')
+
+
+def require_headroom():
+    # A generation can grow to 500-600 MiB while its predecessors still own
+    # turns. A healthy idle candidate alone does not show that the overlap is
+    # sustainable. Never reclaim a live executor to make room for a release.
+    info = {}
+    for row in (PROC / 'meminfo').read_text().splitlines():
+        key, _, value = row.partition(':')
+        if key in ('MemAvailable', 'SwapFree'):
+            parts = value.split()
+            require(len(parts) == 2 and parts[1] == 'kB' and parts[0].isdigit(),
+                    'unknown host memory counters')
+            info[key] = int(parts[0]) // 1024
+    ram, swap = info.get('MemAvailable', -1), info.get('SwapFree', -1)
+    require(ram >= 768 and swap >= 0 and ram + swap >= 1536,
+            f'insufficient rollout headroom ({ram} MiB available, {swap} MiB free swap); '
+            'let previous generations drain')
+    rows = (PROC / 'pressure/memory').read_text().splitlines()
+    full = next((row for row in rows if row.startswith('full ')), '')
+    samples = dict(pair.split('=', 1) for pair in full.split()[1:])
+    require(all(0 <= float(samples.get(k, '-1')) <= 0.5 for k in ('avg10', 'avg60')),
+            'host experiencing memory stalls; wait for pressure to clear')
 
 
 def roll(previous, revision):
@@ -314,8 +503,9 @@ def roll(previous, revision):
     listener(port, before)
     token = environ(before).get(b'JCODE_ADMIN_TOKEN')
     require(token, 'missing admin token')
-    retained = probe(port, token, previous)
+    retained, _, old_runtime = probe(port, token, previous)
     required = retained | GUARDED_HANDOFF
+    require_headroom()
     verify_release(revision)
     for target in range(port + 1, min(port + 33, 65536)):
         if not run('ss', '-Hlnt', f'sport = :{target}'):
@@ -324,10 +514,14 @@ def roll(previous, revision):
         raise Refused('no free candidate port')
     new = f'jcode-serverless-genroll{revision}'
     switch = new + '-switch'
-    peers = phone_peers(old, target)
-    created = stage(templates(old, new, port, target, revision, previous, peers), new)
+    current = (before, port)
+    peers = phone_peers(old, target, current=current if MOBILE_CLOUD in retained else None)
+    guard = SYSTEMD / f'{new}.service.d/roll-private.conf'
+    created = stage(templates(old, new, port, target, revision, previous, peers), new, guard)
     exposed = draining = False
+    idle_pid = None
     try:
+        ctl('start', new)
         after = pid(new)
         for attempt in range(30):
             try:
@@ -341,38 +535,88 @@ def roll(previous, revision):
         require(env.get(b'JCODE_SERVERLESS_RECOVER_INFLIGHT') == b'off', 'recovery not off')
         require(env.get(b'JCODE_SERVERLESS_PHONE_PEERS', b'') == peers.encode(),
                 'incorrect gateway peer settings')
-        probe(target, token, revision, required)
-        require(route()[1] == original and pid(old) == before, 'current generation changed')
+        candidate, status, new_runtime = probe(target, token, revision, required)
+        # Recovery=off and resumed_on_boot cover checkpoints, not the asynchronous
+        # inbox scan. It can adopt work even after a zero-turn status snapshot.
+        if (NATIVE_INBOX not in candidate and type(status.get('active_turns')) is int
+                and status['active_turns'] == 0 and status.get('active_workers') == []):
+            idle_pid = after
+        check_upgrade(old_runtime, new_runtime)
+        if MOBILE_CLOUD in candidate:
+            # Pre-owner predecessors can still serve the authenticated mobile endpoints.
+            require(MOBILE_OWNER in candidate, 'candidate lacks mobile owner routing')
+            required.update((MOBILE_CLOUD, MOBILE_OWNER))
+        require_headroom()
         ctl('enable', new)
+        if MOBILE_CLOUD in candidate:
+            # Include any owner that started during staging, excluding only this private candidate.
+            require(phone_peers(old, target, current=current, candidate=new) == peers,
+                    'live gateway pins changed before switch')
+            listener(target, after)
+        remove_guard(guard)
+        ctl('daemon-reload')
+        require(not ctl('show', '-p', 'DropInPaths', '--value', new),
+                'private restart guard not cleared')
+        require(route()[1] == original and pid(old) == before and pid(new) == after,
+                'gateway changed before switch')
         exposed = True  # The switch can partially succeed even if systemctl returns an error.
         ctl('enable', '--now', switch)
         active, rule = route()
         require(active == target and f'roll{revision}' in ' '.join(rule),
                 'switch did not take effect')
-        probe(FRONT, token, revision, required)
-        require(pid(old) == before and pid(new) == after, 'gateway restarted')
+        reprobe(FRONT, token, revision, new_runtime, required)
+        listener(port, before)
+        listener(target, after)
+        require(pid(old) == before and pid(new) == after and route()[1] == rule,
+                'generation changed before drain')
         # Older senders can strand a receipt on a lost stream or hand a
         # fallback turn to themselves. Let those connections drain naturally.
         if GUARDED_HANDOFF.issubset(retained):
             draining = True
-            require(drain(port, token, True), 'gateway refused handoff')
+            require(drain(port, token, True, new_runtime if old_runtime else None),
+                    'gateway refused handoff')
         else:
             print('Previous gateway lacks guarded handoff. Existing turns will finish in place.')
-        probe(FRONT, token, revision, required)
+        reprobe(FRONT, token, revision, new_runtime, required)
         require(pid(old) == before and pid(new) == after and route()[0] == target,
                 'generation changed during drain')
     except BaseException:
         # Never kill a potentially connected generation. Restore admission before routing back.
         if exposed:
             if draining:
+                listener(port, before)
+                require(pid(old) == before, 'gateway changed before undrain')
                 drain(port, token, False)
-            probe(port, token, previous)
+            reprobe(port, token, previous, old_runtime)
             restore(switch, target, original)
             ctl('disable', new)
-            probe(FRONT, token, previous)
+            restored = reprobe(FRONT, token, previous, old_runtime)
             print('Previous route restored. Both gateways retained.', file=sys.stderr)
+            # The candidate may have accepted renewable laptop sockets before rollback.
+            # Cooperative drain releases idle devices, not selected devices or busy tools.
+            # Never yield its turns to a front that cannot receive guarded handoffs.
+            if GUARDED_HANDOFF.issubset(restored):
+                try:
+                    listener(port, before)
+                    listener(target, after)
+                    if new_runtime:
+                        # The front may have failed precisely because its advertised runtime changed.
+                        reprobe(target, token, revision, new_runtime, GUARDED_HANDOFF)
+                    require(pid(old) == before and pid(new) == after and route()[1] == original,
+                            'generation changed after rollback')
+                    require(drain(target, token, True, old_runtime if new_runtime else None),
+                            'candidate refused drain')
+                except Exception:
+                    # An ambiguous POST must not be retried or mask the rollout failure.
+                    print('Candidate drain unconfirmed. Inspect both gateways.', file=sys.stderr)
+            else:
+                print('Restored gateway lacks guarded handoff. Candidate will drain naturally.',
+                      file=sys.stderr)
         else:
-            unstage(created, new)
+            try:
+                unstage(created, new, guard, target, original, idle_pid)
+            except Exception:
+                print(f'Private cleanup unconfirmed. Inspect {new} and its switch.', file=sys.stderr)
         raise
     mode = 'Cooperative' if draining else 'Natural'
     print(f'New connections: {new} on {target}. {mode} drain: {old} on {port}.')

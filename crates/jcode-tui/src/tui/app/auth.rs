@@ -729,9 +729,13 @@ impl App {
                     "Jcode hosted billing setup pending",
                 ),
                 ActivationOutcome::Revoked | ActivationOutcome::Denied => {
-                    let _ = crate::subscription_catalog::clear_account_credentials();
+                    let outcome = match crate::subscription_catalog::clear_rejected_account_credentials(&approved.api_key) {
+                        Ok(true) => "Local credentials were cleared.",
+                        Ok(false) => "The login changed. No saved login was cleared.",
+                        Err(_) => "Local credentials could not be cleared.",
+                    };
                     publish(
-                        "Jcode Account Login\n\nThe issued key was revoked or denied during activation checks. Local credentials were cleared. Retry /account jcode login.".to_string(),
+                        format!("Jcode Account Login\n\nThe issued key was revoked or denied during activation checks. {outcome} Retry /account jcode login."),
                         "Jcode account key rejected",
                     );
                 }

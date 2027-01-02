@@ -8,6 +8,9 @@ use jcode_serverless::gateway::TurnRoute;
 pub(super) struct Selection {
     pub provider: String,
     pub route: Option<TurnRoute>,
+    /// The exact desktop runtime for this choice. A turn holds its own Arc,
+    /// so later switches cannot redirect an already accepted worker call.
+    pub bound: Option<std::sync::Arc<dyn crate::provider::Provider>>,
     pub allow_account_failover: bool,
     pub allow_model_fallback: bool,
     /// A fresh bootstrap may consume a prefetched catalog once. Unlike denial
@@ -67,6 +70,7 @@ impl Selection {
         Self {
             provider,
             route: None,
+            bound: None,
             allow_account_failover: false,
             allow_model_fallback: true,
             initial_model_pending: false,
@@ -78,8 +82,9 @@ impl Selection {
         &self,
         choice: &crate::provider::RouteSelection,
         gateway_url: &str,
+        keys: &[String],
     ) -> Result<Self> {
-        let mut next = self.select(&choice.routed_model_spec(), gateway_url)?;
+        let mut next = self.select_with_keys(&choice.routed_model_spec(), gateway_url, keys)?;
         // The catalog includes the login even when bootstrap chose it for us.
         // A model suggestion on that same login is not a manual account pin.
         // Never carry consent to a different login or a metered credential.
@@ -116,7 +121,21 @@ impl Selection {
         }
     }
 
-    pub fn select(&self, request: &str, gateway_url: &str) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) fn select(&self, request: &str, gateway_url: &str) -> Result<Self> {
+        self.select_with_keys(
+            request,
+            gateway_url,
+            &super::ServerlessGatewayProvider::vault_provider_keys(),
+        )
+    }
+
+    pub(super) fn select_with_keys(
+        &self,
+        request: &str,
+        gateway_url: &str,
+        keys: &[String],
+    ) -> Result<Self> {
         let request = request.trim();
         ensure!(!request.is_empty(), "Serverless model must not be empty");
         let host = gateway_url
@@ -132,8 +151,7 @@ impl Selection {
         )?;
         // Old sessions persisted the credential but not its implicit account.
         // Restore them against this upload, not an unrelated machine login.
-        selected
-            .bind_implicit_subscription(&super::ServerlessGatewayProvider::vault_provider_keys());
+        selected.bind_implicit_subscription(keys);
         Ok(selected)
     }
 
@@ -201,6 +219,10 @@ impl Selection {
         } else {
             // Bare model switches stay on this provider and credential route.
             // Restoring a persisted session uses the qualified request helper.
+            ensure!(
+                self.provider != "worker",
+                "Choose an available desktop route with /model"
+            );
             (
                 self.provider.clone(),
                 request.to_string(),
@@ -219,6 +241,7 @@ impl Selection {
         );
         let mut next = Self {
             provider,
+            bound: None,
             route: Some(TurnRoute {
                 model,
                 api_method: method,

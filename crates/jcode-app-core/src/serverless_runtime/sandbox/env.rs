@@ -49,6 +49,7 @@ impl Pool {
                 None,
                 Some(worker::enter_workspace(
                     mobile,
+                    &self.devices,
                     false,
                     registry.turn_allows("env"),
                 )),
@@ -64,7 +65,9 @@ impl Pool {
             }
             let allowed = registry.turn_allows("env");
             let permit = match &workspace {
-                Some(verified) => worker::enter_workspace(verified, selected, allowed),
+                Some(verified) => {
+                    worker::enter_workspace(verified, &self.devices, selected, allowed)
+                }
                 None => worker::enter(&session, selected, false, allowed),
             };
             (Some(selection), Some(permit))
@@ -228,7 +231,7 @@ impl CloudEnv {
                     format!("{selector} is unavailable. No changes made.")
                 }))
             }
-            _ => bail!("Use env action=list, switch, wait, or sandbox."),
+            _ => bail!("Use env action=list, status, switch, wait, or sandbox."),
         }
     }
 
@@ -309,7 +312,7 @@ impl Tool for CloudEnv {
 
     fn description(&self) -> &str {
         if self.workspace.is_none() {
-            return "List, switch or wait for connected environments. Sandbox access needs a signed-in, supported client. Select a connected device explicitly to leave the sandbox.";
+            return "List, check status, switch or wait for connected environments. Sandbox access needs a signed-in, supported client. Select a connected device explicitly to leave the sandbox.";
         }
         if self.sandbox_only() {
             return CONTINUATION;
@@ -331,15 +334,17 @@ impl Tool for CloudEnv {
                 "intent": schema["properties"]["intent"],
                 "action": {
                     "type": "string",
-                    "enum": ["list", "sandbox"],
-                    "description": "List sandbox status or manage the isolated sandbox."
+                    "enum": ["list", "status", "sandbox"],
+                    "description": "List or check status (link, CPU, RAM, disk) without starting compute, or manage the isolated sandbox."
                 }
             });
         } else {
-            schema["properties"]["action"]["enum"] = json!(["list", "switch", "wait", "sandbox"]);
+            schema["properties"]["action"]["enum"] =
+                json!(["list", "status", "switch", "wait", "sandbox"]);
             if self.selection.is_none() {
-                schema["properties"]["name"]["description"] =
-                    json!("Shared computer from list. Required for switch and wait.");
+                schema["properties"]["name"]["description"] = json!(
+                    "Exact name from list. For status, omit for all visible environments. Required for switch and wait."
+                );
             }
         }
         schema["additionalProperties"] = false.into();
@@ -366,7 +371,11 @@ impl Tool for CloudEnv {
             _ => None,
         };
         if self.sandbox_only() {
-            ensure!(matches!(action, Some("list" | "sandbox")), CONTINUATION);
+            ensure!(
+                matches!(action, Some("list" | "sandbox"))
+                    || (action == Some("status") && input["name"].is_null()),
+                CONTINUATION
+            );
         } else if let Some(workspace) = &self.workspace
             && (action == Some("switch")
                 || (action == Some("sandbox") && !matches!(operation, Some("status" | "release"))))
@@ -380,6 +389,13 @@ impl Tool for CloudEnv {
             input["operation"].is_null(),
             "operation requires action=sandbox"
         );
+        if action == Some("status") {
+            let cloud = self
+                .workspace
+                .as_ref()
+                .map(|w| (self.pool.devices.as_ref(), w));
+            return remote_exec::environment_status(&ctx, &input, cloud).await;
+        }
         if self.selection.is_none() || owner_request {
             return self.shared(action, &input).await;
         }
@@ -400,7 +416,7 @@ impl Tool for CloudEnv {
         if self.workspace.is_some() {
             ensure!(
                 matches!(action, Some("list" | "wait")),
-                "Use env action=list, switch, wait, or sandbox."
+                "Use env action=list, status, switch, wait, or sandbox."
             );
         }
         if action == Some("list") && worker::native_recovery(&self.session) {

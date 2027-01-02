@@ -386,9 +386,16 @@ pub async fn run_login_provider(
                 eprintln!("Imported {} existing auth source(s).", imported);
                 Ok(LoginFlowOutcome::Completed)
             }
-            LoginProviderTarget::Jcode => login_jcode_flow(options.no_browser)
-                .await
-                .map(|_| LoginFlowOutcome::Completed),
+            LoginProviderTarget::Jcode => {
+                login_jcode_flow(options.no_browser)
+                    .await
+                    .map(|completion| match completion {
+                        jcode_device::LoginCompletion::CanceledBeforeApproval => {
+                            LoginFlowOutcome::Deferred
+                        }
+                        _ => LoginFlowOutcome::Completed,
+                    })
+            }
             LoginProviderTarget::Claude => login_claude_flow(account_label, options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
@@ -651,14 +658,18 @@ async fn notify_running_server_auth_changed_best_effort(provider: Option<&str>) 
     }
 }
 
-async fn login_jcode_flow(no_browser: bool) -> Result<()> {
+async fn login_jcode_flow(no_browser: bool) -> Result<jcode_device::LoginCompletion> {
     eprintln!("Starting jcode subscription sign-in...");
-    let _ = jcode_device::login_jcode_device_flow(no_browser).await?;
-    Ok(())
+    jcode_device::login_jcode_device_flow(no_browser).await
 }
 
 pub(crate) async fn run_jcode_account_login(no_browser: bool) -> Result<()> {
-    login_jcode_flow(no_browser).await
+    // Unlike `jcode login jcode`, `account login` bypasses run_login_provider.
+    // Tell an existing daemon to re-read the approved file, never the key itself.
+    if login_jcode_flow(no_browser).await? == jcode_device::LoginCompletion::Active {
+        notify_running_server_auth_changed_best_effort(Some("jcode")).await;
+    }
+    Ok(())
 }
 
 #[path = "login_key_flows.rs"]

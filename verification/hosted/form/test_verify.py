@@ -9,9 +9,15 @@ import verify
 class ProofTests(unittest.TestCase):
     def test_required_controls_mutate_only_one_definition(self):
         self.assertCountEqual(verify.FAULTS, [
+            'foreign-inference', 'wrong-inference', 'parallel-inference', 'expired-inference',
+            'stale-ack', 'future-ack', 'duplicate-event',
             'unscoped-write', 'wrong-owner', 'name-not-pin', 'implicit-device',
             'omit-turn', 'old-snapshot', 'public-guest', 'untrusted-source',
             'wrong-address', 'old-command', 'stale-liveness',
+            'unbound-search', 'foreign-search', 'stale-search', 'ambient-search',
+            'late-refresh', 'unverified-renewal',
+            'wrong-predecessor', 'wrong-chat', 'wrong-job', 'stale-claim',
+            'expired-successor', 'repeated-claim', 'late-claim',
         ])
         for module, symbol, old, new, goal in verify.FAULTS.values():
             text = (verify.HERE / f'{module}.form').read_text()

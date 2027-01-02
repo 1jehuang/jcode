@@ -17,6 +17,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+#[path = "update_cloud.rs"]
+mod update_cloud;
+pub use jcode_serverless::gateway::upgrade::PROTOCOL as CONNECTION_PROTOCOL;
+pub(crate) use update_cloud::install_lock;
+pub use update_cloud::{Staged, stage_cloud_protocol_update};
 #[path = "update_dev_guard.rs"]
 mod update_dev_guard;
 #[path = "update_metadata.rs"]
@@ -150,19 +155,9 @@ pub fn run_git_pull_ff_only(repo_dir: &Path, quiet: bool) -> Result<()> {
 }
 
 fn is_inside_git_repo(path: &std::path::Path) -> bool {
-    let mut dir = if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-    };
-
-    while let Some(d) = dir {
-        if d.join(".git").exists() {
-            return true;
-        }
-        dir = d.parent();
-    }
-    false
+    path.ancestors()
+        .skip(usize::from(!path.is_dir()))
+        .any(|dir| dir.join(".git").exists())
 }
 
 fn auto_update_git_repo_skip_reason(path: &std::path::Path) -> Option<&'static str> {
@@ -360,6 +355,7 @@ fn synthetic_main_release(latest_sha: &str) -> GitHubRelease {
 }
 
 fn install_main_source_update_blocking(latest_sha: &str) -> Result<PathBuf> {
+    let _lock = install_lock(&build::builds_dir()?)?;
     let path = build_from_source()?;
     crate::logging::info(&format!(
         "Main channel: built successfully at {}",
@@ -988,6 +984,7 @@ pub fn download_and_install_blocking_with_progress(
 ) -> Result<PathBuf> {
     let started = Instant::now();
     let asset = platform_asset(release)?;
+    let _lock = install_lock(&build::builds_dir()?)?;
 
     let download_url = asset.browser_download_url.clone();
 

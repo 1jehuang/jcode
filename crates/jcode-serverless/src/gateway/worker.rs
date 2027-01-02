@@ -6,6 +6,28 @@ use sha2::{Digest, Sha256};
 
 type Metrics = Arc<StdMutex<GatewayMetrics>>;
 
+/// Nagle affects latency, not whether the stream is usable.
+pub(super) fn low_latency(stream: &TcpStream) {
+    if stream.set_nodelay(true).is_err() {
+        oplog::log("gateway could not enable TCP_NODELAY");
+    }
+}
+
+/// The pin narrows a verified grant. It is never sufficient to authorize a
+/// join. A duplicate or non-canonical extension does not negotiate support.
+pub(super) fn inference_pin(caps: Option<&str>) -> Option<[u8; 16]> {
+    let mut offers = caps?.split(',').filter_map(|s| {
+        s.trim()
+            .strip_prefix(CAP_INFERENCE_JOBS_V1)?
+            .strip_prefix(':')
+    });
+    let raw = offers.next()?;
+    let Ok(id) = uuid::Uuid::parse_str(raw) else {
+        return None;
+    };
+    (offers.next().is_none() && !id.is_nil() && id.to_string() == raw).then_some(id.into_bytes())
+}
+
 pub(super) fn routable(ctx: &TenantContext, session: &str, turn: &str) -> bool {
     continuity::uuid(turn) && ctx.mobile_workspace(session).is_none()
 }
@@ -83,8 +105,9 @@ pub(super) async fn upgrade(
     turn: Option<&str>,
     metrics: Metrics,
 ) -> Result<()> {
+    let form_v1 = binding.offer.capabilities.form_v1;
     let Some(turn) = turn else {
-        return serve(stream, Arc::new(binding), None, metrics).await;
+        return serve(stream, Arc::new(binding), None, form_v1, metrics).await;
     };
     let Some(origin) = binding.offer.fingerprint() else {
         return rejected(stream).await;
@@ -93,7 +116,7 @@ pub(super) async fn upgrade(
         let ctx = &binding.ctx;
         let session = &binding.session;
         if let Some(active) = live(&metrics, ctx, session, turn) {
-            return reconnect(stream, turn, active, origin, metrics).await;
+            return reconnect(stream, turn, active, origin, form_v1, metrics).await;
         }
         #[cfg(target_os = "linux")]
         if owner::transfer(&stream, ctx, session, turn, owner::Request::Worker(origin)).await {
@@ -131,6 +154,7 @@ async fn reconnect(
     turn: &str,
     active: Arc<LiveProgress>,
     origin: [u8; 32],
+    form_v1: bool,
     metrics: Metrics,
 ) -> Result<()> {
     let Some(binding) = active
@@ -143,7 +167,7 @@ async fn reconnect(
     let binding = binding.clone();
     let expected = Arc::downgrade(&active);
     drop(active);
-    serve(stream, binding, Some((turn, expected)), metrics).await
+    serve(stream, binding, Some((turn, expected)), form_v1, metrics).await
 }
 
 struct Registration(Metrics, u64);
@@ -191,6 +215,7 @@ async fn serve(
     mut stream: TcpStream,
     binding: Arc<Binding>,
     recovery: Option<(&str, std::sync::Weak<LiveProgress>)>,
+    form_v1: bool,
     metrics: Metrics,
 ) -> Result<()> {
     let Some(_connection) = register(&metrics, &binding, recovery) else {
@@ -224,9 +249,11 @@ async fn serve(
     } else {
         None
     };
-    let switch_resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
-    );
+    // Don't hold a tiny call or cancel behind the 101 or a previous RPC.
+    if form_v1 {
+        low_latency(&stream);
+    }
+    let switch_resp = WorkerCapabilities::upgrade_response(WORKER_UPGRADE_PROTOCOL, form_v1);
     stream.write_all(switch_resp.as_bytes()).await?;
     stream.flush().await?;
     let attached = (binding.attach)(
@@ -236,7 +263,10 @@ async fn serve(
         offer.workdir.clone(),
         offer.name.clone(),
         offer.client.clone(),
-        offer.capabilities,
+        WorkerCapabilities {
+            form_v1,
+            ..offer.capabilities
+        },
     );
     tokio::pin!(attached);
     if let (Some(idle), Some(socket)) = (idle, shutdown) {

@@ -5,10 +5,38 @@ use futures::{StreamExt, TryStreamExt};
 use tokio::io::{DuplexStream, duplex, split};
 use tokio::time::{Duration, timeout};
 
+mod inference_repair;
 mod liveness;
 
 type Peer = BufReader<DuplexStream>;
 const LIMIT: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn negotiated_device_revocation_never_flushes_a_queued_call() -> Result<()> {
+    for wire in [Wire::Json, Wire::FormV1] {
+        for jobs in [false, true] {
+            let (client, peer) = duplex(8192);
+            let (r, w) = split(client);
+            let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, wire);
+            if jobs {
+                client.enable_device_revoke();
+            }
+            let mut request = client.submit(hook(42))?;
+            client.revoke();
+            let mut peer = BufReader::new(peer);
+            if jobs {
+                assert!(matches!(
+                    timeout(LIMIT, wire.read(&mut peer)).await??,
+                    Some(Frame::DeviceRevoke)
+                ));
+            }
+            assert!(timeout(LIMIT, wire.read(&mut peer)).await??.is_none());
+            assert!(request.recv(LIMIT).await.is_err());
+            let _ = timeout(LIMIT, closed).await?;
+        }
+    }
+    Ok(())
+}
 
 async fn attach(session: &str) -> (Arc<Client>, Peer) {
     let (client, peer) = duplex(8192);
@@ -147,6 +175,52 @@ async fn bash_receipt_on_worker_timeout_cannot_complete_or_wake_the_gateway_task
 }
 
 #[tokio::test]
+async fn malformed_worker_wire_cannot_replay_or_complete_on_replacement() -> Result<()> {
+    let session = "transport::binary-lost";
+    let (local, peer) = duplex(8192);
+    let (r, w) = split(local);
+    let _closed = attach_gateway_worker_stream(
+        session,
+        None,
+        Some("submitter".into()),
+        r,
+        w,
+        None,
+        jcode_serverless::gateway::WorkerCapabilities {
+            form_v1: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (client, _) = client_for(session).await?;
+    let request = client.submit(bash_call(session, 1))?;
+    let mut original = BufReader::new(peer);
+    assert!(matches!(
+        timeout(LIMIT, Wire::FormV1.read(&mut original)).await??,
+        Some(Frame::Call { id: 1, .. })
+    ));
+    let (_, mut replacement) = attach(session).await;
+    // A valid JSON receipt on a binary socket is a protocol error, not an
+    // invitation to downgrade and accept it or to retry the submitted call.
+    original
+        .write_all(b"{\"type\":\"result\",\"id\":1,\"output\":\"not valid\"}\n")
+        .await?;
+    let error = timeout(LIMIT, receive_call(request, session))
+        .await?
+        .unwrap_err();
+    assert!(error.is::<UnknownToolOutcome>());
+    assert!(!client.online());
+    assert_eq!(client.pending_count(), 0);
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut replacement))
+            .await??
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     for bytes in [
         "not-json\n",
@@ -158,13 +232,14 @@ async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     ] {
         let (local, peer) = duplex(8192);
         let (r, w) = split(local);
-        let (client, closed) = spawn_client_io(r, w, None, None, None);
+        let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, Wire::Json);
         let mut peer = BufReader::new(peer);
         let mut probe = client
             .submit(Frame::ProbeEnv {
                 id: 1,
                 working_dir: None,
                 health_only: false,
+                wire_form_v1: false,
             })
             .unwrap();
         let mut second = client.submit(hook(2)).unwrap();
@@ -235,7 +310,7 @@ async fn hook_timeout_and_dropped_probe_cancel_only_their_own_requests() {
 async fn blocked_writer_is_not_an_infinite_rpc() {
     let (local, _peer) = duplex(8);
     let (r, w) = split(local);
-    let (client, closed) = spawn_client_io(r, w, None, None, None);
+    let (client, closed) = spawn_client_io(BufReader::new(r), w, None, None, None, Wire::Json);
     let mut request = client.submit(hook(1)).unwrap();
     assert!(
         timeout(Duration::from_secs(31), closed)
@@ -559,14 +634,22 @@ async fn reverse_usage_round_trip_keeps_transport_layout_but_not_prices_across_r
         let local = provider.complete(&[], &[], "", None).await.unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
         worker_callbacks::ReturnPaths::default()
-            .forward(id, &provider, Some(inference::Mode::default()), local, &tx)
+            .forward(
+                id,
+                &provider,
+                Some(inference::Mode::default()),
+                local,
+                &inference_jobs::Output::Direct(tx.clone()),
+            )
             .await
             .unwrap();
         drop(tx);
 
         // Inspect the actual worker bytes, including fields the gateway might ignore.
         let mut bytes = Vec::new();
-        transport::write_frames(&mut bytes, rx).await.unwrap();
+        transport::write_frames(&mut bytes, rx, Wire::Json)
+            .await
+            .unwrap();
         peer.get_mut().write_all(&bytes).await.unwrap();
         let mut frames = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
         let mut events = finish_inference(&mut peer, id, stream).await.into_iter();

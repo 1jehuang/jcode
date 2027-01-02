@@ -2,8 +2,14 @@
 //! explicit sandbox use during a live turn contacts the sandbox broker.
 use super::*;
 use crate::CredentialTransport;
+use anyhow::Context;
+use jcode_form_wire::{ATTACH_CAP, ATTACH_MIME, encode_attach};
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
 use std::sync::Weak;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod renewal;
+pub use renewal::AccountCheckUnavailable;
 
 // This request has no daemon hello. A missing capability header must not
 // grant anything, even for an established account or reattached session.
@@ -28,7 +34,9 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 }
 
 pub(super) struct Submission {
+    pub(super) migration: handoff::Headers,
     pub(super) native: bool,
+    pub(super) inbox: Option<continuity::inbox::Runtime>,
     pub(super) grant_expires: u64,
     pub(super) inline_html: bool,
     pub(super) github: bool,
@@ -36,7 +44,7 @@ pub(super) struct Submission {
     pub(super) turn_id: Option<String>,
     pub(super) client_version: Option<String>,
     pub(super) client_os: Option<&'static str>,
-    pub(super) stream: bool,
+    pub(super) stream: Option<jcode_form_wire::Format>,
 }
 
 /// A non-serializable capability for one live request. The bearer belongs only
@@ -45,9 +53,10 @@ pub(super) struct Submission {
 #[derive(Debug, Clone)]
 pub struct MobileWorkspace {
     account: Weak<SecretString>,
-    // Device access must not outlive the original, verified client grant, even
-    // if inference renews its separate proxy credentials during a long turn.
+    // Git credentials never inherit a renewal. All tools for this request
+    // observe one computer lease, distinct from the inference proxy grant.
     grant_expires: u64,
+    device_expires: Arc<AtomicU64>,
     pub(super) github: Weak<github::Access>,
     tenant: TenantId,
     session_id: String,
@@ -58,13 +67,36 @@ pub struct MobileWorkspace {
 #[derive(Debug, Clone)]
 enum WorkspaceOrigin {
     Native,
-    Mobile { directory: Option<String> },
+    Mobile {
+        digest: Option<[u8; 32]>,
+        directory: Option<String>,
+        spoken_replies: bool,
+    },
     // Retain the native conversation identity, never the native device slot
     // or any direct Cloud computer share (including --all-chats).
-    Continuation { revision: String },
+    Continuation(continuity::Base),
 }
 
 impl MobileWorkspace {
+    pub(super) fn inbox(
+        ctx: &TenantContext,
+        session: &str,
+        account: Weak<SecretString>,
+        grant_expires: u64,
+        base: continuity::Base,
+    ) -> Self {
+        Self {
+            account,
+            grant_expires,
+            device_expires: Arc::new(AtomicU64::new(grant_expires)),
+            github: Weak::new(),
+            tenant: ctx.tenant_id().clone(),
+            session_id: session.to_owned(),
+            scoped_session: ctx.tenant_id().session_key(&format!("mobile::{session}")),
+            origin: WorkspaceOrigin::Continuation(base),
+        }
+    }
+
     pub(super) fn native(
         ctx: &TenantContext,
         session: &str,
@@ -74,6 +106,7 @@ impl MobileWorkspace {
         Self {
             account: Arc::downgrade(account),
             grant_expires,
+            device_expires: Arc::new(AtomicU64::new(grant_expires)),
             github: Weak::new(),
             tenant: ctx.tenant_id().clone(),
             session_id: session.to_owned(),
@@ -90,9 +123,9 @@ impl MobileWorkspace {
         !matches!(self.origin, WorkspaceOrigin::Native)
     }
 
-    pub(super) fn continuation_revision(&self) -> Option<&str> {
+    pub(super) fn continuation(&self) -> Option<&continuity::Base> {
         match &self.origin {
-            WorkspaceOrigin::Continuation { revision } => Some(revision),
+            WorkspaceOrigin::Continuation(base) => Some(base),
             _ => None,
         }
     }
@@ -114,21 +147,27 @@ impl MobileWorkspace {
         &self.session_id
     }
 
-    pub(super) fn authority(&self) -> workspace_access::Turn<'_> {
+    pub(super) fn device_authority(&self) -> workspace_access::Turn<'_> {
         workspace_access::Turn {
             tenant: self.tenant.as_key(),
             session: self.session(),
             live: self.is_live(),
-            expires: self.grant_expires,
+            expires: self.device_expires.load(Ordering::Acquire),
         }
     }
 
+    pub(super) fn git_authority(&self) -> workspace_access::Turn<'_> {
+        let mut turn = self.device_authority();
+        turn.expires = turn.expires.min(self.grant_expires);
+        turn
+    }
+
     pub fn device_authorized(&self) -> bool {
-        self.authority().active(now_unix_s())
+        self.device_authority().active(now_unix_s())
     }
 
     pub fn permits_selection(&self, current: Option<&Self>, env_allowed: bool) -> bool {
-        self.authority().permits_selection(
+        self.device_authority().permits_selection(
             env_allowed,
             current.is_some_and(|other| self.same_turn(other)),
             now_unix_s(),
@@ -138,8 +177,10 @@ impl MobileWorkspace {
     /// A second HTTP turn, even in the same chat with the same bearer bytes,
     /// cannot reuse an env tool or selection captured from the first.
     pub fn same_turn(&self, other: &Self) -> bool {
-        self.authority()
-            .same(&other.authority(), self.account.ptr_eq(&other.account))
+        self.device_authority().same(
+            &other.device_authority(),
+            self.account.ptr_eq(&other.account),
+        )
     }
 
     /// Unscoped, validated ID for matching a chat-specific device share.
@@ -147,10 +188,53 @@ impl MobileWorkspace {
         matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
+    pub fn spoken_replies(&self) -> bool {
+        self.is_live()
+            && matches!(
+                self.origin,
+                WorkspaceOrigin::Mobile {
+                    spoken_replies: true,
+                    ..
+                }
+            )
+    }
+
+    /// Only the submitting phone's live response can carry speech. No reverse
+    /// worker, selected computer, checkpoint or history reader can acquire it.
+    pub fn speech_sink(&self) -> Option<impl Fn(&str) -> bool + Send + Sync + use<>> {
+        if !self.spoken_replies() {
+            return None;
+        }
+        let owner = self.account.clone();
+        let progress = Arc::downgrade(&cancellation::current_progress()?);
+        Some(move |text: &str| {
+            let Some(progress) = progress.upgrade() else {
+                return false;
+            };
+            owner.strong_count() != 0 && progress.update(|p| p.queue_speech(text))
+        })
+    }
+
+    pub(super) fn handoff(&self) -> Option<handoff::Mobile> {
+        match &self.origin {
+            WorkspaceOrigin::Mobile {
+                digest: Some(digest),
+                directory,
+                spoken_replies: false,
+            } if self.is_live() && self.github.strong_count() == 0 => Some(handoff::Mobile {
+                digest: *digest,
+                directory: directory.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     pub fn directory(&self) -> &str {
         match &self.origin {
-            WorkspaceOrigin::Native | WorkspaceOrigin::Continuation { .. } => "/home/jcode",
-            WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
+            WorkspaceOrigin::Native | WorkspaceOrigin::Continuation(_) => "/home/jcode",
+            WorkspaceOrigin::Mobile { directory, .. } => {
+                directory.as_deref().unwrap_or("/home/jcode")
+            }
         }
     }
 
@@ -195,11 +279,18 @@ impl MobileWorkspace {
     }
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
+pub(super) async fn bounded_json(response: reqwest::Response) -> Result<serde_json::Value> {
+    limited_json(response, 64 * 1024).await
+}
+
+pub(super) async fn limited_json(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         anyhow::ensure!(
-            chunk.len() <= 64 * 1024 - bytes.len(),
+            chunk.len() <= limit - bytes.len(),
             "oversize metadata reply"
         );
         bytes.extend_from_slice(&chunk);
@@ -207,7 +298,10 @@ async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Val
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Result<serde_json::Value> {
+pub(super) async fn vault_metadata(
+    ctx: &TenantContext,
+    resource: &'static str,
+) -> Result<serde_json::Value> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
         anyhow::bail!("missing auth proxy transport");
     };
@@ -332,6 +426,90 @@ fn blank_chats_only_consider_eligible_mobile_defaults() {
     assert_eq!(initial_provider(snapshot, 200), None);
 }
 
+// A negotiated second reply must use the very same tenant, discovery,
+// selection preview and store checks as a standalone GetRuntimeInfo.
+async fn metadata(
+    ctx: &TenantContext,
+    provider: &str,
+    input: ApiRequest,
+    active: Arc<cancellation::TurnCancellations>,
+    models: fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>,
+    oauth: Option<MobileOAuth>,
+) -> Result<serde_json::Value> {
+    // The full runtime check runs on attach and after a selection. Read
+    // both metadata endpoints concurrently. Passive Info never calls either.
+    let (slots, routing) = match &input {
+        ApiRequest::GetRuntimeInfo { .. } if oauth.is_some() => {
+            let (slots, snapshot) =
+                tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
+            let routing = match snapshot {
+                Ok(data) => validated_routing(data),
+                Err(_) => None, // Discovery is optional. Never infer a login on failure.
+            };
+            (slots, routing)
+        }
+        ApiRequest::GetRuntimeInfo { .. }
+        | ApiRequest::SetModel { .. }
+        | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
+        _ => (Vec::new(), None),
+    };
+    // Save and report the same provider. Mobile exchanges a matching
+    // tenant grant before submission. Older proxies keep the old default.
+    let provider = if matches!(input, ApiRequest::CreateSession { .. })
+        && let Ok(snapshot) = vault_metadata(ctx, "routing").await
+    {
+        initial_provider(snapshot, now_unix_s().saturating_mul(1000))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| provider.to_owned());
+    let worker = ctx.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let routes = if slots.is_empty() {
+            vec![]
+        } else {
+            models(&slots)
+        };
+        mobile::request(&worker, &provider, input, &active, routes)
+    })
+    .await?;
+    let mut output = result.unwrap_or_else(|error| {
+        let (code, message) = if error.is::<mobile::UnknownSession>() {
+            (ErrorCode::UnknownSession, "Cloud session not found.")
+        } else {
+            (
+                ErrorCode::InvalidRequest,
+                "Cloud request unavailable for this session.",
+            )
+        };
+        serde_json::json!({"event": ApiEvent::Error { code, message: message.into() }})
+    });
+    // Only the saved provider in a successful reply identifies the route.
+    // The nested method is a selection, not the top-level serving receipt:
+    // never pin an account, fabricate a price or overwrite actual usage.
+    if let (Some(routing), Some(resolve)) = (routing, oauth)
+        && output.get("auth_method").is_none()
+        && let Some(provider) = output["provider"].as_str()
+        && let Ok(Some(preview)) = ctx
+            .store()
+            .with_account_health(false, || resolve(ctx.store(), &routing, provider))
+            .await
+    {
+        match preview {
+            MobileAccountPreview::ApiKey => output["event"]["auth_method"] = "api_key".into(),
+            MobileAccountPreview::OAuth(mask) => {
+                output["event"]["auth_method"] = "oauth".into();
+                if let Some(mask) = mask
+                    && jcode_provider_core::account_routing::valid_masked_email(&mask)
+                {
+                    output["selected_account_masked_email"] = mask.into();
+                }
+            }
+        }
+    }
+    Ok(output)
+}
+
 pub(super) async fn handle(
     stream: &mut TcpStream,
     ctx: &TenantContext,
@@ -339,6 +517,7 @@ pub(super) async fn handle(
     body: &[u8],
     handlers: GatewayHandlers,
     metrics: Arc<StdMutex<GatewayMetrics>>,
+    (caps, grant_expiry): (Option<&str>, u64),
     submission: Option<Submission>,
 ) -> Result<()> {
     let (Some(models), Some(verify), Some(executor)) = (
@@ -364,7 +543,9 @@ pub(super) async fn handle(
         .await;
     }
     let Some(Submission {
+        migration,
         native,
+        inbox,
         grant_expires,
         inline_html,
         github,
@@ -384,79 +565,60 @@ pub(super) async fn handle(
             )
             .await;
         };
-        // The full runtime check runs on attach and after a selection. Read
-        // both metadata endpoints concurrently. Passive Info never calls either.
-        let (slots, routing) = match &input {
-            ApiRequest::GetRuntimeInfo { .. } if handlers.mobile_oauth.is_some() => {
-                let (slots, snapshot) =
-                    tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
-                let routing = match snapshot {
-                    Ok(data) => validated_routing(data),
-                    Err(_) => None, // Discovery is optional. Never infer a login on failure.
-                };
-                (slots, routing)
-            }
-            ApiRequest::GetRuntimeInfo { .. }
-            | ApiRequest::SetModel { .. }
-            | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
-            _ => (Vec::new(), None),
-        };
         let active = metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .cancellations
             .clone();
-        // Save and report the same provider. Mobile exchanges a matching
-        // tenant grant before submission. Older proxies keep the old default.
-        let provider = if matches!(input, ApiRequest::CreateSession { .. })
-            && let Ok(snapshot) = vault_metadata(ctx, "routing").await
+        let request = |input| {
+            metadata(
+                ctx,
+                provider,
+                input,
+                active.clone(),
+                models,
+                handlers.mobile_oauth,
+            )
+        };
+        let bundle = matches!(
+            input,
+            ApiRequest::CreateSession { .. } | ApiRequest::AttachSession { .. }
+        ) && caps
+            .is_some_and(|raw| raw.split(',').any(|cap| cap.trim() == ATTACH_CAP));
+        // Mobile only uses observations younger than one second, including
+        // network time. Budget optional discovery, never the mutation itself.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        let output = request(input).await?;
+        let json = serde_json::to_vec(&output)?;
+        // Never retry a create. If the saved provider differs from the grant,
+        // the session is busy, or runtime discovery fails, return the ordinary
+        // first reply. The client will issue its normal authenticated read.
+        if bundle
+            && output["provider"] == provider
+            && output["event"]["session"]["status"] == "idle"
+            && output.get("active_turn_id").is_none()
+            && let Some(id) = output["event"]["session"]["session_id"].as_str()
+            && now_unix_s() < grant_expiry
+            && tokio::time::Instant::now() < deadline
+            && let Ok(Ok(runtime)) = tokio::time::timeout_at(
+                deadline,
+                request(ApiRequest::GetRuntimeInfo {
+                    session_id: id.to_owned(),
+                }),
+            )
+            .await
+            && runtime["provider"] == provider
+            && runtime["event"]["session_id"] == id
+            && active
+                .active_turn_id(ctx.tenant_id().as_key(), id)
+                .is_none()
+            && now_unix_s() < grant_expiry
+            && let Ok(bytes) = encode_attach(&json, &serde_json::to_vec(&runtime)?)
+            && bytes.len() <= MAX_BODY_BYTES
         {
-            initial_provider(snapshot, now_unix_s().saturating_mul(1000))
-        } else {
-            None
+            return respond(stream, "200 OK", ATTACH_MIME, &bytes).await;
         }
-        .unwrap_or_else(|| provider.to_owned());
-        let worker = ctx.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let routes = if slots.is_empty() {
-                vec![]
-            } else {
-                models(&slots)
-            };
-            mobile::request(&worker, &provider, input, &active, routes)
-        })
-        .await?;
-        let mut output = result.unwrap_or_else(|error| {
-            let (code, message) = if error.is::<mobile::UnknownSession>() {
-                (ErrorCode::UnknownSession, "Cloud session not found.")
-            } else {
-                (
-                    ErrorCode::InvalidRequest,
-                    "Cloud request unavailable for this session.",
-                )
-            };
-            serde_json::json!({"event": ApiEvent::Error { code, message: message.into() }})
-        });
-        // Only the saved provider in a successful reply identifies the route.
-        // The nested method is a selection, not the top-level serving receipt:
-        // never pin an account, fabricate a price or overwrite actual usage.
-        if let (Some(routing), Some(resolve)) = (routing, handlers.mobile_oauth)
-            && output.get("auth_method").is_none()
-            && let Some(provider) = output["provider"].as_str()
-            && let Ok(Some(oauth)) = ctx
-                .store()
-                .with_account_health(false, || resolve(ctx.store(), &routing, provider))
-                .await
-        {
-            output["event"]["auth_method"] = if oauth { "oauth" } else { "api_key" }.into();
-        }
-        return respond(
-            stream,
-            "200 OK",
-            "application/json",
-            &serde_json::to_vec(&output)?,
-        )
-        .await;
+        return respond(stream, "200 OK", "application/json", &json).await;
     };
     let Some(turn_id) = turn_id.filter(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
     else {
@@ -495,10 +657,13 @@ pub(super) async fn handle(
     }
     // A tenant grant and a workspace entitlement must never be spliced across
     // two accounts, even by the holder of both credentials.
-    let verified = verify(account.expose().to_owned()).await.ok();
+    let verified = verify(account.expose().to_owned()).await;
     if !workspace_access::authenticated(
         ctx.tenant_id().as_key(),
-        verified.as_ref().map(TenantId::as_key),
+        match &verified {
+            Ok(id) => Some(id.as_key()),
+            Err(_) => None,
+        },
     ) {
         return respond(
             stream,
@@ -529,10 +694,24 @@ pub(super) async fn handle(
     } else {
         (body, None)
     };
+    if let Some(runtime) = inbox {
+        return runtime
+            .post(
+                stream,
+                ctx,
+                body,
+                turn_id,
+                grant_expires,
+                account,
+                access,
+                inline_html,
+            )
+            .await;
+    }
     let prepared = if native {
         continuity::message(provider, body)
             .await
-            .map(|(id, req, revision)| (id, req, WorkspaceOrigin::Continuation { revision }))
+            .map(|(id, req, base)| (id, req, WorkspaceOrigin::Continuation(base)))
     } else {
         let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
             return respond(
@@ -545,11 +724,57 @@ pub(super) async fn handle(
         };
         let prepare_ctx = ctx.clone();
         let provider = provider.to_owned();
-        tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
-            .await?
-            .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { directory }))
+        let spoken_replies = stream_events.is_some()
+            && caps.is_some_and(|header| {
+                header
+                    .split(',')
+                    .any(|cap| cap.trim() == capabilities::CAP_MOBILE_VOICE_V1)
+            });
+        let digest = migration
+            .enabled
+            .then(|| handoff::Mobile::digest(body, inline_html));
+        let receipt = migration.resume.clone();
+        let attempt = turn_id.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(receipt) = receipt {
+                let ApiRequest::SendMessage { session_id, .. } = input else {
+                    anyhow::bail!("missing original message");
+                };
+                let (req, directory) = handoff::Mobile::prepare(
+                    &prepare_ctx,
+                    &session_id,
+                    &attempt,
+                    &receipt,
+                    grant_expires,
+                    digest.context("missing mobile digest")?,
+                )?;
+                return Ok((session_id, req, directory));
+            }
+            mobile::prepare_turn(&prepare_ctx, &provider, input)
+        })
+        .await?
+        .map(|(id, req, directory)| {
+            (
+                id,
+                req,
+                WorkspaceOrigin::Mobile {
+                    digest,
+                    directory,
+                    spoken_replies,
+                },
+            )
+        })
     };
     let Ok((id, mut request, origin)) = prepared else {
+        if migration.resume.is_some() {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"invalid or unavailable handoff",
+            )
+            .await;
+        }
         return respond(
             stream,
             "400 Bad Request",
@@ -566,6 +791,7 @@ pub(super) async fn handle(
     let mut workspace = MobileWorkspace {
         account: Arc::downgrade(&owner),
         grant_expires,
+        device_expires: Arc::new(AtomicU64::new(grant_expires)),
         github: Weak::new(),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),
@@ -581,7 +807,7 @@ pub(super) async fn handle(
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.
     handle_live_turn(
-        stream,
+        Some(stream),
         &ctx,
         &id,
         &serde_json::to_vec(&request)?,
@@ -594,7 +820,7 @@ pub(super) async fn handle(
         stream_events,
         true,
         false,
-        handoff::Headers::default(),
+        migration,
         None,
         metrics,
     )

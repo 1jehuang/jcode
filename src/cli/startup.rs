@@ -434,7 +434,24 @@ fn remote_working_dir_is_absolute(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
 }
 
+pub(super) fn hosted_launch(args: &Args) -> bool {
+    args.serverless
+        || dispatch::should_default_to_serverless(
+            args.serverless,
+            args.no_serverless,
+            args.command.is_some(),
+            args.socket.is_some(),
+            dispatch::serverless_default_enabled,
+        )
+}
+
 fn spawn_background_update_check(args: &Args) {
+    // An updater re-exec skips just this startup check. It is not a user
+    // --no-update and must not disable a future Cloud protocol upgrade.
+    if jcode_env::var_os("JCODE_SKIP_STARTUP_UPDATE_ONCE").is_some() {
+        jcode_env::remove_var("JCODE_SKIP_STARTUP_UPDATE_ONCE");
+        return;
+    }
     let check_updates = should_spawn_background_update_check(args);
     let auto_update = should_auto_install_update(args);
 
@@ -479,7 +496,7 @@ fn spawn_background_update_check(args: &Args) {
                     let err = crate::platform::replace_process(
                         ProcessCommand::new(&exec_path)
                             .args(&args)
-                            .arg("--no-update"),
+                            .env("JCODE_SKIP_STARTUP_UPDATE_ONCE", "1"),
                     );
                     eprintln!("Failed to exec new binary: {}", err);
                 }
@@ -584,6 +601,11 @@ fn should_spawn_background_update_check_with_config(args: &Args, check_updates: 
         && args.ssh.is_none()
         && !args.quiet
         && !args.no_update
+        // Do not let the unrelated periodic installer race a Cloud session,
+        // replace a modified client, or exec while it is submitting a turn.
+        && !hosted_launch(args)
+        && (args.no_serverless || !jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
+            .is_ok_and(|value| !value.trim().is_empty()))
         && !matches!(
             args.command,
             Some(Command::Update { .. })
@@ -887,6 +909,25 @@ mod tests {
         ]);
         assert_eq!(args.mcp_tools.as_deref(), Some("deferred"));
         assert_eq!(args.mcp_tools_token_threshold, Some(4_321));
+    }
+
+    #[test]
+    fn hosted_launch_never_runs_the_periodic_installer() {
+        for argv in [
+            &["jcode", "--serverless"][..],
+            &["jcode", "--serverless", "--no-update"],
+            &["jcode", "--no-update", "serve"],
+            &["jcode", "serve"],
+        ] {
+            let args = parse_args(argv);
+            assert!(!should_spawn_background_update_check_with_config(
+                &args, true
+            ));
+        }
+        let local = parse_args(&["jcode", "--no-serverless"]);
+        assert!(should_spawn_background_update_check_with_config(
+            &local, true
+        ));
     }
 
     #[test]

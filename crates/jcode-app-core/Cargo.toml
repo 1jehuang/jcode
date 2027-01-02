@@ -16,6 +16,7 @@ path = "src/lib.rs"
 
 [dependencies]
 jcode-env = { path = "../jcode-env" }
+jcode-form-wire = { path = "../jcode-form-wire" }
 jcode-sys = { path = "../jcode-sys" }
 # NOTE: the jemalloc allocator stats live in `jcode-base` (process_memory) and
 # local embeddings live in `jcode-base` (embedding); this crate forwards those

@@ -217,6 +217,16 @@ impl FollowUpPolicy {
         }
     }
 
+    /// A terminal split inherits context, not responsibility for the parent's
+    /// work. Reuse the completed-cycle fence so an edit or explicit /poke
+    /// starts a new cycle, but a side question or reattach does not.
+    pub fn for_split(enabled: bool, inherited: TodoSnapshot) -> Self {
+        Self {
+            final_response_fingerprint: Some((inherited.todos, inherited.plan, inherited.goals)),
+            ..Self::new(enabled)
+        }
+    }
+
     pub fn is_enabled(&self) -> bool {
         self.armed || self.default_on
     }

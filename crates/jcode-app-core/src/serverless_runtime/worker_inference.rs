@@ -101,7 +101,7 @@ impl Provider for WorkerInference {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
-            callbacks: remote_exec::Callbacks::new(self.owns_loop, self.handles_tools),
+            callbacks: self.callbacks.fork(),
             ..self.clone()
         })
     }

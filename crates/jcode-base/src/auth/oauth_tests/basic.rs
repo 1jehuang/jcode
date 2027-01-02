@@ -9,6 +9,11 @@ fn claude_profile_live_organization_schema_detects_max_subscription_tiers() {
         ("claude_max", "future_rate", Some("max")),
         ("claude_pro", "default_claude_pro", Some("pro")),
         ("claude_free", "default", Some("free")),
+        ("claude_team", "default_claude_max_20x", Some("team")),
+        ("claude_business", "default", Some("business")),
+        (" Claude_Enterprise ", "default", Some("enterprise")),
+        ("claude_edu", "default", Some("edu")),
+        ("claude_education", "default", Some("edu")),
         ("future_org", "default_claude_max_20x", None),
     ] {
         let profile: ClaudeProfileResponse = serde_json::from_value(serde_json::json!({
@@ -19,6 +24,36 @@ fn claude_profile_live_organization_schema_detects_max_subscription_tiers() {
         .unwrap();
         assert_eq!(profile.subscription_type().as_deref(), expected);
     }
+}
+
+#[test]
+fn claude_profile_organization_defaults_after_free_unless_overridden() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let mut pool = crate::auth::account_pool::AccountPool::default();
+    for (label, kind) in [("claude-1", "claude_team"), ("claude-2", "claude_free")] {
+        let profile: ClaudeProfileResponse = serde_json::from_value(serde_json::json!({
+            "organization": {"organization_type": kind}
+        }))?;
+        let label = claude_auth::upsert_account(claude_auth::AnthropicAccount {
+            label: label.into(),
+            access: format!("synthetic-{label}"),
+            refresh: String::new(),
+            expires: 0,
+            email: None,
+            subscription_type: profile.subscription_type(),
+            scopes: vec![],
+        })?;
+        pool.members.push(format!("claude:{label}"));
+    }
+    let (work, free) = ("claude:claude-1", "claude:claude-2");
+    assert_eq!(pool.ordered_members(), [free, work]);
+    pool.set_priority(work, 0);
+    assert_eq!(pool.ordered_members(), [work, free]);
+    pool.clear_priority(work);
+    assert_eq!(pool.ordered_members(), [free, work]);
+    Ok(())
 }
 
 #[test]
@@ -303,7 +338,8 @@ async fn claude_profile_subscription_metadata_merges_without_clobbering_tokens()
 
     let body = serde_json::json!({
         "account": {"email": "new@example.com"},
-        "organization": {"subscription_type": "max", "rate_limit_tier": "default_claude_max_5x"}
+        "organization": {"subscription_type": "max", "organization_type": "claude_team",
+            "rate_limit_tier": "default_claude_max_5x"}
     })
     .to_string();
     let (port, _handle) = mock_token_server(200, &body).await;

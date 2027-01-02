@@ -65,6 +65,7 @@ mod runtime_special_commands;
 mod runtime_ssh_accounts;
 mod runtime_ssh_host;
 mod runtime_ssh_loops;
+pub use runtime_ssh_loops::initialize_split_session;
 mod runtime_ssh_sessions;
 mod runtime_upgrade;
 mod socket;
@@ -424,6 +425,7 @@ pub use self::await_members_state::pending_await_members_for_session;
 pub(crate) use self::await_members_state::{
     PersistedAwaitMembersState, save_state as save_await_state_for_tests,
 };
+pub(crate) use self::reload_state::activate_cloud_client;
 #[cfg(test)]
 pub(crate) use self::reload_state::subscribe_reload_signal_for_tests;
 pub use self::reload_state::{
@@ -823,8 +825,15 @@ impl Server {
         // with their owning process but their status files still say Running,
         // which leaves phantom entries in `bg list` and blocks `bg wait`
         // until timeout. Detached tasks are untouched (they survive reloads
-        // and reconcile via their real pid).
+        // and reconcile via their real pid). Commands handed over by a reload
+        // are claimed first, before anything can mistake them for orphans.
         tokio::spawn(async move {
+            let resumed = crate::tool::bash::resume_after_reload(crate::background::global()).await;
+            if resumed > 0 {
+                crate::logging::info(&format!(
+                    "Continuing {resumed} background command(s) from before the reload"
+                ));
+            }
             let reconciled = crate::background::global().reconcile_orphaned_tasks().await;
             if reconciled > 0 {
                 crate::logging::info(&format!(

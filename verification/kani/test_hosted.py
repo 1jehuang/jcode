@@ -41,6 +41,7 @@ class HostedProofTests(unittest.TestCase):
         # MUTATIONS must fail the gate, not silently lower its expectations.
         self.assertCountEqual(names, [
             hosted.TURN, hosted.FRAME, hosted.ACCOUNT, hosted.DEVICE, hosted.SOURCE, hosted.GIT,
+            hosted.RENEW, 'renew-lapsed', 'renew-foreign', 'renew-overflow',
             'foreign-turn', 'foreign-frame', 'legacy-turn-upgrade', 'legacy-frame-upgrade',
             'unverified-account', 'different-turn', 'missing-env', 'expired-grant',
             'disconnected-device', 'wrong-guest-tenant', 'wrong-guest-session', 'closed-turn',

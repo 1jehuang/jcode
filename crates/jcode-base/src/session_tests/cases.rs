@@ -92,6 +92,17 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     let _home = EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
     let id = "session_windowed_roundtrip";
     let mut written = Session::create_with_id(id.into(), None, Some("before".into()));
+    let hint = 240;
+    written.compaction = Some(
+        StoredCompactionState {
+            summary_text: "earlier turns".into(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: hint,
+            original_turn_count: 256,
+            compacted_count: hint,
+        }
+        .into(),
+    );
     let payload = "x".repeat(64 * 1024);
     for i in 0..256 {
         written.add_message(Role::User, vec![text_block(&format!("{i} {payload}"))]);
@@ -128,6 +139,30 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
         }
     }
 
+    // A client may read the hint before a journal update clears compaction.
+    // In both cases the display must match a complete read, including the tail.
+    for clear_compaction in [false, true] {
+        if clear_compaction {
+            written.compaction = None;
+            written.save()?;
+        }
+        let preview = RemoteStartupPreview::load(id, hint)?;
+        let rows = preview.render().0;
+        let expected = render_messages(&written);
+        assert_eq!(rows.len(), expected.len());
+        // The first row changes from a synthetic marker to the first prompt.
+        assert_eq!(rows[0].stored_index, clear_compaction.then_some(0));
+        assert_eq!(rows.last().unwrap().content, "journal tail");
+        for (row, full) in rows.iter().zip(&expected) {
+            assert_eq!(row.stored_index, full.stored_index);
+            assert_eq!(row.content, full.content);
+        }
+        let (stub, usage) = preview.into_client_stub();
+        assert!(stub.messages.is_empty());
+        assert_eq!(stub.title, written.title);
+        assert_eq!(usage, written.token_usage_totals());
+    }
+
     // A truncated suffix must not turn already-decoded windows into a
     // successful read. Only the ordinary loader may repair from .bak.
     std::fs::copy(&path, path.with_extension("bak"))?;
@@ -138,6 +173,7 @@ fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Resul
     assert!(Session::load_for_relay_handoff(id).is_err());
     assert!(Session::load_startup_stub(id).is_err());
     assert!(Session::load_for_remote_startup(id).is_err());
+    assert!(RemoteStartupPreview::load(id, hint).is_err());
     assert_eq!(Session::load(id)?.messages.len(), 257);
     assert_eq!(std::fs::metadata(path)?.len(), bytes);
     Ok(())

@@ -2,12 +2,16 @@
 //! checkpoint data, and credentials never become fields of a history reply.
 
 use super::valid_media;
-use crate::gateway::turns::StoredTranscript;
+use crate::gateway::turns::{StoredTranscript, StoredTurn};
 use jcode_harness_api::{
     ApiEvent, HistoryMessage, HistoryTool, RenderedImage, RenderedImageAnchor, RenderedImageSource,
     transcript::user_prompt_text,
 };
 use jcode_message_types::ContentBlock;
+use jcode_message_types::provider_native::{
+    PROVIDER_NATIVE_WEB_SEARCH_TOOL, ProviderNativeToolEvent, ProviderNativeTracker,
+    visible_text_parts,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -19,9 +23,38 @@ pub(super) fn visible_prompt(text: &str) -> Option<&str> {
     user_prompt_text(text).filter(|text| !text.starts_with(SUMMARY_PREFIX))
 }
 
+pub(in crate::gateway) fn display_intent(text: &str) -> Option<String> {
+    const CHARS: usize = 200;
+    let mut intent = crate::gateway::session_usage::preview(text, 4 * (CHARS + 1))?;
+    if let Some((end, _)) = intent.char_indices().nth(CHARS) {
+        intent.truncate(end);
+        intent.push('…');
+    }
+    Some(intent)
+}
+
+pub(in crate::gateway) fn search_subject(query: &str) -> Option<String> {
+    // A provider's open-page action uses the page URL as its query. Keep
+    // credentials, signed parameters and fragments out of the phone label.
+    if let Ok(mut page) = reqwest::Url::parse(query.trim())
+        && matches!(page.scheme(), "http" | "https")
+    {
+        if page.set_username("").is_err() || page.set_password(None).is_err() {
+            return None;
+        }
+        page.set_query(None);
+        page.set_fragment(None);
+        return display_intent(page.as_str());
+    }
+    display_intent(query)
+}
+
 struct Row {
     message: HistoryMessage,
     media: Vec<(String, String)>,
+    // StoredTurn.response is the whole assistant message, not just the
+    // last bit of prose after a provider-side search.
+    unsplit_reply: Option<String>,
 }
 
 impl Row {
@@ -34,13 +67,71 @@ impl Row {
                 response_stats: None,
             },
             media: Vec::new(),
+            unsplit_reply: None,
         }
+    }
+}
+
+fn assistant_rows(
+    rows: &mut Vec<Row>,
+    blocks: &[ContentBlock],
+    tracker: &mut ProviderNativeTracker,
+    tool_metrics: bool,
+) {
+    let text = |rows: &mut Vec<Row>, blocks: &[ContentBlock]| {
+        let content = visible_text_parts(blocks).join("\n");
+        if !content.trim().is_empty() {
+            rows.push(Row::new("assistant", content, None));
+        }
+    };
+    let mut start = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let ContentBlock::ProviderNative { provider, item } = block else {
+            continue;
+        };
+        let Some(ProviderNativeToolEvent::Completed {
+            id,
+            name,
+            input,
+            output,
+            is_error,
+        }) = tracker.observe(provider, item)
+        else {
+            continue;
+        };
+        if name != PROVIDER_NATIVE_WEB_SEARCH_TOOL || id.is_empty() {
+            continue;
+        }
+        // Keep only a display label and the standard public search summary,
+        // not the original provider item, arguments or opaque replay data.
+        let label = input["intent"]
+            .as_str()
+            .and_then(display_intent)
+            .or_else(|| input["query"].as_str().and_then(search_subject));
+        let input = label.map_or(Value::Null, |intent| serde_json::json!({"intent":intent}));
+        let tool = HistoryTool { id, name, input };
+        let role = if tool_metrics && is_error {
+            "tool_error"
+        } else {
+            "tool"
+        };
+        text(rows, &blocks[start..index]);
+        let content = jcode_provider_metadata::redact_key_tokens(&output).into_owned();
+        rows.push(Row::new(role, content, Some(tool)));
+        start = index + 1;
+    }
+    text(rows, &blocks[start..]);
+    if start > 0
+        && let Some(last) = rows.last_mut()
+    {
+        last.unsplit_reply = Some(visible_text_parts(blocks).join("\n"));
     }
 }
 
 fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
     let mut rows = Vec::new();
     let mut calls = HashMap::new();
+    let mut native = ProviderNativeTracker::default();
     let mut compacted = false;
     for mut message in history {
         let user = match message["role"].as_str() {
@@ -64,7 +155,12 @@ fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
                 known.push(block);
             }
         }
-        let text = jcode_message_types::provider_native::visible_text_parts(&known).join("\n");
+        let text = if user {
+            visible_text_parts(&known).join("\n")
+        } else {
+            assistant_rows(&mut rows, &known, &mut native, tool_metrics);
+            String::new()
+        };
         let mut media = Vec::new();
         let mut result = None;
         for block in known {
@@ -140,11 +236,41 @@ fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
             let mut row = Row::new("user", prompt.to_owned(), None);
             row.media = media;
             rows.push(row);
-        } else if !text.trim().is_empty() {
-            rows.push(Row::new("assistant", text, None));
         }
     }
     (rows, compacted)
+}
+
+/// Align from the newest turn, not the first occurrence of a repeated prompt.
+/// Only the oldest retained turn can be missing its input. Its final answer
+/// must still match, even when the cut leaves tools and progress text first.
+fn compacted_prefix(mut turns: &[StoredTurn], mut tail: &[Row]) -> Option<(usize, Option<String>)> {
+    let end = tail.len();
+    while let Some(last) = tail.last() {
+        let (turn, earlier) = turns.split_last()?;
+        let reply_matches = match &last.unsplit_reply {
+            Some(reply) => !reply.trim().is_empty() && reply == &turn.response,
+            None => last.message.role == "assistant" && last.message.content == turn.response,
+        };
+        let Some(start) = tail.iter().rposition(|row| row.message.role == "user") else {
+            return reply_matches.then(|| {
+                (
+                    earlier.len(),
+                    visible_prompt(&turn.prompt).map(str::to_owned),
+                )
+            });
+        };
+        // A continuity read can append the active input before live rows.
+        let pending = turn.response.is_empty() && start + 1 == end;
+        if !(reply_matches || pending)
+            || visible_prompt(&turn.prompt) != Some(tail[start].message.content.as_str())
+        {
+            return None;
+        }
+        tail = &tail[..start];
+        turns = earlier;
+    }
+    Some((turns.len(), None))
 }
 
 fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
@@ -158,20 +284,13 @@ fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
         || (Vec::new(), false),
         |history| native_rows(history, tool_metrics),
     );
-    // Compaction replaces the prefix with a private model summary. Recover
-    // preceding display pairs only where the retained tail has a clear start.
-    let prefix = if legacy || (compacted && tail.is_empty()) {
-        saved.turns.len()
-    } else if compacted && let Some(first) = tail.first().filter(|row| row.message.role == "user") {
-        saved
-            .turns
-            .iter()
-            .position(|t| visible_prompt(&t.prompt) == Some(first.message.content.as_str()))
-            .unwrap_or(0)
-    } else {
-        0
+    if !legacy && !compacted {
+        return tail;
+    }
+    let Some((prefix, missing_prompt)) = compacted_prefix(&saved.turns, &tail) else {
+        return tail;
     };
-    if prefix == 0 {
+    if prefix == 0 && missing_prompt.is_none() {
         return tail;
     }
     let mut rows = Vec::new();
@@ -182,6 +301,9 @@ fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
         if !turn.response.trim().is_empty() {
             rows.push(Row::new("assistant", turn.response, None));
         }
+    }
+    if let Some(prompt) = missing_prompt.filter(|s| !s.trim().is_empty()) {
+        rows.push(Row::new("user", prompt, None));
     }
     rows.extend(tail);
     rows
@@ -243,6 +365,7 @@ pub(in crate::gateway) fn event_with_live(
     rows.extend(live.into_iter().map(|message| Row {
         message,
         media: Vec::new(),
+        unsplit_reply: None,
     }));
     // Apply the window before assigning zero-based prompt ordinals and tool
     // boundaries so a peek cannot attach a photo to a different message.
@@ -250,7 +373,7 @@ pub(in crate::gateway) fn event_with_live(
     let mut messages = Vec::with_capacity(rows.len());
     let mut images = Vec::new();
     let mut ordinal = 0;
-    for Row { message, media } in rows {
+    for Row { message, media, .. } in rows {
         for (media_type, data) in media {
             let (source, anchor, history_message_index) = if let Some(tool) = &message.tool {
                 (
@@ -288,15 +411,59 @@ pub(in crate::gateway) fn event_with_live(
     }
 }
 
-#[test]
-fn history_budget_counts_escaped_json_and_keeps_newest_media() {
-    let mut latest = Row::new("user", "tail".into(), None);
-    latest.media.push(("image/png".into(), "AQID".into()));
-    let mut rows = vec![Row::new("assistant", "\0".repeat(128), None), latest];
-    window(&mut rows, 10, 800);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].media.len(), 1);
-    window(&mut rows, 10, 100);
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].media.is_empty());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_web_search_preserves_prose_and_compacted_prompts_without_private_blocks() {
+        use serde_json::json;
+        let stored = json!({"turns":[{"prompt":"Earlier", "response":"Old"},
+        {"prompt":"Look it up", "response":"Checking.\nDone."}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"open_a_i_compaction","encrypted_content":"private"}]},
+            {"role":"assistant","content":[
+                {"type":"text","text":"Checking."},
+                {"type":"provider_native","provider":"anthropic","item":{"type":"server_tool_use",
+                    "id":"srvtoolu_1", "name":"web_search", "input":{"query":"private", "intent":"Read the timetable"}}},
+                {"type":"provider_native","provider":"anthropic","item":{"type":"web_search_tool_result",
+                    "tool_use_id":"srvtoolu_1", "content":[{"url":"https://example.org", "encrypted_content":"private"}]}},
+                {"type":"provider_native","provider":"openai","item":{"type":"web_search_call",
+                    "id":"ws_a", "status":"failed", "action":{"query":"ferry schedule"}}},
+                {"type":"text","text":"Done."}
+            ]}
+        ]}});
+        let event = event_with_live(
+            "test".into(),
+            serde_json::from_value(stored).unwrap(),
+            20,
+            vec![],
+            true,
+        );
+        let value = serde_json::to_value(event).unwrap();
+        assert!(!value.to_string().contains("private"));
+        let rows = value["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[2]["content"], "Look it up");
+        assert_eq!(rows[3]["content"], "Checking.");
+        assert_eq!(
+            rows[4]["tool"]["input"],
+            json!({"intent":"Read the timetable"})
+        );
+        assert_eq!(rows[5]["role"], "tool_error");
+        assert_eq!(rows[5]["tool"]["input"], json!({"intent":"ferry schedule"}));
+        assert_eq!(rows[6]["content"], "Done.");
+    }
+
+    #[test]
+    fn history_budget_counts_escaped_json_and_keeps_newest_media() {
+        let mut latest = Row::new("user", "tail".into(), None);
+        latest.media.push(("image/png".into(), "AQID".into()));
+        let mut rows = vec![Row::new("assistant", "\0".repeat(128), None), latest];
+        window(&mut rows, 10, 800);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].media.len(), 1);
+        window(&mut rows, 10, 100);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].media.is_empty());
+    }
 }

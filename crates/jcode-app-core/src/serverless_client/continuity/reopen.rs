@@ -22,7 +22,7 @@ mod merge;
 mod relay_reload;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_COMMITS: usize = 32;
+const LEGACY_WINDOW: usize = 32;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,7 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn validate(&self, tenant: &str, session: &str) -> Result<()> {
+    fn validate(&self, tenant: &str, session: &str, anchor: Option<&str>) -> Result<()> {
         ensure!(
             self.tenant_id == tenant && self.session_id == session,
             UNVERIFIED
@@ -67,10 +67,18 @@ impl Snapshot {
                 .is_none_or(|p| matches!(p, "openai" | "anthropic")),
             UNVERIFIED
         );
+        // Only a requested, contiguous phone suffix can exceed the legacy
+        // window. The existing body limit still applies to the whole read.
+        if self.committed.len() > LEGACY_WINDOW {
+            ensure!(
+                Some(self.committed[0].turn_id.as_str()) == anchor
+                    && self.committed[1..].iter().all(|c| c.mobile),
+                UNVERIFIED
+            );
+        }
         let mut seen = std::collections::HashSet::new();
         ensure!(
-            self.committed.len() <= MAX_COMMITS
-                && self.revision.as_ref() == self.committed.last().map(|c| &c.turn_id)
+            self.revision.as_ref() == self.committed.last().map(|c| &c.turn_id)
                 && self
                     .committed
                     .iter()
@@ -414,13 +422,21 @@ impl ReceiptReader {
         Ok(Self { client, endpoint })
     }
 
-    async fn get(&self, path: &str, grant: &str) -> Result<(StatusCode, Vec<u8>)> {
-        let mut response = self
+    async fn get(
+        &self,
+        path: &str,
+        grant: &str,
+        anchor: Option<&str>,
+    ) -> Result<(StatusCode, Vec<u8>)> {
+        let mut request = self
             .client
             .get(format!("{}{path}", self.endpoint))
-            .header(GRANT_HEADER, grant)
-            .send()
-            .await?;
+            .header(GRANT_HEADER, grant);
+        if let Some(id) = anchor {
+            // Older gateways ignore this header and return their usual tail.
+            request = request.header("X-Jcode-Desktop-Anchor", id);
+        }
+        let mut response = request.send().await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
             return Ok((status, Vec::new()));
@@ -442,11 +458,17 @@ impl ReceiptReader {
         Ok((status, bytes))
     }
 
-    async fn snapshot(&self, grant: &str, tenant: &str, session: &str) -> Result<Option<Snapshot>> {
-        let (status, bytes) = self.get("/continuity", grant).await?;
+    async fn snapshot(
+        &self,
+        grant: &str,
+        tenant: &str,
+        session: &str,
+        anchor: Option<&str>,
+    ) -> Result<Option<Snapshot>> {
+        let (status, bytes) = self.get("/continuity", grant, anchor).await?;
         if status == StatusCode::OK {
             let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
-            snapshot.validate(tenant, session)?;
+            snapshot.validate(tenant, session, anchor)?;
             if snapshot.reason.as_deref() != Some("legacy") {
                 return Ok(Some(snapshot));
             }
@@ -491,7 +513,7 @@ impl super::LocalInput {
             UNVERIFIED
         );
         let snapshot = ReceiptReader::new(url, &self.session)?
-            .snapshot(grant, tenant, &self.session)
+            .snapshot(grant, tenant, &self.session, None)
             .await?
             .context(UNVERIFIED)?;
         let mut cursor = self.before.submitting(&self.message, turn)?;
@@ -520,9 +542,15 @@ impl Recovery {
 
     async fn read_check(&self, grant: &str) -> Result<Check> {
         ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
+        let anchor = self
+            .cursor
+            .pending
+            .as_ref()
+            .or(self.cursor.head.as_ref())
+            .map(|a| a.turn_id.as_str());
         if let Some(snapshot) = self
             .reader
-            .snapshot(grant, &self.tenant, &self.session)
+            .snapshot(grant, &self.tenant, &self.session, anchor)
             .await?
         {
             let evidence = snapshot.evidence(&self.cursor)?;
@@ -542,7 +570,7 @@ impl Recovery {
         let turn_id = &self.cursor.pending.as_ref().context(UNVERIFIED)?.turn_id;
         let (status, bytes) = self
             .reader
-            .get(&format!("/turns/{turn_id}/result"), grant)
+            .get(&format!("/turns/{turn_id}/result"), grant, None)
             .await?;
         let (committed, evidence) = match status {
             StatusCode::ACCEPTED => {

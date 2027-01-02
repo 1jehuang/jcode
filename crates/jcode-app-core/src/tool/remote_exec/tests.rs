@@ -264,13 +264,20 @@ async fn worker_probes_env_and_runs_shell_hooks() {
         id: 10,
         working_dir: Some(dir.path().to_path_buf()),
         health_only: false,
+        wire_form_v1: false,
     };
     to_worker
         .write_all((serde_json::to_string(&probe).unwrap() + "\n").as_bytes())
         .await
         .unwrap();
     let line = from_worker.next_line().await.unwrap().unwrap();
-    let Frame::EnvInfo { id: 10, info } = serde_json::from_str(&line).unwrap() else {
+    let Frame::EnvInfo {
+        id: 10,
+        info,
+        status_v1: true,
+        wire_form_v1_ack: false,
+    } = serde_json::from_str(&line).unwrap()
+    else {
         panic!("expected EnvInfo frame, got {line}");
     };
     assert_eq!(info.os, std::env::consts::OS);
@@ -282,7 +289,13 @@ async fn worker_probes_env_and_runs_shell_hooks() {
         .await
         .unwrap();
     let line = from_worker.next_line().await.unwrap().unwrap();
-    let Frame::EnvInfo { id: 12, info } = serde_json::from_str(&line).unwrap() else {
+    let Frame::EnvInfo {
+        id: 12,
+        info,
+        status_v1: false,
+        wire_form_v1_ack: false,
+    } = serde_json::from_str(&line).unwrap()
+    else {
         panic!("expected health reply, got {line}");
     };
     assert_eq!(info.working_dir, None);

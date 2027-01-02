@@ -83,7 +83,7 @@ impl Agent {
         let mut empty_post_tool_continuations = 0u32;
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
-        let mut receipts = super::streaming::ToolReceipts::default();
+        let mut receipts = super::streaming::ToolReceipts::for_turn();
         let mut preview_omission_recorded = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
@@ -1515,12 +1515,61 @@ impl Agent {
                                 message: notice,
                             });
                         }
+                        // Only an explicit hosted todo dependency may keep a
+                        // clean reply open. Never restart a refused, truncated,
+                        // interrupted or otherwise incomplete request.
+                        if saw_message_end
+                            && !text_content.trim().is_empty()
+                            && !lease.was_interrupted(&self.graceful_shutdown)
+                            && crate::serverless_runtime::todo_events::can_wait_after(
+                                stop_reason.as_deref(),
+                            )
+                        {
+                            crate::serverless_runtime::todo_events::wait(
+                                self.session_id(),
+                                self.soft_interrupt_queue(),
+                            )
+                            .await?;
+                            let injected = self.inject_soft_interrupts();
+                            if !injected.is_empty() {
+                                for event in Self::build_soft_interrupt_events(injected, "B", None)
+                                {
+                                    let _ = event_tx.send(event);
+                                }
+                                // The dependency has settled and its receipt is now in history.
+                                if !lease.was_interrupted(&self.graceful_shutdown)
+                                    && crate::serverless_runtime::yield_after_tools(
+                                        self,
+                                        receipts.claimed(),
+                                    )
+                                    .await
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
                         break;
                     }
                     NoToolCallOutcome::ContinueWithoutEvent => continue,
                     NoToolCallOutcome::ContinueWithSoftInterrupt { injected, point } => {
+                        let checkpoint = !injected.is_empty()
+                            && saw_message_end
+                            && stop_reason.as_deref().is_none_or(|reason| {
+                                matches!(reason, "stop" | "end_turn" | "completed")
+                            });
                         for event in Self::build_soft_interrupt_events(injected, point, None) {
                             let _ = event_tx.send(event);
+                        }
+                        if checkpoint
+                            && !lease.was_interrupted(&self.graceful_shutdown)
+                            && crate::serverless_runtime::yield_after_tools(
+                                self,
+                                receipts.claimed(),
+                            )
+                            .await
+                        {
+                            break;
                         }
                         continue;
                     }
@@ -1794,11 +1843,15 @@ impl Agent {
                                 blocks,
                                 Some(tool_elapsed.as_millis() as u64),
                             );
-                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
-                                self.checkpoint_stopped_tools()?;
-                                return Err(e);
-                            }
                             tool_results_dirty = true;
+                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                                self.finish_uncertain_round(
+                                    e,
+                                    &tool_calls[tool_index + 1..],
+                                    Some(&event_tx),
+                                )?;
+                                break;
+                            }
                         }
                     }
                 } else if self.is_graceful_shutdown() {
@@ -1935,8 +1988,8 @@ impl Agent {
             }
             // No provider stream or foreground tool is live at point D. The
             // gateway will send a receipt instead of committing a partial answer.
-            if !self.is_graceful_shutdown()
-                && crate::serverless_runtime::yield_after_tools(self).await
+            if !lease.was_interrupted(&self.graceful_shutdown)
+                && crate::serverless_runtime::yield_after_tools(self, receipts.claimed()).await
             {
                 break;
             }

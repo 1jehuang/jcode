@@ -1,15 +1,15 @@
 //! A connection owns one request table. Registration, cancellation, terminal
 //! delivery and disconnect all use the same lock. A stale reply can never be
 //! routed to the currently selected worker or to a different kind of RPC.
+#[cfg(test)]
+pub(super) use super::wire::read_frame;
 use super::*;
 use futures::FutureExt;
 use std::collections::HashSet;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-const MAX_FRAME: u64 = 128 * 1024 * 1024;
 // Retirement is best-effort, not a second I/O deadline. With 8 KiB reads a
 // full Tokio budget currently covers about 1 MiB. Allow enough cooperative
 // yields for a buffered 20 MiB image after base64 expansion and trailing
@@ -23,39 +23,51 @@ pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 const PROBE_IDLE: Duration = Duration::from_secs(5);
 const PROBE_LIMIT: Duration = Duration::from_secs(8);
 
-/// Do not interpret a valid JSON prefix from a dropped connection as a receipt.
-pub(super) async fn read_frame<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<Option<Frame>> {
-    let mut line = Vec::new();
-    let bytes = reader.take(MAX_FRAME).read_until(b'\n', &mut line).await?;
-    if bytes == 0 {
-        return Ok(None);
-    }
-    anyhow::ensure!(
-        line.last() == Some(&b'\n'),
-        "oversized or incomplete worker frame"
-    );
-    // Do not include raw tool data, provider input or grant values in diagnostics.
-    serde_json::from_slice(&line)
-        .map(Some)
-        .map_err(|_| anyhow::anyhow!("invalid worker frame"))
-}
-
 pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut outgoing: mpsc::UnboundedReceiver<Frame>,
+    outgoing: mpsc::UnboundedReceiver<Frame>,
+    wire: Wire,
 ) -> Result<()> {
+    write_stream(&mut writer, outgoing, wire, &mut true, None).await
+}
+
+async fn write_stream<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    mut outgoing: mpsc::UnboundedReceiver<Frame>,
+    mut wire: Wire,
+    boundary: &mut bool,
+    released: Option<&CancellationToken>,
+) -> Result<()> {
+    let mut bytes = Vec::with_capacity(256);
     while let Some(frame) = outgoing.recv().await {
-        let mut bytes = serde_json::to_vec(&frame).context("serialize worker frame")?;
-        bytes.push(b'\n');
-        anyhow::ensure!(bytes.len() as u64 <= MAX_FRAME, "oversized worker frame");
+        if released.is_some_and(CancellationToken::is_cancelled) {
+            break;
+        }
+        wire.encode(&frame, &mut bytes)?;
+        // Only the first, unbound stdio probe can enqueue this ACK. It must
+        // be sent as JSON, ahead of any negotiated replies on this FIFO.
+        if matches!(
+            frame,
+            Frame::EnvInfo {
+                wire_form_v1_ack: true,
+                ..
+            }
+        ) {
+            wire = Wire::FormV1;
+        }
+        drop(frame);
+        *boundary = false;
         timeout(WRITE_LIMIT, async {
             writer.write_all(&bytes).await?;
             writer.flush().await
         })
         .await
         .context("worker frame write deadline")??;
+        *boundary = true;
+        // Keep a reusable buffer for the hot path, not the last large image.
+        if bytes.capacity() > 64 * 1024 {
+            bytes = Vec::new();
+        }
     }
     Ok(())
 }
@@ -63,17 +75,36 @@ pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Kind {
     Tool,
+    Receipt,
     Probe,
+    Ping,
+    Resources,
     Hook,
     Inference,
+    InferenceJob,
+}
+
+impl Kind {
+    fn diagnostic(self) -> bool {
+        matches!(self, Self::Ping | Self::Resources)
+    }
 }
 
 impl Frame {
     fn request(&self) -> Option<(u64, Kind)> {
         match *self {
             Self::Call { id, .. } => Some((id, Kind::Tool)),
+            Self::ReceiptLookup { id, .. } => Some((id, Kind::Receipt)),
             Self::ProbeEnv { id, .. } => Some((id, Kind::Probe)),
+            Self::EnvPing { id } => Some((id, Kind::Ping)),
+            Self::EnvResources { id, .. } => Some((id, Kind::Resources)),
             Self::RunHook { id, .. } => Some((id, Kind::Hook)),
+            Self::Infer {
+                id,
+                callback_v1: Some(mode),
+                ..
+            } if mode.job_v1 => Some((id, Kind::InferenceJob)),
+            Self::InferResume { id, .. } => Some((id, Kind::InferenceJob)),
             Self::Infer { id, .. } => Some((id, Kind::Inference)),
             _ => None,
         }
@@ -85,13 +116,22 @@ impl Frame {
     fn reply(&self) -> Result<(u64, Kind, bool)> {
         Ok(match *self {
             Self::Result { id, .. } => (id, Kind::Tool, true),
+            Self::ReceiptMiss { id } => (id, Kind::Receipt, true),
             Self::OutputChunk { id, .. } => (id, Kind::Tool, false),
             Self::EnvInfo { id, .. } => (id, Kind::Probe, true),
+            Self::EnvPong { id } => (id, Kind::Ping, true),
+            Self::EnvResourcesInfo { id, .. } => (id, Kind::Resources, true),
             Self::HookResult { id, .. } => (id, Kind::Hook, true),
             Self::InferEvent { id, .. } | Self::InferCallback { id, .. } => {
                 (id, Kind::Inference, false)
             }
             Self::InferEnd { id, .. } => (id, Kind::Inference, true),
+            Self::InferPart { id, ref part, .. } => (
+                id,
+                Kind::InferenceJob,
+                matches!(part, inference_jobs::Part::End { .. }),
+            ),
+            Self::InferGone { id } => (id, Kind::InferenceJob, true),
             _ => anyhow::bail!("unexpected worker request on response channel"),
         })
     }
@@ -122,16 +162,28 @@ struct Pending {
     cancelled: HashSet<u64>,
 }
 
+impl Pending {
+    // Reporting status must not keep a guest alive, block its release, or
+    // postpone retirement of a draining connection.
+    fn busy(&self) -> bool {
+        self.active.values().any(|slot| !slot.kind.diagnostic())
+    }
+}
+
 pub(super) struct Client {
     pub(super) announced_name: Option<String>,
     pub(super) client_env: Option<String>,
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) guest: std::sync::OnceLock<sandbox::Guest>,
+    pub(super) link: status::Link,
     probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
     terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
+    device_revoke: Arc<AtomicBool>,
+    pub(super) inference_link: std::sync::OnceLock<uuid::Uuid>,
+    pub(super) link_lost: AtomicBool,
 }
 
 pub(super) struct Request {
@@ -144,17 +196,27 @@ pub(super) struct Request {
     pub(super) client: Arc<Client>,
     pub(super) closed: CancellationToken,
     pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
+    pub(super) return_path: Option<mobile_device::ReturnPath>,
     replies: mpsc::UnboundedReceiver<Frame>,
 }
 
 impl Client {
-    pub(super) fn configure(&self, caps: jcode_serverless::gateway::WorkerCapabilities) {
+    pub(super) fn configure(self: &Arc<Self>, caps: jcode_serverless::gateway::WorkerCapabilities) {
+        if let Some(link) = caps.inference_link.filter(|_| caps.inference_pin.is_some()) {
+            if self.inference_link.get_or_init(|| link) != &link {
+                self.revoke();
+                return;
+            }
+        }
         if caps.probe {
             self.lock().last_response = Some(tokio::time::Instant::now());
             self.probe_gate.get_or_init(Default::default);
         }
         if caps.bash_terminal {
             self.terminal_bash.get_or_init(Default::default);
+        }
+        if caps.status {
+            self.enable_status();
         }
     }
 
@@ -191,10 +253,13 @@ impl Client {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             working_dir: None,
             health_only: true,
+            wire_form_v1: false,
         }) else {
             return false;
         };
         let result = request.recv(PROBE_LIMIT).await;
+        self.link
+            .record(started, matches!(result, Ok(Frame::EnvInfo { .. })));
         drop(request);
         if matches!(result, Ok(Frame::EnvInfo { .. })) {
             return self.online();
@@ -211,7 +276,7 @@ impl Client {
     }
 
     fn finish_draining(&self, pending: &Pending) {
-        if !self.alive.load(Ordering::Acquire) && pending.active.is_empty() {
+        if !self.alive.load(Ordering::Acquire) && !pending.busy() {
             self.released.cancel();
         }
     }
@@ -252,7 +317,7 @@ impl Client {
     pub(super) fn release_if_idle(&self) -> Result<()> {
         let pending = self.lock();
         anyhow::ensure!(
-            pending.active.is_empty(),
+            !pending.busy(),
             "Sandbox is busy. Wait for running tools before releasing it."
         );
         self.alive.store(false, Ordering::Release);
@@ -269,7 +334,7 @@ impl Client {
                 let since = *pending
                     .idle_since
                     .get_or_insert_with(tokio::time::Instant::now);
-                if !pending.active.is_empty() {
+                if pending.busy() {
                     grace
                 } else if let Some(remaining) =
                     grace.checked_sub(since.elapsed()).filter(|d| !d.is_zero())
@@ -277,6 +342,9 @@ impl Client {
                     remaining
                 } else {
                     self.alive.store(false, Ordering::Release);
+                    // A status reader may still hold an Arc. End the channel at
+                    // its original deadline, not when that reader finishes.
+                    self.released.cancel();
                     return;
                 }
             };
@@ -358,6 +426,7 @@ impl Client {
             },
         );
         Ok(Request {
+            return_path: None,
             activity: None,
             bash,
             terminal_ms,
@@ -381,7 +450,11 @@ impl Client {
             .active
             .get_mut(&id)
             .context("unknown worker reply ID")?;
-        anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
+        anyhow::ensure!(
+            kind == slot.kind
+                || (slot.kind == Kind::Receipt && matches!(frame, Frame::Result { .. })),
+            "worker reply kind mismatch"
+        );
         if terminal && self.guest.get().is_some() {
             drop(slot.github.take());
         }
@@ -393,15 +466,21 @@ impl Client {
         } else if slot.replies.send(frame).is_err() {
             anyhow::bail!("worker reply receiver closed");
         }
-        if self.probe_gate.get().is_some() {
+        if !kind.diagnostic() && self.probe_gate.get().is_some() {
             pending.last_response = Some(tokio::time::Instant::now());
         }
         if terminal {
             pending.active.remove(&id);
-            pending.idle_since = Some(tokio::time::Instant::now());
+            if !kind.diagnostic() {
+                pending.idle_since = Some(tokio::time::Instant::now());
+            }
             self.finish_draining(&pending);
         }
         Ok(())
+    }
+
+    pub(super) fn enable_device_revoke(&self) {
+        self.device_revoke.store(true, Ordering::Release);
     }
 
     /// Revoke a shared connection (including pending requests) when its authorization expires.
@@ -461,6 +540,25 @@ impl Request {
             })
             .map_err(|_| anyhow::anyhow!("inference worker disconnected"))
     }
+    /// Only the original tool waiter may ask for a receipt. Never extend
+    /// its deadline, start another Call, or recurse if the lookup link dies.
+    pub(super) async fn recv_tool(&mut self, limit: Duration) -> Result<Frame> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let result = self.recv(limit).await;
+        if result.is_err()
+            && self.client.link_lost.load(Ordering::Acquire)
+            && let Some(path) = self.return_path.take()
+        {
+            if deadline > tokio::time::Instant::now()
+                && let Ok(Some(frame)) =
+                    tokio::time::timeout_at(deadline, Box::pin(path.lookup(self.id))).await
+            {
+                return Ok(frame);
+            }
+        }
+        result
+    }
+
     pub(super) async fn recv(&mut self, limit: Duration) -> Result<Frame> {
         let mut frame = timeout(limit, self.replies.recv())
             .await
@@ -477,8 +575,10 @@ impl Drop for Request {
     fn drop(&mut self) {
         let client = &self.client;
         let mut pending = client.lock();
-        if pending.active.remove(&self.id).is_some() {
-            pending.idle_since = Some(tokio::time::Instant::now());
+        if let Some(slot) = pending.active.remove(&self.id) {
+            if !slot.kind.diagnostic() {
+                pending.idle_since = Some(tokio::time::Instant::now());
+            }
             pending.cancelled.insert(self.id);
             if client.frames.send(Frame::Cancel { id: self.id }).is_err() {
                 crate::logging::debug("Worker already disconnected during cancellation");
@@ -489,11 +589,12 @@ impl Drop for Request {
 }
 
 pub(super) fn spawn_client_io<R, W>(
-    reader: R,
-    writer: W,
+    mut reader: BufReader<R>,
+    mut writer: W,
     child: Option<tokio::process::Child>,
     announced_name: Option<String>,
     client_env: Option<String>,
+    wire: Wire,
 ) -> (Arc<Client>, oneshot::Receiver<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -506,20 +607,24 @@ where
         frames,
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
+        link: status::Link::new(),
         probe_gate: Default::default(),
         terminal_bash: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
+        device_revoke: Arc::default(),
+        inference_link: Default::default(),
+        link_lost: AtomicBool::new(false),
     });
     let weak = Arc::downgrade(&client);
     let released = client.released.clone();
+    let device_revoke = client.device_revoke.clone();
     let (eof, disconnected) = oneshot::channel();
     tokio::spawn(async move {
         let _child = child;
         let read = async {
-            let mut reader = BufReader::new(reader);
             let mut trailing = 0;
-            while let Some(frame) = read_frame(&mut reader).await? {
+            while let Some(frame) = wire.read(&mut reader).await? {
                 let Some(client) = weak.upgrade() else {
                     break;
                 };
@@ -536,9 +641,11 @@ where
         tokio::pin!(read);
         // Losing either half must wake *all* waiters, even if the peer keeps
         // the other half open. Never detach a stuck writer or a child process.
+        let mut protocol_error = false;
+        let mut boundary = true;
         let result = tokio::select! {
             result = &mut read => result,
-            result = write_frames(writer, outgoing) => {
+            result = write_stream(&mut writer, outgoing, wire, &mut boundary, Some(&released)) => {
                 if result.is_err() && !released.is_cancelled()
                     && let Some(client) = weak.upgrade()
                 {
@@ -551,10 +658,15 @@ where
                         if poll != 0 {
                             tokio::task::yield_now().await;
                         }
-                        if released.is_cancelled()
-                            || read.as_mut().now_or_never().is_some()
-                            || tokio::task::coop::has_budget_remaining()
-                        {
+                        if released.is_cancelled() {
+                            break;
+                        }
+                        if let Some(final_read) = read.as_mut().now_or_never() {
+                            // A broken writer must not mask a buffered bad reply.
+                            protocol_error = final_read.as_ref().is_err_and(|e| !link_error(e));
+                            break;
+                        }
+                        if tokio::task::coop::has_budget_remaining() {
                             break;
                         }
                     }
@@ -563,8 +675,36 @@ where
             },
             _ = released.cancelled() => Ok(()),
         };
+        let lost = !released.is_cancelled()
+            && !protocol_error
+            && result.as_ref().err().is_none_or(link_error);
         if let Some(client) = weak.upgrade() {
+            // EOF or an I/O loss, not a protocol violation or revocation.
+            // Publish before disconnect drops the outstanding reply senders.
+            if lost {
+                client.link_lost.store(true, Ordering::Release);
+            }
             client.disconnect();
+        }
+        // Best effort only: do not flush queued calls after revocation or
+        // append a frame to a partial write. The worker independently enforces
+        // its local grant and orphan deadline if the link is already broken.
+        if !lost && boundary && device_revoke.load(Ordering::Acquire) {
+            let mut bytes = Vec::new();
+            if wire.encode(&Frame::DeviceRevoke, &mut bytes).is_err()
+                || !matches!(
+                    timeout(Duration::from_millis(250), async {
+                        writer.write_all(&bytes).await?;
+                        writer.flush().await
+                    })
+                    .await,
+                    Ok(Ok(()))
+                )
+            {
+                crate::logging::debug(
+                    "Device revoke could not be delivered before closing the link",
+                );
+            }
         }
         if let Err(error) = result {
             crate::logging::warn(&format!("Closing worker connection: {error}"));
@@ -572,4 +712,11 @@ where
         drop(eof);
     });
     (client, disconnected)
+}
+
+pub(super) fn link_error(error: &anyhow::Error) -> bool {
+    error.is::<tokio::time::error::Elapsed>()
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() != std::io::ErrorKind::InvalidData)
 }

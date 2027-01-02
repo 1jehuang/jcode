@@ -15,6 +15,7 @@ class BridgeTests(unittest.TestCase):
             'Account': ['present', 'remote', 'same_owner'],
             'Turn': ['same_request', 'same_owner', 'same_session'],
             'Active': ['live', 'remote', 'before_expiry'],
+            'Renew': ['active', 'authenticated', 'extends'],
             'Selection': ['active', 'env', 'current'],
             'Device': ['active', 'scope', 'connected'],
             'Guest': ['active', 'same_owner', 'same_session'],
@@ -53,7 +54,7 @@ class BridgeTests(unittest.TestCase):
                   patch.object(bridge, 'certify') as cert, patch('builtins.print')):
                 hashes, count = bridge.export(root / 'form', None, write=True)
                 cert.assert_called_once()
-                self.assertEqual(count, 68)
+                self.assertEqual(count, 76)
                 self.assertCountEqual(hashes, ['kani/form_gates.rs', 'hosted/form_gates.py',
                                                 'tla/WorkspaceGates.tla'])
                 for name in hashes:

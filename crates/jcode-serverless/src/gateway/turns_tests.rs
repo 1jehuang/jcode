@@ -639,7 +639,7 @@ async fn admitted_turn(
     let task_metrics = metrics.clone();
     let task = tokio::spawn(async move {
         handle_live_turn(
-            &mut server,
+            Some(&mut server),
             &ctx,
             "session",
             body,
@@ -649,7 +649,7 @@ async fn admitted_turn(
             admission,
             executor,
             None,
-            stream_events,
+            stream_events.then_some(jcode_form_wire::Format::Sse),
             true,
             false,
             Default::default(),

@@ -1,6 +1,45 @@
 use super::*;
 use crate::serverless_client::daemon_pool;
 
+/// The hosted gateway does not run the local server's heap watchdog. In
+/// particular, a draining gateway can retain a large transcript burst for
+/// hours without another turn ending. Keep its listener and workers intact.
+pub(super) async fn wait_for_gateway_shutdown() -> std::io::Result<()> {
+    let shutdown = tokio::signal::ctrl_c();
+    let threshold = crate::process_memory::retention_trim_threshold_bytes();
+    if !cfg!(target_os = "linux") || threshold == u64::MAX {
+        return shutdown.await;
+    }
+
+    const PERIOD: std::time::Duration = std::time::Duration::from_secs(60);
+    let maintenance = async move {
+        loop {
+            // Delay the first check and never queue catch-up checks. The
+            // allocator can take arena locks, so stay off the I/O pool.
+            tokio::time::sleep(PERIOD).await;
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                crate::process_memory::release_retained_heap_if_excessive(
+                    "gateway_retention_watchdog",
+                    threshold,
+                    PERIOD,
+                );
+            })
+            .await
+            {
+                break error;
+            }
+        }
+    };
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut shutdown => result,
+        error = maintenance => {
+            crate::logging::warn(&format!("Gateway heap maintenance stopped: {error}"));
+            shutdown.await
+        }
+    }
+}
+
 /// Check local-only options before any service or login access.
 #[cfg(target_os = "linux")]
 pub(super) async fn run_laptop(

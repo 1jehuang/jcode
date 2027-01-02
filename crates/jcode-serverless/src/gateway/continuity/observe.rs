@@ -14,12 +14,16 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::AsyncWriteExt;
 
+mod delta;
+
 #[derive(Default)]
 pub(in crate::gateway) struct Viewer {
+    pub(in crate::gateway) desktop_anchor: Option<String>,
     pub(in crate::gateway) mobile: bool,
     pub(in crate::gateway) tool_intents: bool,
     pub(in crate::gateway) tool_metrics: bool,
     pub(super) known: Option<String>,
+    prefix: Option<delta::Offer>,
     pub(in crate::gateway) local_only: bool,
     pub(in crate::gateway) revision: Option<String>,
 }
@@ -27,6 +31,11 @@ pub(in crate::gateway) struct Viewer {
 impl Viewer {
     pub(in crate::gateway) fn record(&mut self, name: &str, value: &str) -> bool {
         match name {
+            // Old gateways ignore this optional read hint. It is never a
+            // revision, submission receipt, or permission to continue.
+            "x-jcode-desktop-anchor" if self.desktop_anchor.is_none() && uuid(value) => {
+                self.desktop_anchor = Some(value.to_owned());
+            }
             // A peer can only narrow routing, never authorize an operation.
             // Pre-upgrade owners ignore this non-continuity header.
             "x-jcode-phone-local" if !self.local_only && value == "1" => self.local_only = true,
@@ -37,6 +46,12 @@ impl Viewer {
             }
             "x-jcode-phone-tool-metrics" if !self.tool_metrics && value == "1" => {
                 self.tool_metrics = true
+            }
+            "x-jcode-phone-history-prefix" if self.prefix.is_none() => {
+                let Some(prefix) = delta::Offer::parse(value) else {
+                    return false;
+                };
+                self.prefix = Some(prefix);
             }
             "x-jcode-continuity-view" if !self.mobile && value == "mobile" => self.mobile = true,
             "x-jcode-continuity-known"
@@ -73,7 +88,11 @@ pub(in crate::gateway) async fn observe(
         )
         .await;
     }
-    if !native_id(id) || viewer.revision.is_some() || (!viewer.mobile && viewer.known.is_some()) {
+    if !native_id(id)
+        || viewer.revision.is_some()
+        || (!viewer.mobile && viewer.known.is_some())
+        || (viewer.prefix.is_some() && viewer.known.is_none())
+    {
         return respond(
             stream,
             "400 Bad Request",
@@ -92,7 +111,7 @@ pub(in crate::gateway) async fn observe(
         .await;
     }
     let body = match read(ctx, id, viewer, metrics, grant).await {
-        Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
+        Ok(Some(body)) if body.bytes.len() <= MAX_BODY_BYTES => body,
         Ok(None) => {
             return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
         }
@@ -106,7 +125,7 @@ pub(in crate::gateway) async fn observe(
             .await;
         }
     };
-    respond_private(stream, &body).await
+    respond_snapshot(stream, &body.bytes, body.prefix).await
 }
 
 async fn read(
@@ -115,7 +134,7 @@ async fn read(
     viewer: Viewer,
     metrics: &Mutex<GatewayMetrics>,
     _grant: &str,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<delta::Body>> {
     let ctx = ctx.clone();
     let id = id.to_owned();
     let (ctx, id, cp) = tokio::task::spawn_blocking(move || {
@@ -157,8 +176,24 @@ async fn read(
 }
 
 pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Result<()> {
+    respond_snapshot(stream, body, None).await
+}
+
+async fn respond_snapshot(
+    stream: &mut TcpStream,
+    body: &[u8],
+    prefix: Option<delta::Offer>,
+) -> Result<()> {
+    let content = match prefix {
+        Some(base) => format!(
+            "{}\r\nX-Jcode-Phone-History-Prefix: {}",
+            jcode_form_wire::HISTORY_MIME,
+            base.header()
+        ),
+        None => "application/json".to_owned(),
+    };
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
@@ -171,6 +206,10 @@ pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Resu
 // file, write to it or hold it while reading history.
 pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     let file = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
+    lease_held(&file)
+}
+
+pub(in crate::gateway) fn lease_held(file: &std::fs::File) -> Result<bool> {
     match file.try_lock_shared() {
         Ok(()) => {
             file.unlock()?;
@@ -181,6 +220,24 @@ pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     }
 }
 
+// A dead executor cannot publish its final seal. Only a current-format,
+// non-queued attempt can be identified for review. This is NOT proof that a
+// tool did (or did not) run. In particular, never turn it into `failed`.
+pub(super) fn review_candidate(cp: &TurnCheckpoint) -> Option<&str> {
+    let turn = match (&cp.pending_turn_id, &cp.continuity) {
+        (Some(turn), None) => turn,
+        (None, Some(seal)) if seal.outcome == Outcome::Executing => &seal.turn_id,
+        _ => return None,
+    };
+    (cp.in_flight
+        && matches!(cp.provider.as_str(), "anthropic" | "openai")
+        && cp.pending_dispatch.is_none()
+        && cp.grant_provider.is_none()
+        && uuid(turn)
+        && cp.recent_attempt_ids.last() == Some(turn))
+    .then_some(turn)
+}
+
 fn snapshot(
     ctx: &TenantContext,
     id: &str,
@@ -188,8 +245,37 @@ fn snapshot(
     viewer: Viewer,
     mut cp: TurnCheckpoint,
     peer: Option<LiveTurnProgress>,
-) -> Result<Vec<u8>> {
+) -> Result<delta::Body> {
     let tenant = ctx.tenant_id().as_key();
+    let local = active.active_turn_id(tenant, id);
+    let pending = pending_turn(&cp);
+    let leased = local.is_none() && cp.in_flight && pending.is_some() && other_owner(ctx, id)?;
+    // The executor may have finished between the initial checkpoint and
+    // observing the unlocked lease. Recheck *after* the owner is gone, then
+    // read the transcript and handoff. A queued dispatch or a continuation
+    // may still start and must never be acknowledged as a lost receipt.
+    let review = if !viewer.mobile
+        && local.is_none()
+        && !leased
+        && let Some(turn) = review_candidate(&cp)
+    {
+        // Pin the recheck and handoff test together. A consumer of an
+        // existing handoff could otherwise start between those two reads.
+        let lock = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
+        lock.try_lock_shared()?;
+        let current = checkpoint(ctx, id)?;
+        ensure!(
+            current.as_ref().is_some_and(
+                |now| now.provider == cp.provider && review_candidate(now) == Some(turn)
+            ),
+            "turn transitioning"
+        );
+        let handoff = ctx.store().read_optional(format!("handoffs/{id}.json"))?;
+        lock.unlock()?;
+        handoff.is_none().then_some(turn)
+    } else {
+        None
+    };
     let mut saved = turns::load_transcript(ctx, id)?;
     let revision = revision(&saved)?;
     let mut reply = json!({"tenant_id":tenant,"session_id":id});
@@ -199,8 +285,6 @@ fn snapshot(
     if matches!(cp.provider.as_str(), "anthropic" | "openai") {
         reply["provider"] = cp.provider.as_str().into();
     }
-    let local = active.active_turn_id(tenant, id);
-    let pending = pending_turn(&cp);
     // Registration can briefly precede checkpoint publication or outlive the
     // commit. Never show the previous attempt as the newly registered turn.
     let running = if let Some(token) = &local {
@@ -209,7 +293,7 @@ fn snapshot(
             "turn transitioning"
         );
         Some(token.as_str())
-    } else if cp.in_flight && pending.is_some() && other_owner(ctx, id)? {
+    } else if leased {
         ensure!(pending != revision, "turn transitioning");
         pending
     } else {
@@ -241,9 +325,23 @@ fn snapshot(
     {
         reply["state"] = "blocked".into();
         reply["reason"] = "handoff".into();
+    } else if let Some(turn) = review
+        && saved.last_turn_id.as_deref() != Some(turn)
+        && !saved.native_commits.iter().any(|c| c.turn_id == turn)
+    {
+        // The desktop still requires a second authenticated read and the
+        // exact local warning code before it will accept a new message.
+        reply["state"] = "blocked".into();
+        reply["reason"] = "unknown_outcome".into();
+        reply["failed_turn_id"] = turn.into();
     } else if let Some(reason) = blocked(&cp, &saved, revision) {
         reply["state"] = "blocked".into();
         reply["reason"] = reason.into();
+        if viewer.mobile
+            && let Some(turn) = stopped_attempt(&cp, &saved)
+        {
+            reply["after_turn_id"] = turn.into();
+        }
         if let Some(seal) = &cp.continuity
             && matches!(seal.outcome, Outcome::Failed | Outcome::UnknownOutcome)
         {
@@ -255,8 +353,15 @@ fn snapshot(
     if !viewer.mobile {
         // No preview matching: a desktop can restore a suffix only if it has
         // a durable identity in this exact chain. Never send partial pairs.
-        let start = saved.turns.len() - saved.native_commits.len();
-        reply["committed"] = Value::Array(saved.native_commits.iter().zip(&saved.turns[start..]).map(|(c,turn)|
+        let chain = &saved.native_commits;
+        let from = viewer
+            .desktop_anchor
+            .as_ref()
+            .and_then(|id| chain.iter().position(|c| c.turn_id == *id))
+            .unwrap_or_else(|| chain.len().saturating_sub(LEGACY_WINDOW));
+        let receipts = &chain[from..];
+        let start = saved.turns.len() - receipts.len();
+        reply["committed"] = Value::Array(receipts.iter().zip(&saved.turns[start..]).map(|(c,turn)|
             json!({"turn_id":c.turn_id,"mobile":c.mobile,"prompt":turn.prompt,"response":turn.response})).collect());
     } else if reply["state"] != "blocked" {
         // A status-only change must refresh the cards. Private reasoning and
@@ -264,6 +369,9 @@ fn snapshot(
         // Saved failures use a different role for receipt-aware phones even
         // without a live tail. Never let an old cursor hide that transition.
         let mut hash = Sha256::new();
+        // Older projections omitted native search rows (and earlier ones
+        // omitted compacted prompts) without changing the stored revision.
+        hash.update(b"mobile-history-v2:");
         if viewer.tool_metrics {
             hash.update(b"tool-metrics-v1:");
         }
@@ -283,7 +391,7 @@ fn snapshot(
         }
         reply["cursor"] = cursor.into();
     }
-    Ok(serde_json::to_vec(&reply)?)
+    Ok(delta::encode(serde_json::to_vec(&reply)?, &viewer))
 }
 
 fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
@@ -312,24 +420,45 @@ fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
 const MAX_INTENT_INPUT: usize = 1024 * 1024;
 
 fn attach_intent(row: &mut HistoryMessage, input: &str) {
-    // Deserialize only the allowlisted field. Struct deserialization also
+    use jcode_message_types::provider_native::{
+        PROVIDER_NATIVE_WEB_SEARCH_TOOL, is_provider_native_tool_id,
+    };
+
+    // Deserialize only allowlisted fields. Struct deserialization also
     // accepts sequences, so require an object explicitly. Nested fields,
     // duplicate intents and incomplete JSON never become display strings.
     #[derive(serde::Deserialize)]
     struct DisplayInput {
-        intent: String,
+        intent: Option<String>,
     }
-    const CHARS: usize = 200;
-    if input.trim_start().starts_with('{')
-        && let Ok(display) = serde_json::from_str::<DisplayInput>(input)
-        && let Some(mut intent) =
-            crate::gateway::session_usage::preview(&display.intent, 4 * (CHARS + 1))
-        && let Some(tool) = &mut row.tool
-    {
-        if let Some((end, _)) = intent.char_indices().nth(CHARS) {
-            intent.truncate(end);
-            intent.push('…');
-        }
+    #[derive(serde::Deserialize)]
+    struct SearchInput {
+        query: String,
+    }
+    let Some(tool) = &mut row.tool else { return };
+    if !input.trim_start().starts_with('{') {
+        return;
+    }
+    let Ok(display) = serde_json::from_str::<DisplayInput>(input) else {
+        return;
+    };
+    let intent = display
+        .intent
+        .as_deref()
+        .and_then(mobile::history::display_intent)
+        .or_else(|| {
+            // Hosted search has no caller-defined schema. The provider adapter
+            // already folds multiple searches and page actions into one query.
+            if tool.name != PROVIDER_NATIVE_WEB_SEARCH_TOOL || !is_provider_native_tool_id(&tool.id)
+            {
+                return None;
+            }
+            let Ok(search) = serde_json::from_str::<SearchInput>(input) else {
+                return None;
+            };
+            mobile::history::search_subject(&search.query)
+        });
+    if let Some(intent) = intent {
         tool.input = json!({"intent":intent});
     }
 }

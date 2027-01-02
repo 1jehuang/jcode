@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "account_reservation_tests.rs"]
 mod account_reservation_tests;
+#[path = "todo_wait_tests.rs"]
+mod todo_wait_tests;
 
 fn isolated_gateway_test(name: &str) -> Result<bool> {
     // The gateway dependency also starts a public release lookup. Confine

@@ -148,7 +148,6 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
             cmd.arg("--resume")
                 .arg(session_id)
                 .args(crate::tui::jarvis::reexec_args())
-                .arg("--no-update")
                 .env_remove("JCODE_MIGRATE_BINARY")
                 .current_dir(cwd);
             let err = crate::platform::replace_process(&mut cmd);
@@ -266,7 +265,6 @@ pub fn hot_update(session_id: &str) -> Result<()> {
                     cmd.arg("--resume")
                         .arg(session_id)
                         .args(crate::tui::jarvis::reexec_args())
-                        .arg("--no-update")
                         .current_dir(&cwd);
                     let err = crate::platform::replace_process(&mut cmd);
                     return Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err));
@@ -306,7 +304,6 @@ pub fn hot_update(session_id: &str) -> Result<()> {
     cmd.arg("--resume")
         .arg(session_id)
         .args(crate::tui::jarvis::reexec_args())
-        .arg("--no-update")
         .current_dir(&cwd);
     let err = crate::platform::replace_process(&mut cmd);
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
@@ -481,7 +478,11 @@ pub fn run_auto_update() -> Result<()> {
         .filter(|arg| arg != "--serverless" && arg != "--no-serverless")
         .collect();
 
-    let err = crate::platform::replace_process(reexec_command(&exe).args(&args).arg("--no-update"));
+    let err = crate::platform::replace_process(
+        reexec_command(&exe)
+            .args(&args)
+            .env("JCODE_SKIP_STARTUP_UPDATE_ONCE", "1"),
+    );
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",

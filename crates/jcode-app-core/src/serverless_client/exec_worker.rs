@@ -20,6 +20,7 @@ struct Worker {
     // write too, and must also wake on a worker I/O error, not just clean EOF.
     exited: CancellationToken,
     images: Arc<ReceiptImages>,
+    jobs: Arc<crate::tool::remote_exec::InferenceJobs>,
     // Polls can overtake buffered SSE. This legacy machine hint describes
     // only the attached, live worker, unlike the hosted turn's history.
     machine: Option<(u64, String)>,
@@ -100,6 +101,17 @@ impl PendingWorker<'_> {
             && state.attachment_epoch == self.epoch
             && state.attachment.as_ref()?.0 == self.gateway)
             .then_some(state.worker.as_ref()?)
+    }
+
+    /// A closed socket can still belong to this turn. A rotated attachment
+    /// cannot, even when the session, workspace and grant all stayed the same.
+    pub(super) fn still_attached(self) -> bool {
+        let state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.original(&state).is_some()
     }
 
     pub(super) fn disconnected(self) -> bool {
@@ -256,6 +268,15 @@ impl ExecutionWorker {
         (state.session_id.clone(), state.generation)
     }
 
+    pub(super) fn bind_inference(&self, runtime: &dyn crate::provider::Provider) {
+        let (session, dir) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (state.session_id.clone(), state.working_dir.clone())
+        };
+        runtime.set_session_id(&session);
+        runtime.set_working_dir(&dir);
+    }
+
     pub(super) fn machine(&self) -> Option<String> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let worker = state.worker.as_ref()?;
@@ -394,10 +415,10 @@ impl ExecutionWorker {
         mode: Attach<'_>,
     ) -> Result<String> {
         let _startup = self.startup.lock().await;
-        let (session_id, working_dir, generation, images) = {
+        let (session_id, working_dir, generation, images, jobs) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.draining.retain(|task| !task.is_finished());
-            let images = if let Attach::Recover(pending) = mode {
+            let (images, jobs) = if let Attach::Recover(pending) = mode {
                 // Recheck under the startup lock, after the authenticated GET.
                 // Never let a new token abort a live or half-closed original.
                 let worker = pending
@@ -406,7 +427,7 @@ impl ExecutionWorker {
                 if !worker.task.is_finished() {
                     return Ok(state.session_id.clone());
                 }
-                worker.images.clone()
+                (worker.images.clone(), worker.jobs.clone())
             } else {
                 let same_attachment = state
                     .attachment
@@ -434,13 +455,14 @@ impl ExecutionWorker {
                     // change of grant/URL must still revoke these retiring tasks.
                 }
                 state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-                Arc::new(ReceiptImages::default())
+                (Arc::new(ReceiptImages::default()), Arc::default())
             };
             (
                 state.session_id.clone(),
                 state.working_dir.clone(),
                 state.generation,
                 images,
+                jobs,
             )
         };
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -457,6 +479,7 @@ impl ExecutionWorker {
             ready: Some(ready_tx),
             retire: retire.clone(),
             images: Some(images.clone()),
+            jobs: Some(jobs.clone()),
             recovery: None,
             prepared: None,
         };
@@ -510,6 +533,7 @@ impl ExecutionWorker {
             retire,
             exited,
             images,
+            jobs,
             machine: None,
         };
         let accepting = worker.accepting();
