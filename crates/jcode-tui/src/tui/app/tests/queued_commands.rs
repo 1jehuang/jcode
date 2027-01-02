@@ -215,3 +215,18 @@ fn test_remote_queued_commands_run_before_queued_prompts() {
     assert!(app.help_scroll.is_some());
     assert_eq!(app.queued_messages(), &["then do this"], "prompt waits its turn");
 }
+
+#[test]
+fn status_item_queues_slash_commands_only_and_keeps_the_draft() {
+    let mut app = create_test_app();
+    type_text(&mut app, "draft");
+    let item = |submit: &str| crate::tui::status_command::Item {
+        submit: Some(submit.into()),
+        ..Default::default()
+    };
+    app.run_status_item(item("!echo hi"));
+    assert!(app.queued_commands.is_empty());
+    app.run_status_item(item("/help"));
+    assert_eq!(app.queued_commands, vec!["/help"]);
+    assert_eq!(app.input(), "draft");
+}

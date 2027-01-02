@@ -19,6 +19,7 @@ impl InlineView<'_> {
         if self.fail_after_receipt && app.cost.remote_call.pricing.is_some() {
             anyhow::bail!("terminal disconnected");
         }
+        app.refresh_status_command();
         if let Some(terminal) = self.terminal.as_deref_mut() {
             self.spinner.draw_full(app, terminal)?;
         }

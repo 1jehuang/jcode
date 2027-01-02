@@ -194,6 +194,9 @@ pin_images = true
 # scrolls, like the sticky previous-prompt preview (default: false)
 # pin_todos = true
 
+# Command that supplies rows above the prompt, see docs/STATUS_COMMAND.md (default: none)
+# status_command = "~/bin/my-status"
+
 # Queue mode: wait until assistant is done before sending next message
 queue_mode = false
 

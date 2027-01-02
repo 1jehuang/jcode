@@ -9,6 +9,7 @@ pub mod jarvis;
 pub mod justrust_status;
 mod reload_notice;
 pub(crate) mod screen_context;
+pub mod status_command;
 pub mod sync_wait_ratio;
 
 #[derive(Clone)]
@@ -781,6 +782,10 @@ pub trait TuiState {
     /// Live build telemetry displayed below the pinned todo band.
     fn justrust_status(&self) -> Option<&justrust_status::StatusRow> {
         None
+    }
+    /// Rows from the user's `[display] status_command`, drawn above the prompt.
+    fn status_command_rows(&self) -> &[status_command::Row] {
+        &[]
     }
     /// Lane bottleneck summary shown at the top of the pinned todo band.
     fn plan_balance_row(&self) -> Option<&str> {
