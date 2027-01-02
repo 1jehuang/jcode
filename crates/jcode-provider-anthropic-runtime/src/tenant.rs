@@ -45,7 +45,7 @@ impl AnthropicProvider {
                 auth_mode: "header".to_owned(),
                 auth_header: "x-api-key".to_owned(),
             },
-            profile_api_key: None,
+            key_pool: key_pool::KeyPool::without_env(),
             profile_models: None,
             tenant: Some(spec),
         })
