@@ -164,6 +164,31 @@ fn test_cerebras_model_routes_are_profile_scoped_and_unique() {
 }
 
 #[test]
+fn test_direct_profile_without_config_default_model_uses_profile_default() {
+    with_clean_provider_test_env(|| {
+        with_env_var("XIAOMI_MIMO_API_KEY", "test-xiaomi-key", || {
+            crate::provider_catalog::force_apply_openai_compatible_profile_env(Some(
+                crate::provider_catalog::XIAOMI_MIMO_PROFILE,
+            ));
+            let runtime =
+                test_openrouter_runtime().expect("Xiaomi MiMo direct provider should initialize");
+            assert_eq!(
+                runtime.model(),
+                "mimo-v2.5",
+                "a built-in direct profile must select its own default model instead of OpenRouter's Claude fallback"
+            );
+            let display_models = runtime.available_models_display();
+            assert!(
+                !display_models
+                    .iter()
+                    .any(|model| model == "anthropic/claude-sonnet-4"),
+                "the picker must not advertise OpenRouter's Claude default on a MiMo profile: {display_models:?}"
+            );
+        })
+    });
+}
+
+#[test]
 fn test_direct_chutes_ignores_legacy_openrouter_catalog_cache() {
     with_clean_provider_test_env(|| {
         let temp_home = tempfile::tempdir().expect("temp HOME");
