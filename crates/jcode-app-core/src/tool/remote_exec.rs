@@ -825,6 +825,7 @@ async fn submit_with_budget(
         message_id: ctx.message_id.clone(),
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
+        outer_handoff: super::handoff::has_outer_owner(),
     };
     let (client, mut request) = if mobile_device::routed(&ctx.session_id) {
         anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");

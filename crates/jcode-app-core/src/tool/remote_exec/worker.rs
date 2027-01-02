@@ -284,6 +284,7 @@ where
                 message_id,
                 tool_call_id,
                 working_dir,
+                outer_handoff,
                 bash_terminal_v1,
             } => {
                 let session_bound = working_dir.is_none()
@@ -362,6 +363,9 @@ where
                                     "Bash outcome unconfirmed. Check for partial effects and do not replay."
                                 ).with_metadata(serde_json::json!({"bash_outcome_unknown": true, "exit_code": null}))),
                             }
+                        } else if outer_handoff {
+                            let call = registry.execute_local(&name, input, ctx);
+                            super::super::handoff::scope(call).await
                         } else {
                             execute_backgroundable(&registry, name.clone(), input, ctx).await
                         };
