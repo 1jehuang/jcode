@@ -144,13 +144,6 @@ pub(crate) fn configure_provider_profile(
         );
     }
 
-    if let (Some(key), Some(env_key), Some(file_name)) = (
-        api_key.as_deref(),
-        api_key_env.as_deref(),
-        env_file.as_deref(),
-    ) {
-        save_named_api_key(file_name, env_key, key)?;
-    }
     let api_key_stored = api_key.is_some() && env_file.is_some();
 
     let profile = NamedProviderConfig {
@@ -222,6 +215,14 @@ pub(crate) fn configure_provider_profile(
 
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    // Only after every check: a refused add must not replace the stored key.
+    if let (Some(key), Some(env_key), Some(file_name)) = (
+        api_key.as_deref(),
+        api_key_env.as_deref(),
+        env_file.as_deref(),
+    ) {
+        save_named_api_key(file_name, env_key, key)?;
     }
     std::fs::write(&config_path, updated)?;
 
@@ -707,6 +708,25 @@ mod tests {
             .join("provider-my-api.env");
         let env_content = std::fs::read_to_string(env_file).expect("env file");
         assert!(env_content.contains("JCODE_PROVIDER_MY_API_API_KEY=secret-test-key"));
+    }
+
+    #[test]
+    fn refused_provider_add_keeps_the_stored_key() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let _key = EnvVarGuard::remove("JCODE_PROVIDER_MY_API_API_KEY");
+        configure_provider_profile(base_options()).expect("configure provider");
+
+        let mut again = base_options();
+        again.api_key = Some("replacement-key".to_string());
+        let error = configure_provider_profile(again).expect_err("duplicate must be refused");
+        assert!(error.to_string().contains("already exists"));
+
+        let env_file = temp.path().join("config/jcode/provider-my-api.env");
+        let env_content = std::fs::read_to_string(env_file).expect("env file");
+        assert!(env_content.contains("JCODE_PROVIDER_MY_API_API_KEY=secret-test-key"));
+        assert!(!env_content.contains("replacement-key"));
     }
 
     #[test]
