@@ -850,6 +850,27 @@ fn test_tool_summary_bash_truncation_keeps_start_and_end() {
 }
 
 #[test]
+fn test_tool_summary_bash_joins_lines_and_fits_narrow_budgets() {
+    let tool = ToolCall {
+        name: "bash".to_string(),
+        input: serde_json::json!({"command": "cd a\n\n  ls\n"}),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        tools_ui::get_tool_summary_with_budget(&tool, 50, Some(40)),
+        "$ cd a ls"
+    );
+    for budget in 3..10 {
+        let summary = tools_ui::get_tool_summary_with_budget(&tool, 50, Some(budget));
+        assert!(
+            unicode_width::UnicodeWidthStr::width(summary.as_str()) <= budget,
+            "budget={budget} summary={summary:?}"
+        );
+    }
+}
+
+#[test]
 fn test_tool_summary_bash_keeps_full_command_when_width_fits() {
     let tool = ToolCall {
         id: "call_bash_full".to_string(),

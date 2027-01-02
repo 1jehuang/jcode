@@ -537,8 +537,15 @@ fn truncate_query_display(query: &str, max_width: usize) -> String {
 }
 
 fn truncate_command_display(command: &str, max_width: usize) -> String {
-    if UnicodeWidthStr::width(command) <= max_width {
-        return command.to_string();
+    // A span drops line breaks, which would join the words around them.
+    let command = command
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if UnicodeWidthStr::width(command.as_str()) <= max_width {
+        return command;
     }
     if max_width <= 1 {
         return "…".to_string();
@@ -564,7 +571,7 @@ fn truncate_command_display(command: &str, max_width: usize) -> String {
         }
     }
 
-    truncate_middle_display(command, max_width)
+    truncate_middle_display(&command, max_width)
 }
 
 fn truncate_url_display(url: &str, max_width: usize) -> String {
