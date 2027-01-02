@@ -127,3 +127,36 @@ fn test_side_panel_dismiss_target_requires_renderable_panel() {
         Some(Rect::new(7, 7, 8, 1)),
     );
 }
+
+#[test]
+fn repeated_dismiss_reopens_second_page_through_alt_m() {
+    let _lock = scroll_render_test_lock();
+    let mut app = create_test_app();
+    app.diagram_mode = crate::config::DiagramDisplayMode::None;
+    app.diagram_pane_enabled = false;
+    app.side_panel = test_side_panel_snapshot("first", "First");
+    let mut remembered = app.side_panel.pages[0].clone();
+    remembered.id = "remembered".to_string();
+    remembered.title = "Remembered".to_string();
+    app.side_panel.pages.push(remembered);
+    app.side_panel.focused_page_id = Some("remembered".to_string());
+    let pages = serde_json::to_value(&app.side_panel.pages).unwrap();
+    for _ in 0..2 {
+        app.dismiss_side_panel();
+    }
+    assert_eq!(app.last_side_panel_focus_id.as_deref(), Some("remembered"));
+    assert!(app.side_panel_user_hidden && app.side_panel_explicit_hidden);
+    app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT).unwrap();
+    assert_eq!(app.side_panel.focused_page_id.as_deref(), Some("remembered"));
+    assert!(!app.side_panel_user_hidden && !app.side_panel_explicit_hidden);
+    assert!(!app.side_panel_fullscreen);
+    app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT).unwrap();
+    assert!(app.side_panel_fullscreen);
+    app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT).unwrap();
+    assert!(app.side_panel.focused_page_id.is_none());
+    assert!(!app.side_panel_fullscreen);
+    app.dismiss_side_panel();
+    app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT).unwrap();
+    assert_eq!(app.side_panel.focused_page_id.as_deref(), Some("remembered"));
+    assert_eq!(serde_json::to_value(&app.side_panel.pages).unwrap(), pages);
+}
