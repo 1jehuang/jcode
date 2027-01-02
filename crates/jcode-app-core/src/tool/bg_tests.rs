@@ -48,6 +48,39 @@ async fn multi_wait_metadata_tracks_only_blocking_lifetime() {
     manager.cancel(&task.task_id).await.unwrap();
 }
 
+#[tokio::test]
+async fn delivery_defaults_follow_notify_without_overriding_explicit_wake() {
+    let manager = background::global();
+    let task = manager
+        .spawn("test", "bg-delivery-defaults", |_| std::future::pending())
+        .await;
+    for (flags, expected) in [
+        (json!({}), (true, true)),
+        (json!({"notify": false}), (false, false)),
+        (json!({"wake": false}), (true, false)),
+        (json!({"notify": false, "wake": true}), (true, true)),
+    ] {
+        let mut input = json!({"action": "delivery", "intent": "Set completion delivery", "task_id": task.task_id});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(flags.as_object().unwrap().clone());
+        let ctx = ToolContext {
+            session_id: "bg-delivery-defaults".into(),
+            message_id: "message".into(),
+            tool_call_id: "delivery-probe".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: crate::tool::ToolExecutionMode::Direct,
+        };
+        BgTool::new().execute(input, ctx).await.unwrap();
+        let status = manager.status(&task.task_id).await.unwrap();
+        assert_eq!((status.notify, status.wake), expected);
+    }
+    manager.cancel(&task.task_id).await.unwrap();
+}
+
 #[test]
 fn status_filter_schema_is_a_typed_enum_and_arrays_still_parse() -> Result<()> {
     let schema = BgTool::new().parameters_schema();

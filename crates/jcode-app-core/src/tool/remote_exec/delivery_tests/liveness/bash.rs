@@ -286,7 +286,14 @@ async fn long_budget_survives_rotation_but_does_not_follow_the_replacement() -> 
     assert_eq!(client.pending_count(), 1);
     send(&mut peer, result(id, Some(json!({"exit_code":0})))).await;
     let manager = crate::background::global();
-    let saved = manager.wait(&task, LIMIT, false).await.unwrap().task;
+    // The clock jump also makes the elapsed review due. That notice may end a
+    // wait before the result is saved, so wait through it.
+    let saved = loop {
+        let waited = manager.wait(&task, LIMIT, false).await.unwrap();
+        if waited.reason != crate::background::BackgroundTaskWaitReason::Stalled {
+            break waited.task;
+        }
+    };
     assert_eq!(saved.exit_code, Some(0));
     clean(&task);
     // Same selected slot, different peer. A model field cannot opt in and

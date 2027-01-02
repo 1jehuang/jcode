@@ -88,6 +88,7 @@ impl Tool for Speech {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: METHOD.into(),
             bash_terminal_v1: None,
+            outer_handoff: false,
             input,
             session_id: session.clone(),
             message_id: ctx.message_id,
