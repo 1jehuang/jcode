@@ -285,6 +285,10 @@ impl App {
                             Ok(Some(event)) => event,
                             Ok(None) => break Ok(()),
                             Err(error) => {
+                                self.record_incident(
+                                    crate::tui::app::incident_log::IncidentKind::Error,
+                                    format!("stream error: {error}"),
+                                );
                                 let recovery = attempt_try!(inference.recovery(error));
                                 // Drop the failed transport before probing or waiting.
                                 drop(stream);
@@ -603,6 +607,10 @@ impl App {
                                 }
                             }
                             StreamEvent::RetryRollback { attempt, max } => {
+                                self.record_incident(
+                                    crate::tui::app::incident_log::IncidentKind::Retry,
+                                    format!("transport fault, replaying attempt {attempt}/{max}"),
+                                );
                                 self.finish_inline_attempt(
                                     std::mem::replace(&mut call_usage, request.new_usage()),
                                     false, &request, request_start.elapsed(),
