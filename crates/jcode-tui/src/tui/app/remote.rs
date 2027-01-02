@@ -1,7 +1,11 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
+#[path = "remote_disconnected_commands.rs"]
+mod disconnected_commands;
+use disconnected_commands::handle_disconnected_local_command;
+
 #[path = "remote_scroll_delta.rs"]
-mod scroll_delta;
+pub(super) mod scroll_delta;
 use scroll_delta::{key_scroll_delta, mouse_scroll_delta};
 
 use super::{
@@ -116,6 +120,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             "Could not clear expired cloud resource tools: {error}"
         ));
     }
+    let tasks_redraw = app.refresh_tasks_dialog();
     app.expire_presumed_focus();
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();
@@ -128,7 +133,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             .as_ref()
             .is_some_and(|state| state.kind == crate::tui::PickerKind::Model),
     });
-    let mut needs_redraw = crate::tui::periodic_redraw_required(app)
+    let mut needs_redraw = tasks_redraw
+        | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
@@ -337,9 +343,13 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing {
+    let hold_swarm_navigation = app.hold_swarm_navigation_until_ready(remote.has_loaded_history());
+    if !app.is_processing
+        && app.prompt_history_scope.switch_request.is_none()
+        && !hold_swarm_navigation
+    {
         if let Some(request) = app.take_pending_catchup_resume() {
-            match remote.resume_session(&request.target_session_id).await {
+            match app.resume_session(remote, &request.target_session_id).await {
                 Ok(()) => {
                     let label = crate::id::extract_session_name(&request.target_session_id)
                         .map(|name| name.to_string())
@@ -365,7 +375,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
 
         if let Some(target_session) = app.workspace_client.take_pending_resume_session() {
-            match remote.resume_session(&target_session).await {
+            match app.resume_session(remote, &target_session).await {
                 Ok(()) => {
                     let label = crate::id::extract_session_name(&target_session)
                         .map(|name| name.to_string())
@@ -1294,6 +1304,8 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.reset_swarm_navigation_connection();
+    app.reset_tasks_connection();
     app.local_resume_disconnected();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
@@ -1830,23 +1842,6 @@ async fn parse_and_inject_key(
     Ok(format!("injected {:?} with {:?}", key_code, modifiers))
 }
 
-fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
-
-    if handled {
-        if trimmed.starts_with('/') {
-            crate::telemetry::record_command_family(trimmed);
-        }
-        app.input.clear();
-        app.cursor_pos = 0;
-        app.reset_tab_completion();
-        app.sync_model_picker_preview_from_input();
-        app.clear_input_undo_history();
-    }
-
-    handled
-}
-
 fn queue_message_for_reconnect(app: &mut App) {
     if app.intercept_login_or_chat_key() {
         return;
@@ -1926,6 +1921,10 @@ fn handle_disconnected_key_internal(
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
 
     if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
+        return Ok(());
+    }
+
+    if app.handle_dialog_key_offline(code, modifiers) {
         return Ok(());
     }
 

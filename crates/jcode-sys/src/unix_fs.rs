@@ -56,6 +56,12 @@ pub fn openat(dir: impl AsFd, name: &CStr, flags: i32, mode: u32) -> io::Result<
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+/// Create a named pipe at a NUL-terminated path.
+pub fn mkfifo(path: &CStr, mode: u32) -> io::Result<()> {
+    // SAFETY: path is NUL-terminated and remains valid for the call.
+    check(unsafe { libc::mkfifo(path.as_ptr(), mode as libc::mode_t) }).map(drop)
+}
+
 /// `mkdirat(2)`.
 pub fn mkdirat(dir: impl AsFd, name: &CStr, mode: u32) -> io::Result<()> {
     // SAFETY: live descriptor and NUL-terminated name.
