@@ -41,6 +41,8 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
             &SessionAgents::default(),
             None,
             ProcessingMessage {
+                prepared_agent: None,
+                success_status: "ready",
                 inline_html: false,
                 jarvis_voice: false,
                 id: 42,
