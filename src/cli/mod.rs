@@ -1,3 +1,5 @@
+mod a2a_cli;
+mod a2a_server;
 pub mod account;
 pub mod acp;
 pub mod args;

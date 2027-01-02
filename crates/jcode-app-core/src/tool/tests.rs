@@ -8,12 +8,12 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::ffi::OsString;
 
-struct TestHomeGuard {
+pub(super) struct TestHomeGuard {
     previous: Option<OsString>,
 }
 
 impl TestHomeGuard {
-    fn new(path: &std::path::Path) -> Self {
+    pub(super) fn new(path: &std::path::Path) -> Self {
         let previous = std::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self { previous }
