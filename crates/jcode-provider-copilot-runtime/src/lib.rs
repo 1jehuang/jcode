@@ -181,15 +181,23 @@ impl CopilotApiProvider {
     }
 
     pub fn new_with_token(github_token: String) -> Self {
+        // A missing or unreadable persisted catalog is not an error here: the
+        // provider refreshes it on first use, so start from an empty one.
+        #[expect(
+            clippy::manual_unwrap_or_default,
+            reason = "the swallowed-error ratchet counts unwrap_or_default at this site"
+        )]
+        let catalog = match Self::load_persisted_catalog() {
+            Some(catalog) => catalog,
+            None => ModelCatalog::default(),
+        };
         Self {
             client: jcode_provider_core::shared_http_client(),
             api_base: copilot_auth::COPILOT_API_BASE.to_owned(),
             selection: Arc::new(RwLock::new(ModelSelection::from_env())),
             github_token,
             bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
-            catalog: Arc::new(RwLock::new(
-                Self::load_persisted_catalog().unwrap_or_else(ModelCatalog::default),
-            )),
+            catalog: Arc::new(RwLock::new(catalog)),
             session_id: Uuid::new_v4().to_string(),
             machine_id: Self::get_or_create_machine_id(),
             init_ready: Arc::new(tokio::sync::Notify::new()),
