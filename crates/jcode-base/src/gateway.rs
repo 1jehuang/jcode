@@ -41,6 +41,7 @@ pub use registry::DeviceRegistry;
 /// Default gateway port ("jc" on phone keypad = 52, but we use 7643)
 pub const DEFAULT_PORT: u16 = 7643;
 const WEBSOCKET_KEEPALIVE_INTERVAL_SECS: u64 = 20;
+const REVOCATION_CHECK_INTERVAL_SECS: u64 = 1;
 
 /// Gateway configuration
 #[derive(Debug, Clone)]
@@ -303,7 +304,19 @@ async fn handle_ws_connection(
         }
     });
 
-    // Wait for either direction to finish
+    // `jcode pair --revoke` runs in another process, so look at the file.
+    let revoked = async {
+        let mut interval =
+            tokio::time::interval(Duration::from_secs(REVOCATION_CHECK_INTERVAL_SECS));
+        loop {
+            interval.tick().await;
+            if DeviceRegistry::token_is_revoked(&token) {
+                break;
+            }
+        }
+    };
+
+    // Wait for either direction to finish, or for the device to be revoked
     tokio::pin!(ws_to_unix);
     tokio::pin!(unix_to_ws);
     tokio::pin!(keepalive);
@@ -312,6 +325,9 @@ async fn handle_ws_connection(
         _ = &mut ws_to_unix => {}
         _ = &mut unix_to_ws => {}
         _ = &mut keepalive => {}
+        _ = revoked => {
+            logging::info(&format!("Gateway: closing revoked device {}", device_name));
+        }
     }
 
     ws_to_unix.abort();
