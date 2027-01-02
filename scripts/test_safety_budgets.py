@@ -117,6 +117,24 @@ fn real<'a>(value: &'a str) { real.unwrap(); real.ok(); }
                 path.write_text('#[cfg(unix)]\npub async fn production() { value.unwrap(); value.ok(); }\n')
                 self.assertIn("value.unwrap", "\n".join(module.production_lines(path)))
 
+    def test_c_strings_and_escaped_char_literals_are_masked(self):
+        source = '''const C: &core::ffi::CStr = c"fake.unwrap(); fake.ok(); \\"";
+const CR: &core::ffi::CStr = cr#"fake.expect("x"); {"#;
+const ESCAPED: (u8, char) = (b'\\x22', '\\u{7D}');
+fn real() { real.unwrap(); real.ok(); }
+'''
+        for name in ("check_panic_budget", "check_swallowed_error_budget"):
+            module = load(name)
+            with self.subTest(scanner=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "source.rs"
+                path.write_text(source)
+                text = "\n".join(module.production_lines(path))
+                self.assertNotIn("fake", text)
+                self.assertNotIn("\\x22", text)
+                self.assertNotIn("\\u{7D}", text)
+                self.assertIn("real.unwrap()", text)
+                self.assertIn("real.ok()", text)
+
 
 if __name__ == "__main__":
     unittest.main()

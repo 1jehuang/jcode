@@ -3,7 +3,10 @@ from pathlib import Path
 import re
 
 # Lifetimes are deliberately not treated as character literals.
-TOKEN = re.compile(r'//[^\n]*|/\*|(?:br|r)(?P<hashes>\#*)"|b?"|b?\'(?:\\.|[^\'\\\n])\'')
+TOKEN = re.compile(
+    r'//[^\n]*|/\*|(?<!\w)(?:br|cr|r)(?P<hashes>\#*)"|(?<!\w)[bc]?"|'
+    r'(?<!\w)b?\'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\'\\\n])\''
+)
 
 
 def code_only(text: str) -> str:
@@ -25,7 +28,7 @@ def code_only(text: str) -> str:
             closing = '"' + match.group('hashes')
             found = text.find(closing, end)
             end = len(text) if found < 0 else found + len(closing)
-        elif token in ('"', 'b"'):
+        elif token in ('"', 'b"', 'c"'):
             while end < len(text):
                 if text[end] == '\\':
                     end += 2
