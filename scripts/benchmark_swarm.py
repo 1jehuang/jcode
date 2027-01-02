@@ -29,8 +29,10 @@ import sys
 import time
 from pathlib import Path
 
-DEBUG_SOCKET = f"/run/user/{os.getuid()}/jcode-debug.sock"
-MAIN_SOCKET = f"/run/user/{os.getuid()}/jcode.sock"
+_RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or (
+    os.environ.get("TMPDIR", "/tmp") if sys.platform == "darwin" else f"/run/user/{os.getuid()}"
+)
+DEBUG_SOCKET = os.path.join(_RUNTIME_DIR, "jcode-debug.sock")
 TAKEHOME_SOURCE = os.environ.get(
     "TAKEHOME_SOURCE", str(Path.home() / "original_performance_takehome")
 )
