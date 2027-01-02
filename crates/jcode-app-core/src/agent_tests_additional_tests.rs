@@ -1,6 +1,20 @@
 use super::*;
 
 #[tokio::test]
+async fn openrouter_stream_failure_and_cached_retry_leave_other_workers_available() {
+    let _guard = crate::storage::lock_test_env();
+    let model = "vendor/test-flash-stream";
+    let mut agent = Agent::new(Arc::new(ExplicitPinProvider::new(model)), Registry::empty());
+    agent.record_failed_account_route(
+        "OpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  response: vendor/model is temporarily rate-limited upstream.",
+    );
+    let cached = crate::provider::models::openrouter_model_cooldown(model).unwrap();
+    agent.record_failed_account_route(&cached);
+    assert!(crate::provider::provider_unavailability_detail_for_account("openrouter").is_none());
+    assert!(crate::provider::models::openrouter_model_cooldown("vendor/another").is_none());
+}
+
+#[tokio::test]
 async fn working_directory_moves_preserve_first_active_session_origin() {
     let mut agent = Agent::new(Arc::new(BoundSavedAccountProvider), Registry::empty());
     agent.session.messages.clear();

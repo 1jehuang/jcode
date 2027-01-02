@@ -1,6 +1,89 @@
 include!("agent_failover.rs");
 
 #[test]
+fn openrouter_upstream_limit_matches_joined_error_chain() {
+    let joined = "OpenAI-compatible chat request failed: status: 429 Too Many Requests: response: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"raw\":\"deepseek/deepseek-v4.1-flash-1214 is temporarily rate-limited upstream. Please retry shortly.\"}}}";
+    assert!(crate::provider::models::is_openrouter_upstream_limit(joined));
+    assert!(!crate::provider::models::is_openrouter_upstream_limit(
+        "status: 402 Payment Required: in_flight_budget_exhausted"
+    ));
+}
+
+#[test]
+fn openrouter_model_cooldown_ignores_explicit_provider_pin() {
+    with_clean_provider_test_env(|| {
+        // The request guard keys on the bare model while pinned streams record
+        // `model@pin`, so both must map to the same cooldown entry.
+        let pinned = "~vendor/flash-latest@Inceptron";
+        let plain = "~vendor/flash-latest";
+        use crate::provider::models::{openrouter_model_cooldown, record_openrouter_upstream_limit};
+        record_openrouter_upstream_limit(pinned);
+        assert!(openrouter_model_cooldown(plain).is_some());
+        assert!(openrouter_model_cooldown(pinned).is_some());
+        assert!(openrouter_model_cooldown("another/model").is_none());
+    });
+}
+
+#[test]
+fn openrouter_upstream_limit_blocks_only_the_requested_model_across_workers() {
+    #[derive(Clone)]
+    struct Router(&'static str);
+    #[async_trait::async_trait]
+    impl Provider for Router {
+        fn name(&self) -> &'static str {
+            "openrouter"
+        }
+        fn model(&self) -> String {
+            self.0.into()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<EventStream> {
+            if self.0 == "~vendor/flash-latest" {
+                anyhow::bail!(
+                    "OpenAI-compatible chat request failed\n  status: 429 Too Many Requests\n  response: {}",
+                    r#"{"error":{"code":429,"metadata":{"raw":"vendor/flash-0731 is temporarily rate-limited upstream. Please retry shortly."}}}"#
+                );
+            }
+            Ok(Box::pin(futures::stream::empty()))
+        }
+    }
+
+    with_clean_provider_test_env(|| {
+        let worker = |model| test_multi_provider_with_openrouter(Arc::new(Router(model)));
+        let runtime = enter_test_runtime();
+        runtime.block_on(async {
+            let flash = "~vendor/flash-latest";
+            let other = worker("another/model");
+            let first = worker(flash)
+                .complete(&[], &[], "", None)
+                .await
+                .err()
+                .unwrap();
+            assert!(other.complete(&[], &[], "", None).await.is_ok(), "{first}");
+            assert!(first.to_string().contains("429"));
+            let cached = worker(flash)
+                .complete(&[], &[], "", None)
+                .await
+                .err()
+                .unwrap();
+            assert!(cached.to_string().contains("cooldown"));
+            record_provider_unavailable_for_account("openrouter", "account quota exhausted");
+            let blocked = other.complete(&[], &[], "", None).await.is_err();
+            clear_provider_unavailable_for_account("openrouter");
+            assert!(blocked);
+        });
+    });
+}
+
+#[test]
 fn test_fallback_sequence_includes_all_providers() {
     assert_eq!(
         MultiProvider::fallback_sequence(ActiveProvider::Claude),

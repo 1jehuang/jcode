@@ -114,6 +114,16 @@ impl Agent {
             return;
         }
         let provider = self.provider.name().to_ascii_lowercase();
+        if provider == "openrouter" {
+            // Stream failures can arrive after the provider returned Ok(stream).
+            if crate::provider::models::is_openrouter_upstream_limit(error) {
+                crate::provider::models::record_openrouter_upstream_limit(&self.provider_model());
+                return;
+            }
+            if crate::provider::models::is_openrouter_model_cooldown(error) {
+                return;
+            }
+        }
         let provider = match provider.as_str() {
             "openai" => "openai",
             "claude" | "anthropic" => "claude",
