@@ -17,13 +17,33 @@
 /// from detached work that is meant to outlive a reload.
 pub const MCP_CHILD_MARKER_ENV: &str = "JCODE_MCP_CHILD";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod imp {
     use std::collections::HashSet;
     use std::time::Duration;
 
     const REAP_INTERVAL: Duration = Duration::from_secs(30);
 
+    /// PIDs the previous image handed to this one for its background tasks
+    /// to own (`reload-handoff-<pid>`). `start()` runs before those tasks
+    /// take over, and `waitpid` here would steal their exit code (recovery
+    /// then sees ECHILD and drops the command with its unread output), so the
+    /// reaper must leave them to the background-task supervisors.
+    fn handed_off_pids() -> HashSet<i32> {
+        crate::background::handoff::handed_off_pids()
+            .into_iter()
+            .map(|pid| pid as i32)
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn children_of(pid: u32) -> HashSet<i32> {
+        jcode_sys::proc_listchildpids(pid as i32)
+            .into_iter()
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
     fn children_of(pid: u32) -> HashSet<i32> {
         let mut out = HashSet::new();
         let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
@@ -49,6 +69,14 @@ mod imp {
         out
     }
 
+    // shortcut: macOS only reaps; reading another process's environment needs
+    // KERN_PROCARGS2. Stale MCP servers still exit once their pipes close.
+    #[cfg(target_os = "macos")]
+    fn has_mcp_marker(_pid: i32) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
     fn has_mcp_marker(pid: i32) -> bool {
         let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
             return false;
@@ -67,8 +95,18 @@ mod imp {
         });
     }
 
-    pub fn start() {
+    /// Children of this process that the reaper may wait on: inherited
+    /// children minus the ones the previous image handed to our background
+    /// tasks, whose exit codes their supervisors must collect.
+    fn snapshot_inherited_children() -> HashSet<i32> {
         let mut inherited = children_of(std::process::id());
+        let handed_off = handed_off_pids();
+        inherited.retain(|pid| !handed_off.contains(pid));
+        inherited
+    }
+
+    pub fn start() {
+        let mut inherited = snapshot_inherited_children();
         if inherited.is_empty() {
             return;
         }
@@ -123,11 +161,13 @@ mod imp {
             std::mem::forget(child);
             std::thread::sleep(std::time::Duration::from_millis(200));
             let mut set = std::collections::HashSet::from([pid]);
+            assert!(super::children_of(std::process::id()).contains(&pid));
             super::reap(&mut set);
             assert!(set.is_empty());
-            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert!(!super::children_of(std::process::id()).contains(&pid));
         }
 
+        #[cfg(target_os = "linux")]
         #[test]
         fn detects_mcp_marker() {
             let mut child = jcode_env::command("sleep")
@@ -159,6 +199,64 @@ mod imp {
             let _ = child.wait();
             let _ = plain.wait();
         }
+
+        // The reaper snapshot must skip children the previous image handed
+        // to our background tasks: waitpid here would steal their exit code,
+        // so their supervisor would see ECHILD and drop the command output.
+        // A handoff file for this process that names the child excludes it;
+        // one that names another PID leaves the child reapable.
+        #[cfg(unix)]
+        #[test]
+        fn snapshot_excludes_handed_off_children() {
+            fn temp_dir(tag: &str) -> std::path::PathBuf {
+                std::env::temp_dir()
+                    .join(format!("jcode-reaper-handoff-{tag}-{}", std::process::id()))
+            }
+            fn write_handoff(dir: &std::path::Path, command_pid: u32) {
+                std::fs::create_dir_all(dir).unwrap();
+                let saved = serde_json::json!({
+                    "commands": [{
+                        "task_id": "task1",
+                        "pid": command_pid,
+                        "timeout_ms": null,
+                        "deadline_unix_ms": null
+                    }],
+                    "detached": []
+                });
+                let path = dir.join(format!("reload-handoff-{}", std::process::id()));
+                std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            }
+            fn snapshot_with(dir: &std::path::Path) -> std::collections::HashSet<i32> {
+                let mut inherited = super::children_of(std::process::id());
+                let handed_off: std::collections::HashSet<i32> =
+                    crate::background::handoff::handed_off_pids_in(dir, std::process::id())
+                        .into_iter()
+                        .map(|pid| pid as i32)
+                        .collect();
+                inherited.retain(|pid| !handed_off.contains(pid));
+                inherited
+            }
+
+            let mut reaper = jcode_env::command("sleep").arg("5").spawn().unwrap();
+            let pid = reaper.id();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(super::children_of(std::process::id()).contains(&(pid as i32)));
+
+            let dir = temp_dir("excluded");
+            write_handoff(&dir, pid);
+            assert!(!snapshot_with(&dir).contains(&(pid as i32)));
+            std::fs::remove_file(dir.join(format!("reload-handoff-{}", std::process::id())))
+                .unwrap();
+
+            let other = temp_dir("other");
+            write_handoff(&other, pid + 1);
+            assert!(snapshot_with(&other).contains(&(pid as i32)));
+            std::fs::remove_file(other.join(format!("reload-handoff-{}", std::process::id())))
+                .unwrap();
+
+            let _ = reaper.kill();
+            let _ = reaper.wait();
+        }
     }
 }
 
@@ -169,8 +267,8 @@ pub fn start() {
     // reload too), and the server calls it again. A second snapshot taken
     // after this image spawned children would steal their exit statuses.
     static ONCE: std::sync::Once = std::sync::Once::new();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ONCE.call_once(imp::start);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     ONCE.call_once(|| {});
 }
