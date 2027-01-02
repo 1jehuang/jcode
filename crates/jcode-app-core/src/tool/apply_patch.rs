@@ -231,7 +231,8 @@ impl Tool for ApplyPatchTool {
                                 let dest_existed = dest_resolved.exists();
                                 let dest_old = tokio::fs::read_to_string(&dest_resolved).await.ok();
                                 tokio::fs::write(&dest_resolved, &new_contents).await?;
-                                if tokio::fs::remove_file(&resolved).await.is_ok() {
+                                let removed = tokio::fs::remove_file(&resolved).await;
+                                if removed.is_ok() {
                                     super::edit_stats::record(
                                         &ctx,
                                         &old_contents,
@@ -256,6 +257,24 @@ impl Tool for ApplyPatchTool {
                                         dest_existed && dest_old.is_none(),
                                     )
                                     .await;
+                                }
+                                if let Err(error) = removed {
+                                    let dest_old = dest_old.as_deref().unwrap_or("");
+                                    publish_file_touch(
+                                        &ctx,
+                                        &dest_resolved,
+                                        dest,
+                                        "modified",
+                                        &generate_diff_summary(dest_old, &new_contents),
+                                        super::edit_stats::line_delta(dest_old, &new_contents),
+                                        params.intent.as_deref(),
+                                    );
+                                    touched_paths.push(dest.clone());
+                                    results.push(format!(
+                                        "✗ {}: wrote {}, but could not remove the original: {}",
+                                        path, dest, error
+                                    ));
+                                    continue;
                                 }
                                 publish_file_touch(
                                     &ctx,
