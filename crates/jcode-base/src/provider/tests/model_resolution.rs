@@ -740,6 +740,42 @@ fn test_multi_provider_with_openrouter(openrouter: Arc<dyn Provider>) -> MultiPr
 }
 
 #[test]
+fn explicit_openrouter_switch_leaves_custom_endpoint_even_for_shared_model() {
+    for allow_provider_pinning in [false, true] {
+        with_clean_provider_test_env(|| {
+            use jcode_provider_openrouter_runtime::OpenRouterProvider;
+            let config = crate::config::NamedProviderConfig {
+                base_url: "https://gateway.example.test/v1".into(),
+                auth: crate::config::NamedProviderAuth::None,
+                default_model: Some("openrouter/owl-alpha".into()),
+                allow_provider_pinning,
+                ..Default::default()
+            };
+            let gateway: Arc<dyn Provider> = Arc::new(
+                OpenRouterProvider::new_named_openai_compatible("gateway", &config).unwrap(),
+            );
+            let provider = test_multi_provider_with_openrouter(gateway.clone());
+            provider.set_model("openrouter/owl-alpha").unwrap();
+            let active = || provider.active_openrouter_execution_provider().unwrap();
+            assert!(Arc::ptr_eq(&active(), &gateway));
+
+            let spec = "openrouter:openrouter/owl-alpha";
+            let error = provider.set_model(spec).unwrap_err();
+            assert!(error.to_string().contains("OPENROUTER_API_KEY"));
+            assert!(Arc::ptr_eq(&active(), &gateway));
+
+            crate::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
+            provider.set_model(spec).unwrap();
+            let selected = active();
+            assert!(!Arc::ptr_eq(&selected, &gateway));
+            assert_eq!(selected.model(), "openrouter/owl-alpha");
+            provider.set_model(spec).unwrap();
+            assert!(Arc::ptr_eq(&active(), &selected));
+        });
+    }
+}
+
+#[test]
 fn test_bare_model_served_by_active_catalog_profile_stays_on_that_profile() {
     with_clean_provider_test_env(|| {
         let profile = crate::provider_catalog::OPENCODE_GO_PROFILE;
