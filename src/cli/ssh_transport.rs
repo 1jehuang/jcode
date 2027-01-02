@@ -19,6 +19,7 @@ use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+mod accept;
 mod owned_child;
 mod timing;
 use owned_child::OwnedChild;
@@ -515,8 +516,7 @@ async fn accept_connections(
             biased;
             _ = stopped.changed() => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => {},
-            accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else { break; };
+            stream = accept::next_client(&listener) => {
                 if connections.len() >= MAX_CONNECTIONS { continue; }
                 let user_requested_retry = crate::tui::take_immediate_ssh_reconnect_request();
                 if backoff.lock().map(|b| b.should_defer(std::time::Instant::now(), user_requested_retry)).unwrap_or(false) {
