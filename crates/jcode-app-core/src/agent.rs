@@ -340,7 +340,7 @@ impl Agent {
 
     fn current_prompt_skill_infos(&self) -> Vec<crate::prompt::SkillInfo> {
         self.current_skills_snapshot()
-            .list()
+            .list_for_prompt()
             .iter()
             .map(|skill| crate::prompt::SkillInfo {
                 name: skill.name.clone(),

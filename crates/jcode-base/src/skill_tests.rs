@@ -833,3 +833,53 @@ fn unloadable_skills_are_reported_instead_of_silently_skipped() {
     assert_eq!(registry.load_from_dir_count(temp.path()).unwrap(), 2);
     assert_eq!(registry.load_errors().len(), 1);
 }
+
+#[test]
+fn paused_skills_leave_the_prompt_list_but_stay_callable() {
+    let _guard = crate::storage::lock_test_env();
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => crate::env::set_var("JCODE_HOME", value),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    let temp = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", temp.path());
+    let skills_dir = temp.path().join("skills");
+    for name in ["active", "paused", "paused-too"] {
+        write_skill_file(
+            &skills_dir,
+            name,
+            &format!("---\nname: {name}\ndescription: d\n---\nBODY\n"),
+        );
+    }
+    let registry = SkillRegistry::load_global().unwrap();
+    let advertised = || -> Vec<String> {
+        registry
+            .list_for_prompt()
+            .iter()
+            .map(|skill| skill.name.clone())
+            .collect()
+    };
+
+    // No file: nothing is paused.
+    assert_eq!(advertised(), ["active", "paused", "paused-too"]);
+
+    let paused_file = temp.path().join("skills-paused.txt");
+    std::fs::write(
+        &paused_file,
+        "# header\n\npaused  # why\n  paused-too\nnot-installed\n",
+    )
+    .unwrap();
+    assert_eq!(advertised(), ["active"]);
+    assert_eq!(registry.get("paused").unwrap().content, "BODY");
+    assert_eq!(registry.list().len(), 3);
+
+    // Resuming takes effect without reloading the registry.
+    std::fs::write(&paused_file, "paused-too\n").unwrap();
+    assert_eq!(advertised(), ["active", "paused"]);
+}

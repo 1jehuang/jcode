@@ -716,6 +716,45 @@ impl SkillRegistry {
         skills
     }
 
+    /// Skills to advertise in the system prompt: [`Self::list`] minus the names
+    /// declared in `~/.jcode/skills-paused.txt`.
+    ///
+    /// Pausing only drops the prompt entry. The skill stays registered, so
+    /// `/name`, autocomplete and `skill_manage` keep working.
+    pub fn list_for_prompt(&self) -> Vec<&Skill> {
+        let paused = Self::paused_names();
+        let mut skills = self.list();
+        skills.retain(|skill| !paused.contains(&skill.name));
+        skills
+    }
+
+    /// Names in `~/.jcode/skills-paused.txt`: one per line, `#` starts a comment.
+    /// A missing file pauses nothing.
+    fn paused_names() -> std::collections::HashSet<String> {
+        let Ok(dir) = crate::storage::jcode_dir() else {
+            return Default::default();
+        };
+        let path = dir.join("skills-paused.txt");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    crate::logging::warn(&format!(
+                        "Ignoring unreadable '{}': {}",
+                        path.display(),
+                        error
+                    ));
+                }
+                return Default::default();
+            }
+        };
+        raw.lines()
+            .map(|line| line.split_once('#').map_or(line, |(name, _)| name).trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Reload a specific skill by name
     pub fn reload(&mut self, name: &str) -> Result<bool> {
         // Find the skill's path first
