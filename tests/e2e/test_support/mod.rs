@@ -444,9 +444,12 @@ pub(crate) async fn collect_until_done_unix(
     target_id: u64,
 ) -> Result<Vec<ServerEvent>> {
     let mut events = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let event = timeout(Duration::from_secs(1), client.read_event()).await??;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(event) = tokio::time::timeout_at(deadline, client.read_event()).await else {
+            break;
+        };
+        let event = event?;
         let is_done = matches!(event, ServerEvent::Done { id } if id == target_id);
         events.push(event);
         if is_done {
