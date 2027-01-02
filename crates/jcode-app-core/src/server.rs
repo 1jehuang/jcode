@@ -65,6 +65,7 @@ mod runtime_special_commands;
 mod runtime_ssh_accounts;
 mod runtime_ssh_host;
 mod runtime_ssh_loops;
+pub use runtime_ssh_loops::initialize_split_session;
 mod runtime_ssh_sessions;
 mod runtime_upgrade;
 mod socket;
@@ -135,7 +136,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell, RwLock, broadcast, mpsc};
 
 mod session_manager;
-pub(super) use session_manager::SessionManager;
+pub(crate) use session_manager::another_daemon_owns_session;
+pub(super) use session_manager::{SessionManager, remove_session_entry};
 pub(super) type SessionAgents = Arc<SessionManager>;
 pub(super) type ChannelSubscriptions =
     Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
@@ -152,32 +154,6 @@ async fn has_live_headless_worker(sessions: &SessionAgents, swarm_state: &SwarmS
         .await
         .values()
         .any(|member| member.is_headless && live_sessions.contains(&member.session_id))
-}
-
-/// F2 can start a fresh daemon before the old one finishes its EOF cleanup.
-pub(crate) fn another_daemon_owns_session(session_id: &str) -> bool {
-    crate::storage::active_pids_dir()
-        .and_then(|dir| std::fs::read_to_string(dir.join(session_id)).ok())
-        .and_then(|pid| pid.trim().parse::<u32>().ok())
-        .is_some_and(|pid| pid != std::process::id())
-}
-
-/// Remove a live server session and its process-presence marker as one
-/// lifecycle operation. Server-owned sessions all share the long-running
-/// server PID, so leaving the marker behind makes presence UIs count the
-/// removed session forever.
-pub(super) async fn remove_session_entry(
-    sessions: &SessionAgents,
-    session_id: &str,
-) -> Option<Arc<Mutex<Agent>>> {
-    let removed = sessions.remove(session_id).await;
-    if removed.is_some() {
-        if !another_daemon_owns_session(session_id) {
-            crate::storage::unregister_active_pid(session_id);
-        }
-        crate::session_env::remove_session_env(session_id);
-    }
-    removed
 }
 
 /// Keep session presence locked until the synchronous registry update finishes.
@@ -449,6 +425,7 @@ pub use self::await_members_state::pending_await_members_for_session;
 pub(crate) use self::await_members_state::{
     PersistedAwaitMembersState, save_state as save_await_state_for_tests,
 };
+pub(crate) use self::reload_state::activate_cloud_client;
 #[cfg(test)]
 pub(crate) use self::reload_state::subscribe_reload_signal_for_tests;
 pub use self::reload_state::{
@@ -556,8 +533,6 @@ pub struct Server {
     gateway_config_override: Option<crate::gateway::GatewayConfig>,
     /// Server identity for multi-server support
     identity: ServerIdentity,
-    /// Broadcast channel for streaming events to all subscribers
-    event_tx: broadcast::Sender<ServerEvent>,
     /// Active sessions (session_id -> Agent)
     sessions: SessionAgents,
     /// Current processing state
@@ -624,7 +599,6 @@ impl Server {
         // Copilot, Antigravity, Gemini, Cursor, Bedrock, and OpenRouter.
         crate::provider::set_active_provider(Arc::clone(&provider));
 
-        let (event_tx, _) = broadcast::channel(1024);
         let (client_debug_response_tx, _) = broadcast::channel(64);
 
         // Generate a memorable server name unless the operator configured a
@@ -665,7 +639,6 @@ impl Server {
             debug_socket_path: debug_socket_path(),
             gateway_config_override: None,
             identity,
-            event_tx,
             sessions: Arc::new(SessionManager::new()),
             is_processing: Arc::new(RwLock::new(false)),
             session_id: Arc::new(RwLock::new(String::new())),
@@ -852,8 +825,15 @@ impl Server {
         // with their owning process but their status files still say Running,
         // which leaves phantom entries in `bg list` and blocks `bg wait`
         // until timeout. Detached tasks are untouched (they survive reloads
-        // and reconcile via their real pid).
+        // and reconcile via their real pid). Commands handed over by a reload
+        // are claimed first, before anything can mistake them for orphans.
         tokio::spawn(async move {
+            let resumed = crate::tool::bash::resume_after_reload(crate::background::global()).await;
+            if resumed > 0 {
+                crate::logging::info(&format!(
+                    "Continuing {resumed} background command(s) from before the reload"
+                ));
+            }
             let reconciled = crate::background::global().reconcile_orphaned_tasks().await;
             if reconciled > 0 {
                 crate::logging::info(&format!(
@@ -1045,6 +1025,8 @@ impl Server {
         // On the user's own computer, take messages the phone sends to
         // sessions running here (only while mobile sync is enabled).
         mobile_local::spawn(mobile_local::DaemonSessions {
+            provider: Arc::clone(&self.provider),
+            mcp_pool: Arc::clone(&self.mcp_pool),
             sessions: Arc::clone(&self.sessions),
             soft_interrupt_queues: Arc::clone(&self.soft_interrupt_queues),
             swarm: live_turn::LiveTurnSwarmContext::new(

@@ -509,7 +509,7 @@ fn detect_load() -> (Option<f64>, Option<usize>) {
 }
 
 #[cfg(target_os = "linux")]
-fn detect_memory() -> (Option<u64>, Option<u64>) {
+pub(crate) fn detect_memory() -> (Option<u64>, Option<u64>) {
     let contents = match std::fs::read_to_string("/proc/meminfo") {
         Ok(c) => c,
         Err(_) => return (None, None),
@@ -538,7 +538,7 @@ fn parse_meminfo_kb(s: &str) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn detect_memory() -> (Option<u64>, Option<u64>) {
+pub(crate) fn detect_memory() -> (Option<u64>, Option<u64>) {
     use std::mem;
 
     #[repr(C)]
@@ -572,7 +572,7 @@ fn detect_memory() -> (Option<u64>, Option<u64>) {
 }
 
 #[cfg(target_os = "macos")]
-fn detect_memory() -> (Option<u64>, Option<u64>) {
+pub(crate) fn detect_memory() -> (Option<u64>, Option<u64>) {
     let total = match jcode_sys::sysctl_u64(c"hw.memsize") {
         Ok(size) => Some(size / (1024 * 1024)),
         Err(error) => {
@@ -588,7 +588,7 @@ fn detect_memory() -> (Option<u64>, Option<u64>) {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn detect_memory() -> (Option<u64>, Option<u64>) {
+pub(crate) fn detect_memory() -> (Option<u64>, Option<u64>) {
     (None, None)
 }
 

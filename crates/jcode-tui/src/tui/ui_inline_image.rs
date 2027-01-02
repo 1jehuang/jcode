@@ -1085,14 +1085,9 @@ pub(crate) fn build_section(
     }
 
     let line_count = lines.len();
-    let plain: Vec<String> = lines
-        .iter()
-        .map(jcode_tui_render::line_plain_text)
-        .collect();
 
     PreparedMessages {
         wrapped_lines: lines,
-        wrapped_plain_lines: Arc::new(plain),
         wrapped_copy_offsets: Arc::new(vec![0; line_count]),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -1112,7 +1107,6 @@ fn empty() -> PreparedMessages {
     use std::sync::Arc;
     PreparedMessages {
         wrapped_lines: Vec::new(),
-        wrapped_plain_lines: Arc::new(Vec::new()),
         wrapped_copy_offsets: Arc::new(Vec::new()),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),

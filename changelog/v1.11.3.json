@@ -1,0 +1,14 @@
+{
+  "version": "1.11.3",
+  "date": "2026-12-19",
+  "highlights": [
+    "Use one checked per-request API value calculation for OAuth, native rates and catalog pricing",
+    "Share repeated local session payloads across fork reloads and bound raw parsing memory",
+    "Allow weak reuse of identical copy-on-write message payloads",
+    "Optimize the installed serverless dashboard without slowing other selfdev builds",
+    "Repair named OAuth renewal failures in the live gateway turn",
+    "Index serverless telemetry once per poll and render visible rows only",
+    "Price current OpenAI and Anthropic models, dated snapshots and service tiers",
+    "Make the sandbox dashboard visible and usable with a minimal desktop PATH"
+  ]
+}

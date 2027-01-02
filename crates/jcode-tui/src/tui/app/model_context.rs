@@ -5,6 +5,7 @@ pub(super) use model_commands::*;
 mod fallback_recovery;
 
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
 
 /// Reroute target offered after a provider guardrail/refusal stop. Guardrail
 /// refusals are model-side policy stops, so retrying the same model rarely
@@ -376,10 +377,14 @@ impl App {
         if self.is_processing {
             return false;
         }
-        if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
+        let config = crate::config::Config::load().provider;
+        if config.cross_provider_failover != crate::config::CrossProviderFailoverMode::Countdown
+            || (!config.same_provider_account_failover
+                && pending
+                    .prompt
+                    .target_route
+                    .as_deref()
+                    .is_some_and(|target| self.same_provider_failover_target(target)))
         {
             self.cancel_pending_provider_failover("Auto-switch disabled");
             return true;
@@ -615,26 +620,6 @@ impl App {
             None
         };
         self.offer_fallback_after_error_with_payload(error, remote_resend)
-    }
-
-    /// The pool identity is independent of model availability. A failed source
-    /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
-        let api_key = if key.ends_with("-api") {
-            true
-        } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
-            false
-        } else {
-            crate::provider_catalog::login_providers()
-                .iter()
-                .find(|login| login.id == key)
-                .map(|login| {
-                    login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
-                })
-                .unwrap_or(true)
-        };
-        Some((key, api_key))
     }
 
     pub(super) fn clear_pending_fallback_offer(&mut self) {
@@ -1038,16 +1023,10 @@ impl App {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     ) -> u64 {
-        let provider_name = if self.is_remote {
-            self.remote_provider_name.clone().unwrap_or_default()
-        } else {
-            self.provider.name().to_string()
-        };
-
         // Shared heuristic (jcode-compaction-core): keeps the sidebar figure
         // consistent with the compaction manager's observed-token feed.
         crate::compaction::effective_context_tokens_from_usage(
-            &provider_name,
+            &self.kv_cache_provider_name(),
             input_tokens,
             cache_read_input_tokens,
             cache_creation_input_tokens,
@@ -1055,20 +1034,20 @@ impl App {
     }
 
     pub(super) fn current_stream_context_tokens(&self) -> Option<u64> {
-        if self.streaming.streaming_input_tokens == 0 {
-            return None;
-        }
         // After a compaction event the last usage report describes the old,
         // pre-compaction message list; report "unknown" so the UI falls back
         // to the local estimate over the new active messages (issue #441).
-        if self.streaming.streaming_context_stale {
+        if self.streaming.streaming_context_stale || self.cost.remote_call.prompt_invalidated {
             return None;
         }
-        Some(self.effective_context_tokens_from_usage(
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens,
-            self.streaming.streaming_cache_creation_tokens,
-        ))
+        if !self.is_replay
+            && self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.last_turn_input_tokens
+        {
+            return Some(prompt);
+        }
+        let prompt = self.stream_prompt_tokens();
+        (prompt > 0 || self.cost.remote_call.prompt_tokens == Some(0)).then_some(prompt)
     }
 
     /// Apply a provider usage report's input/cache counters to the streaming
@@ -1094,6 +1073,7 @@ impl App {
             || cache_creation_input_tokens.is_some();
         if self.streaming.streaming_usage_call_reset_pending && has_any_report {
             self.streaming.streaming_usage_call_reset_pending = false;
+            self.streaming.streaming_input_tokens = 0;
             self.streaming.streaming_cache_read_tokens = None;
             self.streaming.streaming_cache_creation_tokens = None;
             usage_changed = true;
@@ -1111,36 +1091,28 @@ impl App {
             usage_changed = true;
         }
         if usage_changed {
-            // Fresh provider usage describes the current active message list
-            // again, so the stream-derived context figure is trustworthy.
-            self.streaming.streaming_context_stale = false;
+            // A late frame can still describe the pre-compaction request.
+            self.streaming.streaming_context_stale = self.cost.remote_call.prompt_invalidated;
         }
         usage_changed
     }
 
-    /// Mark the start of a new provider API call for usage accounting: the
-    /// next usage report replaces (rather than merges into) the cache
-    /// counters. See [`Self::apply_stream_usage_input_report`].
-    pub(super) fn mark_stream_usage_call_boundary(&mut self) {
-        // Server usage events update this snapshot regardless of client mode.
-        // Reset it with the per-call output watermark, not on compaction.
-        self.cost.settle_remote_call();
-        self.cost.remote_call = RemoteCallCost::default();
-        self.kv_cache.current_api_usage_recorded = false;
-        self.streaming.streaming_usage_call_reset_pending = true;
-    }
-
-    pub(super) fn update_compaction_usage_from_stream(&mut self) {
-        if self.is_remote || !self.provider.uses_jcode_compaction() {
+    pub(super) async fn update_compaction_usage_from_stream(&self) {
+        if self.is_remote {
             return;
         }
-        let Some(tokens) = self.current_stream_context_tokens() else {
-            return;
-        };
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
+        let mut manager = compaction.write().await;
+        if (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+            && let Some(tokens) = self.current_stream_context_tokens()
+        {
             manager.update_observed_input_tokens(tokens);
-        };
+            if tokens > 0 {
+                manager.push_token_snapshot(tokens);
+            }
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Recover the complete user payload before a terminal retry path clears it.
@@ -1211,10 +1183,41 @@ impl App {
         }
     }
 
+    /// Keep the diagnostic in the existing message for Copy. The title holds
+    /// the redacted summary, just like a restored notice from another client.
+    pub(super) fn push_provider_guardrail(&mut self, block: ProviderBlock, message: &str) {
+        let mut notice = DisplayMessage::system(format!("[guardrail] {message}"));
+        notice.title = Some(block.detail().into());
+        self.push_display_message(notice);
+    }
+
     /// Attach router chrome to the originating notice only, not to every
     /// subsequent retry/fallback message that mentions the same failure.
     pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
-        if (crate::provider::error_looks_like_credential_failure(cause)
+        // TurnStopped can be followed by Error with the same diagnostic but
+        // no stop reason. Don't echo it as an unredacted second error.
+        if notice.role == "error"
+            && self.display_messages().last().is_some_and(|last| {
+                last.role == "system"
+                    && last.content.strip_prefix("[guardrail] ") == Some(cause)
+                    && last
+                        .title
+                        .as_deref()
+                        .and_then(ProviderBlock::from_detail)
+                        .is_some()
+            })
+        {
+            return;
+        }
+        // Compaction can discard the only evidence of a content block, e.g.
+        // the JSON code beside an opaque message. Retain the original for
+        // explicit Copy, not an abbreviated diagnostic with /fix appended.
+        if notice.role == "error"
+            && let Some(block) = ProviderBlock::from_error(cause)
+        {
+            notice.content = cause.to_owned();
+            notice.title = Some(block.detail().into());
+        } else if (crate::provider::error_looks_like_credential_failure(cause)
             || jcode_provider_core::is_definitive_usage_exhaustion(cause)
             || cause.contains("selected account is missing from the cloud vault")
             || cause.to_ascii_lowercase().contains("rate limit"))
@@ -1237,7 +1240,7 @@ impl App {
             self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
                 &error,
             )));
-            self.stop_hosted_resend(Some(stop), &error);
+            self.stop_hosted_resend(Some(stop), &error, false);
             return;
         }
         self.refresh_openai_usage_after_quota_error(&error);
@@ -1330,6 +1333,7 @@ impl App {
             let recovery = manager.recover_within_budget(&mut provider_messages);
             if recovery.did_anything() {
                 self.messages = provider_messages.clone();
+                self.invalidate_kv_cache_after_compaction();
                 self.sync_session_compaction_state_from_manager(&manager);
                 return Some(format!(
                     "{} You can continue.",
@@ -1354,6 +1358,7 @@ impl App {
                 ));
                 match manager.hard_compact_with(&provider_messages) {
                     Ok(dropped) => {
+                        self.invalidate_kv_cache_after_compaction();
                         self.sync_session_compaction_state_from_manager(&manager);
                         Some(format!(
                             "⚡ Emergency compaction: dropped {} old messages. You can continue.",
@@ -1364,6 +1369,7 @@ impl App {
                         let truncated = manager.emergency_truncate_with(&mut provider_messages);
                         if truncated > 0 {
                             self.messages = provider_messages;
+                            self.invalidate_kv_cache_after_compaction();
                             Some(format!(
                                 "⚡ Emergency truncation: shortened {} large tool result(s) to fit context. You can continue.",
                                 truncated
@@ -1419,22 +1425,17 @@ impl App {
     /// Reset session and streaming state so a turn can be safely retried after
     /// an emergency compaction or truncation changed the context.
     ///
-    /// Every auto-recovery path used to inline this same ~15-line block; keeping
-    /// it in one place means they can no longer drift apart (e.g. one path
-    /// forgetting to clear `streaming_cache_creation_tokens`). Callers that hold
-    /// the compaction manager lock must `drop` it before calling this.
+    /// Synchronous recovery and payload trimming can bypass the regular
+    /// compaction event. Do not reuse the old context if the retry fails.
     fn reset_state_for_compaction_retry(&mut self) {
-        self.provider_session_id = None;
-        self.session.provider_session_id = None;
-        self.context_warning_shown = false;
+        if !self.cost.remote_call.prompt_invalidated {
+            self.invalidate_kv_cache_after_compaction();
+        }
+        self.mark_stream_usage_call_boundary();
+        self.withdraw_stream_prompt();
         self.clear_streaming_render_state();
         self.stream_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
         self.thought_line_inserted = false;
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
@@ -1694,12 +1695,18 @@ impl App {
     /// (`*%\tpeak` for utilization), `= label\tpct\treset` gauges,
     /// `: key\tvalue` details (`+` highlights the value), `! alert`, `- note`,
     /// and blank spacer rows.
-    fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
+    pub(super) fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
         let one_line = |text: &str| text.replace(['\t', '\n'], " ");
         let mut lines = vec![Self::format_usage_provider_summary(provider)];
 
         if let Some(error) = &provider.error {
             lines.push(format!("! {}", one_line(error)));
+            // Local estimates do not depend on the provider's quota endpoint.
+            for (key, value) in &provider.extra_info {
+                if crate::usage::is_local_usage_detail(key) {
+                    lines.push(format!(": {}\t{}", one_line(key), one_line(value)));
+                }
+            }
             return lines.join("\n");
         }
         if provider.hard_limit_reached {
@@ -1797,12 +1804,38 @@ impl App {
             .reduce(f32::max)
         {
             format!("*%\t{:.0}", peak.clamp(0.0, 100.0))
-        } else if provider.extra_info.is_empty()
+        } else if let Some((_, status)) =
+            provider.extra_info.iter().find(|(k, _)| k == "Key status")
+        {
+            // Key probes report failures as details rather than provider errors.
+            match status.as_str() {
+                "valid" | "valid (balance available)" => "*ok\tconnected",
+                s if s.starts_with("invalid") => "*crit\tkey error",
+                "balance exhausted" => "*crit\texhausted",
+                s if s.starts_with("rate limited") => "*warn\trate limited",
+                _ => "*warn\tunverified",
+            }
+            .to_string()
+        } else if provider
+            .extra_info
+            .iter()
+            .any(|(_, value)| value.starts_with("unavailable") || value.starts_with("Unavailable"))
+        {
+            "*warn\tunavailable".to_string()
+        } else if provider
+            .extra_info
+            .iter()
+            .all(|(key, _)| crate::usage::is_local_usage_detail(key))
             && provider.openai_credits.is_none()
             && provider.openai_reset_credits.is_none()
             && provider.anthropic_limit_reset.is_none()
         {
-            "*none\tno data".to_string()
+            // The local ledger outlives a credential. It is not a live probe.
+            if provider.extra_info.is_empty() {
+                "*none\tno data".to_string()
+            } else {
+                "*none\tlocal only".to_string()
+            }
         } else {
             "*ok\tconnected".to_string()
         }
@@ -1970,26 +2003,6 @@ impl App {
 mod messages;
 pub(super) use messages::*;
 
-/// Match `/usage <provider>` queries against report names such as
-/// "Anthropic (Claude)" or "OpenAI (ChatGPT)", accepting common aliases.
-pub(super) fn usage_provider_matches(provider_name: &str, query: &str) -> bool {
-    let normalize = |text: &str| -> String {
-        text.chars()
-            .filter(|ch| ch.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-    let name = normalize(provider_name);
-    let query = normalize(query);
-    if query.is_empty() {
-        return true;
-    }
-    let alias = match query.as_str() {
-        "claude" | "anthropic" => "anthropic",
-        "openai" | "chatgpt" | "codex" | "gpt" => "openai",
-        "gemini" | "google" => "gemini",
-        "copilot" | "github" => "copilot",
-        _ => query.as_str(),
-    };
-    name.contains(&query) || name.contains(alias)
-}
+#[path = "model_context_usage.rs"]
+mod usage_match;
+pub(super) use usage_match::usage_provider_matches;

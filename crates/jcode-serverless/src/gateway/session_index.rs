@@ -1,4 +1,4 @@
-//! Operator "resume menu": a summary of every saved gateway transcript.
+//! Operator "resume menu": saved gateway transcripts and idle client views.
 //!
 //! Parsing a transcript is expensive (the full provider history is stored), so
 //! summaries are cached per file and only rebuilt when size or mtime change.
@@ -124,10 +124,15 @@ pub fn saved_sessions(root: &Path) -> Vec<SavedSessionSummary> {
         if !super::valid_session_id(&tenant_id) {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(tenant.path().join("sessions")) else {
-            continue;
+        let mut views: HashMap<_, _> = match super::client_view::index(root, &tenant_id) {
+            Ok(views) => views.into_iter().collect(),
+            Err(_) => {
+                super::oplog::log(String::from("gateway client view index unavailable"));
+                HashMap::new()
+            }
         };
-        for file in files.flatten() {
+        let files = std::fs::read_dir(tenant.path().join("sessions"));
+        for file in files.into_iter().flatten().filter_map(Result::ok) {
             let name = file.file_name();
             let Some(name) = name.to_str() else { continue };
             if name.ends_with(".checkpoint.json") {
@@ -162,8 +167,20 @@ pub fn saved_sessions(root: &Path) -> Vec<SavedSessionSummary> {
                     s
                 }
             };
+            views.remove(session_id);
             out.push(summary);
         }
+        out.extend(
+            views
+                .into_iter()
+                .map(|(session_id, updated_at_unix_s)| SavedSessionSummary {
+                    tenant_id: tenant_id.clone(),
+                    session_id,
+                    title: "Client display only".into(),
+                    updated_at_unix_s,
+                    ..Default::default()
+                }),
+        );
     }
     cache.retain(|p, _| seen.contains(p));
     out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_unix_s));

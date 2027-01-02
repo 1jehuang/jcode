@@ -298,6 +298,7 @@ async fn recent_history_live_and_busy_bootstrap_and_expansion() {
                     "test",
                     "",
                     None,
+                    super::super::HistoryPayloadMode::Full,
                     false,
                     false,
                     visible.map(crate::protocol::HistoryBase::recent),

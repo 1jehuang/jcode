@@ -1,5 +1,5 @@
 use crate::ContentBlock;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[cfg(test)]
 #[path = "shared_content_bench_tests.rs"]
@@ -14,6 +14,66 @@ mod bench_tests;
 #[derive(Clone, Default, serde::Serialize)]
 #[serde(transparent)]
 pub struct SharedContent(Arc<ContentPayload>);
+
+/// A lookup hint, not an owner. The last real user still frees all blocks.
+#[derive(Clone)]
+pub struct WeakSharedContent(Weak<ContentPayload>);
+
+impl WeakSharedContent {
+    pub fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
+    /// An ID match alone is never sufficient: forks may edit or redact a block
+    /// in place. Only substitute backing storage for identical decoded content.
+    pub fn share_if_identical(&self, content: &mut SharedContent) -> bool {
+        let Some(existing) = self.0.upgrade() else {
+            return false;
+        };
+        if existing.blocks != content.0.blocks {
+            return false;
+        }
+        // Value equality can ignore object order and the sign of floating-point
+        // zero. Preserve the exact wire representation of these opaque fields.
+        for (a, b) in existing.blocks.iter().zip(&content.0.blocks) {
+            let (a, b) = match (a, b) {
+                (
+                    ContentBlock::ToolUse { input: a, .. },
+                    ContentBlock::ToolUse { input: b, .. },
+                )
+                | (
+                    ContentBlock::ProviderNative { item: a, .. },
+                    ContentBlock::ProviderNative { item: b, .. },
+                ) => (a, b),
+                _ => continue,
+            };
+            if !same_json_representation(a, b) {
+                return false;
+            }
+        }
+        content.0 = existing;
+        true
+    }
+}
+
+// Called only after Value equality, so shapes, lengths and scalar values match.
+// Don't serialize potentially multi-MiB tool inputs just to check these cases.
+pub(super) fn same_json_representation(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => a
+            .iter()
+            .zip(b)
+            .all(|((ka, va), (kb, vb))| ka == kb && same_json_representation(va, vb)),
+        (Value::Array(a), Value::Array(b)) => {
+            a.iter().zip(b).all(|(a, b)| same_json_representation(a, b))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() => {
+            a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+        }
+        _ => true,
+    }
+}
 
 impl<'de> serde::Deserialize<'de> for SharedContent {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -55,6 +115,10 @@ struct ContentMetrics {
 }
 
 impl SharedContent {
+    pub fn downgrade(&self) -> WeakSharedContent {
+        WeakSharedContent(Arc::downgrade(&self.0))
+    }
+
     /// Exact serialized array length, shared by immutable snapshots. Keeping a
     /// count rather than JSON bytes avoids retaining a second transcript copy.
     pub fn serialized_json_bytes(&self) -> usize {
@@ -233,6 +297,37 @@ mod tests {
             is_error: Some(false),
         }]
         .into()
+    }
+
+    #[test]
+    fn weak_content_shares_only_identical_values_and_does_not_pin_blocks() {
+        let original = payload();
+        let weak = original.downgrade();
+        let mut copy = payload();
+        assert!(weak.share_if_identical(&mut copy));
+        assert!(original.shares_storage_with(&copy));
+        copy.clear();
+        assert!(!weak.share_if_identical(&mut copy));
+        assert_eq!(original.len(), 1);
+        drop(original);
+        assert!(!weak.is_live());
+        assert!(!weak.share_if_identical(&mut payload()));
+    }
+
+    #[test]
+    fn weak_content_preserves_opaque_json_including_signed_zero() {
+        let make = |value: f64| {
+            SharedContent::from(vec![ContentBlock::ProviderNative {
+                provider: "test".into(),
+                item: serde_json::json!({"values": [value]}),
+            }])
+        };
+        let original = make(-0.0);
+        let mut edited = make(0.0);
+        let expected = serde_json::to_vec(&edited).unwrap();
+        assert!(!original.downgrade().share_if_identical(&mut edited));
+        assert_eq!(serde_json::to_vec(&edited).unwrap(), expected);
+        assert!(original.downgrade().share_if_identical(&mut make(-0.0)));
     }
 
     #[test]

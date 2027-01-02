@@ -99,7 +99,10 @@ pub(super) fn classify_openai_limits(limits: &[UsageLimit]) -> OpenAIUsageData {
             spark = Some(window.clone());
         }
 
-        if !is_spark {
+        // `qualify_additional_limit` appends a parenthesized duration. Never
+        // promote a scoped pool into an absent ordinary primary/secondary slot.
+        let supplemental = limit.name.contains(" (") && limit.name.ends_with(')');
+        if !is_spark && !supplemental {
             if limit_mentions_five_hour(&key) && five_hour.is_none() {
                 five_hour = Some(window.clone());
             }
@@ -249,17 +252,19 @@ pub(super) fn parse_openai_hard_limit_reached(json: &serde_json::Value) -> bool 
         return false;
     };
 
-    if obj.get("limit_reached").and_then(parse_bool_value) == Some(true)
-        || obj.get("limitReached").and_then(parse_bool_value) == Some(true)
-    {
-        return true;
-    }
-
-    obj.get("rate_limit")
-        .and_then(|rate_limit| rate_limit.as_object())
-        .and_then(|rate_limit| rate_limit.get("allowed"))
+    let ordinary = obj.get("rate_limit");
+    if let Some(allowed) = ordinary
+        .and_then(|rl| rl.get("allowed"))
         .and_then(parse_bool_value)
-        == Some(false)
+    {
+        return !allowed;
+    }
+    obj.get("limit_reached").and_then(parse_bool_value) == Some(true)
+        || obj.get("limitReached").and_then(parse_bool_value) == Some(true)
+        || ordinary
+            .and_then(|rl| rl.get("limit_reached"))
+            .and_then(parse_bool_value)
+            == Some(true)
 }
 
 fn parse_window_seconds(obj: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
@@ -295,11 +300,10 @@ fn parse_wham_window(window: &serde_json::Value, fallback_name: &str) -> Option<
         .get("used_percent")
         .and_then(parse_f32_value)
         .map(clamp_percent)?;
-    let resets_at = obj.get("reset_at").and_then(parse_f32_value).map(|ts| {
-        chrono::DateTime::from_timestamp(ts as i64, 0)
-            .map(|dt| dt.to_rfc3339())
-            .unwrap_or_else(|| format!("{}", ts as i64))
-    });
+    // An f32 epoch loses up to a minute at current dates.
+    let resets_at = obj
+        .get("reset_at")
+        .and_then(super::reset_timestamp_from_json_value);
     Some(UsageLimit {
         name: parse_window_seconds(obj)
             .map(window_duration_label)

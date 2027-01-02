@@ -1,0 +1,26 @@
+import Projection
+
+# A binding is minted by a permitted native turn. Clones keep the original
+# account and session, even if the caller has the same public session name.
+def wsSearchScope (bound : Bit) (owner session caller active : Nat) : Bit :=
+  andB bound (andB (beq owner caller) (beq session active))
+
+theorem ws_search_scope (b : Bit) (o s c a : Nat) (h : Holds (wsSearchScope b o s c a)) :
+    And (Holds b) (And (Eq Nat o c) (Eq Nat s a)) :=
+  and_intro (ws_first b (andB (beq o c) (beq s a)) h)
+    (ws_pair o c s a (ws_second b (andB (beq o c) (beq s a)) h))
+
+theorem ws_search_allowed (o s : Nat) : Holds (wsSearchScope yes o s o s) :=
+  ws_join yes (andB (beq o o) (beq s s)) decide
+    (ws_join (beq o o) (beq s s) (beq_refl o) (beq_refl s))
+
+# Observe any encoding of the complete report, including counts, truncation,
+# order and snippets. The query is fixed in `report`. Neither the host's
+# ambient corpus nor another row may influence it, even on an empty store.
+def wsSearch (rows : WsRows) (owner : Nat) (ambient : LsState)
+    (report : LsState -> Nat) : Nat := report (rows owner)
+
+theorem ws_search_solo (o : Nat) (start rows : WsRows) (solo ambient : LsState)
+    (trace : WsTrace o start rows solo) (report : LsState -> Nat) :
+    Eq Nat (wsSearch rows o ambient report) (report solo) :=
+  @eq_congr LsState Nat (rows o) solo report (ws_projection o start rows solo trace)

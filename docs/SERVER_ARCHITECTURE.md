@@ -8,9 +8,9 @@ See also:
 
 ## Overview
 
-jcode uses a **single-server, multi-client** architecture. One server process
-manages all sessions and state; TUI clients connect over a Unix socket and
-can reconnect transparently after disconnects or server reloads.
+Jcode uses a **multi-client server** architecture. Compatible terminals share
+a daemon. Each session has its own state. Clients reconnect over a Unix socket
+(or Windows named pipe) after disconnects or server reloads.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -85,6 +85,41 @@ variable. The optional `JCODE_SERVER_DISPLAY_NAME` environment variable is also
 accepted for service managers that prefer a display-oriented name. CLI input wins
 over environment input. Names are normalized to registry-safe lowercase labels,
 so `mount-cloud/fabian` displays as `mount-cloud-fabian`.
+
+### Interactive serverless sessions
+
+Ordinary HTTPS serverless launches share a **local relay** for the same
+authenticated account and compatible settings. No flag is needed. The TUI can
+paint and accept input immediately, but waits for the gateway exchange before
+connecting. A cached or renewed grant for the same account can reuse the relay.
+The gateway still verifies grants and scopes remote sessions to the tenant.
+
+- The relay uses an opaque `jcode-sl-<digest>.sock` address, separate from
+  `jcode.sock`. The account, gateway, Jcode home, provider setup, uploaded
+  account slots, tool settings and execution environment must match. Worker
+  inference also distinguishes local profile credentials and process-level
+  model defaults. The address contains neither credentials nor the account name.
+- Each terminal sends its own working directory and model choice to its
+  session. The client waits for the session to accept `--model` before sending
+  queued input. A rejected pin never falls back to the daemon's default. Each
+  session retains its own account routing and execution connection.
+- Simultaneous launches and crash recovery use the same socket-scoped spawn
+  lock. No terminal owns the daemon. Closing the first one leaves the others
+  connected. The relay normally exits after five idle minutes, once clients,
+  headless workers, active turns, deliveries and pending session work are gone.
+- An offline fallback gets a private local daemon, never the pooled address.
+  Explicit `--socket` connections, SSH tunnels, API bridges, mobile relays,
+  one-shot `run` and switching a session to local mode keep their own policies.
+  Already running private daemons are not migrated or terminated.
+
+On Linux, test concurrent launches, model and directory isolation, queued
+input on a rejected route, worker and hosted crash recovery, account
+separation, offline fallback and idle cleanup without real credentials or
+external network access:
+
+```sh
+python3 -I scripts/test_serverless_daemon_pool.py target/selfdev/jcode --wait-idle
+```
 
 ### Server Shutdown
 
@@ -215,7 +250,7 @@ the spawn lock has always been socket-scoped, and the daemon lock now matches.
 When running `jcode` inside the jcode repository:
 
 1. Auto-detects the repo and enables self-dev mode
-2. Connects to the normal shared jcode server
+2. Connects to the shared server for the selected runtime and configuration
 3. Marks that session as canary/self-dev via subscribe metadata
 4. Enables selfdev prompt/tooling only for that session
 5. `/reload` still hot-reloads the shared server and clients reconnect

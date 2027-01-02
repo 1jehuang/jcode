@@ -1,5 +1,9 @@
 //! A named relay route may be an automatic pool source or an exact user pin.
-use super::Session;
+use super::{PersistVectorMode, Session, StoredReplayEventKind};
+use crate::message::{ContentBlock, Role};
+use crate::mobile_sync::{
+    AUTO_ACCOUNT_ENABLED, is_account_quota_rejection, pinned_hosted_subscription,
+};
 use crate::provider::Provider;
 use anyhow::{Result, ensure};
 
@@ -83,6 +87,102 @@ impl Session {
     /// Explicit opt-in for legacy sessions. This is not a model selection or
     /// login attempt: never refresh credentials, change the model or edit the pool.
     pub fn enable_account_failover(&mut self, provider: &dyn Provider) -> Result<()> {
+        self.enable_account_failover_and_save(provider, Self::save_prepared)
+    }
+
+    /// The phone can only answer a quota rejection for the current pin. A
+    /// replay event is display-only, never another prompt or a provider retry.
+    pub fn enable_account_failover_from_phone(&mut self, provider: &dyn Provider) -> Result<()> {
+        ensure!(
+            !self.is_debug
+                && !self.externally_stored
+                && provider.name() == "serverless"
+                && !provider.automatic_account_failover()
+                && pinned_hosted_subscription(self)
+                && !self.relay_storage_changed()
+                && self.latest_prompt_rejected_for_quota(),
+            "No current pinned account quota rejection"
+        );
+        self.enable_account_failover_and_save(provider, |session| {
+            let mode = session.persist_state.replay_events_mode;
+            let updated_at = session.updated_at;
+            session.record_replay_display_message("system", None, AUTO_ACCOUNT_ENABLED);
+            let result = session.save_prepared().and_then(|()| {
+                // A lost migration lease makes an ordinary save a silent no-op.
+                ensure!(
+                    session.persist_state.replay_events_mode == PersistVectorMode::Clean,
+                    "Account consent was not persisted"
+                );
+                Ok(())
+            });
+            if result.is_err() {
+                session.replay_events.pop();
+                session.persist_state.replay_events_mode = mode;
+                session.updated_at = updated_at;
+                session.mark_memory_profile_dirty();
+            }
+            result
+        })
+    }
+
+    fn latest_prompt_rejected_for_quota(&self) -> bool {
+        // Never search past a newer error, reply or confirmation for a match.
+        let Some(event) = self
+            .replay_events
+            .iter()
+            .rev()
+            .find(|event| matches!(event.kind, StoredReplayEventKind::DisplayMessage { .. }))
+        else {
+            return false;
+        };
+        if !matches!(&event.kind,
+            StoredReplayEventKind::DisplayMessage { role, title: None, content }
+                if role == "error" && is_account_quota_rejection(content))
+        {
+            return false;
+        }
+        // A manual re-pin (even to the same account) supersedes the failure.
+        if self.env_snapshots.iter().any(|snapshot| {
+            snapshot.captured_at >= event.timestamp
+                && matches!(
+                    snapshot.reason.as_str(),
+                    "set_model" | "set_route_selection"
+                )
+        }) {
+            return false;
+        }
+        let Some((index, prompt)) = self.messages.iter().enumerate().rev().find(|(_, message)| {
+            message.role != Role::User
+                || !super::message_helpers::is_internal_system_reminder_message(message)
+        }) else {
+            return false;
+        };
+        // Rewind can remove the failed prompt but leave its replay event.
+        let current_turn = self
+            .model_usage_turn_id
+            .as_deref()
+            .is_none_or(|id| id == format!("{}:{}", self.id, prompt.id));
+        current_turn
+            && prompt.role == Role::User
+            && super::display_role(prompt) == "user"
+            && prompt.timestamp.is_some_and(|at| at < event.timestamp)
+            && prompt.content.iter().any(|block| match block {
+                ContentBlock::Text { text, .. } => !text.trim().is_empty(),
+                ContentBlock::Image { .. } | ContentBlock::Video { .. } => true,
+                _ => false,
+            })
+            && !prompt
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            && !self.has_omitted_response_since(index + 1)
+    }
+
+    fn enable_account_failover_and_save(
+        &mut self,
+        provider: &dyn Provider,
+        save: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
         use crate::auth::account_pool::{AccountPool, default_member};
         ensure!(
             crate::config::Config::load()
@@ -116,7 +216,7 @@ impl Session {
         );
         let old = self.route_api_method.replace(method.clone());
         let previous = std::mem::replace(&mut self.allow_account_failover, true);
-        if let Err(error) = self.save_prepared() {
+        if let Err(error) = save(self) {
             provider.set_account_failover_for(&model, &method, was_automatic);
             self.route_api_method = old;
             self.allow_account_failover = previous;

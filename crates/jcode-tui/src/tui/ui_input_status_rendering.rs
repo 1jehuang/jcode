@@ -307,7 +307,7 @@ pub(in super::super) fn draw_status(
             }
         }
     } else if let Some((total_in, total_out)) = app.total_session_tokens() {
-        let total = total_in + total_out;
+        let total = total_in.saturating_add(total_out);
         if let Some(warning) = occasional_session_history_warning(
             total,
             app.session_compaction_count(),

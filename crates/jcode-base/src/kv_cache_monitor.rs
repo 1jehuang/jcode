@@ -619,6 +619,10 @@ impl KvCacheMonitor {
                 completed_at: Instant::now(),
                 utc_day: pending.utc_day,
             });
+        } else {
+            // A completed request supersedes the previous prefix. A missing
+            // or zero boundary cannot predict a later read or refresh its TTL.
+            self.baseline = None;
         }
         miss
     }

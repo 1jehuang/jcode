@@ -264,97 +264,6 @@ fn model_prefetch_hydrates_capabilities_with_existing_model_names() {
         });
 }
 
-struct IdentityProvider {
-    credential: Option<jcode_provider_core::ResolvedCredential>,
-    label: Option<&'static str>,
-}
-
-#[async_trait]
-impl Provider for IdentityProvider {
-    async fn complete(
-        &self,
-        _: &[Message],
-        _: &[ToolDefinition],
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<EventStream> {
-        anyhow::bail!("not used")
-    }
-    fn name(&self) -> &str {
-        "openai"
-    }
-    fn model(&self) -> String {
-        "test-model".into()
-    }
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self {
-            credential: self.credential,
-            label: self.label,
-        })
-    }
-    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        self.credential
-    }
-    fn oauth_account_label(&self) -> Option<String> {
-        self.label.map(str::to_owned)
-    }
-    fn active_oauth_account_email(&self) -> Option<String> {
-        self.label.map(|label| format!("{label}@example.test"))
-    }
-}
-
-#[test]
-fn provider_oauth_email_uses_exact_live_account() {
-    let provider = IdentityProvider {
-        credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
-        label: Some("work"),
-    };
-    let email = super::selected_provider_oauth_email(&provider, true, || {
-        provider.active_oauth_account_email()
-    })
-    .unwrap();
-    assert_eq!(email.as_str(), "work@example.test");
-}
-
-#[test]
-fn provider_oauth_email_never_probes_disabled_api_key_or_unknown_accounts() {
-    use jcode_provider_core::ResolvedCredential::{ApiKey, Oauth};
-    for (enabled, credential, label) in [
-        (false, Some(Oauth), Some("work")),
-        (true, Some(ApiKey), Some("work")),
-    ] {
-        let provider = IdentityProvider { credential, label };
-        assert!(
-            super::selected_provider_oauth_email(&provider, enabled, || {
-                panic!("identity lookup must not run")
-            })
-            .is_none()
-        );
-    }
-}
-
-#[test]
-fn provider_oauth_email_accepts_authoritative_oauth_only_and_skips_unknown_identity() {
-    let provider = IdentityProvider {
-        credential: None,
-        label: Some("effective"),
-    };
-    let email = super::selected_provider_oauth_email(&provider, true, || {
-        provider.active_oauth_account_email()
-    })
-    .unwrap();
-    assert_eq!(email.as_str(), "effective@example.test");
-    let unknown = IdentityProvider {
-        credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
-        label: None,
-    };
-    assert!(
-        super::selected_provider_oauth_email(&unknown, true, || unknown
-            .active_oauth_account_email())
-        .is_none()
-    );
-}
-
 #[async_trait]
 impl Provider for MockProvider {
     async fn complete(
@@ -508,6 +417,7 @@ async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() 
             "test",
             "test",
             None,
+            super::HistoryPayloadMode::Full,
             false,
             true,
             None,
@@ -612,6 +522,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
             "test-server",
             "test",
             None,
+            super::HistoryPayloadMode::Full,
             false,
             false,
             None,
@@ -857,6 +768,7 @@ async fn assert_history_service_tier_and_pdf_capability(
                 "server-name",
                 "🔥",
                 None,
+                super::HistoryPayloadMode::Full,
                 supports_pdf_panels,
                 false,
                 None,
@@ -1026,6 +938,88 @@ fn write_pending_user_session(
         }],
     );
     session.save()
+}
+
+#[test]
+fn history_reload_does_not_resubmit_a_quota_rejected_prompt() -> Result<()> {
+    use crate::session::{Session, SessionStatus};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_quota_rejected";
+    write_pending_user_session(id, SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-after-quota",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    let mut session = Session::load(id)?;
+    session.record_replay_display_message(
+        "error",
+        None,
+        "selected serverless account has exhausted its usage quota",
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.record_replay_display_message("system", None, crate::mobile_sync::AUTO_ACCOUNT_ENABLED);
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.add_message(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "A new, explicitly requested turn".into(),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
+}
+
+#[test]
+fn history_reload_respects_committed_quota_stop_after_tool_results() -> Result<()> {
+    use crate::message::{ContentBlock, Message, Role};
+    use crate::session::{Session, SessionStatus};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_quota_after_tool";
+    write_pending_user_session(id, SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-after-tool",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    let mut session = Session::load(id)?;
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "clock".into(),
+            content: "08:14".into(),
+            is_error: None,
+        }],
+    );
+    session.record_replay_display_message("error", None, "unrelated diagnostic");
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    session.record_replay_display_message(
+        "error",
+        None,
+        concat!(
+            "turn failed (409 Conflict): turn execution or persistence failed: ",
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota"
+        ),
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.add_message(Role::User, Message::user("Keep going.").content);
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
 }
 
 #[test]

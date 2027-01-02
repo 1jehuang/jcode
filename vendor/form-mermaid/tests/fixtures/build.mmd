@@ -1,0 +1,17 @@
+flowchart TB
+  n0("Build")
+  n1["Lint"]
+  n2["Test"]
+  n3["Review"]
+  n4{"All pass?"}
+  n5["Fix"]
+  n6("Ship")
+  n0 --> n1
+  n0 --> n2
+  n0 --> n3
+  n1 --> n4
+  n2 --> n4
+  n3 --> n4
+  n4 -->|"Yes"| n6
+  n4 -->|"No"| n5
+  n5 --> n0

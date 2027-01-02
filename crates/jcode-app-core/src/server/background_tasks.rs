@@ -44,6 +44,23 @@ pub(super) async fn admit_runtime_delivery(
     Some(activity)
 }
 
+/// Deliver completions that a reload kept for `session_id`, now that it is
+/// attached again. Waits a moment so that a turn interrupted by the same
+/// reload continues first and the completion joins it.
+pub(super) fn redeliver_after_reload(session_id: &str) {
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        for completed in crate::background::global()
+            .take_reload_pending_completions(&session_id)
+            .await
+        {
+            crate::bus::Bus::global()
+                .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
+        }
+    });
+}
+
 async fn emit_external_wake(
     session_id: &str,
     reason: &str,
@@ -89,7 +106,7 @@ pub(super) async fn dispatch_background_task_completion(
 ) {
     let notification = format_background_task_notification_markdown(task);
 
-    if fanout_session_event(
+    let notified = fanout_session_event(
         swarm_members,
         &task.session_id,
         ServerEvent::Notification {
@@ -111,16 +128,16 @@ pub(super) async fn dispatch_background_task_completion(
         },
     )
     .await
-        == 0
-    {
+        > 0;
+    if !notified {
         crate::logging::warn(&format!(
             "Failed to notify attached clients for background task completion on session {}",
             task.session_id
         ));
     }
 
-    if task.wake
-        && !emit_external_wake(
+    let undelivered = if task.wake {
+        !emit_external_wake(
             &task.session_id,
             "background_task_completed",
             &notification,
@@ -153,7 +170,19 @@ pub(super) async fn dispatch_background_task_completion(
             sessions,
         )
         .await
-    {
+    } else {
+        task.notify && !notified
+    };
+    if !undelivered {
+        return;
+    }
+    if crate::background::global().was_resumed(&task.task_id) {
+        // The command crossed a reload and finished before its session
+        // reconnected. Resuming the session delivers this again.
+        crate::background::global()
+            .keep_completion_for_resume(task.clone())
+            .await;
+    } else if task.wake {
         crate::logging::warn(&format!(
             "Failed to deliver background task completion to session {}",
             task.session_id
@@ -230,7 +259,8 @@ pub(super) async fn dispatch_background_task_stalled(
                 event_history,
                 event_counter,
                 swarm_event_tx,
-            ),
+            )
+            .for_stall(task),
         )
         .await
         && !queue_soft_interrupt_for_session(

@@ -2,6 +2,152 @@ use super::*;
 use std::time::Duration;
 
 #[tokio::test]
+async fn hosted_reload_only_confirms_the_target_history_and_replays_it_in_order() -> Result<()> {
+    use serde_json::json;
+    let exact = json!({"type":"history","id":7,"session_id":"expected","messages":[]});
+    let mut partial = exact.clone();
+    partial["messages_base_count"] = json!(3);
+    for (reply, ok) in [
+        (json!(null), false),
+        (
+            json!({"type":"error","id":7,"message":"not available"}),
+            false,
+        ),
+        (
+            json!({"type":"history","id":1,"session_id":"expected","messages":[]}),
+            false,
+        ),
+        (
+            json!({"type":"history","id":7,"session_id":"other","messages":[]}),
+            false,
+        ),
+        (partial, false),
+        (exact, true),
+    ] {
+        let mut remote = RemoteConnection::dummy();
+        let mut peer = remote.take_dummy_peer().unwrap();
+        peer.write_all(b"{\"type\":\"ack\",\"id\":7}\n").await?;
+        if !reply.is_null() {
+            peer.write_all(format!("{reply}\n").as_bytes()).await?;
+        }
+        peer.shutdown().await?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            remote.confirm_relay_handoff(7, "expected"),
+        )
+        .await?;
+        assert_eq!(result.is_ok(), ok, "{reply}");
+        if ok {
+            assert!(matches!(
+                remote.next_event().await,
+                RemoteRead::Event(ServerEvent::Ack { id: 7 })
+            ));
+            assert!(matches!(
+                remote.next_event().await,
+                RemoteRead::Event(ServerEvent::History { id: 7, .. })
+            ));
+            assert!(matches!(
+                remote.next_event().await,
+                RemoteRead::Disconnected(_)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn initial_model_reply(id: u64, error: Option<&str>) -> ServerEvent {
+    ServerEvent::ModelChanged {
+        id,
+        model: "fixture-model".into(),
+        provider_name: Some("serverless".into()),
+        context_window: None,
+        error: error.map(str::to_owned),
+        resolved_credential: None,
+        provider_oauth_email: None,
+        provider_oauth_account_label: None,
+        reasoning_effort: None,
+    }
+}
+
+#[tokio::test]
+async fn initial_model_waits_for_its_own_ack_and_replays_bootstrap_in_order() -> Result<()> {
+    let mut remote = RemoteConnection::dummy();
+    let (reader, mut writer) = remote.take_dummy_peer().unwrap().into_split();
+    let mut reader = BufReader::new(reader);
+    let peer = async {
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+        let Request::SetModel { id, model } = serde_json::from_str(&line)? else {
+            panic!("missing initial model request");
+        };
+        assert_eq!(model, "fixture-model");
+        for event in [
+            initial_model_reply(0, None), // resume sync, not a pin
+            ServerEvent::Done { id: 99 },
+            initial_model_reply(id, None),
+            ServerEvent::Done { id: 100 },
+        ] {
+            writer
+                .write_all(crate::protocol::encode_event(&event).as_bytes())
+                .await?;
+        }
+        Ok::<_, anyhow::Error>(id)
+    };
+    let (id, ()) = tokio::try_join!(peer, remote.confirm_initial_model("fixture-model"))?;
+    assert!(matches!(
+        remote.next_event().await,
+        RemoteRead::Event(ServerEvent::ModelChanged { id: 0, .. })
+    ));
+    assert!(matches!(
+        remote.next_event().await,
+        RemoteRead::Event(ServerEvent::Done { id: 99 })
+    ));
+    assert!(
+        matches!(remote.next_event().await, RemoteRead::Event(ServerEvent::ModelChanged { id: actual, .. }) if actual == id)
+    );
+    assert!(matches!(
+        remote.next_event().await,
+        RemoteRead::Event(ServerEvent::Done { id: 100 })
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn initial_model_never_accepts_an_unrelated_ack_on_failure() -> Result<()> {
+    for rejection in [true, false] {
+        let mut remote = RemoteConnection::dummy();
+        let (_reader, mut writer) = remote.take_dummy_peer().unwrap().into_split();
+        let id = remote.next_request_id_for_test();
+        writer
+            .write_all(crate::protocol::encode_event(&initial_model_reply(0, None)).as_bytes())
+            .await?;
+        if rejection {
+            writer
+                .write_all(
+                    crate::protocol::encode_event(&initial_model_reply(id, Some("invalid route")))
+                        .as_bytes(),
+                )
+                .await?;
+        }
+        writer.shutdown().await?;
+        let error = remote
+            .confirm_initial_model("wrong")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(if rejection {
+                "invalid route"
+            } else {
+                "Disconnected"
+            }),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn local_tool_registration_requires_ack_and_rejection_allows_retry() {
     let mut remote = RemoteConnection::dummy();
     remote
@@ -401,13 +547,13 @@ async fn account_usage_poll_sends_once_and_filters_control_done() {
     let mut stray = 0;
     let done = serde_json::to_vec(&ServerEvent::Done { id }).unwrap();
     assert!(matches!(
-        remote.classify_protocol_line(done, &mut stray),
+        remote.classify_protocol_line(&done, &mut stray),
         LineOutcome::Skip
     ));
 }
 
 #[tokio::test]
-async fn route_selection_wire_marks_only_automatic_failover() {
+async fn route_selection_wire_distinguishes_manual_retry_from_automatic_failover() {
     let mut remote = RemoteConnection::dummy();
     let peer = remote.take_dummy_peer().unwrap();
     let (reader, _writer) = peer.into_split();
@@ -425,6 +571,17 @@ async fn route_selection_wire_marks_only_automatic_failover() {
     let manual: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(manual["type"], "set_route");
     assert!(manual.get("automatic_failover").is_none());
+    assert!(manual.get("retry_failed_input").is_none());
+    remote
+        .set_route_selection_with_retry(selection.clone(), true)
+        .await
+        .unwrap();
+    line.clear();
+    reader.read_line(&mut line).await.unwrap();
+    let retry: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(retry["type"], "set_route");
+    assert!(retry.get("automatic_failover").is_none());
+    assert_eq!(retry["retry_failed_input"], true);
     remote
         .set_route_selection_for_failover(selection)
         .await
@@ -434,6 +591,7 @@ async fn route_selection_wire_marks_only_automatic_failover() {
     let automatic: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(automatic["type"], "set_route");
     assert_eq!(automatic["automatic_failover"], true);
+    assert!(automatic.get("retry_failed_input").is_none());
 }
 
 #[tokio::test]
@@ -810,10 +968,13 @@ async fn take_buffered_line_shrinks_oversized_read_buffer() {
     remote.read_buffer.extend_from_slice(b"{\"partial");
     assert!(remote.read_buffer.capacity() > READ_BUFFER_SHRINK_THRESHOLD);
 
-    let line = remote
-        .take_buffered_line()
+    let len = remote
+        .take_buffered_line(|conn, line| {
+            assert_eq!(line.as_ptr(), conn.read_buffer.as_ptr());
+            line.len()
+        })
         .expect("large buffered line should be returned");
-    assert_eq!(line.len(), large_len);
+    assert_eq!(len, large_len);
     assert_eq!(remote.read_buffer, b"{\"partial");
     assert!(
         remote.read_buffer.capacity() <= READ_BUFFER_RETAIN_CAPACITY,
@@ -831,10 +992,9 @@ async fn take_buffered_line_keeps_capacity_for_small_buffers() {
     let capacity = remote.read_buffer.capacity();
     remote.read_buffer.extend_from_slice(b"hello\n");
 
-    let line = remote
-        .take_buffered_line()
+    remote
+        .take_buffered_line(|_, line| assert_eq!(line, b"hello"))
         .expect("buffered line should be returned");
-    assert_eq!(line, b"hello");
     assert_eq!(
         remote.read_buffer.capacity(),
         capacity,
@@ -856,27 +1016,41 @@ async fn take_buffered_line_keeps_capacity_while_backlog_remains() {
     }
     let capacity = remote.read_buffer.capacity();
 
-    let first = remote
-        .take_buffered_line()
+    remote
+        .take_buffered_line(|_, line| assert_eq!(line.len(), line_len))
         .expect("first buffered line should be returned");
-    assert_eq!(first.len(), line_len);
     assert_eq!(
         remote.read_buffer.capacity(),
         capacity,
         "capacity must be retained while a large backlog remains buffered"
     );
 
-    remote
-        .take_buffered_line()
-        .expect("second buffered line should be returned");
-    remote
-        .take_buffered_line()
-        .expect("third buffered line should be returned");
+    for _ in 0..2 {
+        remote
+            .take_buffered_line(|_, line| assert_eq!(line.len(), line_len))
+            .expect("a buffered line should be returned");
+    }
     assert!(
         remote.read_buffer.capacity() <= READ_BUFFER_RETAIN_CAPACITY,
         "read_buffer should shrink once the backlog drains, capacity={}",
         remote.read_buffer.capacity()
     );
+}
+
+#[tokio::test]
+async fn next_event_consumes_bad_bytes_and_preserves_the_following_frame() {
+    let mut remote = RemoteConnection::dummy();
+    remote.read_buffer = vec![0xff; READ_BUFFER_SHRINK_THRESHOLD - 1];
+    remote.read_buffer.push(b'\n');
+    remote
+        .read_buffer
+        .extend_from_slice(crate::protocol::encode_event(&ServerEvent::Done { id: 50 }).as_bytes());
+    assert!(matches!(
+        remote.next_event().await,
+        RemoteRead::Event(ServerEvent::Done { id: 50 })
+    ));
+    assert!(remote.read_buffer.is_empty());
+    assert!(remote.read_buffer.capacity() <= READ_BUFFER_RETAIN_CAPACITY);
 }
 
 #[test]
@@ -959,4 +1133,62 @@ async fn focus_is_reported_once_per_change_and_only_to_servers_that_accept_it() 
         seen,
         vec![(false, false), (false, true), (false, false), (true, false)]
     );
+}
+
+impl RemoteConnection {
+    pub(in crate::tui) fn expire_composer_focus_for_test(&mut self) {
+        *self.composer_focus_after.as_mut().expect("loaded History") = Instant::now();
+    }
+}
+
+#[tokio::test]
+async fn hosted_composer_focus_is_bounded_and_capability_gated() -> Result<()> {
+    let mut remote = RemoteConnection::dummy();
+    let (reader, _writer) = remote.take_dummy_peer().unwrap().into_split();
+    let mut lines = BufReader::new(reader).lines();
+    remote.set_session_id("hosted".into());
+    remote.mark_history_loaded();
+    remote.expire_composer_focus_for_test();
+    remote.note_server_capabilities(&["session_tools".into()]);
+    remote.sync_focus(true, false).await;
+    remote.hint_hosted_composer_activity();
+    remote.note_server_capabilities(&[crate::protocol::CLIENT_FOCUS_CAPABILITY.into()]);
+    remote.hint_hosted_composer_activity(); // Nothing reported yet.
+    remote.sync_focus(false, true).await;
+    remote.hint_hosted_composer_activity(); // Do not manufacture focus.
+    remote.sync_focus(true, false).await;
+    remote.hint_hosted_composer_activity(); // Normal focus just warmed it.
+    assert_eq!(remote.next_request_id, 3);
+
+    // The hint must not queue behind a stalled writer or spend its cooldown.
+    let writer = remote.writer();
+    let blocked = writer.lock().await;
+    let pending = remote.enqueue_outbound(Vec::new())?;
+    remote.expire_composer_focus_for_test();
+    remote.hint_hosted_composer_activity();
+    assert_eq!(remote.next_request_id, 3);
+    drop(blocked);
+    pending.await?.unwrap();
+
+    remote.note_server_capabilities(&[]);
+    remote.hint_hosted_composer_activity();
+    for (id, focused, hidden) in [(1, false, true), (2, true, false), (3, true, false)] {
+        let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await??;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line.unwrap())?,
+            serde_json::to_value(Request::ClientFocus {
+                id,
+                focused,
+                hidden
+            })?
+        );
+    }
+    remote.sync_focus(true, false).await;
+    remote.hint_hosted_composer_activity();
+    assert_eq!(remote.next_request_id, 4);
+    remote.expire_composer_focus_for_test();
+    remote.set_session_id("different".into());
+    remote.hint_hosted_composer_activity();
+    assert_eq!(remote.next_request_id, 4);
+    Ok(())
 }

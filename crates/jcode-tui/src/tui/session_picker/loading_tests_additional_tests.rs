@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn picker_token_estimate_counts_each_assistant_prompt_once() {
+    let mut data: SessionMessageSummaryData = serde_json::from_str(
+        r#"[
+        {"role":"user","token_usage":{"input_tokens":999,"output_tokens":999}},
+        {"role":"assistant","token_usage":{"prompt_tokens":100,"input_tokens":100,
+            "cache_read_input_tokens":60,"cache_creation_input_tokens":10,"output_tokens":7}},
+        {"role":"assistant","token_usage":{"prompt_tokens":100,"input_tokens":30,
+            "cache_read_input_tokens":60,"cache_creation_input_tokens":10,"output_tokens":3}}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(data.estimated_tokens, 107 + 103);
+
+    let journal: SessionJournalSummaryEntry = serde_json::from_str(r#"{
+        "meta":{"updated_at":"2026-11-13T01:00:00Z","model":"different-model"},
+        "append_messages":[
+            {"role":"assistant","token_usage":{"input_tokens":100,"cache_read_input_tokens":30,"output_tokens":5}},
+            {"role":"assistant","token_usage":{"input_tokens":10,"cache_read_input_tokens":30,
+                "cache_creation_input_tokens":20,"output_tokens":4,"response_only":true}},
+            {"role":"assistant","token_usage":{"output_tokens":8,"partial":true}},
+            {"role":"assistant"}
+        ]
+    }"#).unwrap();
+    data.merge(journal.append_messages);
+    assert_eq!(data.estimated_tokens, 210 + 105 + 54 + 8);
+}
+
+#[test]
+fn picker_token_estimate_saturates_before_and_after_conversion() {
+    for usage in [
+        serde_json::json!({"prompt_tokens":u64::MAX, "output_tokens":1}),
+        serde_json::json!({"cache_read_input_tokens":u64::MAX, "cache_creation_input_tokens":1}),
+    ] {
+        let rows = serde_json::json!([
+            {"role":"assistant", "token_usage":usage},
+            {"role":"assistant", "token_usage":{"output_tokens":1}}
+        ]);
+        let data: SessionMessageSummaryData = serde_json::from_str(&rows.to_string()).unwrap();
+        assert_eq!(data.estimated_tokens, usize::MAX);
+    }
+    let data: SessionMessageSummaryData =
+        serde_json::from_str(r#"[{"role":"assistant","token_usage":{"input_tokens":4294967296}}]"#)
+            .unwrap();
+    assert_eq!(
+        data.estimated_tokens,
+        usize::try_from(1_u64 << 32).unwrap_or(usize::MAX)
+    );
+}
+
+#[test]
 fn fork_intent_snapshot_uses_first_genuine_request_and_keeps_inherited_search() {
     let mut messages = vec![fork_intent_message("original announcement needle")];
     for _ in 0..500 {

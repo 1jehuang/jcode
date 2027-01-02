@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="1536" viewBox="0 0 210 384" role="img" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="3.5" font-weight="600" fill="#18324e" stroke-width=".42" stroke-linejoin="round" text-anchor="middle" xml:space="preserve">
+<defs><marker id="form-grid-head" markerUnits="userSpaceOnUse" markerWidth="2.8" markerHeight="2.4" viewBox="0 0 2.8 2.4" refX="2.8" refY="1.2" orient="auto-start-reverse"><path d="M0 0L2.8 1.2 0 2.4 .48 1.2Z" fill="#344966"/></marker></defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<g data-edge="0" data-from="0" data-to="1"><polyline points="105,20 105,42" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="1" data-from="1" data-to="2"><polyline points="105,54 105,76" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="2" data-from="2" data-to="3"><polyline points="133,86 135,86 135,118" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="3" data-from="2" data-to="4"><polyline points="77,86 75,86 75,118" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="4" data-from="4" data-to="5"><polyline points="94,130 94,152" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="5" data-from="5" data-to="6"><polyline points="105,164 105,186" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="6" data-from="6" data-to="7"><polyline points="105,198 105,220" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="7" data-from="7" data-to="8"><polyline points="105,232 105,254" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="8" data-from="8" data-to="9"><polyline points="89,264 41,264 41,296" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="9" data-from="8" data-to="10"><polyline points="105,274 105,296" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="10" data-from="8" data-to="11"><polyline points="121,264 169,264 169,296" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="11" data-from="9" data-to="12"><polyline points="41,308 41,336 82,336" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="12" data-from="10" data-to="12"><polyline points="105,308 105,330" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="13" data-from="11" data-to="12"><polyline points="169,308 169,336 128,336" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="14" data-from="3" data-to="13"><polyline points="154,124 202,124 202,370 126,370" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="15" data-from="12" data-to="13"><polyline points="105,342 105,364" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="16" data-from="13" data-to="0"><polyline points="84,370 8,370 8,14 77,14" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-label="2" fill="#405978" font-weight="500"><rect x="131" y="104" width="8" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="135" y="107" textLength="4" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">No</text></g>
+<g data-label="3" fill="#405978" font-weight="500"><rect x="70" y="104" width="10" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="75" y="107" textLength="6" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Yes</text></g>
+<g data-label="8" fill="#405978" font-weight="500"><rect x="36" y="282" width="10" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="41" y="285" textLength="6" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Tap</text></g>
+<g data-label="9" fill="#405978" font-weight="500"><rect x="98" y="282" width="14" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="105" y="285" textLength="10" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Pinch</text></g>
+<g data-label="10" fill="#405978" font-weight="500"><rect x="163" y="282" width="12" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="169" y="285" textLength="8" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Hold</text></g>
+<g data-node="0"><rect x="77" y="8" width="56" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="14" textLength="48" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">You ask Jcode a question</text></g>
+<g data-node="1"><rect x="78" y="42" width="54" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="48" textLength="46" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">AI generates a response</text></g>
+<g data-node="2"><polygon points="105,76 133,86 105,96 77,86" fill="#fff2ca" stroke="#ca8a31"/><text x="105" y="86" textLength="34" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Contains Mermaid?</text></g>
+<g data-node="3"><rect x="116" y="118" width="38" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="135" y="124" textLength="30" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Render Markdown</text></g>
+<g data-node="4"><rect x="52" y="118" width="46" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="75" y="124" textLength="38" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Form diagram engine</text></g>
+<g data-node="5"><rect x="90" y="152" width="30" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="158" textLength="22" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Parse graph</text></g>
+<g data-node="6"><rect x="85" y="186" width="40" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="192" textLength="32" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Calculate layout</text></g>
+<g data-node="7"><rect x="80" y="220" width="50" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="226" textLength="42" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Render native diagram</text></g>
+<g data-node="8"><polygon points="105,254 121,264 105,274 89,264" fill="#fff2ca" stroke="#ca8a31"/><text x="105" y="264" textLength="16" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Interact</text></g>
+<g data-node="9"><rect x="16" y="296" width="50" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="41" y="302" textLength="42" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Highlight connections</text></g>
+<g data-node="10"><rect x="89" y="296" width="32" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="302" textLength="24" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Zoom and pan</text></g>
+<g data-node="11"><rect x="155" y="296" width="28" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="169" y="302" textLength="20" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Copy label</text></g>
+<g data-node="12"><rect x="82" y="330" width="46" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="336" textLength="38" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Explore the diagram</text></g>
+<g data-node="13"><rect x="84" y="364" width="42" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="105" y="370" textLength="34" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Continue chatting</text></g>
+</svg>

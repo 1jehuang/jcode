@@ -1,0 +1,8 @@
+{
+  "version": "1.11.6",
+  "date": "2026-12-19",
+  "highlights": [
+    "Preserve missing counters and ambiguous attempt receipts in provider diagnostics",
+    "Track native cache layout across reverse inference, agent attempts and inline usage"
+  ]
+}

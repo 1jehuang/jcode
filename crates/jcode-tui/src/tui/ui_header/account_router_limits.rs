@@ -1,5 +1,5 @@
 //! Display-only limits for the gap before a local daemon's first usage reply.
-//! Serverless starts a different daemon/socket every launch. Never import these
+//! Serverless and local daemons use different sockets. Never import these
 //! hints into the daemon mirror, account routing, or credential status.
 
 use super::{Inventory, cached_inventory};
@@ -43,7 +43,7 @@ fn key(provider: &str, label: &str, email: Option<&str>) -> Option<String> {
 }
 
 fn path() -> Option<PathBuf> {
-    // Only the shared daemon and the CLI's own per-run serverless daemon use
+    // Only the shared daemon and the CLI's own serverless daemons use
     // this machine's account inventory. Never share with SSH or custom sockets.
     let socket = crate::server::socket_path();
     if crate::tui::is_ssh_remote()
@@ -52,7 +52,8 @@ fn path() -> Option<PathBuf> {
                 "/tmp/jcode-serverless-{}.sock",
                 std::process::id()
             ))
-            && !crate::server::is_shared_socket(&socket))
+            && !crate::server::is_shared_socket(&socket)
+            && !crate::serverless_client::daemon_pool::selected(&socket))
     {
         return None;
     }

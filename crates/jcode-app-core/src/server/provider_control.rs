@@ -5,48 +5,19 @@ use crate::auth::lifecycle::{AuthActivationRequest, AuthActivationResult};
 use crate::protocol::{AuthChanged, NotificationType, ServerEvent};
 use crate::provider::{ModelCatalogRefreshSummary, ModelRoute, Provider, RouteSelection};
 use jcode_provider_core::ModelCatalogSnapshot;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
 
 use super::SessionAgents;
-static AUTH_REFRESH_GENERATIONS: OnceLock<StdMutex<HashMap<String, u64>>> = OnceLock::new();
-static NEXT_AUTH_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+mod auth_refresh;
+use auth_refresh::AuthRefresh;
 
 struct AuthRefreshTargets {
     providers: Vec<Arc<dyn Provider>>,
     session_providers: Vec<Arc<dyn Provider>>,
     deferred_agents: Vec<Arc<Mutex<Agent>>>,
-}
-
-fn begin_auth_refresh(session_id: &str) -> u64 {
-    let generation = NEXT_AUTH_REFRESH_GENERATION.fetch_add(1, Ordering::Relaxed);
-    let mut generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generations.insert(session_id.to_string(), generation);
-    generation
-}
-
-fn auth_refresh_is_current(session_id: &str, generation: u64) -> bool {
-    let generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generations.get(session_id).copied() == Some(generation)
-}
-
-fn finish_auth_refresh(session_id: &str, generation: u64) {
-    let mut generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if generations.get(session_id).copied() == Some(generation) {
-        generations.remove(session_id);
-    }
 }
 
 fn available_models_snapshot_into_event(snapshot: ModelCatalogSnapshot) -> ServerEvent {
@@ -244,7 +215,25 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
     let Some(route) = AuthRoute::parse_explicit_credential_prefix(base) else {
         return false;
     };
-    if provider.active_resolved_credential() != Some(route.resolved_credential()) {
+    let bound = provider.oauth_account_label();
+    // A quota rejection can arrive before the gateway identifies any serving
+    // account. In that case the selected subscription is still the source of
+    // the request, but is NOT evidence of who served it. Keep this fallback
+    // local to the consent check and never infer a login from the local CLI.
+    let credential = provider.active_resolved_credential().or_else(|| {
+        if route.mode.is_subscription()
+            && (label.is_none() || provider.automatic_account_failover())
+            && label == bound.as_deref()
+            && provider.active_route_api_method().as_deref() == Some(method)
+            && provider.serving_account_key().is_none()
+            && provider.serving_auth_method().is_none()
+        {
+            provider.active_explicit_credential()
+        } else {
+            None
+        }
+    });
+    if credential != Some(route.resolved_credential()) {
         return false;
     }
     let pool = AccountPool::load();
@@ -253,7 +242,6 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
             .is_some_and(|key| pool.is_member(&key, false));
     }
     let family = route.provider.bare_model_prefix();
-    let bound = provider.oauth_account_label();
     if label.zip(bound.as_deref()).is_some_and(|(a, b)| a != b) {
         return false;
     }
@@ -450,10 +438,12 @@ pub(super) async fn handle_set_route(
 
 pub(super) async fn handle_refresh_models(
     id: u64,
+    session_id: &str,
     provider: &Arc<dyn Provider>,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
+    let session_id = session_id.to_owned();
     let provider_clone = provider.clone();
     let agent_clone = agent.clone();
     let client_event_tx_clone = client_event_tx.clone();
@@ -467,7 +457,13 @@ pub(super) async fn handle_refresh_models(
         );
 
         let refresh_started = Instant::now();
-        let refresh_future = provider_clone.refresh_model_catalog();
+        let refresh_future = async {
+            // Login publishes an early picker snapshot. Replacing it before
+            // reconciliation can invalidate the just-selected model and use
+            // the previous transport for error reporting.
+            AuthRefresh::wait_for_session(&session_id).await;
+            provider_clone.refresh_model_catalog().await
+        };
         tokio::pin!(refresh_future);
         let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(2));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -858,7 +854,7 @@ pub(super) async fn handle_notify_auth_changed(
             available_models_snapshot_from_provider(provider),
         )
     };
-    let auth_refresh_generation = begin_auth_refresh(&session_id);
+    let auth_refresh = AuthRefresh::begin(&session_id);
     let activation_request = AuthActivationRequest::new(provider_hint, auth);
     crate::bus::Bus::global().publish(crate::bus::BusEvent::UiActivity(
         crate::bus::UiActivity::auth(
@@ -871,7 +867,7 @@ pub(super) async fn handle_notify_auth_changed(
     let client_event_tx_clone = client_event_tx.clone();
     let agent_clone = agent.clone();
     crate::runtime_activity::spawn(async move {
-        if !auth_refresh_is_current(&session_id, auth_refresh_generation) {
+        if !auth_refresh.is_current() {
             return;
         }
         let activation = crate::auth::lifecycle::activate_auth_change(&activation_request);
@@ -904,7 +900,7 @@ pub(super) async fn handle_notify_auth_changed(
             }
         }
         for provider in providers {
-            provider.on_auth_changed();
+            provider.on_provider_login(activation.provider_id.as_deref());
         }
         for provider in session_providers {
             provider.on_auth_changed_preserve_current_provider();
@@ -914,7 +910,7 @@ pub(super) async fn handle_notify_auth_changed(
         // configured credentials, but the automatic post-login model switch is
         // session-local. A user logging Groq/Cerebras into one workspace should
         // not silently move unrelated sessions off their chosen provider/model.
-        if auth_refresh_is_current(&session_id, auth_refresh_generation) {
+        if auth_refresh.is_current() {
             apply_auth_runtime_model_to_agent(
                 &activation,
                 activation.activated_model.as_deref(),
@@ -985,19 +981,18 @@ pub(super) async fn handle_notify_auth_changed(
         ));
         let settle_ms = settle_started.elapsed().as_millis();
 
-        if !auth_refresh_is_current(&session_id, auth_refresh_generation) {
+        if !auth_refresh.is_current() {
             crate::logging::event_info(
                 "SERVER_AUTH_MODEL_REFRESH_SUPERSEDED",
                 vec![
                     ("session_id", session_id.clone()),
-                    ("generation", auth_refresh_generation.to_string()),
+                    ("generation", auth_refresh.generation.to_string()),
                     (
                         "total_ms",
                         refresh_started.elapsed().as_millis().to_string(),
                     ),
                 ],
             );
-            finish_auth_refresh(&session_id, auth_refresh_generation);
             return;
         }
 
@@ -1090,7 +1085,6 @@ pub(super) async fn handle_notify_auth_changed(
             ],
         );
         send_catalog_activity(&client_event_tx_clone, &catalog_message);
-        finish_auth_refresh(&session_id, auth_refresh_generation);
     });
     let _ = client_event_tx.send(ServerEvent::Done { id });
 }
@@ -1117,7 +1111,7 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     if let Some(provider_id) = activation.provider_id.as_deref() {
         crate::provider::clear_provider_unavailable_for_account(provider_id);
     }
-    provider_template.on_auth_changed();
+    provider_template.on_provider_login(activation.provider_id.as_deref());
     let agents: Vec<Arc<Mutex<Agent>>> = sessions.read().await.values().cloned().collect();
     let mut idle = Vec::new();
     let mut busy = Vec::new();
@@ -1208,7 +1202,7 @@ pub(super) async fn handle_invalidate_openai_usage(
     // Only local state changes here. A retry of this request is harmless and
     // cannot spend another reset. Acknowledge after invalidation so a following
     // prompt cannot be rejected by the pre-reset quota cooldown.
-    crate::usage::invalidate_openai_usage_reset_state(account_label.as_deref()).await;
+    crate::usage::apply_openai_usage_reset_notification(account_label.as_deref()).await;
     let _ = client_event_tx.send(ServerEvent::Done { id });
     // Push a fresh AccountUsage snapshot (and update the startup snapshot) so
     // the Account router UI reflects the redeemed banked reset immediately.

@@ -2,7 +2,9 @@ use super::*;
 
 #[tokio::test]
 async fn invalidate_openai_usage_acknowledges_after_clearing_pinned_daemon_cooldown() {
-    let _guard = crate::storage::lock_test_env();
+    // A prior process's denial or reset receipt must not silently turn this
+    // legacy notification test into a delayed-notification test.
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let target = "daemon-reset-target";
     let other = "daemon-reset-other";
     crate::auth::codex::set_active_account_override(Some(target.to_string()));

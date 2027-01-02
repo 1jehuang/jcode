@@ -133,8 +133,14 @@ fn publish_clipboard_result(
     }));
 }
 
-fn spawn_clipboard_paste(app: &App, kind: ClipboardPasteKind) {
+fn begin_clipboard_paste(app: &mut App) -> String {
     let session_id = active_clipboard_session_id(app);
+    app.pending_clipboard_pastes.push(session_id.clone());
+    session_id
+}
+
+fn spawn_clipboard_paste(app: &mut App, kind: ClipboardPasteKind) {
+    let session_id = begin_clipboard_paste(app);
     spawn_blocking_or_thread(move || {
         let started = std::time::Instant::now();
         let content = read_clipboard_for_paste(&kind);
@@ -367,7 +373,7 @@ pub(super) fn handle_paste(app: &mut App, text: String) {
     } else if let Some(url) = super::extract_image_url(&text) {
         crate::logging::info(&format!("Downloading image from pasted URL: {}", url));
         app.set_status_notice("Downloading image...");
-        let session_id = active_clipboard_session_id(app);
+        let session_id = begin_clipboard_paste(app);
         spawn_blocking_or_thread(move || {
             let content = download_image_url_content(&url).unwrap_or_else(|| {
                 ClipboardPasteContent::Error("Failed to download image".to_string())
@@ -523,6 +529,13 @@ impl App {
         &mut self,
         result: ClipboardPasteCompleted,
     ) -> bool {
+        if let Some(index) = self
+            .pending_clipboard_pastes
+            .iter()
+            .position(|id| id == &result.session_id)
+        {
+            self.pending_clipboard_pastes.swap_remove(index);
+        }
         // An unassigned client has no server ID yet. Its private startup
         // target stays valid across the first attach, not a session switch.
         let startup = self.is_remote
@@ -1414,10 +1427,10 @@ impl App {
             self.consecutive_guardrail_stops, cleared, had_overnight
         ));
         self.push_display_message(DisplayMessage::system(format!(
-            "🛑 The provider refused {} turns in a row, so we stopped poking. The same request will keep getting refused. Rephrase or narrow the task, then /poke to resume.",
+            "🛑 The provider stopped {} turns in a row, so we stopped poking. If it refused the request, review the content before using /poke to resume.",
             self.consecutive_guardrail_stops
         )));
-        self.set_status_notice("Poke stopped: provider guardrail");
+        self.set_status_notice("Poke stopped: repeated provider stops");
     }
 
     /// Turn-end entry point for automatic continuations. Applies the
@@ -1445,7 +1458,7 @@ impl App {
         if self.guardrail_stops_exhausted_at_turn_end() {
             self.stop_timed_loop();
             if !self.auto_poke_incomplete_todos && self.overnight_auto_poke.is_none() {
-                self.show_local_poke_skip("the provider repeatedly refused the request");
+                self.show_local_poke_skip("the provider repeatedly stopped the turn");
             }
             self.stop_auto_continuation_after_guardrail();
             return false;
@@ -3678,7 +3691,7 @@ impl App {
     /// discarded. Render-only resets intentionally preserve these counters,
     /// so full session clears must call this separately.
     pub(super) fn clear_live_usage_state(&mut self) {
-        self.cost = Default::default();
+        self.replace_usage_state(Default::default());
         self.streaming.response_output.reset();
         self.streaming.streaming_input_tokens = 0;
         self.streaming.streaming_output_tokens = 0;
@@ -3699,8 +3712,7 @@ impl App {
     /// replayed from the top, so everything from the aborted attempt must
     /// disappear or the replay would render duplicated output.
     pub(super) fn rollback_streaming_attempt(&mut self) {
-        self.streaming.response_output.reset();
-        self.mark_stream_usage_call_boundary();
+        self.rollback_usage_attempt();
         self.stream_buffer.clear();
         self.clear_streaming_render_state();
         self.streaming_tool_calls.clear();
@@ -3790,20 +3802,28 @@ impl App {
     ) {
         // A cumulative provider snapshot replaces the preview.
         self.streaming.response_output.unreported_bytes = 0;
-        let delta = if output_tokens >= *call_output_tokens_seen {
-            output_tokens - *call_output_tokens_seen
-        } else {
-            // Usage snapshots should be monotonic within one API call. If they are not,
-            // treat this as a reset and count the full value once.
-            output_tokens
-        };
-        if self.streaming.streaming_tps_collect_output {
-            self.streaming.streaming_total_output_tokens += delta;
-            if delta > 0 {
+        let previous = std::mem::replace(call_output_tokens_seen, output_tokens);
+        if self.streaming.streaming_tps_collect_output && !self.streaming.streaming_tps_incomplete {
+            let call = &mut self.cost.remote_call;
+            call.tps_timed = true;
+            let (prior, hidden) = *call.tps_base.get_or_insert((
+                self.streaming.streaming_total_output_tokens,
+                if previous <= output_tokens {
+                    previous
+                } else {
+                    0
+                },
+            ));
+            let Some(total) = prior.checked_add(output_tokens.saturating_sub(hidden)) else {
+                call.tps_overflow = true;
+                return;
+            };
+            call.tps_overflow = false;
+            if self.streaming.streaming_total_output_tokens != total {
+                self.streaming.streaming_total_output_tokens = total;
                 self.snapshot_streaming_tps();
             }
         }
-        *call_output_tokens_seen = output_tokens;
     }
 
     /// Submit input - just sets up message and flags, processing happens in next loop iteration
@@ -4077,19 +4097,7 @@ impl App {
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
-        self.upstream_provider = None;
-        self.status_detail = None;
-        self.streaming.streaming_tps_start = None;
-        self.streaming.streaming_tps_elapsed = Duration::ZERO;
-        self.streaming.streaming_tps_collect_output = false;
-        self.streaming.streaming_total_output_tokens = 0;
-        self.streaming.streaming_tps_observed_output_tokens = 0;
-        self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
+        self.begin_inline_turn_usage();
         self.processing_started = Some(Instant::now());
         self.start_visible_turn();
         self.pending_turn = true;
@@ -4157,19 +4165,7 @@ impl App {
             self.thinking_prefix_emitted = false;
             self.thinking_buffer.clear();
             self.streaming_tool_calls.clear();
-            self.streaming.streaming_input_tokens = 0;
-            self.streaming.streaming_output_tokens = 0;
-            self.streaming.streaming_cache_read_tokens = None;
-            self.streaming.streaming_cache_creation_tokens = None;
-            self.kv_cache.current_api_usage_recorded = false;
-            self.upstream_provider = None;
-            self.status_detail = None;
-            self.streaming.streaming_tps_start = None;
-            self.streaming.streaming_tps_elapsed = Duration::ZERO;
-            self.streaming.streaming_tps_collect_output = false;
-            self.streaming.streaming_total_output_tokens = 0;
-            self.streaming.streaming_tps_observed_output_tokens = 0;
-            self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
+            self.begin_inline_turn_usage();
             self.processing_started = Some(Instant::now());
             self.start_queued_turn_timing(&messages);
             self.is_processing = true;

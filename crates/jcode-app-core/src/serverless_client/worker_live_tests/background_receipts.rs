@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, Copy, PartialEq)]
 enum FollowUp {
     Wait,
+    Foreground,
+    ForegroundBatch,
     WaitAfterEof,
     InspectAfterEof,
 }
@@ -73,18 +75,45 @@ impl Provider for BackgroundModel {
             ]
         };
         let events = match self.calls.fetch_add(1, Ordering::SeqCst) {
-            0 => tool(
-                "bash",
-                json!({
-                    "intent": "Wait for release", "run_in_background": true, "notify": false,
+            0 => {
+                let mut input = json!({
+                    "intent": "Wait for release", "notify": false,
                     "command": r#"test -f gate || exit 1
 echo "$JCODE_SESSION_ID" >> starts
 while [[ ! -s gate ]]; do [[ -f gate && $SECONDS -lt 25 ]] || exit 2; sleep 0.02; done
 cat gate"#,
-                }),
-            ),
+                });
+                if matches!(
+                    self.follow_up,
+                    FollowUp::Foreground | FollowUp::ForegroundBatch
+                ) {
+                    input["timeout"] = json!(50);
+                } else {
+                    input["run_in_background"] = json!(true);
+                }
+                if self.follow_up == FollowUp::ForegroundBatch {
+                    input["tool"] = json!("bash");
+                    tool(
+                        "batch",
+                        json!({"intent":"Background one subcall", "tool_calls":[input,
+                            {"tool":"bash", "command":"echo once >> checks; echo sibling-result", "intent":"Fast sibling"}
+                        ]}),
+                    )
+                } else {
+                    tool("bash", input)
+                }
+            }
             1 => {
-                let output = receipt(messages, "bash")?;
+                let output = if self.follow_up == FollowUp::ForegroundBatch {
+                    let text = receipt(messages, "batch")?;
+                    assert!(
+                        text.contains("sibling-result") && text.contains("do not rerun"),
+                        "{text}"
+                    );
+                    text
+                } else {
+                    receipt(messages, "bash")?
+                };
                 let id = output
                     .lines()
                     .find_map(|s| s.strip_prefix("Task ID: "))
@@ -143,6 +172,16 @@ async fn new_turn_preserves_adopted_bash_receipt_without_replay() -> Result<()> 
 }
 
 #[tokio::test]
+async fn short_foreground_bash_preserves_receipt_across_turns() -> Result<()> {
+    check_receipt("foreground-rotate", FollowUp::Foreground).await
+}
+
+#[tokio::test]
+async fn short_foreground_bash_in_batch_preserves_both_receipts() -> Result<()> {
+    check_receipt("foreground-batch", FollowUp::ForegroundBatch).await
+}
+
+#[tokio::test]
 async fn worker_eof_after_adopted_bash_dispatch_is_unknown_without_replay() -> Result<()> {
     check_receipt("background-eof", FollowUp::WaitAfterEof).await
 }
@@ -176,7 +215,10 @@ async fn check_receipt(session: &str, follow_up: FollowUp) -> Result<()> {
         assert!(manager.owned_by(&scoped, id).await);
         assert!(manager.has_live_session_tasks(&scoped).await);
 
-        if follow_up != FollowUp::Wait {
+        if matches!(
+            follow_up,
+            FollowUp::WaitAfterEof | FollowUp::InspectAfterEof
+        ) {
             // A fork has its own ExecutionWorker. Drop the original provider
             // entirely and observe EOF before reconnecting or releasing bash.
             provider = provider.fork();
@@ -219,14 +261,15 @@ async fn check_receipt(session: &str, follow_up: FollowUp) -> Result<()> {
             let saved = manager.status(id).await.context("missing EOF receipt")?;
             assert!(saved.outcome_unknown() && !saved.wake);
         } else if follow_up == FollowUp::WaitAfterEof {
-            let error = reply(second).await.unwrap_err().to_string();
-            assert!(error.starts_with("turn failed (409 Conflict):"), "{error}");
-            assert_eq!(
-                crate::network_retry::hosted_turn_stop(&error),
-                Some(crate::network_retry::HostedTurnStop::Unknown),
-                "{error}"
+            let output = reply(second).await?;
+            assert!(
+                output.contains(id) && output.contains("Status: unknown"),
+                "{output}"
             );
-            assert_eq!(model.calls.load(Ordering::SeqCst), 3);
+            assert!(output.contains("Do not rerun"), "{output}");
+            assert_eq!(model.calls.load(Ordering::SeqCst), 4);
+            let saved = manager.status(id).await.context("missing EOF receipt")?;
+            assert!(saved.outcome_unknown() && !saved.wake);
         } else {
             let mut answer = std::pin::pin!(reply(second));
             // The second turn must reach bg wait while the old worker is still busy.
@@ -242,6 +285,12 @@ async fn check_receipt(session: &str, follow_up: FollowUp) -> Result<()> {
             assert!(output.contains(&format!("Task: {id}")), "{output}");
             assert!(output.contains("Status: completed"), "{output}");
             assert!(output.contains("original-worker-result"), "{output}");
+            if follow_up == FollowUp::ForegroundBatch {
+                assert_eq!(
+                    std::fs::read_to_string(workspace.path().join("checks"))?,
+                    "once\n"
+                );
+            }
             assert_eq!(model.calls.load(Ordering::SeqCst), 4);
         }
         assert_eq!(

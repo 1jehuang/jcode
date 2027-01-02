@@ -22,30 +22,36 @@ fn rate(
     }
     // AWS Price List GetProducts: AmazonEC2, Shared, Linux, NA software, Used,
     // OnDemand, Hrs. Snapshot rather than a claim of live or negotiated pricing.
-    (region == "us-east-1" && kind == "t3.small")
-        .then_some((0.0208, "AWS Price List · 2026-12-03 · SKU QA3NBPZEQKZ2K9AR"))
+    match (region, kind) {
+        ("us-east-1", "t3.small") => {
+            Some((0.0208, "AWS Price List · 2026-12-03 · SKU QA3NBPZEQKZ2K9AR"))
+        }
+        ("us-east-1", "m8a.large") => Some((
+            0.12172,
+            "AWS Price List · 2026-12-29 · SKU 7XPSPN2NKJZCYEA4",
+        )),
+        _ => None,
+    }
 }
 
 /// Partial allocation of the bundled compute rate, never an additional CPU charge.
-pub(super) fn tenant_compute_usd_per_hour(
-    snapshot: &super::GatewayStatusSnapshot,
+pub(super) fn allocation<'a>(
+    snapshot: &'a super::GatewayStatusSnapshot,
     host: Option<&AwsHostStatus>,
-    tenant: &str,
-) -> Option<f64> {
+) -> Option<impl Fn(&str) -> f64 + use<'a>> {
     tenant_allocation(
         snapshot.tenant_hardware.as_ref()?,
         host?,
-        tenant,
         jcode_env::var_os(RATE_ENV).as_deref(),
     )
 }
 
-fn tenant_allocation(
-    hw: &jcode_serverless::gateway::TenantHardwareSnapshot,
+// Validate the shared host measurements once, not once for every visible row.
+fn tenant_allocation<'a>(
+    hw: &'a jcode_serverless::gateway::TenantHardwareSnapshot,
     host: &AwsHostStatus,
-    tenant: &str,
     configured: Option<&std::ffi::OsStr>,
-) -> Option<f64> {
+) -> Option<impl Fn(&str) -> f64 + use<'a>> {
     if hw.turn_cpu_window_secs? == 0
         || host.state != "running"
         || hw.instance_id.as_ref()? != host.instance_id.as_ref()?
@@ -60,13 +66,13 @@ fn tenant_allocation(
     if sum > 1.0 + 1e-12 {
         return None;
     }
-    Some(
+    Some(move |tenant: &str| {
         usd * hw
             .turn_cpu_host_shares
             .get(tenant)
             .copied()
-            .unwrap_or_default(),
-    )
+            .unwrap_or_default()
+    })
 }
 
 pub(super) fn summary(host: &AwsHostStatus) -> Option<String> {
@@ -77,7 +83,7 @@ pub(super) fn summary(host: &AwsHostStatus) -> Option<String> {
         jcode_env::var_os(RATE_ENV).as_deref(),
     )?;
     Some(format!(
-        "  ·  Compute estimate ${usd:.4}/running hour (Cost tab)"
+        "  ·  Compute estimate ${usd:.5}/running hour (Cost tab)"
     ))
 }
 
@@ -95,7 +101,7 @@ pub(super) fn lines(host: Option<&AwsHostStatus>, width: usize) -> Vec<Line<'sta
             rate(&host.region, kind, jcode_env::var_os(RATE_ENV).as_deref())
         {
             row(format!(
-                "${hourly:.4}/h · ${:.2} for 730 running hours",
+                "${hourly:.5}/h · ${:.2} for 730 running hours",
                 hourly * 730.0
             ));
             row(source.into());
@@ -127,6 +133,23 @@ mod tests {
         assert!(lines(None, 80)[1].to_string().contains("unavailable"));
     }
     #[test]
+    fn m8a_large_price_is_regional_and_respects_overrides() {
+        let lookup = |config| rate("us-east-1", "m8a.large", config);
+        assert_eq!(
+            lookup(None),
+            Some((
+                0.12172,
+                "AWS Price List · 2026-12-29 · SKU 7XPSPN2NKJZCYEA4"
+            ))
+        );
+        assert!(rate("us-west-2", "m8a.large", None).is_none());
+        assert_eq!(
+            lookup(Some("us-east-1:m8a.large:0.10".as_ref())).unwrap().0,
+            0.10
+        );
+        assert!(lookup(Some("us-east-1:t3.small:0.10".as_ref())).is_none());
+    }
+    #[test]
     fn allocation_needs_matching_running_host_rate_and_bounded_measurements() {
         use jcode_serverless::gateway::TenantHardwareSnapshot;
         let mut host = AwsHostStatus {
@@ -146,17 +169,23 @@ mod tests {
             ..Default::default()
         };
         let rate = Some("r:t:2".as_ref());
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), Some(0.2));
-        assert_eq!(tenant_allocation(&hw, &host, "idle", rate), Some(0.));
-        assert_eq!(tenant_allocation(&hw, &host, "a", None), None);
+        assert_eq!(
+            tenant_allocation(&hw, &host, rate).map(|f| f("a")),
+            Some(0.2)
+        );
+        assert_eq!(
+            tenant_allocation(&hw, &host, rate).map(|f| f("idle")),
+            Some(0.)
+        );
+        assert_eq!(tenant_allocation(&hw, &host, None).map(|f| f("a")), None);
         host.instance_id = Some("different".into());
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        assert_eq!(tenant_allocation(&hw, &host, rate).map(|f| f("a")), None);
         host.instance_id = hw.instance_id.clone();
         host.state = "stopped".into();
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        assert_eq!(tenant_allocation(&hw, &host, rate).map(|f| f("a")), None);
         host.state = "running".into();
         hw.turn_cpu_host_shares.insert("b".into(), 0.95);
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        assert_eq!(tenant_allocation(&hw, &host, rate).map(|f| f("a")), None);
     }
     #[test]
     fn invalid_overrides_never_fall_back_silently() {

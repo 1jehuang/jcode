@@ -136,10 +136,19 @@ fn test_request_roundtrip() -> Result<()> {
         system_reminder: None,
         active_skill: Some("verification".to_string()),
         no_reply: false,
+        reconcile_turn: None,
     };
     let json = serde_json::to_string(&req)?;
+    assert!(!json.contains("reconcile_turn"));
     let decoded = parse_request_json(&json)?;
     assert_eq!(decoded.id(), 1);
+    assert!(matches!(
+        decoded,
+        Request::Message {
+            reconcile_turn: None,
+            ..
+        }
+    ));
     Ok(())
 }
 
@@ -783,6 +792,8 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         token_usage_totals: Some(TokenUsageTotals {
             cache_prompt_tokens: Some(130),
             messages_with_token_usage: 2,
+            metered_cost_nanos: Some(123_456),
+            partial: false,
             input_tokens: 123,
             output_tokens: 45,
             cache_reported_input_tokens: 100,
@@ -1053,10 +1064,9 @@ fn history_prefix_fingerprint_is_stable_and_streaming_consistent() {
 
 #[test]
 fn history_delta_fields_are_backward_compatible() {
-    let event: ServerEvent = serde_json::from_str(
-        r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#,
-    )
-    .expect("legacy History without messages_base_count");
+    let event: ServerEvent =
+        serde_json::from_str(r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#)
+            .expect("legacy History without messages_base_count");
     let ServerEvent::History {
         messages_base_count,
         ..

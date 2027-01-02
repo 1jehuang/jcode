@@ -239,7 +239,7 @@ fn openai_compatible_profile_is_local(jcode_provider: &str) -> bool {
 }
 
 /// Loopback, private-network, link-local, and `.local`/`.lan` hosts.
-fn api_base_is_local(api_base: &str) -> bool {
+pub fn api_base_is_local(api_base: &str) -> bool {
     let Ok(url) = url::Url::parse(api_base.trim()) else {
         return false;
     };

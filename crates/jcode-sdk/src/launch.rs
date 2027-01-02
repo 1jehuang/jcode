@@ -392,6 +392,16 @@ fn sibling_exe_next_to(current: Option<&Path>, name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn check_menubar(binary: &Path) -> std::io::Result<std::process::ExitStatus> {
+    jcode_env::command(binary)
+        .args(["--no-selfdev", "--no-update", "menubar", "--ensure"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
 /// Start the user's shared daemon and API bridge if necessary.
 pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Result<()> {
     let api = options
@@ -408,6 +418,26 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
     // PATH fallback is intentionally not an upgrade candidate.
     #[cfg(unix)]
     if shared_upgrade::is_local_shared(&api, &legacy, &jcode) && socket_accepts(&legacy) {
+        // A new `serve` starts the session counter, but a warm daemon may
+        // outlive it. Let the packaged companion check the same opt-outs and
+        // singleton as cold startup, once per host, off the connection path.
+        #[cfg(target_os = "macos")]
+        if options.binary.is_some() {
+            static CHECK_MENUBAR: std::sync::Once = std::sync::Once::new();
+            CHECK_MENUBAR.call_once(|| {
+                let binary = jcode.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("jcode-menubar-check".into())
+                    .spawn(move || match check_menubar(&binary) {
+                        Ok(status) if status.success() => (),
+                        Ok(status) => eprintln!("jcode SDK menubar check exited with {status}"),
+                        Err(error) => eprintln!("jcode SDK could not check the menubar: {error}"),
+                    })
+                {
+                    progress(&format!("Could not start the menubar check: {error}"));
+                }
+            });
+        }
         shared_upgrade::offer(&legacy, &jcode, options.start_timeout, progress);
     }
     if socket_accepts(&api) {
@@ -724,6 +754,22 @@ fn launch_io(error: std::io::Error) -> Error {
 #[cfg(test)]
 mod executable_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn menubar_check_uses_the_packaged_companion_in_probe_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("Jcode Desktop.app/Contents/MacOS/jcode");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_menubar(&binary).unwrap().success());
+        assert_eq!(
+            fs::read_to_string(binary.with_extension("args")).unwrap(),
+            "--no-selfdev\n--no-update\nmenubar\n--ensure\n"
+        );
+    }
 
     #[test]
     fn selected_runtime_bridge_wins_over_stale_standalone() {

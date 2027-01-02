@@ -17,7 +17,7 @@ pub(super) struct ListedRelease {
     pub(super) prerelease: bool,
 }
 
-fn is_stable_tag(tag: &str) -> bool {
+pub(super) fn is_stable_tag(tag: &str) -> bool {
     let core = tag.strip_prefix('v').unwrap_or(tag);
     !core.contains(['-', '+']) && version_is_newer(tag, "0.0.0-0")
 }

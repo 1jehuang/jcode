@@ -19,8 +19,6 @@ pub const FALLBACK_MODELS: &[&str] = &[
     "claude-sonnet-4.6",
     "claude-sonnet-4.5",
     "claude-haiku-4.5",
-    "claude-opus-4.6",
-    "claude-opus-4.6-fast",
     "claude-opus-4.5",
     "claude-sonnet-4",
     "gemini-3-pro-preview",
@@ -36,6 +34,22 @@ pub const FALLBACK_MODELS: &[&str] = &[
     "gpt-5-mini",
     "gpt-4.1",
 ];
+
+/// Copilot can reject a model with `model_deprecated` while older catalogs
+/// still list it. Match only this release, not future Opus versions or the
+/// same model served by a different provider.
+pub fn is_retired_model(model: &str) -> bool {
+    let model = model.trim();
+    let model = model.strip_prefix("copilot:").unwrap_or(model).trim();
+    [
+        "claude-opus-4.6",
+        "claude-opus-4-6",
+        "claude-opus-4.6-fast",
+        "claude-opus-4-6-fast",
+    ]
+    .iter()
+    .any(|id| model.eq_ignore_ascii_case(id))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedCatalog {
@@ -251,6 +265,16 @@ pub fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_catalog_does_not_offer_retired_copilot_models() {
+        assert_eq!(FALLBACK_MODELS.first(), Some(&DEFAULT_MODEL));
+        assert!(FALLBACK_MODELS.iter().all(|id| !is_retired_model(id)));
+        assert!(is_retired_model("copilot:claude-opus-4.6"));
+        assert!(is_retired_model(" CLAUDE-OPUS-4-6-FAST "));
+        assert!(!is_retired_model("claude-opus-4.60"));
+        assert!(!is_retired_model("claude-sonnet-4.6"));
+    }
 
     #[test]
     fn missing_tool_outputs_remain_independent_in_wire_payload() {

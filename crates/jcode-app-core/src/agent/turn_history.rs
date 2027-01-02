@@ -21,7 +21,7 @@ impl Agent {
 
     /// Borrow the in-memory session so history assembly need not re-read the
     /// (possibly tens of MB) persisted snapshot.
-    pub(crate) fn session_for_history(&self) -> &crate::session::Session {
+    pub fn session_for_history(&self) -> &crate::session::Session {
         &self.session
     }
 
