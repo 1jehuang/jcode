@@ -348,30 +348,32 @@ impl App {
             Self::apply_inline_interactive_filter(picker);
             return;
         }
-        let names: Vec<&str> = picker
-            .filtered
-            .iter()
-            .map(|&i| picker.entries[i].name.as_str())
-            .collect();
-        let first = names[0].to_lowercase();
-        let first_chars: Vec<char> = first.chars().collect();
-        let mut prefix_len = first_chars.len();
-        for name in names.iter().skip(1) {
-            let lower = (*name).to_lowercase();
-            let chars: Vec<char> = lower.chars().collect();
-            let mut common = 0;
-            for (a, b) in first_chars.iter().zip(chars.iter()) {
-                if a == b {
-                    common += 1;
-                } else {
-                    break;
-                }
-            }
-            prefix_len = prefix_len.min(common);
+        let original = &picker.entries[picker.filtered[0]].name;
+        let first = original.to_lowercase();
+        let mut common = first.chars().count();
+        for &i in &picker.filtered[1..] {
+            let other = picker.entries[i].name.to_lowercase();
+            common = first
+                .chars()
+                .take(common)
+                .zip(other.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
         }
-        if prefix_len > picker.filter.len() {
-            let first_original = &picker.entries[picker.filtered[0]].name;
-            picker.filter = first_original[..prefix_len].to_string();
+
+        // A lowercase match may end inside an expansion such as İ → i + ◌̇.
+        let mut folded = 0;
+        let mut end = 0;
+        for ch in original.chars() {
+            let next = folded + ch.to_lowercase().count();
+            if next > common {
+                break;
+            }
+            folded = next;
+            end += ch.len_utf8();
+        }
+        if folded > picker.filter.to_lowercase().chars().count() {
+            picker.filter = original[..end].to_string();
             Self::apply_inline_interactive_filter(picker);
         }
     }
