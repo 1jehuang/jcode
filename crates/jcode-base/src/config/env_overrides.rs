@@ -582,6 +582,11 @@ impl Config {
                 self.hooks.pre_tool_timeout_ms = parsed;
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_HOOK_PRE_TOOL_FAIL_MODE")
+            && let Some(mode) = PreToolFailMode::parse(&v)
+        {
+            self.hooks.pre_tool_fail_mode = mode;
+        }
 
         // Web search
         if let Ok(v) = jcode_env::var("JCODE_WEBSEARCH_ENGINE")

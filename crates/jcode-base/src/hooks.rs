@@ -16,7 +16,10 @@
 //! - **Gate** (`pre_tool`): jcode waits (with a timeout) for the hook to
 //!   exit. Exit 0 allows the tool call, exit 2 blocks it and the hook's
 //!   stderr is fed back to the model as the tool error. Any other outcome
-//!   (other exit codes, timeout, spawn failure) fails open with a warning.
+//!   (other exit codes, signal death, timeout, spawn failure, invalid command,
+//!   or invalid JSON stdout) follows `[hooks] pre_tool_fail_mode` (`"closed"`
+//!   by default, which blocks the tool call; `"open"` logs a warning and
+//!   allows, which is unsafe for policy gates).
 //! - **Feedback** (`post_tool_feedback`): jcode waits (with a timeout) after a
 //!   successful tool call. Anything the hook prints to stdout is appended to
 //!   the tool result the model sees (e.g. linter findings for an edited file).
@@ -25,6 +28,7 @@
 //! Hook processes get `JCODE_HOOKS_DISABLED=1` in their environment so a
 //! hook that itself invokes jcode does not recursively trigger hooks.
 
+use crate::config::PreToolFailMode;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -108,16 +112,30 @@ fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 /// `hookSpecificOutput.permissionDecision` (`allow`, `deny`, or `ask`) with
 /// `permissionDecisionReason`; `hookSpecificOutput.updatedInput`;
 /// `hookSpecificOutput.additionalContext`; and top-level `systemMessage`.
-/// jcode has no interactive approval for hooks, so `ask` blocks. Stdout that
-/// is not a JSON object is ignored, preserving the plain exit-code contract.
-fn parse_gate_stdout(stdout: &str) -> CommandVerdict {
+/// jcode has no interactive approval for hooks, so `ask` blocks. Plain
+/// non-JSON stdout (not starting with `{`) is ignored, preserving the plain
+/// exit-code contract. Malformed JSON starting with `{` blocks in
+/// `PreToolFailMode::Closed` mode and is ignored in `PreToolFailMode::Open`.
+fn parse_gate_stdout(stdout: &str, fail_mode: PreToolFailMode) -> CommandVerdict {
     let trimmed = stdout.trim();
     if !trimmed.starts_with('{') {
         return CommandVerdict::default();
     }
     let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-        crate::logging::warn("Hook 'pre_tool' printed invalid JSON on stdout (ignored)");
-        return CommandVerdict::default();
+        return match fail_mode {
+            PreToolFailMode::Closed => {
+                crate::logging::warn(
+                    "Hook 'pre_tool' printed invalid JSON on stdout (blocking tool call)",
+                );
+                CommandVerdict::block(
+                    "pre_tool hook failed (invalid JSON output): tool call refused".to_string(),
+                )
+            }
+            PreToolFailMode::Open => {
+                crate::logging::warn("Hook 'pre_tool' printed invalid JSON on stdout (ignored)");
+                CommandVerdict::default()
+            }
+        };
     };
     let specific = value.get("hookSpecificOutput").unwrap_or(&Value::Null);
     let mut verdict = CommandVerdict::default();
@@ -561,7 +579,9 @@ pub fn dispatch_observer(event: HookEvent) {
 /// - exit 0: allow the tool call, optionally with a JSON object on stdout
 ///   (see [`parse_gate_stdout`]) that can deny, rewrite input, or add context
 /// - exit 2: block it; stderr becomes the error shown to the model
-/// - anything else (other exits, timeout, spawn failure): fail open
+/// - anything else (other exits, signal death, timeout, spawn failure, invalid
+///   command, or invalid JSON stdout): follows `[hooks] pre_tool_fail_mode`
+///   (`closed` by default, which blocks; `open` fails open with a warning)
 pub async fn run_pre_tool_gate(
     session_id: &str,
     working_dir: Option<&str>,
@@ -607,6 +627,25 @@ pub async fn run_pre_tool_gate(
     outcome
 }
 
+fn gate_failure_verdict(
+    fail_mode: PreToolFailMode,
+    reason_detail: &str,
+    log_message: &str,
+) -> CommandVerdict {
+    match fail_mode {
+        PreToolFailMode::Closed => {
+            crate::logging::warn(&format!("{log_message} (blocking tool call)"));
+            CommandVerdict::block(format!(
+                "pre_tool hook failed ({reason_detail}): tool call refused"
+            ))
+        }
+        PreToolFailMode::Open => {
+            crate::logging::warn(&format!("{log_message} (allowing tool call)"));
+            CommandVerdict::default()
+        }
+    }
+}
+
 async fn run_pre_tool_command(
     command_line: &str,
     event: &HookEvent,
@@ -614,13 +653,21 @@ async fn run_pre_tool_command(
     tool_input_json: &str,
 ) -> CommandVerdict {
     let session_id = event.session_id.as_deref().unwrap_or("unknown");
+    let (timeout_ms, fail_mode) = {
+        let cfg = crate::config::config();
+        (
+            cfg.hooks.pre_tool_timeout_ms.max(1),
+            cfg.hooks.pre_tool_fail_mode,
+        )
+    };
     let std_cmd = match build_hook_process(command_line, event) {
         Ok(cmd) => cmd,
         Err(error) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' is invalid: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
+            return gate_failure_verdict(
+                fail_mode,
+                &format!("invalid command: {error}"),
+                &format!("Hook 'pre_tool' command '{command_line}' is invalid: {error}"),
+            );
         }
     };
 
@@ -633,10 +680,11 @@ async fn run_pre_tool_command(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' failed to start: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
+            return gate_failure_verdict(
+                fail_mode,
+                &format!("spawn error: {error}"),
+                &format!("Hook 'pre_tool' command '{command_line}' failed to start: {error}"),
+            );
         }
     };
 
@@ -647,28 +695,31 @@ async fn run_pre_tool_command(
         drop(stdin);
     }
 
-    let timeout =
-        std::time::Duration::from_millis(crate::config::config().hooks.pre_tool_timeout_ms.max(1));
+    let timeout = std::time::Duration::from_millis(timeout_ms);
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' failed: {error} (allowing tool call)"
-            ));
-            return CommandVerdict::default();
+            return gate_failure_verdict(
+                fail_mode,
+                &format!("wait error: {error}"),
+                &format!("Hook 'pre_tool' command '{command_line}' failed: {error}"),
+            );
         }
         Err(_elapsed) => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' timed out after {}ms (allowing tool call)",
-                timeout.as_millis()
-            ));
-            return CommandVerdict::default();
+            return gate_failure_verdict(
+                fail_mode,
+                &format!("timeout after {}ms", timeout.as_millis()),
+                &format!(
+                    "Hook 'pre_tool' command '{command_line}' timed out after {}ms",
+                    timeout.as_millis()
+                ),
+            );
         }
     };
 
     match output.status.code() {
         Some(0) => {
-            let verdict = parse_gate_stdout(&String::from_utf8_lossy(&output.stdout));
+            let verdict = parse_gate_stdout(&String::from_utf8_lossy(&output.stdout), fail_mode);
             if let Some(reason) = &verdict.block {
                 crate::logging::info(&format!(
                     "Hook 'pre_tool' denied tool '{tool_name}' for session {session_id} via JSON: {reason}"
@@ -690,10 +741,17 @@ async fn run_pre_tool_command(
             CommandVerdict::block(reason)
         }
         other => {
-            crate::logging::warn(&format!(
-                "Hook 'pre_tool' command '{command_line}' exited with {other:?} (expected 0=allow or 2=block; allowing tool call)"
-            ));
-            CommandVerdict::default()
+            let exit_desc = match other {
+                Some(code) => format!("exit code {code}"),
+                None => "terminated by signal".to_string(),
+            };
+            gate_failure_verdict(
+                fail_mode,
+                &exit_desc,
+                &format!(
+                    "Hook 'pre_tool' command '{command_line}' exited with {other:?} (expected 0=allow or 2=block)"
+                ),
+            )
         }
     }
 }

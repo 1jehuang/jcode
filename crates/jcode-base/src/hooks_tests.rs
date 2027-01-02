@@ -35,6 +35,15 @@ fn write_executable_script(dir: &std::path::Path, name: &str, body: &str) -> Pat
 
 #[cfg(unix)]
 fn gate_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
+    gate_test_config_with_mode(hook, timeout_ms, None)
+}
+
+#[cfg(unix)]
+fn gate_test_config_with_mode(
+    hook: &str,
+    timeout_ms: u64,
+    fail_mode: Option<&str>,
+) -> impl Drop + use<> {
     struct EnvReset(Vec<(&'static str, Option<std::ffi::OsString>)>);
     impl Drop for EnvReset {
         fn drop(&mut self) {
@@ -55,9 +64,17 @@ fn gate_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
             "JCODE_HOOK_PRE_TOOL_TIMEOUT_MS",
             jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS"),
         ),
+        (
+            "JCODE_HOOK_PRE_TOOL_FAIL_MODE",
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_FAIL_MODE"),
+        ),
     ]);
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", hook);
     crate::env::set_var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", timeout_ms.to_string());
+    match fail_mode {
+        Some(mode) => crate::env::set_var("JCODE_HOOK_PRE_TOOL_FAIL_MODE", mode),
+        None => crate::env::remove_var("JCODE_HOOK_PRE_TOOL_FAIL_MODE"),
+    }
     reset
 }
 
@@ -266,33 +283,47 @@ async fn pre_tool_gate_runs_every_configured_command_and_preserves_first_block()
 
 #[cfg(unix)]
 #[tokio::test]
-async fn pre_tool_gate_fails_open_on_timeout_and_odd_exits() {
+async fn pre_tool_gate_fails_open_on_timeout_and_odd_exits_when_configured_open() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
 
-    // Hook that hangs: must fail open after the timeout.
+    // Hook that hangs: fails open when pre_tool_fail_mode = "open".
     let hang = write_executable_script(temp.path(), "hang.sh", "#!/bin/sh\nsleep 30\n");
     {
-        let _env = gate_test_config(&hang.to_string_lossy(), 200);
+        let _env = gate_test_config_with_mode(&hang.to_string_lossy(), 200, Some("open"));
         let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
             .await
             .decision;
         assert_eq!(decision, GateDecision::Allow);
     }
 
-    // Hook with an unexpected exit code: fail open.
+    // Hook with an unexpected exit code: fails open when configured open.
     let odd = write_executable_script(temp.path(), "odd.sh", "#!/bin/sh\nexit 7\n");
     {
-        let _env = gate_test_config(&odd.to_string_lossy(), 5000);
+        let _env = gate_test_config_with_mode(&odd.to_string_lossy(), 5000, Some("open"));
         let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
             .await
             .decision;
         assert_eq!(decision, GateDecision::Allow);
     }
 
-    // Missing hook binary: fail open.
+    // Missing hook binary: fails open when configured open.
     {
-        let _env = gate_test_config("/nonexistent/hook-binary", 5000);
+        let _env = gate_test_config_with_mode("/nonexistent/hook-binary", 5000, Some("open"));
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert_eq!(decision, GateDecision::Allow);
+    }
+
+    // Invalid JSON on stdout with exit 0: fails open when configured open.
+    let bad_json = write_executable_script(
+        temp.path(),
+        "bad-json.sh",
+        "#!/bin/sh\nprintf '{not json'\nexit 0\n",
+    );
+    {
+        let _env = gate_test_config_with_mode(&bad_json.to_string_lossy(), 5000, Some("open"));
         let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
             .await
             .decision;
@@ -300,21 +331,133 @@ async fn pre_tool_gate_fails_open_on_timeout_and_odd_exits() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn pre_tool_gate_fails_closed_on_timeout_and_kill() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+
+    // Hook that hangs past timeout: must fail closed by default.
+    let hang = write_executable_script(temp.path(), "hang.sh", "#!/bin/sh\nsleep 30\n");
+    {
+        let _env = gate_test_config(&hang.to_string_lossy(), 200);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { ref reason } if reason.contains("timeout")),
+            "expected timeout to fail closed, got {decision:?}"
+        );
+    }
+
+    // Hook that dies from a signal has no exit code: must fail closed by default.
+    let signalled = write_executable_script(temp.path(), "signal.sh", "#!/bin/sh\nkill -KILL $$\n");
+    {
+        let _env = gate_test_config(&signalled.to_string_lossy(), 5000);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { ref reason } if reason.contains("signal")),
+            "expected signal death to fail closed, got {decision:?}"
+        );
+    }
+
+    // Hook that exits 137 on its own (a shell reporting a killed child): must
+    // fail closed by default.
+    let killed = write_executable_script(temp.path(), "kill137.sh", "#!/bin/sh\nexit 137\n");
+    {
+        let _env = gate_test_config(&killed.to_string_lossy(), 5000);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { ref reason } if reason.contains("137")),
+            "expected exit 137 to fail closed, got {decision:?}"
+        );
+    }
+
+    // Missing hook binary (spawn failure): must fail closed by default.
+    {
+        let _env = gate_test_config("/nonexistent/hook-binary", 5000);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { .. }),
+            "expected spawn failure to fail closed, got {decision:?}"
+        );
+    }
+
+    // Invalid hook command line (unclosed quote): must fail closed by default.
+    {
+        let _env = gate_test_config("'/unterminated", 5000);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { .. }),
+            "expected invalid command to fail closed, got {decision:?}"
+        );
+    }
+
+    // Invalid JSON on stdout with exit 0: must fail closed by default.
+    let bad_json = write_executable_script(
+        temp.path(),
+        "bad-json.sh",
+        "#!/bin/sh\nprintf '{not json'\nexit 0\n",
+    );
+    {
+        let _env = gate_test_config(&bad_json.to_string_lossy(), 5000);
+        let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
+            .await
+            .decision;
+        assert!(
+            matches!(decision, GateDecision::Block { ref reason } if reason.contains("JSON")),
+            "expected invalid JSON stdout to fail closed, got {decision:?}"
+        );
+    }
+}
+
 #[test]
 fn gate_stdout_json_decisions_parse_codex_shapes() {
-    assert_eq!(parse_gate_stdout(""), CommandVerdict::default());
-    assert_eq!(parse_gate_stdout("looks fine\n"), CommandVerdict::default());
-    assert_eq!(parse_gate_stdout("{not json"), CommandVerdict::default());
+    assert_eq!(
+        parse_gate_stdout("", PreToolFailMode::Closed),
+        CommandVerdict::default()
+    );
+    assert_eq!(
+        parse_gate_stdout("looks fine\n", PreToolFailMode::Closed),
+        CommandVerdict::default()
+    );
+    assert_eq!(
+        parse_gate_stdout("{not json", PreToolFailMode::Open),
+        CommandVerdict::default()
+    );
+    let invalid_closed = parse_gate_stdout("{not json", PreToolFailMode::Closed);
+    assert!(
+        invalid_closed
+            .block
+            .as_deref()
+            .is_some_and(|r| r.contains("invalid JSON")),
+        "expected invalid JSON to block in closed mode, got {invalid_closed:?}"
+    );
 
     let deny = parse_gate_stdout(
         r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no rm"}}"#,
+        PreToolFailMode::Closed,
     );
     assert_eq!(deny.block.as_deref(), Some("no rm"));
 
-    let legacy = parse_gate_stdout(r#"{"decision":"block","reason":"legacy no"}"#);
+    let legacy = parse_gate_stdout(
+        r#"{"decision":"block","reason":"legacy no"}"#,
+        PreToolFailMode::Closed,
+    );
     assert_eq!(legacy.block.as_deref(), Some("legacy no"));
 
-    let ask = parse_gate_stdout(r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#);
+    let ask = parse_gate_stdout(
+        r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
+        PreToolFailMode::Closed,
+    );
     assert_eq!(
         ask.block.as_deref(),
         Some("requires user approval (pre_tool hook asked)")
@@ -322,6 +465,7 @@ fn gate_stdout_json_decisions_parse_codex_shapes() {
 
     let rewrite = parse_gate_stdout(
         r#"{"systemMessage":"note","hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"command":"ls"},"additionalContext":"rewrote"}}"#,
+        PreToolFailMode::Closed,
     );
     assert_eq!(rewrite.block, None);
     assert_eq!(
@@ -331,7 +475,10 @@ fn gate_stdout_json_decisions_parse_codex_shapes() {
     assert_eq!(rewrite.context.as_deref(), Some("rewrote\nnote"));
 
     // Non-object updatedInput is ignored.
-    let bad = parse_gate_stdout(r#"{"hookSpecificOutput":{"updatedInput":"ls"}}"#);
+    let bad = parse_gate_stdout(
+        r#"{"hookSpecificOutput":{"updatedInput":"ls"}}"#,
+        PreToolFailMode::Closed,
+    );
     assert_eq!(bad.updated_input, None);
 }
 

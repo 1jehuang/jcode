@@ -18,6 +18,7 @@ pre_tool      = "~/bin/jcode-tool-policy"     # gate
 post_tool     = ""                            # observer
 post_tool_feedback = "~/bin/jcode-vale"       # feeds output back to the model
 pre_tool_timeout_ms = 5000
+pre_tool_fail_mode = "closed"
 post_tool_feedback_timeout_ms = 10000
 ```
 
@@ -41,6 +42,7 @@ run sequentially in declaration order, as described below.
 Env overrides (always win; empty value disables a config hook):
 `JCODE_HOOK_TURN_START`, `JCODE_HOOK_TURN_END`, `JCODE_HOOK_SESSION_START`, `JCODE_HOOK_SESSION_END`,
 `JCODE_HOOK_PRE_TOOL`, `JCODE_HOOK_POST_TOOL`, `JCODE_HOOK_PRE_TOOL_TIMEOUT_MS`,
+`JCODE_HOOK_PRE_TOOL_FAIL_MODE`,
 `JCODE_HOOK_POST_TOOL_FEEDBACK`, `JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS`,
 `JCODE_HOOK_PRE_TOOL_TRANSFORM`, `JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS`.
 Command overrides accept a command string or a TOML array of strings, for
@@ -164,8 +166,12 @@ exit 0
 - **Exit 0**: allow the call.
 - **Exit 2**: block the call. The hook's stderr (trimmed, capped at 2000
   chars) is returned to the model as the tool error, so the model can adapt.
-- **Anything else fails open** with a logged warning: other exit codes,
-  timeout (`pre_tool_timeout_ms`, default 5s), missing binary, spawn errors.
+- **Any other outcome follows `pre_tool_fail_mode`** (default: `"closed"`):
+  other exit codes, signal death, timeout (`pre_tool_timeout_ms`, default 5s),
+  missing binary, spawn errors, invalid command syntax, or invalid JSON stdout.
+  In `"closed"` mode the tool call is refused with a logged warning. Set
+  `pre_tool_fail_mode = "open"` (or `JCODE_HOOK_PRE_TOOL_FAIL_MODE=open`) to
+  restore legacy fail-open behavior (unsafe for policy gates).
 
 ### JSON output (Codex/Claude compatible)
 
@@ -193,9 +199,10 @@ ignored, so plain exit-code scripts keep working. Recognized fields:
 - `additionalContext` and `systemMessage` are appended to the tool result
   (or block error) under a `[pre_tool context]` marker.
 
-Fail-open is deliberate: a broken policy script should degrade to "no policy"
-rather than brick every session. If you need fail-closed semantics, make the
-hook itself robust (it is your trust boundary, not jcode).
+Fail-closed is the default because a gate that cannot answer is not a policy: a
+crashed or missing hook must not silently allow every call. A broken hook
+therefore blocks tool calls until it is fixed. Set `pre_tool_fail_mode = "open"`
+only if you would rather degrade to "no policy" than stop the session.
 
 ## Tool-input transformers: `pre_tool_transform`
 

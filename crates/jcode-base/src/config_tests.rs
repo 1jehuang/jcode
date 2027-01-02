@@ -1,7 +1,7 @@
 use super::{
     AmbientConfig, Config, DiffDisplayMode, DisplayConfig, HookCommands, LatexRenderingMode,
-    ProviderConfig, SessionPickerResumeAction, SwarmSpawnMode, config_env_fingerprint,
-    populate_context_limits_from_config_ref,
+    PreToolFailMode, ProviderConfig, SessionPickerResumeAction, SwarmSpawnMode,
+    config_env_fingerprint, populate_context_limits_from_config_ref,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -223,9 +223,10 @@ fn hooks_config_defaults_and_parses_from_toml() {
     assert_eq!(defaults.pre_tool, None);
     assert_eq!(defaults.post_tool, None);
     assert_eq!(defaults.pre_tool_timeout_ms, 5000);
+    assert_eq!(defaults.pre_tool_fail_mode, PreToolFailMode::Closed);
 
     let cfg: Config = toml::from_str(
-        "[hooks]\nturn_start = \"notify-start\"\nturn_end = \"notify-turn\"\npre_tool = \"~/bin/policy\"\npre_tool_timeout_ms = 1500\n",
+        "[hooks]\nturn_start = \"notify-start\"\nturn_end = \"notify-turn\"\npre_tool = \"~/bin/policy\"\npre_tool_timeout_ms = 1500\npre_tool_fail_mode = \"open\"\n",
     )
     .expect("hooks config should parse");
     assert_eq!(
@@ -241,6 +242,7 @@ fn hooks_config_defaults_and_parses_from_toml() {
         Some("~/bin/policy")
     );
     assert_eq!(cfg.hooks.pre_tool_timeout_ms, 1500);
+    assert_eq!(cfg.hooks.pre_tool_fail_mode, PreToolFailMode::Open);
 
     let cfg: Config = toml::from_str(
         "[hooks]\nturn_end = [\"notify-one --direct\", \"notify-two 'quoted arg'\"]\npre_tool = [\"policy-a\", \"policy-b\"]\n",
@@ -276,9 +278,11 @@ fn test_env_override_lifecycle_hooks() {
     let _guard = crate::storage::lock_test_env();
     let prev_turn_end = jcode_env::var_os("JCODE_HOOK_TURN_END");
     let prev_timeout = jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS");
+    let prev_fail_mode = jcode_env::var_os("JCODE_HOOK_PRE_TOOL_FAIL_MODE");
 
     crate::env::set_var("JCODE_HOOK_TURN_END", "my-notifier --fast");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", "250");
+    crate::env::set_var("JCODE_HOOK_PRE_TOOL_FAIL_MODE", "open");
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
     assert_eq!(
@@ -286,6 +290,7 @@ fn test_env_override_lifecycle_hooks() {
         Some("my-notifier --fast")
     );
     assert_eq!(cfg.hooks.pre_tool_timeout_ms, 250);
+    assert_eq!(cfg.hooks.pre_tool_fail_mode, PreToolFailMode::Open);
 
     // Empty env value disables a config-file hook.
     crate::env::set_var("JCODE_HOOK_TURN_END", " ");
@@ -307,6 +312,7 @@ fn test_env_override_lifecycle_hooks() {
 
     restore_env_var("JCODE_HOOK_TURN_END", prev_turn_end);
     restore_env_var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", prev_timeout);
+    restore_env_var("JCODE_HOOK_PRE_TOOL_FAIL_MODE", prev_fail_mode);
 }
 
 #[test]
