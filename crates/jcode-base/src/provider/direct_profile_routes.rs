@@ -29,8 +29,7 @@ pub(crate) fn cached_live_models_for_openai_compatible_profile(
     // Headers come from the same source the refresh uses: a same-named
     // `[providers.<id>]` block that redirected the endpoint supplies them,
     // otherwise only the global `[provider]` overrides apply.
-    if !saved_catalog_headers_match_profile(resolved, cache.source_headers_fingerprint.as_deref())
-    {
+    if !saved_catalog_headers_match_profile(resolved, cache.source_headers_fingerprint.as_deref()) {
         return None;
     }
 
