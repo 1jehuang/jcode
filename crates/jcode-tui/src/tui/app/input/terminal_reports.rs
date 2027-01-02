@@ -51,7 +51,7 @@ pub(in crate::tui::app) fn strip_terminal_control_sequences(
                     // Unterminated: the rest is a truncated sequence, drop it.
                     None => index = bytes.len(),
                 }
-            } else if index < bytes.len() {
+            } else if index < bytes.len() && bytes[index].is_ascii() {
                 // Two-character escape such as ESC O or ESC ].
                 index += 1;
             }
@@ -66,6 +66,11 @@ pub(in crate::tui::app) fn strip_terminal_control_sequences(
                     None => index = bytes.len(),
                 }
             }
+            continue;
+        }
+        // C1 OSC/ST are controls, not printable composer content.
+        if byte == 0xc2 && matches!(bytes.get(index + 1), Some(0x9c | 0x9d)) {
+            index += 2;
             continue;
         }
         // A bare report-shaped run left behind by a torn read.
