@@ -393,6 +393,40 @@ fn reload_recovery_keyboard_send_failure_keeps_client_and_draft_alive() {
 }
 
 #[test]
+fn second_held_prompt_stays_a_draft_and_keeps_the_first() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        for (switch, login) in [(true, false), (false, true), (false, false)] {
+            let mut app = create_test_app();
+            app.is_remote = true;
+            app.remote_model_switch_in_flight = switch;
+            app.auth_catalog_refresh_pending = login;
+            let mut connection = crate::tui::backend::RemoteConnection::dummy();
+            for text in ["first", "second"] {
+                rt.block_on(remote::submit_prepared_remote_input(
+                    &mut app,
+                    &mut connection,
+                    input::PreparedInput {
+                        raw_input: text.to_string(),
+                        expanded: text.to_string(),
+                        images: Vec::new(),
+                    },
+                ))
+                .unwrap();
+            }
+            let held = if switch || login {
+                app.pending_prompt_after_model_switch.as_ref()
+            } else {
+                app.pending_prompt_before_history.as_ref()
+            };
+            assert_eq!(held.unwrap().raw_input, "first");
+            assert_eq!(app.input, "second");
+        }
+    });
+}
+
+#[test]
 fn reload_recovery_deferred_send_failure_preserves_newer_draft() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
