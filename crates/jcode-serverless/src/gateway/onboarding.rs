@@ -290,6 +290,42 @@ fn log_err(result: Result<()>) {
     }
 }
 
+pub(super) async fn off_worker<T: Send + 'static>(
+    store: &TenantStore,
+    op: impl FnOnce(&TenantStore) -> T + Send + 'static,
+) -> Option<T> {
+    let store = store.clone();
+    match tokio::task::spawn_blocking(move || op(&store)).await {
+        Ok(value) => Some(value),
+        Err(error) => {
+            crate::gateway::oplog::log(format!("gateway onboarding ledger task failed: {error}"));
+            None
+        }
+    }
+}
+
+pub(super) async fn login_event(store: &TenantStore, kind: &'static str, detail: String) {
+    off_worker(store, move |store| record_event(store, kind, None, &detail)).await;
+}
+
+pub(super) async fn submit(store: &TenantStore, session: &str, provider: &str, prompt: &str) {
+    let session = session.to_owned();
+    let (provider, prompt) = (provider.to_owned(), prompt.to_owned());
+    off_worker(store, move |store| {
+        record_submission(store, &session, &provider, &prompt);
+    })
+    .await;
+}
+
+pub(super) async fn invite(store: &TenantStore, session: &str) -> bool {
+    let session = session.to_owned();
+    off_worker(store, move |store| {
+        claim_invitation(store, &session).unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// Record an event that only matters while the tenant has never completed a
 /// turn. No-op afterwards, so steady-state traffic never touches the ledger.
 pub(super) fn record_event(store: &TenantStore, kind: &str, session: Option<&str>, detail: &str) {
@@ -694,13 +730,20 @@ mod tests {
         assert_eq!(store.read_scoped(LEDGER).unwrap(), bytes);
     }
 
-    #[test]
-    fn live_sessions_are_classified_at_first_submission() {
+    #[tokio::test]
+    async fn live_sessions_are_classified_at_first_submission() {
         let dir = tempfile::tempdir().unwrap();
         let store = TenantStore::for_tenant(dir.path(), TenantId::remote("t").unwrap()).unwrap();
         let t = store.root();
         record_event(&store, "grant", None, "anthropic uploaded=0");
-        record_submission(&store, "s1", "anthropic", "hi");
+        let worker = std::thread::current().id();
+        let writer = off_worker(&store, |store| {
+            record_submission(store, "s1", "anthropic", "hi");
+            std::thread::current().id()
+        })
+        .await
+        .unwrap();
+        assert_ne!(worker, writer);
         write(
             t,
             "sessions/s1.checkpoint.json",
