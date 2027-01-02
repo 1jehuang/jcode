@@ -688,6 +688,7 @@ mod light_theme_interaction {
             }
         }
         let _restore = Restore;
+        crate::color::pin_truecolor_for_tests();
         // The buffer pass reads the global theme mode, so set it to the mode
         // being exercised.
         crate::theme_mode::set_theme_mode(ThemeMode::Light);
