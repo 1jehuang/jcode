@@ -402,7 +402,7 @@ impl Registry {
         }
     }
 
-    fn downgrade(&self) -> WeakRegistry {
+    pub(crate) fn downgrade(&self) -> WeakRegistry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
             turn_scope: self.turn_scope.clone(),
