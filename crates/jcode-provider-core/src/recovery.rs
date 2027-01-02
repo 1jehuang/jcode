@@ -1,8 +1,50 @@
 //! Re-export the wire contract shared with the lightweight SDK.
+mod hosted;
+mod video;
+pub use hosted::{HostedCause, hosted_cause, hosted_turn_status};
+pub use video::PreviewUnavailable;
+
 pub use jcode_tool_types::recovery::{
     CANCELLED, HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, HOSTED_UNKNOWN, INFERENCE_NO_REPLAY,
     TurnStop, error_envelope_stop, turn_stop, turn_stop_lowercase,
 };
+
+/// The local serverless client has already waited for its own endpoint. Do not
+/// let an outer retry or account switch start another wait for the same draft.
+pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
+
+pub const SERVERLESS_UPLOAD_EXHAUSTED: &str =
+    "Not sent. The upload timed out before work started. Retry when connected.";
+
+/// Old daemons used a no-replay marker even for this pre-work refusal. Only
+/// the complete receipt is conclusive, never a quoted error or a bare 408.
+pub fn serverless_upload_exhausted(message: &str) -> bool {
+    const LEGACY: &str = concat!(
+        "hosted turn not replayable: 408 Request Timeout: body read timeout. ",
+        "Your message did not fully reach the gateway, likely because the network connection dropped. ",
+        "It was not resent, so send it again once you are back online."
+    );
+    matches!(message, SERVERLESS_UPLOAD_EXHAUSTED | LEGACY)
+}
+
+/// Exact, sanitized gateway reason for a provider rejecting the login when
+/// the vault could not renew it. Not a retry or replay permission.
+pub const HOSTED_LOGIN_REJECTED: &str = concat!(
+    "The provider rejected this login and Jcode could not refresh it. ",
+    "Sign in again with /login, or choose another account with /model."
+);
+
+/// Exact gateway diagnostics for vault admission, before any provider request.
+/// The continuity client and terminal must agree with the gateway on these
+/// strings. Neither one alone is evidence of an uncommitted turn.
+pub const HOSTED_ACCOUNT_COOLDOWN: &str = concat!(
+    "The selected serverless account is cooling down. ",
+    "Check /account for limits and reset times, or choose another login with /model."
+);
+pub const HOSTED_POOL_UNAVAILABLE: &str = concat!(
+    "None of the accounts enabled for automatic switching are available. ",
+    "Check /account for usage and reset times, or select an account with /model."
+);
 
 /// Inspect an error envelope before a transport drops fields or formats a
 /// status. JSON allows any character in the marker to be Unicode-escaped.

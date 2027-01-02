@@ -1,0 +1,101 @@
+import TsoLogic
+
+# Jcode Form wire v1. The transport authenticates a channel before decoding.
+# A rule has a stable tag octet, channel, minimum body bytes and fixed-size bit.
+# This closed book and the functions below are extracted into every peer.
+def WireRule : Type := %type
+def rule : Nat -> Nat -> Nat -> Bit -> WireRule := %ctor
+def four : Nat := succ three
+def five : Nat := succ four
+def six : Nat := succ five
+def seven : Nat := succ six
+def eight : Nat := succ seven
+def nine : Nat := succ eight
+def sixteen : Nat := add eight eight
+def channelTurn : Nat := one
+def channelWorker : Nat := two
+def channelAttach : Nat := three
+def channelHistory : Nat := four
+
+# A Text carries both cursors, a TextEvent only advances the event cursor,
+# and Plain advances only the legacy string. No guessing from prior events.
+def tagHeartbeat : WireRule := rule one channelTurn zero yes
+def tagText : WireRule := rule two channelTurn zero no
+def tagReasoning : WireRule := rule three channelTurn zero no
+def tagProgress : WireRule := rule four channelTurn one no
+def tagEnd : WireRule := rule five channelTurn five no
+def tagPlain : WireRule := rule six channelTurn one no
+def tagTextEvent : WireRule := rule seven channelTurn zero no
+
+# Worker controls and output begin with a full-width RPC ID. A rich receipt
+# has a separate attribute length so stdout need not be escaped as JSON.
+def tagPing : WireRule := rule sixteen channelWorker eight yes
+def tagPong : WireRule := rule (add sixteen one) channelWorker eight yes
+def tagCancel : WireRule := rule (add sixteen two) channelWorker eight yes
+def tagStdout : WireRule := rule (add sixteen three) channelWorker eight no
+def tagStderr : WireRule := rule (add sixteen four) channelWorker eight no
+def tagResult : WireRule := rule (add sixteen five) channelWorker eight no
+def tagError : WireRule := rule (add sixteen six) channelWorker eight no
+def tagCall : WireRule := rule (add sixteen seven) channelWorker nine no
+def tagWorkerJson : WireRule := rule (add sixteen eight) channelWorker one no
+def tagReceipt : WireRule := rule (add sixteen nine) channelWorker (add eight five) no
+# A pure worker inference delta is its request ID and verbatim UTF-8. A
+# decorated event (including any cache accounting) stays in WorkerJson.
+def tagInferText : WireRule := rule (add sixteen (add eight two)) channelWorker eight no
+def tagInferInput : WireRule := rule (add sixteen (add eight three)) channelWorker eight no
+def tagInferThinking : WireRule := rule (add sixteen (add eight four)) channelWorker eight no
+def tagInferSignature : WireRule := rule (add sixteen (add eight five)) channelWorker eight no
+
+def tagAttached : WireRule := rule (add sixteen sixteen) channelAttach one no
+def tagRuntime : WireRule := rule (succ (add sixteen sixteen)) channelAttach one no
+def tagHead : WireRule := rule (add sixteen (add sixteen sixteen)) channelHistory one no
+def tagSuffix : WireRule := rule (succ (add sixteen (add sixteen sixteen))) channelHistory one no
+
+# The host maps a u32 length to four big-endian octets and back. The header
+# is independent of body data, including any embedded newlines or NULs.
+def wireHeader (op a b c d : Nat) : NList :=
+  cons op (cons a (cons b (cons c (cons d nil))))
+def wireAccept (expected actual size minimum limit : Nat) (fixed : Bit) : Bit :=
+  andB (beq expected actual) (andB (leb size limit)
+    (pick Bit fixed (beq size minimum) (leb minimum size)))
+def wirePair (attached runtime empty : Bit) : Bit :=
+  andB attached (andB runtime empty)
+def wireStream (requested offered : Bit) : Bit := andB requested offered
+# Only a pure delta can lose the compatibility envelope. Mixed updates keep
+# their original order and metadata on the structured path.
+def wireCompact (sparse countersChanged exact : Bit) : Bit :=
+  andB sparse (andB (notB countersChanged) exact)
+
+# Decode the five positions independently of the encoder.
+def wireFirst : NList -> Nat := listRec (fun (l : NList) => Nat) zero
+  (fun (h : Nat) (t : NList) (r : Nat) => h)
+def wireRest : NList -> NList := listRec (fun (l : NList) => NList) nil
+  (fun (h : Nat) (t r : NList) => t)
+def wireRead (x : NList) : NList :=
+  cons (wireFirst x) (cons (wireFirst (wireRest x))
+    (cons (wireFirst (wireRest (wireRest x)))
+      (cons (wireFirst (wireRest (wireRest (wireRest x))))
+        (cons (wireFirst (wireRest (wireRest (wireRest (wireRest x))))) nil))))
+theorem wire_roundtrip (op a b c d : Nat) :
+    Eq NList (wireRead (wireHeader op a b c d))
+      (cons op (cons a (cons b (cons c (cons d nil))))) :=
+  eq_refl (wireHeader op a b c d)
+theorem wire_bounds (expected actual size minimum limit : Nat) (fixed : Bit)
+    (h : Holds (wireAccept expected actual size minimum limit fixed)) :
+    And (EqNat expected actual) (And (Holds (leb size limit))
+      (Holds (pick Bit fixed (beq size minimum) (leb minimum size)))) :=
+  and_intro (beq_sound expected actual (and_left (and_split (beq expected actual)
+    (andB (leb size limit) (pick Bit fixed (beq size minimum) (leb minimum size))) h)))
+    (and_split (leb size limit) (pick Bit fixed (beq size minimum) (leb minimum size))
+      (and_right (and_split (beq expected actual)
+        (andB (leb size limit) (pick Bit fixed (beq size minimum) (leb minimum size))) h)))
+theorem wire_pair (a b end : Bit) (h : Holds (wirePair a b end)) :
+    And (Holds a) (And (Holds b) (Holds end)) :=
+  and_intro (and_left (and_split a (andB b end) h))
+    (and_split b end (and_right (and_split a (andB b end) h)))
+theorem wire_optin (a b : Bit) : Holds (wireStream a b) -> And (Holds a) (Holds b) :=
+  and_split a b
+theorem wire_lossless (a b c : Bit) (h : Holds (wireCompact a b c)) :
+    And (Holds a) (And (Holds (notB b)) (Holds c)) := wire_pair a (notB b) c h
+theorem wire_examples : Holds (andB (wireAccept two two eight eight nine yes)
+  (andB (wirePair yes yes yes) (andB (wireStream yes yes) (wireCompact yes no yes)))) by decide

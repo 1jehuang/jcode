@@ -9,6 +9,10 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 10,
@@ -19,6 +23,10 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -29,6 +37,10 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -80,6 +92,10 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 25,
@@ -110,10 +126,16 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
+    app.is_processing = true;
+    app.status = ProcessingStatus::Streaming;
     app.streaming.streaming_tps_collect_output = true;
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 40,
@@ -123,6 +145,18 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
         &mut remote,
     );
 
+    // Some providers send no connection phase until the first token. The
+    // previous response's save step must not span that wait.
+    app.handle_server_event(
+        crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
+        &mut remote,
+    );
+    app.handle_server_event(
+        crate::protocol::ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("saving response"),
+        },
+        &mut remote,
+    );
     app.handle_server_event(
         crate::protocol::ServerEvent::KvCacheRequest {
             system_static_hash: 1,
@@ -141,6 +175,12 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
         &mut remote,
     );
 
+    assert!(!app.stream_message_ended);
+    assert!(app.status_detail.is_none());
+    assert!(matches!(
+        app.status,
+        ProcessingStatus::Connecting(crate::message::ConnectionPhase::WaitingForResponse)
+    ));
     assert!(!app.streaming.streaming_tps_collect_output);
 
     app.handle_server_event(
@@ -154,6 +194,10 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 120,
             output: 15,
@@ -201,8 +245,10 @@ fn test_remote_done_flushes_paced_backlog_immediately() {
     app.current_message_id = Some(42);
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
-    let response = "paced text";
-    let ops = app.stream_buffer.push_text(response);
+    // A slow runtime startup can bank a full reveal step (48 characters).
+    // Keep more than one frame queued regardless of the scheduler.
+    let response = "paced text".repeat(10);
+    let ops = app.stream_buffer.push_text(&response);
     app.apply_stream_ops(ops);
     assert!(!app.stream_buffer.is_empty());
 
@@ -212,7 +258,10 @@ fn test_remote_done_flushes_paced_backlog_immediately() {
     );
     app.handle_server_event(crate::protocol::ServerEvent::Done { id: 42 }, &mut remote);
 
-    assert!(app.stream_buffer.is_empty(), "Done should flush remaining backlog immediately");
+    assert!(
+        app.stream_buffer.is_empty(),
+        "Done should flush remaining backlog immediately"
+    );
     assert!(!app.is_processing);
     assert_eq!(app.deferred_stream_done_id, None);
     assert!(
@@ -335,6 +384,10 @@ fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_runn
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 20,
@@ -367,6 +420,10 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 10,
@@ -381,6 +438,10 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -391,6 +452,10 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -415,16 +480,47 @@ fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
     app.status = ProcessingStatus::Streaming;
     use crate::protocol::ServerEvent as E;
     for event in [
-        E::ToolStart { id: "t1".into(), name: "bg".into() },
-        E::ConnectionPhase { phase: "streaming".into() },
-        E::ToolInput { id: Some("t1".into()), delta: r#"{"action":"wait","intent":"wait deploy"}"#.into() },
-        E::MessageEnd { stop_reason: Some("tool_use".into()) },
-        E::StatusDetail { detail: crate::protocol::turn_step_detail("waiting for provider to close stream") },
-        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None },
-        E::StatusDetail { detail: crate::protocol::turn_step_detail("saving response, preparing tools") },
-        E::ToolExec { id: "t1".into(), name: "bg".into() },
+        E::ToolStart {
+            id: "t1".into(),
+            name: "bg".into(),
+        },
+        E::ConnectionPhase {
+            phase: "streaming".into(),
+        },
+        E::ToolInput {
+            id: Some("t1".into()),
+            delta: r#"{"action":"wait","intent":"wait deploy"}"#.into(),
+        },
+        E::MessageEnd {
+            stop_reason: Some("tool_use".into()),
+        },
+        E::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for provider to close stream"),
+        },
+        E::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            effective_budget: None,
+            input: 1,
+            output: 2,
+            cache_read_input: None,
+            cache_creation_input: None,
+            pricing: None,
+            cache_write_ttls: None,
+        },
+        E::StatusDetail {
+            detail: crate::protocol::turn_step_detail("saving response, preparing tools"),
+        },
+        E::ToolExec {
+            id: "t1".into(),
+            name: "bg".into(),
+        },
     ] {
         app.handle_server_event(event, &mut remote);
     }
-    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)), "{:?}", app.status);
+    assert!(
+        matches!(app.status, ProcessingStatus::RunningTool(_)),
+        "{:?}",
+        app.status
+    );
 }

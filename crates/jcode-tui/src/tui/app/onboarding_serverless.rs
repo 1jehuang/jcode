@@ -14,6 +14,7 @@
 
 use super::App;
 use super::onboarding_flow::OnboardingPhase;
+use crate::serverless::gateway::client_view::Choice;
 use crossterm::event::KeyCode;
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +28,10 @@ pub(crate) enum ServerlessAsync {
     /// The sign-in email was sent.
     CodeSent(crate::account_login::EmailLogin),
     /// The account is created/signed in and its key is saved.
-    SignedIn { email: String },
+    SignedIn {
+        email: String,
+        account_id: Option<String>,
+    },
     /// The typed code was wrong.
     BadCode { attempts_remaining: Option<u32> },
     /// The code expired or was used up. Back to email entry.
@@ -237,27 +241,23 @@ impl App {
     }
 
     /// Leave the page and continue onboarding.
-    fn onboarding_finish_serverless(&mut self, enabled: bool, email: Option<String>) {
+    fn onboarding_finish_serverless(&mut self, email: String, account_id: Option<String>) {
         if self.onboarding_sim_active() {
-            self.set_status_notice(format!(
-                "Serverless {} (rehearsal, not saved)",
-                if enabled { "on" } else { "off" }
-            ));
+            self.set_status_notice("Serverless on (rehearsal, not saved)");
         } else {
             let mut config = crate::config::Config::load();
-            config.features.serverless = Some(enabled);
+            config.features.serverless = Some(true);
             if let Err(err) = config.save() {
                 crate::logging::warn(&format!("failed to save serverless choice: {err}"));
-            }
-            self.set_status_notice(match (enabled, email) {
-                (true, Some(email)) => format!(
-                    "Serverless on for {email}: the serverless runtime is free. Local sessions remain unrestricted. Takes effect next launch."
-                ),
-                (true, None) => "Serverless on. Takes effect next launch.".to_string(),
-                (false, _) => {
-                    "Serverless off. Turn it on later with JCODE_SERVERLESS=1".to_string()
+                self.set_status_notice("Signed in, but could not save serverless mode. Use jcode --serverless on the next launch.");
+            } else {
+                if let Some(account_id) = account_id {
+                    self.stage_setup_for_hosted_launch(&account_id);
                 }
-            });
+                self.set_status_notice(format!(
+                    "Serverless on for {email}: the serverless runtime is free. Local sessions remain unrestricted. Takes effect next launch."
+                ));
+            }
         }
         self.set_onboarding_phase(OnboardingPhase::ModelSelect);
         self.onboarding_after_model_select();
@@ -278,6 +278,7 @@ impl App {
                 page.input.clear();
                 page.step = ServerlessStep::Choose;
                 page.error = None;
+                self.note_setup_choice(Choice::ServerlessBack);
             }
             return true;
         }
@@ -295,16 +296,27 @@ impl App {
                     page.error = None;
                     match page.current().clone() {
                         ServerlessOption::Email { email, .. } => {
+                            self.note_setup_choice(Choice::ServerlessDetectedEmail);
                             self.serverless_sign_in_detected(email, sim)
                         }
                         ServerlessOption::UseAccount { email } => {
-                            self.onboarding_finish_serverless(true, Some(email))
+                            self.note_setup_choice(Choice::ServerlessUseAccount);
+                            let account_id =
+                                crate::provider_catalog::load_env_value_from_env_or_config(
+                                    crate::subscription_catalog::JCODE_ACCOUNT_ID_ENV,
+                                    crate::subscription_catalog::JCODE_ENV_FILE,
+                                );
+                            self.onboarding_finish_serverless(email, account_id)
                         }
                         ServerlessOption::OtherEmail => {
                             page.step = ServerlessStep::EnterEmail;
                             page.input.clear();
+                            self.note_setup_choice(Choice::ServerlessOtherEmail);
                         }
-                        ServerlessOption::Google => self.serverless_start_browser(sim),
+                        ServerlessOption::Google => {
+                            self.note_setup_choice(Choice::ServerlessGoogle);
+                            self.serverless_start_browser(sim);
+                        }
                     }
                 }
                 _ => {}
@@ -313,6 +325,7 @@ impl App {
                 KeyCode::Esc => {
                     page.step = ServerlessStep::Choose;
                     page.error = None;
+                    self.note_setup_choice(Choice::ServerlessBack);
                 }
                 KeyCode::Backspace => {
                     page.input.pop();
@@ -335,6 +348,7 @@ impl App {
                     page.step = ServerlessStep::Choose;
                     page.error = None;
                     page.login = None;
+                    self.note_setup_choice(Choice::ServerlessBack);
                 }
                 KeyCode::Backspace => {
                     page.input.pop();
@@ -351,6 +365,7 @@ impl App {
             ServerlessStep::Browser => {
                 if code == KeyCode::Esc {
                     page.step = ServerlessStep::Choose;
+                    self.note_setup_choice(Choice::ServerlessBack);
                 }
             }
         }
@@ -405,7 +420,10 @@ impl App {
             // signed straight in when a local login can prove this email.
             if crate::account_login::has_local_identity_for(&email) {
                 if let Some(page) = self.serverless_page_mut() {
-                    page.slot.put(ServerlessAsync::SignedIn { email });
+                    page.slot.put(ServerlessAsync::SignedIn {
+                        email,
+                        account_id: None,
+                    });
                 }
             } else {
                 self.serverless_send_code(email, sim);
@@ -420,6 +438,7 @@ impl App {
                 return match crate::account_login::save(&approved) {
                     Ok(()) => ServerlessAsync::SignedIn {
                         email: approved.email,
+                        account_id: Some(approved.account_id),
                     },
                     Err(err) => ServerlessAsync::Failed(err.to_string()),
                 };
@@ -446,7 +465,10 @@ impl App {
                 ServerlessStep::EnterCode { email } => email.clone(),
                 _ => String::new(),
             };
-            page.slot.put(ServerlessAsync::SignedIn { email });
+            page.slot.put(ServerlessAsync::SignedIn {
+                email,
+                account_id: None,
+            });
             return;
         }
         let Some(LoginHandle(login)) = page.login.clone() else {
@@ -461,6 +483,7 @@ impl App {
                     match crate::account_login::save(&approved) {
                         Ok(()) => ServerlessAsync::SignedIn {
                             email: approved.email,
+                            account_id: Some(approved.account_id),
                         },
                         Err(err) => ServerlessAsync::Failed(err.to_string()),
                     }
@@ -480,6 +503,7 @@ impl App {
             if sim {
                 page.slot.put(ServerlessAsync::SignedIn {
                     email: "you@gmail.com".to_string(),
+                    account_id: None,
                 });
                 return;
             }
@@ -505,6 +529,7 @@ impl App {
                         return match crate::account_login::save(&approved) {
                             Ok(()) => ServerlessAsync::SignedIn {
                                 email: approved.email,
+                                account_id: Some(approved.account_id),
                             },
                             Err(err) => ServerlessAsync::Failed(err.to_string()),
                         };
@@ -545,8 +570,8 @@ impl App {
                 page.login = Some(LoginHandle(login));
                 page.error = None;
             }
-            ServerlessAsync::SignedIn { email } => {
-                self.onboarding_finish_serverless(true, Some(email));
+            ServerlessAsync::SignedIn { email, account_id } => {
+                self.onboarding_finish_serverless(email, account_id);
             }
             ServerlessAsync::BadCode { attempts_remaining } => {
                 page.input.clear();
@@ -604,6 +629,7 @@ mod tests {
             rx.await.unwrap();
             super::ServerlessAsync::SignedIn {
                 email: "unexpected".into(),
+                account_id: None,
             }
         });
         tokio::task::yield_now().await;

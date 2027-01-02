@@ -15,6 +15,7 @@ mod menubar;
 mod provider_setup;
 mod report_info;
 mod restart;
+mod run_interrupt;
 mod run_prompt;
 
 pub(crate) use super::auth_test::run_post_login_validation;
@@ -1810,6 +1811,7 @@ struct RunCommandReport {
     model: String,
     text: String,
     usage: crate::agent::TokenUsage,
+    run_usage: Option<RunUsage>,
 }
 
 #[derive(Debug, Default)]
@@ -1822,7 +1824,6 @@ struct NdjsonRunState {
     status_detail: Option<String>,
     requested_service_tier: Option<String>,
     served_service_tier: Option<String>,
-    usage: crate::agent::TokenUsage,
 }
 
 impl NdjsonRunState {
@@ -2373,7 +2374,20 @@ pub async fn run_single_message_command(
         return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
-    run_single_message_with_agent(&mut agent, provider, prompt.into(), emit_json, emit_ndjson).await
+    let hosted = run_interrupt::hosted_context(&agent, provider.name());
+    let run =
+        run_single_message_with_agent(&mut agent, provider, prompt.into(), emit_json, emit_ndjson);
+    let Some((session, shutdown)) = hosted else {
+        return run.await;
+    };
+    match run_interrupt::until_stop(&session, shutdown, run, tokio::signal::ctrl_c).await {
+        run_interrupt::Exit::Finished(result) => result,
+        run_interrupt::Exit::Interrupted { accepted } => {
+            // Dropping the run future bypassed its normal close path.
+            agent.mark_closed();
+            run_interrupt::exit(&session, emit_ndjson, accepted)
+        }
+    }
 }
 
 /// Provider id for `jcode run --json`/`--ndjson` output.
@@ -2413,6 +2427,7 @@ async fn run_single_message_with_agent(
     let result: Result<()> = async {
         let _runtime_activity = crate::runtime_activity::global().try_enter()?;
         if emit_json {
+            let run_start = agent.message_count();
             let text = run_single_message_command_capture_with_auto_poke(agent, prompt).await?;
             let report = RunCommandReport {
                 session_id: agent.session_id().to_string(),
@@ -2423,6 +2438,7 @@ async fn run_single_message_with_agent(
                 model: provider.model(),
                 text,
                 usage: agent.last_usage().clone(),
+                run_usage: RunUsage::collect(agent, provider.as_ref(), run_start),
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if emit_ndjson {
@@ -2835,6 +2851,7 @@ async fn run_single_message_command_ndjson(
     mut prompt: RunPrompt,
 ) -> Result<()> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let run_start = agent.message_count();
     let session_id = agent.session_id().to_string();
     let provider_name =
         run_report_provider_name(provider.as_ref(), agent.session_provider_key().as_deref());
@@ -3079,28 +3096,15 @@ async fn run_single_message_command_ndjson(
 
     match result {
         Ok(()) => {
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({
-                    "type": "done",
-                    "session_id": session_id,
-                    "provider": provider_name,
-                    "model": provider.model(),
-                    "text": state.text,
-                    "usage": state.usage,
-                    "upstream_provider": state.upstream_provider,
-                    "connection_type": state.connection_type,
-                    "connection_phase": state.connection_phase,
-                    "status_detail": state.status_detail,
-                    "requested_service_tier": state.requested_service_tier,
-                    "reported_service_tier": state.served_service_tier,
-                    "service_tier_report_status": state.service_tier_report_status(),
-                    // Retained for compatibility; this is provider-reported
-                    // metadata, not independently verified serving evidence.
-                    "served_service_tier": state.served_service_tier,
-                }),
-            )?;
-            Ok(())
+            let report = RunCommandReport {
+                session_id,
+                provider: provider_name,
+                model: provider.model(),
+                text: std::mem::take(&mut state.text),
+                usage: agent.last_usage().clone(),
+                run_usage: RunUsage::collect(agent, provider.as_ref(), run_start),
+            };
+            state.write_done(&mut stdout, &report)
         }
         Err(err) => {
             write_json_line(

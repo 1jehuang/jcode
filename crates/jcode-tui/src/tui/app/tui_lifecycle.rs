@@ -113,14 +113,7 @@ impl App {
                 content,
             );
         } else {
-            self.push_display_message(DisplayMessage {
-                role: "system".to_string(),
-                content,
-                tool_calls: Vec::new(),
-                duration_secs: None,
-                title: Some("Connection".to_string()),
-                tool_data: None,
-            });
+            self.push_display_message(DisplayMessage::system(content).with_title("Connection"));
         }
         true
     }
@@ -359,6 +352,7 @@ impl App {
             timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
+            hosted_failover_source: None,
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
@@ -403,6 +397,7 @@ impl App {
             cloud_recovery_auto_pending: false,
             cloud_recovery_auto_attempted: Default::default(),
             pasted_contents: Vec::new(),
+            pending_clipboard_pastes: Vec::new(),
             pending_images: Vec::new(),
             detached_images: Default::default(),
             prompt_history_backfill: (None, 0),
@@ -446,6 +441,7 @@ impl App {
             remote_startup_phase: None,
             remote_startup_phase_started: None,
             experience: Default::default(),
+            observation: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -515,6 +511,7 @@ impl App {
             autoreview_enabled,
             autojudge_enabled,
             improve_mode,
+            pending_improve_mode_session: None,
             last_injected_memory_signature: None,
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
@@ -631,6 +628,8 @@ impl App {
             scroll_bookmark: None,
             typing_scroll_lock: false,
             stashed_input: None,
+            hosted_drafts: Vec::new(),
+            reload_input_unclassified: false,
             input_undo_stack: Vec::new(),
             input_typing_undo: None,
             history_draft: None,
@@ -903,6 +902,7 @@ impl App {
             timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
+            hosted_failover_source: None,
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
@@ -947,6 +947,7 @@ impl App {
             cloud_recovery_auto_pending: false,
             cloud_recovery_auto_attempted: Default::default(),
             pasted_contents: Vec::new(),
+            pending_clipboard_pastes: Vec::new(),
             pending_images: Vec::new(),
             detached_images: Default::default(),
             prompt_history_backfill: (None, 0),
@@ -990,6 +991,7 @@ impl App {
             remote_startup_phase: None,
             remote_startup_phase_started: None,
             experience: Default::default(),
+            observation: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -1059,6 +1061,7 @@ impl App {
             autoreview_enabled,
             autojudge_enabled,
             improve_mode,
+            pending_improve_mode_session: None,
             last_injected_memory_signature: None,
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
@@ -1175,6 +1178,8 @@ impl App {
             scroll_bookmark: None,
             typing_scroll_lock: false,
             stashed_input: None,
+            hosted_drafts: Vec::new(),
+            reload_input_unclassified: false,
             input_undo_stack: Vec::new(),
             input_typing_undo: None,
             history_draft: None,

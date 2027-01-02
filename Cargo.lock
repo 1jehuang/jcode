@@ -68,7 +68,7 @@ dependencies = [
 [[package]]
 name = "agentgrep"
 version = "0.2.0"
-source = "git+https://github.com/1jehuang/agentgrep.git?rev=ff7ba82913f4c3a1d69062767d7661de7de80e4b#ff7ba82913f4c3a1d69062767d7661de7de80e4b"
+source = "git+https://github.com/1jehuang/agentgrep.git?rev=5148afeadb03b2642e2e86861b0450c32df801b7#5148afeadb03b2642e2e86861b0450c32df801b7"
 dependencies = [
  "clap",
  "globset",
@@ -1817,6 +1817,7 @@ checksum = "829d955a0bb380ef178a640b91779e3987da38c9aea133b20614cfed8cdea9c6"
 dependencies = [
  "bitflags 2.10.0",
  "crossterm_winapi",
+ "futures-core",
  "mio",
  "parking_lot",
  "rustix 0.38.44",
@@ -2757,6 +2758,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
+name = "form-mermaid"
+version = "0.1.0"
+dependencies = [
+ "roxmltree 0.21.2",
+]
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3681,7 +3689,7 @@ checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
 
 [[package]]
 name = "jcode"
-version = "1.10.1"
+version = "1.12.3"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3785,6 +3793,7 @@ dependencies = [
  "jcode-core",
  "jcode-docs-data",
  "jcode-env",
+ "jcode-form-wire",
  "jcode-harness-api",
  "jcode-import-core",
  "jcode-message-types",
@@ -3808,9 +3817,11 @@ dependencies = [
  "jcode-tool-types",
  "jcode-update-core",
  "libc",
+ "rand 0.10.1",
  "rand 0.9.3",
  "regex",
  "reqwest 0.12.28",
+ "russh",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4052,8 +4063,10 @@ dependencies = [
  "chrono",
  "jcode-env",
  "jcode-sys",
+ "jcode-tool-types",
  "libc",
  "rand 0.9.3",
+ "serde_json",
  "unicode-properties",
  "unicode-segmentation",
 ]
@@ -4096,6 +4109,10 @@ dependencies = [
  "dirs",
  "tokio",
 ]
+
+[[package]]
+name = "jcode-form-wire"
+version = "0.1.0"
 
 [[package]]
 name = "jcode-fuzzy"
@@ -4232,11 +4249,11 @@ dependencies = [
  "chrono",
  "jcode-storage",
  "rayon",
- "resvg 0.46.0",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",
- "usvg 0.46.0",
+ "usvg",
 ]
 
 [[package]]
@@ -4551,6 +4568,7 @@ dependencies = [
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
+ "pulldown-cmark",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -4654,6 +4672,7 @@ dependencies = [
  "jcode-applet-types",
  "jcode-env",
  "jcode-harness-api",
+ "jcode-harness-api-server",
  "jcode-logging",
  "jcode-provider-metadata",
  "jcode-sys",
@@ -4669,6 +4688,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "tokio",
+ "tokio-util",
  "ureq",
  "url",
  "uuid",
@@ -4691,14 +4711,19 @@ name = "jcode-serverless"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "jcode-build-meta",
  "jcode-env",
+ "jcode-form-wire",
+ "jcode-harness-api",
+ "jcode-message-types",
  "jcode-protocol",
  "jcode-provider-core",
  "jcode-provider-metadata",
  "jcode-tool-types",
+ "percent-encoding",
  "reqwest 0.12.28",
  "rustix 1.1.3",
  "semver",
@@ -4719,6 +4744,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crossterm 0.28.1",
+ "futures-core",
  "jcode-env",
  "jcode-provider-metadata",
  "jcode-serverless",
@@ -4726,6 +4752,7 @@ dependencies = [
  "semver",
  "serde_json",
  "unicode-width 0.2.0",
+ "ureq",
 ]
 
 [[package]]
@@ -4794,6 +4821,7 @@ name = "jcode-sys"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustversion",
  "tempfile",
  "windows-sys 0.59.0",
 ]
@@ -5006,6 +5034,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "two-face",
+ "unicode-segmentation",
  "unicode-width 0.2.0",
  "wait-timeout",
 ]
@@ -5017,17 +5046,19 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "crossterm 0.29.0",
+ "form-mermaid",
  "image",
  "jcode-env",
  "jcode-plan",
+ "jcode-tui-style",
  "jcode-tui-workspace",
- "mermaid-rs-renderer",
  "ratatui 0.30.0",
  "ratatui-image",
- "resvg 0.46.0",
+ "resvg",
  "serde",
  "serde_json",
- "usvg 0.46.0",
+ "tempfile",
+ "usvg",
 ]
 
 [[package]]
@@ -5269,16 +5300,6 @@ dependencies = [
  "futures-util",
  "once_cell",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "json5"
-version = "1.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "733a844dbd6fef128e98cb4487b887cb55454d92cd9994b1bafe004fabbe670c"
-dependencies = [
- "serde",
- "ucd-trie",
 ]
 
 [[package]]
@@ -5735,25 +5756,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "mermaid-rs-renderer"
-version = "0.3.1"
-source = "git+https://github.com/1jehuang/mermaid-rs-renderer.git?tag=v0.3.1#2f993bd79a55235eb59a34d807852276ba25bea7"
-dependencies = [
- "anyhow",
- "clap",
- "fontdb",
- "json5",
- "once_cell",
- "regex",
- "resvg 0.47.0",
- "serde",
- "serde_json",
- "thiserror 2.0.19",
- "ttf-parser",
- "usvg 0.47.0",
 ]
 
 [[package]]
@@ -7760,25 +7762,8 @@ dependencies = [
  "pico-args",
  "rgb",
  "svgtypes",
- "tiny-skia 0.11.4",
- "usvg 0.46.0",
- "zune-jpeg 0.5.11",
-]
-
-[[package]]
-name = "resvg"
-version = "0.47.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9be183ad6a216aa96f33e4c8033b0988b8b3ea6fd2359d19af5bac4643fd8e81"
-dependencies = [
- "gif",
- "image-webp",
- "log",
- "pico-args",
- "rgb",
- "svgtypes",
- "tiny-skia 0.12.0",
- "usvg 0.47.0",
+ "tiny-skia",
+ "usvg",
  "zune-jpeg 0.5.11",
 ]
 
@@ -7823,27 +7808,27 @@ checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "roxmltree"
-version = "0.21.1"
+version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "rquickjs"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
 dependencies = [
  "rquickjs-core",
 ]
 
 [[package]]
 name = "rquickjs-core"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6657979a24d543e5fc66f32cef2f47ca82ce8eb55cec5f7d59a12b7b570bbf24"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
 dependencies = [
  "async-lock",
  "hashbrown 0.17.1",
@@ -7853,9 +7838,9 @@ dependencies = [
 
 [[package]]
 name = "rquickjs-sys"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
  "cc",
 ]
@@ -9203,22 +9188,7 @@ dependencies = [
  "cfg-if",
  "log",
  "png 0.17.16",
- "tiny-skia-path 0.11.4",
-]
-
-[[package]]
-name = "tiny-skia"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
-dependencies = [
- "arrayref",
- "arrayvec",
- "bytemuck",
- "cfg-if",
- "log",
- "png 0.18.1",
- "tiny-skia-path 0.12.0",
+ "tiny-skia-path",
 ]
 
 [[package]]
@@ -9226,17 +9196,6 @@ name = "tiny-skia-path"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
-dependencies = [
- "arrayref",
- "bytemuck",
- "strict-num",
-]
-
-[[package]]
-name = "tiny-skia-path"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -10035,6 +9994,7 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "ureq-proto",
@@ -10086,41 +10046,13 @@ dependencies = [
  "kurbo",
  "log",
  "pico-args",
- "roxmltree 0.21.1",
+ "roxmltree 0.21.2",
  "rustybuzz",
  "simplecss",
  "siphasher",
  "strict-num",
  "svgtypes",
- "tiny-skia-path 0.11.4",
- "unicode-bidi",
- "unicode-script",
- "unicode-vo",
- "xmlwriter",
-]
-
-[[package]]
-name = "usvg"
-version = "0.47.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d46cf96c5f498d36b7a9693bc6a7075c0bb9303189d61b2249b0dc3d309c07de"
-dependencies = [
- "base64 0.22.1",
- "data-url",
- "flate2",
- "fontdb",
- "imagesize",
- "kurbo",
- "log",
- "pico-args",
- "roxmltree 0.21.1",
- "rustybuzz",
- "simplecss",
- "siphasher",
- "strict-num",
- "svgtypes",
- "tiny-skia-path 0.12.0",
- "ttf-parser",
+ "tiny-skia-path",
  "unicode-bidi",
  "unicode-script",
  "unicode-vo",
@@ -11190,9 +11122,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -11225,9 +11157,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -11410,9 +11342,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.0"
+version = "5.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1d34c27cc6cdd1f458427519dd6b8612f7b7e3f7b9a0b2355d041dda9869147"
+checksum = "89693053b5268f840c5acca0a1308d41ada7e0ff3cfe51b32848f94543dc2a7a"
 dependencies = [
  "endi",
  "enumflags2",
@@ -11438,9 +11370,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "dce5c3075f91f12275475657f548c88e9eae55d43a9ea00de470c17b9b8a847b"
 dependencies = [
  "proc-macro2",
  "quote",

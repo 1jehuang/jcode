@@ -13,7 +13,6 @@ use anyhow::Result;
 use crossterm::event::{Event, KeyEventKind};
 use ratatui::DefaultTerminal;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 
 const BACKGROUND_PROGRESS_NOTICE_MIN_INTERVAL: Duration = Duration::from_millis(400);
@@ -23,7 +22,7 @@ pub(super) async fn process_turn_with_input(
     app: &mut App,
     terminal: &mut DefaultTerminal,
     event_stream: &mut EventStream,
-    bus_receiver: &mut Receiver<BusEvent>,
+    bus_receiver: &mut crate::bus::BusReceiver,
 ) {
     match app
         .run_turn_interactive(terminal, event_stream, Some(bus_receiver))

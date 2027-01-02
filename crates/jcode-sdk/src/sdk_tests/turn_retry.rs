@@ -76,6 +76,31 @@ fn deterministic_failures_are_never_retried() {
 }
 
 #[test]
+fn temporary_model_access_check_is_retryable_without_overriding_stops() {
+    let check = "Unable to verify model access right now. Please retry.";
+    let failure = format!("OpenAI API error 403 Forbidden: {check}");
+    assert_eq!(classify_failure(check, None), FailureKind::Transient);
+    assert_eq!(classify_failure(&failure, None), FailureKind::Transient);
+    for message in [
+        format!("hosted turn not replayable: {failure}"),
+        format!("[jcode-provider-failover]{failure}"),
+        format!("401 Unauthorized: {check}"),
+        format!("Interrupted by user: {failure}"),
+        "403 Forbidden: model access denied. Please try again.".into(),
+    ] {
+        assert_eq!(
+            classify_failure(&message, None),
+            FailureKind::Permanent,
+            "{message}"
+        );
+    }
+    assert!(matches!(
+        classify_failure(&format!("HTTP 429: {check}"), None),
+        FailureKind::RateLimited { .. }
+    ));
+}
+
+#[test]
 fn credential_markers_win_over_transient_ones() {
     assert_eq!(
         classify_failure("401 Unauthorized, then connection closed", None),
@@ -204,6 +229,22 @@ fn cancellation_and_other_clients_drop_a_pending_retry() {
         session_id: "s".into(),
     };
     assert_eq!(retry.observe(&accepted, now), RetryDecision::Cancelled);
+    assert!(!retry.take_due(now + Duration::from_secs(60)));
+}
+
+#[test]
+fn peer_prompt_supersedes_a_failed_turn_without_a_local_ack() {
+    let now = Instant::now();
+    let mut retry = TurnRetry::default();
+    assert!(scheduled(&retry.observe(&error("timed out"), now)).is_some());
+    retry.observe(&done(), now);
+    let peer = ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "a new question".into(),
+    };
+    assert_eq!(retry.observe(&peer, now), RetryDecision::Cancelled);
+    assert_eq!(retry.attempts(), 0);
+    retry.observe(&done(), now);
     assert!(!retry.take_due(now + Duration::from_secs(60)));
 }
 

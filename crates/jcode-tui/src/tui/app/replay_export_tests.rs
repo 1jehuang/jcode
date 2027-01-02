@@ -117,7 +117,7 @@ async fn replay_has_no_live_startup_widgets_or_todo_completion_actions() {
     let mut remote = crate::tui::backend::ReplayRemoteState::default();
     let mut turn = 0;
     let timeline = vec![
-        TimelineEvent { t:0, kind:TimelineEventKind::Thinking { duration:1 } },
+        TimelineEvent { t:0, kind:TimelineEventKind::Thinking { duration:1, usage_unavailable: false } },
         TimelineEvent { t:1, kind:TimelineEventKind::ToolDone { name:"todo".into(),
             output:json!([{"id":"finished", "content":"Recorded completed work", "status":"completed", "priority":"high"}]).to_string(), is_error:false } },
         TimelineEvent { t:2, kind:TimelineEventKind::Done },

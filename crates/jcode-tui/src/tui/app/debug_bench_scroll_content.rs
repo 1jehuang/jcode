@@ -23,19 +23,15 @@ impl App {
     C --> E[Merge]
     D --> E
     E --> F[End]"#,
-            r#"sequenceDiagram
-    participant U as User
-    participant A as App
-    participant S as Service
-    U->>A: Scroll request
-    A->>S: Render diagram
-    S-->>A: PNG
-    A-->>U: Draw frame"#,
-            r#"stateDiagram-v2
-    [*] --> Idle
-    Idle --> Scrolling: input
-    Scrolling --> Rendering: diagram
-    Rendering --> Idle: frame drawn"#,
+            r#"flowchart LR
+    U(User) -->|Scroll request| A[App]
+    A -->|Render diagram| S[Service]
+    S -.->|PNG| A
+    A -.->|Draw frame| U"#,
+            r#"graph TB
+    Idle -->|input| Scrolling
+    Scrolling -->|diagram| Rendering
+    Rendering -->|frame drawn| Idle"#,
         ];
 
         for idx in 0..diagrams {

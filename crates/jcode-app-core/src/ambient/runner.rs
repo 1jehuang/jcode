@@ -431,8 +431,7 @@ impl AmbientRunnerHandle {
                             .unwrap_or_else(|| "Scheduled task".to_string()),
                     ),
                 );
-                child.replace_messages(parent.messages.clone());
-                child.compaction = parent.compaction.clone();
+                child.inherit_history(&parent);
                 child.inherit_provider_route(&parent);
                 child.model = parent
                     .effective_agent_model("ambient", crate::config::Config::load().ambient.model)

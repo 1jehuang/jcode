@@ -1,5 +1,34 @@
 use super::*;
 
+// The legacy event structs require numeric counters. When the client only
+// saw a remote agent's last response, omit the entire group on the wire so
+// readers cannot reconstruct a false aggregate from the native buckets.
+fn send_end_payload(mut payload: Value, include_tokens: bool, mode: DeliveryMode) {
+    if !include_tokens && let Some(fields) = payload.as_object_mut() {
+        for key in [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "total_tokens",
+        ] {
+            fields.remove(key);
+        }
+    }
+    let _ = send_payload(payload, mode);
+}
+
+pub(super) fn emit_turn_end_event(event: TurnEndEvent, include_tokens: bool, mode: DeliveryMode) {
+    logging::debug(&format!(
+        "emitting telemetry turn_end turn_index={} reason={}",
+        event.turn_index, event.turn_end_reason
+    ));
+    match serde_json::to_value(&event) {
+        Ok(payload) => send_end_payload(payload, include_tokens, mode),
+        Err(err) => logging::error(&format!("failed to serialize telemetry turn_end: {err}")),
+    }
+}
+
 pub(super) fn emit_lifecycle_event(
     event_name: &'static str,
     provider_end: &str,
@@ -250,7 +279,7 @@ pub(super) fn emit_lifecycle_event(
         output_tokens: state.output_tokens,
         cache_read_input_tokens: state.cache_read_input_tokens,
         cache_creation_input_tokens: state.cache_creation_input_tokens,
-        total_tokens: state.total_tokens,
+        total_tokens: state.total_tokens.unwrap_or(0),
         feature_memory_used: state.feature_memory_used,
         feature_swarm_used: state.feature_swarm_used,
         feature_web_used: state.feature_web_used,
@@ -357,7 +386,7 @@ pub(super) fn emit_lifecycle_event(
         errors,
     };
     if let Ok(payload) = serde_json::to_value(&event) {
-        let _ = send_payload(payload, delivery);
+        send_end_payload(payload, state.total_tokens.is_some(), delivery);
     }
     if let Ok(payload) = serde_json::to_value(&todo_event) {
         let _ = send_payload(payload, delivery);

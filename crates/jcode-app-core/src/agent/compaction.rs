@@ -5,7 +5,7 @@ impl Agent {
     pub(crate) async fn gateway_continuation_history(&mut self) -> Vec<Message> {
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
-        manager.messages_for_api_with(self.session.provider_messages())
+        manager.messages_for_continuation_with(self.session.provider_messages())
     }
 
     /// Flush an idle session before optional process replacement. Never abandon
@@ -38,11 +38,19 @@ impl Agent {
     }
 
     pub fn poll_compaction_completion_event(&mut self) -> Option<CompactionEvent> {
-        let provider_messages = self.session.messages_for_provider();
         let compaction = self.registry.compaction();
         let event = match compaction.try_write() {
             Ok(mut manager) => {
-                let event = manager.poll_compaction_event_with(&provider_messages);
+                // Idle checkpoints and global completion notifications visit
+                // unrelated agents. Keep their provider caches cold unless
+                // applying a task or clamping an offset after a rewind.
+                let event = if manager.is_compacting()
+                    || manager.compacted_count() > self.session.messages.len()
+                {
+                    manager.poll_compaction_event_with(self.session.provider_messages())
+                } else {
+                    manager.take_compaction_event()
+                };
                 if event.is_some() {
                     self.sync_session_compaction_state_from_manager(&manager);
                 }
@@ -428,44 +436,21 @@ impl Agent {
         true
     }
 
-    pub(super) fn effective_context_tokens_from_usage(
-        &self,
-        input_tokens: u64,
-        cache_read_input_tokens: Option<u64>,
-        cache_creation_input_tokens: Option<u64>,
-    ) -> u64 {
-        // Shared heuristic (jcode-compaction-core): keeps the compaction
-        // manager's observed-token feed consistent with the client-side
-        // context display.
-        crate::compaction::effective_context_tokens_from_usage(
-            self.provider.name(),
-            input_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        )
-    }
-
-    pub(super) fn update_compaction_usage_from_stream(
-        &mut self,
-        input_tokens: u64,
-        cache_read_input_tokens: Option<u64>,
-        cache_creation_input_tokens: Option<u64>,
-    ) {
-        if input_tokens == 0
-            || (!self.provider.uses_jcode_compaction() && self.provider.name() != "serverless")
-        {
-            return;
-        }
-        let observed = self.effective_context_tokens_from_usage(
-            input_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        );
+    /// The caller resolves the context with the same transport convention
+    /// used by token reports, before the active route can change.
+    pub(super) async fn update_compaction_usage_from_stream(&self, observed: Option<u64>) {
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
+        let mut manager = compaction.write().await;
+        if let Some(observed) = observed
+            && (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+        {
             manager.update_observed_input_tokens(observed);
-            manager.push_token_snapshot(observed);
-        };
+            if observed > 0 {
+                manager.push_token_snapshot(observed);
+            }
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Push an embedding snapshot for the semantic compaction mode.

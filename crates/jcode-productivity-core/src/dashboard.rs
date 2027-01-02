@@ -4,7 +4,7 @@
 //! "wrapped"-style poster, then rendered to a PNG via resvg/usvg/tiny-skia using
 //! the system font database.
 
-use crate::markdown::human;
+use crate::markdown::{human, token_label, token_value};
 use crate::model::ProductivityReport;
 use anyhow::{Context, Result};
 use std::sync::{Arc, LazyLock};
@@ -200,14 +200,21 @@ pub fn render_svg(r: &ProductivityReport) -> String {
     let card_w = (W - 2.0 * pad - gap * (cols as f32 - 1.0)) / cols as f32;
     let card_h = 118.0;
 
+    let token_card = |label: &str, n, complete| {
+        (
+            token_value(n, complete),
+            token_label(label, complete),
+            ACCENT3,
+        )
+    };
     let cards: Vec<(String, String, &str)> = vec![
         (human(r.total_sessions), "Sessions".into(), ACCENT),
         (human(r.user_prompts), "Prompts".into(), ACCENT),
         (human(r.total_tool_calls), "Tool calls".into(), ACCENT2),
         (human(r.code_edits), "Code edits".into(), ACCENT2),
-        (human(r.output_tokens), "Tokens out".into(), ACCENT3),
-        (human(r.input_tokens), "Tokens in".into(), ACCENT3),
-        (human(r.cache_read_tokens), "Cache reads".into(), ACCENT3),
+        token_card("Tokens out", r.output_tokens, r.token_usage_complete),
+        token_card("Tokens in", r.prompt_tokens, r.token_usage_complete),
+        token_card("Cache reads", r.cache_read_tokens, r.cache_reads_complete),
         (human(r.distinct_projects), "Projects".into(), ACCENT),
         (r.active_days.to_string(), "Active days".into(), ACCENT2),
         (

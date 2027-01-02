@@ -75,16 +75,10 @@ impl Agent {
     /// the request missed the KV cache.
     pub(super) fn finish_kv_cache_monitor_request(
         &mut self,
-        input: u64,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
+        usage: &super::messages::AttemptUsage,
     ) -> Option<ServerEvent> {
-        let reusable = crate::compaction::reusable_cache_tokens_from_usage(
-            self.provider.name(),
-            input,
-            cache_read,
-            cache_creation,
-        );
+        let [_, _, cache_read, _] = usage.counters();
+        let reusable = usage.reusable_tokens();
         let miss = self.kv_cache_monitor.finish_request(reusable, cache_read)?;
         let expected_refresh = matches!(
             miss.reason,

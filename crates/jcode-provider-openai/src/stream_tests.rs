@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn transport_controls_do_not_reinterpret_response_content() {
-    let mut saw_text = false;
+    let mut response_text = Default::default();
     let mut saw_thinking = false;
     let mut calls = HashMap::new();
     let mut completed = HashSet::new();
@@ -10,7 +10,7 @@ fn transport_controls_do_not_reinterpret_response_content() {
     let mut parse = |data: &str| {
         parse_openai_response_event(
             data,
-            &mut saw_text,
+            &mut response_text,
             &mut saw_thinking,
             &mut calls,
             &mut completed,
@@ -166,7 +166,7 @@ fn service_tier_metadata_is_provider_reported_and_precedes_completion() {
             let mut pending = VecDeque::new();
             let event = parse_openai_response_event(
                 &frame.to_string(),
-                &mut false,
+                &mut Default::default(),
                 &mut false,
                 &mut HashMap::new(),
                 &mut HashSet::new(),
@@ -198,7 +198,7 @@ fn service_tier_metadata_does_not_infer_missing_or_invalid_tiers() {
         assert!(
             parse_openai_response_event(
                 &frame.to_string(),
-                &mut false,
+                &mut Default::default(),
                 &mut false,
                 &mut HashMap::new(),
                 &mut HashSet::new(),
@@ -302,7 +302,7 @@ fn terminal_responses_emit_cache_write_only_usage_before_message_end() {
         let mut pending = VecDeque::new();
         let event = parse_openai_response_event(
             &frame.to_string(),
-            &mut false,
+            &mut Default::default(),
             &mut false,
             &mut HashMap::new(),
             &mut HashSet::new(),
@@ -368,6 +368,38 @@ fn terminal_details_beat_retry_hints_but_quoted_output_is_not_an_error() {
 }
 
 #[test]
+fn overload_code_stays_in_the_header_when_repeated_in_prose() {
+    let frame = serde_json::json!({"response":{"error":{
+        "type":"server_error", "code":"server_is_overloaded", "retry_after":3,
+        "message":"Upstream timeout [server_is_overloaded]"
+    }}});
+    let (message, hint) = extract_error_with_retry(&frame);
+    assert_eq!(
+        message,
+        "server_error (server_is_overloaded): Upstream timeout [server_is_overloaded]"
+    );
+    assert_eq!(hint, Some(3));
+
+    let conflict = serde_json::json!({"error":{
+        "type":"insufficient_quota", "code":"server_is_overloaded", "message":"insufficient_quota"
+    }});
+    assert_eq!(
+        extract_error_with_retry(&conflict).0,
+        "insufficient_quota (server_is_overloaded): insufficient_quota"
+    );
+
+    for kind in ["", "  ", "error"] {
+        let frame = serde_json::json!({"error":{
+            "type":kind, "code":"server_is_overloaded", "message":"upstream connection reset"
+        }});
+        assert_eq!(
+            extract_error_with_retry(&frame).0,
+            "server_is_overloaded: upstream connection reset"
+        );
+    }
+}
+
+#[test]
 fn structured_stream_read_error_is_extracted_and_classified_as_transient() {
     let error = serde_json::json!({
         "type": "upstream_error",
@@ -397,7 +429,7 @@ fn tool_call_examples_stay_literal_in_text_events() {
         let mut completed = HashSet::new();
         let event = parse_openai_response_event(
             &serde_json::json!({"type":"response.output_text.delta", "delta":text}).to_string(),
-            &mut false,
+            &mut Default::default(),
             &mut false,
             &mut calls,
             &mut completed,
@@ -412,7 +444,7 @@ fn tool_call_examples_stay_literal_in_text_events() {
 
 #[test]
 fn parse_openai_response_event_ignores_malformed_json_chunks() {
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -420,7 +452,7 @@ fn parse_openai_response_event_ignores_malformed_json_chunks() {
 
     let event = parse_openai_response_event(
         "{not-json}",
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,
@@ -428,7 +460,7 @@ fn parse_openai_response_event_ignores_malformed_json_chunks() {
     );
 
     assert!(event.is_none());
-    assert!(!saw_text_delta);
+    response_text.finish(None, &mut pending);
     assert!(streaming_tool_calls.is_empty());
     assert!(completed_tool_items.is_empty());
     assert!(pending.is_empty());
@@ -440,7 +472,7 @@ fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
     // fallback phrase, that text rides along inside structured events. A
     // `response.completed` frame containing the phrase must still produce a
     // MessageEnd, otherwise the stream "ends before the completion marker".
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -464,7 +496,7 @@ fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
 
     let event = parse_openai_response_event(
         &payload,
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,
@@ -479,7 +511,7 @@ fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
 
 #[test]
 fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -496,7 +528,7 @@ fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
 
     let event = parse_openai_response_event(
         &payload,
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,
@@ -511,7 +543,7 @@ fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
 
 #[test]
 fn plain_text_fallback_notice_is_still_dropped() {
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -519,7 +551,7 @@ fn plain_text_fallback_notice_is_still_dropped() {
 
     let event = parse_openai_response_event(
         "falling back from websockets to https transport",
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,

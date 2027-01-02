@@ -412,27 +412,30 @@ pub fn effective_context_tokens_from_usage(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) -> u64 {
-    let cache_read = cache_read_input_tokens.unwrap_or(0);
-    let cache_creation = cache_creation_input_tokens.unwrap_or(0);
-    let provider_name = provider_name.to_lowercase();
+    jcode_message_types::cache::PromptUsage::new(
+        provider_name,
+        input_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    )
+    .context()
+}
 
-    // OpenAI cache writes, like reads, are subsets of the inclusive input count.
-    if provider_name.contains("openai") || provider_name.contains("codex") {
-        return input_tokens;
-    }
-
-    let split_cache_accounting = provider_name.contains("anthropic")
-        || provider_name.contains("claude")
-        || cache_creation > 0
-        || cache_read > input_tokens;
-
-    if split_cache_accounting {
-        input_tokens
-            .saturating_add(cache_read)
-            .saturating_add(cache_creation)
-    } else {
-        input_tokens
-    }
+/// Accounting needs a valid full prompt, not the saturated context gauge.
+/// In particular a cache subset larger than an inclusive prompt is invalid.
+pub fn checked_prompt_tokens(
+    provider_name: &str,
+    input_tokens: u64,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+) -> Option<u64> {
+    jcode_message_types::cache::PromptUsage::new(
+        provider_name,
+        input_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    )
+    .checked_tokens()
 }
 
 /// Previously reusable cache boundary, not the full context size. With split
@@ -444,23 +447,13 @@ pub fn reusable_cache_tokens_from_usage(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) -> u64 {
-    let effective = effective_context_tokens_from_usage(
+    jcode_message_types::cache::PromptUsage::new(
         provider_name,
         input_tokens,
         cache_read_input_tokens,
         cache_creation_input_tokens,
-    );
-    let provider = provider_name.to_lowercase();
-    if provider.contains("openai") || provider.contains("codex") {
-        return input_tokens;
-    }
-    if provider.contains("anthropic") || provider.contains("claude") || effective > input_tokens {
-        cache_read_input_tokens
-            .unwrap_or(0)
-            .saturating_add(cache_creation_input_tokens.unwrap_or(0))
-    } else {
-        input_tokens
-    }
+    )
+    .reusable()
 }
 
 pub fn estimate_compaction_tokens_from_chars(total_chars: usize, token_budget: usize) -> usize {

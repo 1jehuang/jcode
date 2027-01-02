@@ -1,3 +1,4 @@
+mod loop_commands;
 #[path = "key_handling/rewind.rs"]
 mod rewind;
 mod update;
@@ -9,6 +10,7 @@ use runtime_commands::{
     ssh_runtime_command,
 };
 
+use super::session_persistence::set_remote_improve_mode;
 use super::*;
 use crate::tui::app as app_mod;
 use crate::tui::app::PendingRemoteRewindNotice;
@@ -185,6 +187,7 @@ fn take_remote_draft(app: &mut App, remote: &RemoteConnection) -> Option<input::
 pub(in crate::tui::app) async fn submit_remote_enter_input(
     app: &mut App,
     remote: &mut RemoteConnection,
+    terminal_enter: bool,
 ) -> Result<()> {
     if app.activate_picker_from_preview() {
         return Ok(());
@@ -207,7 +210,7 @@ pub(in crate::tui::app) async fn submit_remote_enter_input(
         let Some(prepared) = take_remote_draft(app, remote) else {
             return Ok(());
         };
-        return submit_prepared_remote_enter_input(app, remote, prepared).await;
+        return submit_prepared_remote_enter_input(app, remote, prepared, terminal_enter).await;
     }
     Ok(())
 }
@@ -218,6 +221,39 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
     app: &mut App,
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
+    terminal_enter: bool,
+) -> Result<()> {
+    let mut action = None;
+    dispatch_prepared(app, remote, prepared, &mut action, terminal_enter).await?;
+    if let Some(action) = action {
+        app.note_client_action(action);
+    }
+    Ok(())
+}
+
+fn restore_failed_command(app: &mut App, prepared: input::PreparedInput, error: anyhow::Error) {
+    let command = prepared
+        .expanded
+        .split_whitespace()
+        .next()
+        .unwrap_or("command");
+    app.push_display_message(DisplayMessage::error(format!(
+        "Failed to send {command}: {error}"
+    )));
+    // Taking the composer already cleared its paste slots. Restore the
+    // expanded slash command, not dangling placeholders or the loop prompt.
+    app.input = prepared.expanded;
+    app.cursor_pos = app.input.len();
+    app.pending_images = prepared.images;
+    app.set_status_notice("Command not sent. Draft restored.");
+}
+
+async fn dispatch_prepared(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    action: &mut Option<crate::serverless::gateway::client_view::Action>,
+    terminal_enter: bool,
 ) -> Result<()> {
     {
         if !prepared.images.is_empty()
@@ -252,6 +288,12 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
         let trimmed = prepared.expanded.trim();
+        if app.pending_login.is_none()
+            && app.pending_account_input.is_none()
+            && app.pending_ssh_remote_name.is_none()
+        {
+            *action = App::builtin_action(trimmed);
+        }
 
         // Before the SSH gate: `/local` must work from a client attached
         // to the cloud copy, because the return is coordinated locally.
@@ -301,7 +343,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         if let Some((command, args)) = ssh_runtime_command(trimmed)
             && (crate::tui::is_ssh_remote() || command == "poke")
         {
-            remote.runtime_command(command, args).await?;
+            if let Err(error) = remote.runtime_command(command, args).await {
+                restore_failed_command(app, prepared, error);
+                *action = None;
+                return Ok(());
+            }
             app.set_status_notice(format!("Requested remote {command}"));
             return Ok(());
         }
@@ -618,6 +664,10 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.upstream_provider = None;
             app.cancel_pending_provider_failover("Provider auto-switch canceled");
             remote.set_model(model_name).await?;
+            // A manual model choice (including /model auto-account) replaces
+            // the old offer. It is not approval to resend a held prompt.
+            app.clear_pending_fallback_offer();
+            app.expire_local_resume_offer();
             app.remote_model_switch_in_flight = true;
             return Ok(());
         }
@@ -1120,7 +1170,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.pending_images.clear();
             app.clear_inline_image_state();
             app.clear_streaming_render_state();
-            app.clear_live_usage_state();
+            app.reset_session_usage();
             // Full transcript discard: diagrams and side panel pages
             // are both orphaned (same rationale as
             // reset_current_session; side panel is #605).
@@ -1624,316 +1674,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
-        if let Some(command) = app_mod::commands::parse_improve_command(trimmed) {
-            match command {
-                Err(error) => app.push_display_message(DisplayMessage::error(error)),
-                Ok(app_mod::commands::ImproveCommand::Resume) => {
-                    let session_id = app
-                        .remote_session_id
-                        .clone()
-                        .unwrap_or_else(|| app.session.id.clone());
-                    let todos = crate::todo::load_todos(&session_id).unwrap_or_default();
-                    let incomplete: Vec<_> = todos
-                        .iter()
-                        .filter(|todo| todo.status != "completed" && todo.status != "cancelled")
-                        .collect();
-
-                    let mode = app
-                        .improve_mode
-                        .or_else(|| {
-                            app.session
-                                .improve_mode
-                                .map(app_mod::commands::restore_improve_mode)
-                        })
-                        .filter(|mode| mode.is_improve());
-                    let Some(mode) = mode else {
-                        app.push_display_message(DisplayMessage::system(
-                                    "No saved improve run found for this session. Use /improve or /improve plan to start one."
-                                        .to_string(),
-                                ));
-                        return Ok(());
-                    };
-
-                    persist_remote_session_metadata(app, |session| {
-                        session.improve_mode =
-                            Some(app_mod::commands::session_improve_mode_for(mode));
-                    })?;
-                    app.improve_mode = Some(mode);
-                    let prompt = app_mod::commands::build_improve_resume_prompt(mode, &incomplete);
-
-                    if app.is_processing {
-                        remote.cancel_with_reason("slash_improve_resume").await?;
-                        app.set_status_notice("Interrupting for /improve resume...");
-                        app.push_display_message(DisplayMessage::system(format!(
-                            "♻️ Interrupting and resuming {}...",
-                            mode.status_label()
-                        )));
-                        app.queued_messages.push(prompt);
-                    } else {
-                        app.push_display_message(DisplayMessage::system(format!(
-                            "♻️ Resuming {}...",
-                            mode.status_label()
-                        )));
-                        let _ = begin_remote_send(app, remote, prompt, vec![], true, None, true, 0)
-                            .await;
-                    }
-                }
-                Ok(app_mod::commands::ImproveCommand::Status) => {
-                    app.push_display_message(DisplayMessage::system(
-                        app_mod::commands::format_improve_status(app),
-                    ));
-                }
-                Ok(app_mod::commands::ImproveCommand::Stop) => {
-                    let session_id = app
-                        .remote_session_id
-                        .clone()
-                        .unwrap_or_else(|| app.session.id.clone());
-                    let todos = crate::todo::load_todos(&session_id).unwrap_or_default();
-                    let has_incomplete = todos
-                        .iter()
-                        .any(|todo| todo.status != "completed" && todo.status != "cancelled");
-
-                    let active_improve_mode = app
-                        .improve_mode
-                        .or_else(|| {
-                            app.session
-                                .improve_mode
-                                .map(app_mod::commands::restore_improve_mode)
-                        })
-                        .filter(|mode| mode.is_improve());
-
-                    if active_improve_mode.is_none() && !app.is_processing && !has_incomplete {
-                        app.push_display_message(DisplayMessage::system(
-                            "No active improve loop to stop. Use /improve to start one."
-                                .to_string(),
-                        ));
-                        return Ok(());
-                    }
-
-                    persist_remote_session_metadata(app, |session| {
-                        session.improve_mode = None;
-                    })?;
-                    app.improve_mode = None;
-                    let stop_prompt = app_mod::commands::improve_stop_prompt();
-                    if app.is_processing {
-                        remote.cancel_with_reason("slash_improve_stop").await?;
-                        app.set_status_notice("Interrupting for /improve stop...");
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::improve_stop_notice(true),
-                        ));
-                        app.queued_messages.push(stop_prompt);
-                    } else {
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::improve_stop_notice(false),
-                        ));
-                        let _ = begin_remote_send(
-                            app,
-                            remote,
-                            stop_prompt,
-                            vec![],
-                            true,
-                            None,
-                            true,
-                            0,
-                        )
-                        .await;
-                    }
-                }
-                Ok(app_mod::commands::ImproveCommand::Run { plan_only, focus }) => {
-                    let mode = app_mod::commands::improve_mode_for(plan_only);
-                    persist_remote_session_metadata(app, |session| {
-                        session.improve_mode =
-                            Some(app_mod::commands::session_improve_mode_for(mode));
-                    })?;
-                    app.improve_mode = Some(mode);
-                    let prompt =
-                        app_mod::commands::build_improve_prompt(plan_only, focus.as_deref());
-                    if app.is_processing {
-                        remote.cancel_with_reason("slash_improve_run").await?;
-                        app.set_status_notice(if plan_only {
-                            "Interrupting for /improve plan..."
-                        } else {
-                            "Interrupting for /improve..."
-                        });
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::improve_launch_notice(
-                                plan_only,
-                                focus.as_deref(),
-                                true,
-                            ),
-                        ));
-                        app.queued_messages.push(prompt);
-                    } else {
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::improve_launch_notice(
-                                plan_only,
-                                focus.as_deref(),
-                                false,
-                            ),
-                        ));
-
-                        let _ = begin_remote_send(app, remote, prompt, vec![], true, None, true, 0)
-                            .await;
-                    }
-                }
+        match loop_commands::handle_loop_command(app, remote, trimmed).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                restore_failed_command(app, prepared, error);
+                *action = None;
+                return Ok(());
             }
-            return Ok(());
-        }
-
-        if let Some(command) = app_mod::commands::parse_refactor_command(trimmed) {
-            match command {
-                Err(error) => app.push_display_message(DisplayMessage::error(error)),
-                Ok(app_mod::commands::RefactorCommand::Resume) => {
-                    let session_id = app
-                        .remote_session_id
-                        .clone()
-                        .unwrap_or_else(|| app.session.id.clone());
-                    let todos = crate::todo::load_todos(&session_id).unwrap_or_default();
-                    let incomplete: Vec<_> = todos
-                        .iter()
-                        .filter(|todo| todo.status != "completed" && todo.status != "cancelled")
-                        .collect();
-
-                    let mode = app
-                        .improve_mode
-                        .or_else(|| {
-                            app.session
-                                .improve_mode
-                                .map(app_mod::commands::restore_improve_mode)
-                        })
-                        .filter(|mode| mode.is_refactor());
-                    let Some(mode) = mode else {
-                        app.push_display_message(DisplayMessage::system(
-                                    "No saved refactor run found for this session. Use /refactor or /refactor plan to start one."
-                                        .to_string(),
-                                ));
-                        return Ok(());
-                    };
-
-                    persist_remote_session_metadata(app, |session| {
-                        session.improve_mode =
-                            Some(app_mod::commands::session_improve_mode_for(mode));
-                    })?;
-                    app.improve_mode = Some(mode);
-                    let prompt = app_mod::commands::build_refactor_resume_prompt(mode, &incomplete);
-
-                    if app.is_processing {
-                        remote.cancel_with_reason("slash_refactor_resume").await?;
-                        app.set_status_notice("Interrupting for /refactor resume...");
-                        app.push_display_message(DisplayMessage::system(format!(
-                            "♻️ Interrupting and resuming {}...",
-                            mode.status_label()
-                        )));
-                        app.queued_messages.push(prompt);
-                    } else {
-                        app.push_display_message(DisplayMessage::system(format!(
-                            "♻️ Resuming {}...",
-                            mode.status_label()
-                        )));
-                        let _ = begin_remote_send(app, remote, prompt, vec![], true, None, true, 0)
-                            .await;
-                    }
-                }
-                Ok(app_mod::commands::RefactorCommand::Status) => {
-                    app.push_display_message(DisplayMessage::system(
-                        app_mod::commands::format_refactor_status(app),
-                    ));
-                }
-                Ok(app_mod::commands::RefactorCommand::Stop) => {
-                    let session_id = app
-                        .remote_session_id
-                        .clone()
-                        .unwrap_or_else(|| app.session.id.clone());
-                    let todos = crate::todo::load_todos(&session_id).unwrap_or_default();
-                    let has_incomplete = todos
-                        .iter()
-                        .any(|todo| todo.status != "completed" && todo.status != "cancelled");
-
-                    let active_refactor_mode = app
-                        .improve_mode
-                        .or_else(|| {
-                            app.session
-                                .improve_mode
-                                .map(app_mod::commands::restore_improve_mode)
-                        })
-                        .filter(|mode| mode.is_refactor());
-
-                    if active_refactor_mode.is_none() && !app.is_processing && !has_incomplete {
-                        app.push_display_message(DisplayMessage::system(
-                            "No active refactor loop to stop. Use /refactor to start one."
-                                .to_string(),
-                        ));
-                        return Ok(());
-                    }
-
-                    persist_remote_session_metadata(app, |session| {
-                        session.improve_mode = None;
-                    })?;
-                    app.improve_mode = None;
-                    let stop_prompt = app_mod::commands::refactor_stop_prompt();
-                    if app.is_processing {
-                        remote.cancel_with_reason("slash_refactor_stop").await?;
-                        app.set_status_notice("Interrupting for /refactor stop...");
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::refactor_stop_notice(true),
-                        ));
-                        app.queued_messages.push(stop_prompt);
-                    } else {
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::refactor_stop_notice(false),
-                        ));
-                        let _ = begin_remote_send(
-                            app,
-                            remote,
-                            stop_prompt,
-                            vec![],
-                            true,
-                            None,
-                            true,
-                            0,
-                        )
-                        .await;
-                    }
-                }
-                Ok(app_mod::commands::RefactorCommand::Run { plan_only, focus }) => {
-                    let mode = app_mod::commands::refactor_mode_for(plan_only);
-                    persist_remote_session_metadata(app, |session| {
-                        session.improve_mode =
-                            Some(app_mod::commands::session_improve_mode_for(mode));
-                    })?;
-                    app.improve_mode = Some(mode);
-                    let prompt =
-                        app_mod::commands::build_refactor_prompt(plan_only, focus.as_deref());
-                    if app.is_processing {
-                        remote.cancel_with_reason("slash_refactor_run").await?;
-                        app.set_status_notice(if plan_only {
-                            "Interrupting for /refactor plan..."
-                        } else {
-                            "Interrupting for /refactor..."
-                        });
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::refactor_launch_notice(
-                                plan_only,
-                                focus.as_deref(),
-                                true,
-                            ),
-                        ));
-                        app.queued_messages.push(prompt);
-                    } else {
-                        app.push_display_message(DisplayMessage::system(
-                            app_mod::commands::refactor_launch_notice(
-                                plan_only,
-                                focus.as_deref(),
-                                false,
-                            ),
-                        ));
-
-                        let _ = begin_remote_send(app, remote, prompt, vec![], true, None, true, 0)
-                            .await;
-                    }
-                }
-            }
-            return Ok(());
         }
 
         if trimmed.starts_with('/') {
@@ -1949,6 +1697,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 }
                 return submit_prepared_remote_input(app, remote, prepared).await;
             }
+            // Skills and paths are not actions. The local fallback logs only
+            // the built-ins it actually claims, including command sequences.
+            *action = None;
             submit_remote_slash_input(app, remote, prepared).await?;
             return Ok(());
         }
@@ -1959,7 +1710,22 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         match app.send_action(false) {
-            SendAction::Submit => submit_prepared_remote_input(app, remote, prepared).await?,
+            SendAction::Submit => {
+                // Scope the check to this key press and this chat, never to the
+                // next send (which could be a timer, a retry or another tab).
+                let reconcile_turn = remote.session_id().and_then(|session| {
+                    if terminal_enter
+                        && !app.submit_input_on_startup
+                        && server_events::hosted_viewer(app, remote, session)
+                    {
+                        crate::serverless_client::pending_turn_id(session)
+                    } else {
+                        None
+                    }
+                });
+                input_dispatch::submit_with_receipt_check(app, remote, prepared, reconcile_turn)
+                    .await?;
+            }
             SendAction::Queue => {
                 queue_prepared_remote_input(app, prepared);
             }

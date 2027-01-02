@@ -175,6 +175,8 @@ pub mod collections;
 mod diagnostics;
 mod errors;
 mod launch;
+#[cfg(feature = "local-bridge")]
+mod local_bridge;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
 mod process;
@@ -193,8 +195,8 @@ pub use auth::{
 };
 pub use client::{
     AssistantTextMessage, ConnectOptions, CreateSessionOptions, EventStream, FileContent,
-    FileStatus, GlobalEventStream, GlobalEventsOptions, JcodeClient, RunOptions, RuntimeInfo,
-    SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
+    FileStatus, GlobalEventStream, GlobalEventsOptions, HistorySnapshot, JcodeClient, RunOptions,
+    RuntimeInfo, SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
 };
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, Result};
@@ -228,10 +230,11 @@ pub use turn_retry::{FailureKind, RetryDecision, RetryPolicy, TurnRetry, classif
 pub use jcode_harness_api as api;
 pub use jcode_harness_api::transcript;
 pub use jcode_harness_api::{
-    ApiEvent, ApiRequest, HistoryMessage, HistoryTool, ModelRouteInfo, PermissionDecision,
-    RenderedImage, RenderedImageAnchor, RenderedImageSource, ResponseStats, SessionInfo,
-    SessionToolDefinition, SidePanelPage, SidePanelPageFormat, SidePanelPageSource,
-    SidePanelSnapshot, TextMatch, ToolConfiguration, TurnStopReason, api_socket_path,
+    ApiEvent, ApiRequest, CacheWriteTtls, HistoryMessage, HistoryTool, ModelRouteInfo,
+    PermissionDecision, RenderedImage, RenderedImageAnchor, RenderedImageSource, ResponseStats,
+    SessionInfo, SessionToolDefinition, SidePanelPage, SidePanelPageFormat, SidePanelPageSource,
+    SidePanelSnapshot, TextMatch, ToolConfiguration, TurnStopReason, UsagePricingStatus,
+    api_socket_path,
 };
 pub use jcode_harness_api::{
     ModelUsage, RuntimeCommand, RuntimeCommandOutput, compare_model_usage,

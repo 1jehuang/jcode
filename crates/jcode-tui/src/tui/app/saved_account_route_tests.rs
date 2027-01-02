@@ -12,6 +12,7 @@ fn account_switch_preserves_same_provider_model_and_replaces_account_pin() {
             name,
             model,
             Some("openai-oauth:configured-other-model"),
+            &[],
         )
         .unwrap();
         assert_eq!(selection.model, model);
@@ -27,7 +28,8 @@ fn account_switch_preserves_same_provider_model_and_replaces_account_pin() {
 fn account_switch_uses_target_provider_default_for_cross_provider_selection() {
     for (id, other) in [("claude", "OpenAI"), ("openai", "Claude")] {
         let selection =
-            saved_account_route_selection(id, "personal", other, "foreign-model", None).unwrap();
+            saved_account_route_selection(id, "personal", other, "foreign-model", None, &[])
+                .unwrap();
         assert_eq!(
             selection.model,
             crate::auth::lifecycle::default_model_for_provider(id).unwrap()
@@ -42,20 +44,26 @@ fn cross_provider_account_switch_honors_matching_configured_default() {
     let mut config = crate::config::Config::default();
     config.provider.default_model = Some("openai-oauth:gpt-6.1-sol".to_string());
     let configured = config.provider.default_model.as_deref();
-    let selection =
-        saved_account_route_selection("openai", "work", "Claude", "claude-current", configured)
-            .unwrap();
+    let selection = saved_account_route_selection(
+        "openai",
+        "work",
+        "Claude",
+        "claude-current",
+        configured,
+        &[],
+    )
+    .unwrap();
     assert_eq!(selection.model, "gpt-6.1-sol");
     assert_eq!(
         selection.routed_model_spec(),
         "openai-oauth@work:gpt-6.1-sol"
     );
     let selection =
-        saved_account_route_selection("openai", "work", "OpenAI", "gpt-current", configured)
+        saved_account_route_selection("openai", "work", "OpenAI", "gpt-current", configured, &[])
             .unwrap();
     assert_eq!(selection.model, "gpt-current");
     let selection =
-        saved_account_route_selection("claude", "work", "OpenAI", "gpt-current", configured)
+        saved_account_route_selection("claude", "work", "OpenAI", "gpt-current", configured, &[])
             .unwrap();
     assert_eq!(
         selection.model,
@@ -67,6 +75,7 @@ fn cross_provider_account_switch_honors_matching_configured_default() {
         "OpenAI",
         "gpt-current",
         Some("claude-api:claude-configured"),
+        &[],
     )
     .unwrap();
     assert_eq!(
@@ -76,7 +85,8 @@ fn cross_provider_account_switch_honors_matching_configured_default() {
 }
 #[test]
 fn unsupported_saved_account_provider_returns_error_without_panicking() {
-    let error = saved_account_route_selection("unsupported", "work", "OpenAI", "gpt-current", None)
-        .unwrap_err();
+    let error =
+        saved_account_route_selection("unsupported", "work", "OpenAI", "gpt-current", None, &[])
+            .unwrap_err();
     assert!(error.to_string().contains("not supported"));
 }

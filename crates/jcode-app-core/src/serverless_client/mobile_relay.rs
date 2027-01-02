@@ -14,7 +14,6 @@ pub async fn bootstrap_mobile_relay(url: &str, requested: &str) -> Result<GrantE
         // The isolated workspace does not receive a subscription key. Only
         // the authenticated SSH client can pass a short-lived tenant grant.
         let encoded = jcode_env::var("JCODE_MOBILE_GRANT_B64").context("Missing mobile grant")?;
-        crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
         anyhow::ensure!(
             url == DEFAULT_SERVERLESS_URL,
             "Unexpected execution gateway"
@@ -23,6 +22,8 @@ pub async fn bootstrap_mobile_relay(url: &str, requested: &str) -> Result<GrantE
         let exchange =
             decode_grant(&encoded, &account, now_unix_s()).context("Invalid mobile grant")?;
         validate_grant(url, &exchange).await?;
+        // Keep the grant until it validates so a network blip can retry.
+        crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
         crate::env::set_var("JCODE_MOBILE_EXECUTION", "1");
         exchange
     } else {
@@ -116,7 +117,7 @@ pub(super) fn heartbeat() -> Option<tokio_util::task::AbortOnDropHandle<()>> {
     )))
 }
 
-async fn relay_grant(url: &str, token: &str, requested: &str) -> Result<GrantExchange> {
+pub(super) async fn relay_grant(url: &str, token: &str, requested: &str) -> Result<GrantExchange> {
     let auto = matches!(requested, "" | "auto");
     let mut provider = match requested {
         "" | "auto" | "claude" | "anthropic" | "anthropic-api" => "anthropic",
@@ -165,12 +166,32 @@ pub(super) fn routes() -> Vec<crate::provider::ModelRoute> {
     let Some(slots) = optional_serverless_env(SERVERLESS_STORED_PROVIDERS_ENV) else {
         return Vec::new();
     };
+    hosted_routes(|provider| slots.split(',').any(|slot| slot == provider))
+}
+
+/// The direct gateway already knows which primary slots the tenant has.
+/// Do not consult the gateway process's own serverless login or named accounts.
+pub(crate) fn mobile_models(slots: &[String]) -> Vec<jcode_harness_api::ModelRouteInfo> {
+    hosted_routes(|provider| slots.iter().any(|slot| slot == provider))
+        .into_iter()
+        .map(|route| jcode_harness_api::ModelRouteInfo {
+            model: route.model,
+            provider: route.provider,
+            api_method: route.api_method,
+            available: route.available,
+            detail: route.detail,
+            usage: None,
+        })
+        .collect()
+}
+
+fn hosted_routes(has_slot: impl Fn(&str) -> bool) -> Vec<crate::provider::ModelRoute> {
     let mut routes = Vec::new();
     for (provider, key, display) in [
         ("anthropic", "claude", "Claude"),
         ("openai", "openai", "OpenAI"),
     ] {
-        if !slots.split(',').any(|slot| slot == provider) {
+        if !has_slot(provider) {
             continue;
         }
         for model in routing_catalog::models_for_key(key) {
@@ -222,6 +243,8 @@ mod tests {
             format!("http://{}", proxy.addr()),
             signer.clone(),
             GatewayHandlers {
+                mobile_models: None,
+                mobile_oauth: None,
                 account_verifier: Some(Arc::new(|token| {
                     Box::pin(async move {
                         anyhow::ensure!(token == "account", "invalid token");
@@ -231,6 +254,7 @@ mod tests {
                 turn_admission: None,
                 turn_executor: None,
                 worker_attach: None,
+                mobile_device: None,
                 reload_handler: None,
                 admin_token: None,
                 max_turns_per_minute: None,
@@ -241,6 +265,13 @@ mod tests {
         assert!(relay_grant(&url, "account", "auto").await.is_err());
         vault.insert(&tenant, "openai", SecretString::new("fixture"));
         let before = vault.routing_snapshot(tenant.as_key());
+        let discover = exchange_grant(&url, "account", "worker", HashMap::new()).await?;
+        let primary = super::super::inference::stored_primary(&discover, &[]);
+        assert_eq!(primary, Some("openai"));
+        let selected = relay_grant(&url, "account", primary.unwrap()).await?;
+        assert_eq!(selected.tenant_id, discover.tenant_id);
+        assert_ne!(selected.grant, discover.grant);
+        assert_eq!(selected.imported_providers, 0);
         for provider in ["auto", "openai"] {
             let grant = relay_grant(&url, "account", provider).await?;
             assert_eq!(grant.imported_providers, 0);

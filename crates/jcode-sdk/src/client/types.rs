@@ -104,7 +104,15 @@ pub struct ToolCall {
 pub struct Usage {
     pub input: u64,
     pub output: u64,
+    /// Full prompt including cache hits and writes, when normalized by the daemon.
+    /// `None` means unknown. Do not add cache counters to this total.
+    pub prompt_tokens: Option<u64>,
     pub cache_read_input: Option<u64>,
     pub cache_creation_input: Option<u64>,
+    /// Parts of `cache_creation_input`, not additional tokens. `None` means unknown.
+    pub cache_write_ttls: Option<jcode_harness_api::CacheWriteTtls>,
+    /// API-equivalent estimate for this response only. `None` means unknown,
+    /// not zero. With partial coverage, zero counters can be placeholders.
+    pub pricing: Option<jcode_harness_api::UsagePricingStatus>,
     pub effective_budget: Option<usize>,
 }

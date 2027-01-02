@@ -183,6 +183,39 @@ pub(super) async fn await_reload_signal(
                 "prefer_selfdev_binary": signal.prefer_selfdev_binary,
             }),
         );
+        if let Some(staged) = signal.staged.as_ref() {
+            // An automatic upgrade must never fall through to the general
+            // reload path: it can pick another flavor or interrupt a command.
+            #[cfg(unix)]
+            while hosted_daemon() {
+                let idle = wait_for_hosted_idle(crate::runtime_activity::global()).await;
+                match super::runtime_upgrade::activate_cloud(
+                    staged,
+                    &signal.request_id,
+                    idle,
+                    &sessions,
+                    &swarm_members,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        // The reservation was released. Leave nested tool calls,
+                        // Stop and completion delivery free to make progress.
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    Err(error) => {
+                        crate::logging::warn(&format!("Cloud upgrade deferred: {error}"));
+                        break;
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            crate::logging::info(&format!(
+                "Verified {} will be used on next start",
+                staged.version
+            ));
+            continue;
+        }
         let hosted_idle = if hosted_daemon() {
             Some(wait_for_hosted_idle(crate::runtime_activity::global()).await)
         } else {

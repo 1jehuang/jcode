@@ -2,6 +2,8 @@
 mod debug_frames;
 #[path = "remote_events_reload_04/guardrail_reroute.rs"]
 mod guardrail_reroute;
+#[path = "remote_events_reload_04/hosted_history.rs"]
+mod hosted_history;
 
 fn test_pending_remote_message(
     content: &str,
@@ -254,58 +256,126 @@ fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
     }
 }
 
-#[test]
-fn hosted_route_rejection_explains_receipt_and_never_replays_the_same_route() {
-    for (status, detail, hint) in [
-        (
-            "409 Conflict",
-            "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model.",
-            "automatic pool",
-        ),
-        (
-            "409 Conflict",
-            "selected serverless account is cooling down",
-            "temporarily unavailable",
-        ),
-        (
-            "429 Too Many Requests",
-            "selected serverless account has exhausted its usage quota",
-            "out of quota",
-        ),
-        (
-            "502 Bad Gateway",
-            r#"OpenAI API error 400 Bad Request: {"detail":"The model is not supported when using Codex with a ChatGPT account."}"#,
-            "cannot use",
-        ),
-    ] {
-        let mut app = create_test_app();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut remote = crate::tui::backend::RemoteConnection::dummy();
-        app.rate_limit_pending_message =
-            Some(test_pending_remote_message("original", false, true, 0));
-        app.auto_poke_incomplete_todos = true;
-        app.handle_server_event(
-            crate::protocol::ServerEvent::Error {
-                id: 11,
-                message: format!(
-                    "turn failed ({status}): turn execution or persistence failed: {detail}"
-                ),
-                retry_after_secs: None,
-            },
+include!("remote_events_reload_04/hosted_rejections.rs");
+
+fn start_hosted_retry_test(
+    rt: &tokio::runtime::Runtime,
+    system: bool,
+) -> (App, crate::tui::backend::RemoteConnection) {
+    let mut app = create_test_app();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    app.is_remote = true;
+    app.remote_provider_name = Some("serverless".into());
+    app.remote_provider_model = Some("gpt-5.5".into());
+    app.remote_model_options = vec![
+        openai_oauth_route("gpt-5.4"),
+        claude_oauth_route("claude-sonnet-4"),
+    ];
+    app.auto_poke_incomplete_todos = true;
+    app.auto_poke_default_on = true;
+    if system {
+        rt.block_on(remote::begin_remote_send(
+            &mut app,
             &mut remote,
-        );
-        assert!(app.rate_limit_pending_message.is_none());
-        assert!(app.rate_limit_reset.is_none());
-        assert!(!app.auto_poke_incomplete_todos);
-        assert!(
-            app.display_messages()
-                .iter()
-                .any(|m| m.content.contains("received your message")
-                    && m.content.contains(hint)
-                    && m.content.contains("/model")),
-            "{detail}"
-        );
+            String::new(),
+            vec![],
+            true,
+            Some("continue".into()),
+            true,
+            0,
+        ))
+        .unwrap();
+    } else {
+        app.last_submitted_input = Some("original".into());
+        rt.block_on(app.begin_remote_send(&mut remote, "original".into(), vec![], false))
+            .unwrap();
+    }
+    app.queued_messages = vec![
+        crate::todo::build_auto_poke_message(1),
+        "my follow-up".into(),
+    ];
+    (app, remote)
+}
+
+#[test]
+fn worker_provider_failure_does_not_restart_the_transport_budget() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for (code, retry_after_secs) in [(503, None), (500, Some(1)), (529, None), (599, Some(2))] {
+        for system in [true, false] {
+            let (mut app, mut remote) = start_hosted_retry_test(&rt, system);
+            let detail = format!(
+                "The model provider returned HTTP {code}. Check the provider's service status."
+            );
+            let prefix = if system { "Stream error: " } else { "" };
+            app.handle_server_event(
+                crate::protocol::ServerEvent::Error {
+                    id: app.current_message_id.unwrap(),
+                    message: format!("{prefix}turn failed (502 Bad Gateway): turn execution or persistence failed: {detail}"),
+                    retry_after_secs,
+                },
+                &mut remote,
+            );
+            if app.rate_limit_reset.is_some() {
+                app.rate_limit_reset = Some(Instant::now());
+            }
+            assert!(
+                !rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut remote)),
+                "resubmitted after {code}"
+            );
+            assert!(!app.is_processing && app.current_message_id.is_none());
+            assert!(app.rate_limit_pending_message.is_none() && app.rate_limit_reset.is_none());
+            assert_eq!(app.queued_messages(), &["my follow-up"]);
+            assert!(app.auto_poke_default_on && app.auto_poke_incomplete_todos);
+            assert!(app.pending_automatic_failover_route.is_none());
+            assert!(app.pending_provider_failover.is_none());
+            assert!(app.pending_fallback_resend.is_none());
+            assert_eq!(app.input, if system { "" } else { "original" });
+            // Only the typed draft retains the existing opt-in switch offer.
+            assert_eq!(app.pending_fallback_offer.is_some(), !system);
+            assert!(
+                app.display_messages()
+                    .iter()
+                    .any(|m| m.role == "error" && m.content.contains(&detail))
+            );
+            assert!(
+                !app.display_messages()
+                    .iter()
+                    .any(|m| m.content.contains("Connection lost"))
+            );
+        }
+    }
+}
+
+#[test]
+fn hosted_account_refusals_stop_continuations_without_switching_or_losing_input() {
+    use jcode_provider_core::recovery::{HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for detail in [HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE] {
+        for system in [false, true] {
+            let (mut app, mut remote) = start_hosted_retry_test(&rt, system);
+            app.handle_server_event(
+                crate::protocol::ServerEvent::Error {
+                    id: app.current_message_id.unwrap(),
+                    message: format!("Stream error: turn failed (409 Conflict): turn execution or persistence failed: {detail}"),
+                    // Even a stale timer must not re-arm a refused human turn.
+                    retry_after_secs: (!system).then_some(1),
+                },
+                &mut remote,
+            );
+            assert!(!app.is_processing);
+            assert_eq!(app.input, if system { "" } else { "original" });
+            assert_eq!(app.queued_messages(), &["my follow-up"]);
+            assert!(!app.auto_poke_incomplete_todos && !app.auto_poke_default_on);
+            assert!(app.pending_automatic_failover_route.is_none());
+            assert!(app.pending_fallback_offer.is_none());
+            assert!(app.pending_provider_failover.is_none());
+            assert!(app.rate_limit_pending_message.is_none());
+            assert!(app.rate_limit_reset.is_none());
+            assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut remote)));
+        }
     }
 }
 
@@ -1199,7 +1269,7 @@ fn test_info_widget_remote_opencode_shows_cost_based_usage() {
         usage.provider,
         crate::tui::info_widget::UsageProvider::CostBased
     );
-    assert!(usage.available);
+    assert!(!usage.available, "tokens alone are not a price");
     assert_eq!(usage.input_tokens, 12_000);
     assert_eq!(usage.output_tokens, 3_400);
 }
@@ -1324,152 +1394,8 @@ fn test_info_widget_remote_openai_uses_explicit_route_when_credential_is_missing
     );
 }
 
-#[test]
-fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
-    let _guard = crate::storage::lock_test_env();
-    // Restore on unwind, not only on the success path: a mid-test assertion
-    // panic used to leave these vars cleared, poisoning concurrently running
-    // auth tests that read the same process env (openrouter/named-profile
-    // state) and turning this test into a cross-suite flake source.
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (key, value) in self.0.drain(..) {
-                if let Some(value) = value {
-                    crate::env::set_var(key, value);
-                } else {
-                    crate::env::remove_var(key);
-                }
-            }
-            crate::auth::AuthStatus::invalidate_cache();
-        }
-    }
-    let tracked_env = [
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
-        "JCODE_OPENROUTER_API_BASE",
-        "JCODE_OPENROUTER_PROVIDER_FEATURES",
-        "JCODE_OPENROUTER_TRANSPORT_STATE",
-        "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
-        "JCODE_PROVIDER_PROFILE_ACTIVE",
-        "JCODE_PROVIDER_PROFILE_NAME",
-    ];
-    let _restore = RestoreEnv(
-        tracked_env
-            .into_iter()
-            .map(|key| (key, jcode_env::var_os(key)))
-            .collect(),
-    );
-    for key in tracked_env {
-        crate::env::remove_var(key);
-    }
-
-    let cases = [
-        (
-            "claude-api",
-            "anthropic",
-            "claude-sonnet-4-6",
-            crate::tui::info_widget::AuthMethod::AnthropicApiKey,
-        ),
-        (
-            "openai-api",
-            "openai",
-            "gpt-5.4",
-            crate::tui::info_widget::AuthMethod::OpenAIApiKey,
-        ),
-        (
-            "openrouter",
-            "openrouter",
-            "anthropic/claude-sonnet-4",
-            crate::tui::info_widget::AuthMethod::OpenRouterApiKey,
-        ),
-        (
-            "openai-compatible",
-            "openrouter",
-            "direct-compatible-model",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-        (
-            "openai-compatible",
-            "cerebras",
-            "gpt-oss-120b",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-        (
-            "bedrock",
-            "bedrock",
-            "anthropic.claude-3-5-sonnet-20241022-v2:0",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-    ];
-
-    for (runtime_provider, provider_name, model, expected_auth) in cases {
-        crate::env::set_var("JCODE_RUNTIME_PROVIDER", runtime_provider);
-        crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
-        crate::auth::AuthStatus::invalidate_cache();
-
-        let mut app = create_named_provider_test_app(provider_name, model);
-        app.streaming.streaming_input_tokens = 1_000;
-        app.streaming.streaming_output_tokens = 1_000;
-        app.token_accounting.total_input_tokens = 12_000;
-        app.token_accounting.total_output_tokens = 3_400;
-        app.update_cost_impl();
-
-        assert!(
-            app.cost.total_cost > 0.0,
-            "{runtime_provider} should accrue token cost"
-        );
-
-        let data = crate::tui::TuiState::info_widget_data(&app);
-        assert_eq!(data.auth_method, expected_auth);
-        let usage = data
-            .usage_info
-            .as_ref()
-            .expect("direct API runtime usage info");
-        assert_eq!(
-            usage.provider,
-            crate::tui::info_widget::UsageProvider::CostBased
-        );
-        assert_eq!(usage.input_tokens, 12_000);
-        assert_eq!(usage.output_tokens, 3_400);
-        assert!(usage.total_cost > 0.0);
-    }
-
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "jcode");
-    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
-    let mut app = create_named_provider_test_app("openrouter", "subscription-model");
-    app.streaming.streaming_input_tokens = 1_000;
-    app.streaming.streaming_output_tokens = 1_000;
-    app.token_accounting.total_input_tokens = 12_000;
-    app.token_accounting.total_output_tokens = 3_400;
-    app.update_cost_impl();
-    assert_eq!(app.cost.total_cost, 0.0);
-
-    let data = crate::tui::TuiState::info_widget_data(&app);
-    assert_eq!(
-        data.auth_method,
-        crate::tui::info_widget::AuthMethod::Unknown
-    );
-    assert!(data.usage_info.is_none());
-
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-compatible");
-    crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
-    let mut app = create_named_provider_test_app("openrouter", "local-model");
-    app.streaming.streaming_input_tokens = 1_000;
-    app.streaming.streaming_output_tokens = 1_000;
-    app.token_accounting.total_input_tokens = 12_000;
-    app.token_accounting.total_output_tokens = 3_400;
-    app.update_cost_impl();
-    assert_eq!(app.cost.total_cost, 0.0);
-
-    let data = crate::tui::TuiState::info_widget_data(&app);
-    assert_eq!(
-        data.auth_method,
-        crate::tui::info_widget::AuthMethod::Unknown
-    );
-    assert!(data.usage_info.is_none());
-}
+#[path = "remote_events_reload_04/direct_api_usage.rs"]
+mod direct_api_usage;
 
 #[test]
 fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
@@ -1496,6 +1422,10 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     app.streaming.streaming_cache_read_tokens = Some(40_000); // served from cache
     app.streaming.streaming_cache_creation_tokens = Some(100_000); // written to cache (premium)
     app.streaming.streaming_output_tokens = 2_000;
+    app.cost.remote_call.cache_write_ttls = Some(crate::message::CacheWriteTtls {
+        five_minutes: 0,
+        one_hour: 100_000,
+    });
     app.update_cost_impl();
 
     // Expected:
@@ -1540,6 +1470,13 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     // One completed call with split-accounting cache telemetry.
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: Some(crate::message::CacheWriteTtls {
+                five_minutes: 0,
+                one_hour: 100_000,
+            }),
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1569,6 +1506,10 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     oauth_app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1583,20 +1524,12 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
 
 #[test]
 fn test_resumed_session_seeds_cost_from_history_token_totals() {
-    // Reopening an older session restores token totals from history but never
-    // ran the live per-call cost path, so the cost widget showed $0. The resume
-    // path must price the restored totals once to seed total_cost.
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-
     let mut app = create_test_app();
     app.is_remote = true;
-    app.remote_provider_name = Some("Claude".to_string());
-    app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
-    crate::provider::anthropic::set_cache_ttl_1h(true);
-
-    let totals = crate::protocol::TokenUsageTotals {
+    let mut totals = crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(141_000),
         messages_with_token_usage: 3,
         input_tokens: 1_000,
@@ -1604,33 +1537,27 @@ fn test_resumed_session_seeds_cost_from_history_token_totals() {
         cache_reported_input_tokens: 1_000,
         cache_read_input_tokens: 40_000,
         cache_creation_input_tokens: 100_000,
+        ..Default::default()
     };
     app.seed_cost_from_history_totals(&totals);
-
-    // Same split-accounting math as the live-call test above.
-    let expected = 0.003 + 0.030 + 0.012 + 0.600;
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "resumed session cost should be seeded to ~${expected:.4}, got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // Idempotent: a repeated history snapshot must not double the cost.
+    assert!(app.cost.incomplete, "no repricing of legacy aggregates");
+    totals.metered_cost_nanos = Some(153_000_000);
+    for credential in [
+        jcode_provider_core::ResolvedCredential::ApiKey,
+        jcode_provider_core::ResolvedCredential::Oauth,
+    ] {
+        app.remote_resolved_credential = Some(credential);
+        app.seed_cost_from_history_totals(&totals);
+        assert_eq!(
+            app.cost.total_cost, 0.153,
+            "a route switch cannot rewrite the past"
+        );
+        assert!(!app.cost.incomplete);
+    }
+    totals.metered_cost_nanos = Some(0);
     app.seed_cost_from_history_totals(&totals);
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "re-seeding must overwrite (not accrue), got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // OAuth subscription sessions are not metered per token; cost stays $0.
-    let mut oauth_app = create_test_app();
-    oauth_app.is_remote = true;
-    oauth_app.remote_provider_name = Some("Claude".to_string());
-    oauth_app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
-    oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
-    oauth_app.seed_cost_from_history_totals(&totals);
-    assert_eq!(oauth_app.cost.total_cost, 0.0);
+    assert!(app.cost.priced && !app.cost.incomplete);
+    assert_eq!(app.cost.total_cost, 0.0);
 }
 
 #[test]
@@ -1654,6 +1581,10 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -1673,6 +1604,10 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -1693,6 +1628,10 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,

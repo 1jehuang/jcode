@@ -1,10 +1,18 @@
 # Session safety verification
 
-This directory adds two complementary safety checks. It does **not** certify
-the whole application, repair an already-switched session, or replace live
-account-restoration and inference acceptance tests.
+For **owner laptops and GitHub**, start with the [native Form specification](hosted/form/README.md):
 
-## Run
+```sh
+python3 -B verification/hosted/form/verify.py
+```
+
+It checks the lifecycle proofs and generated decisions used by Kani, TLC
+and Z3. See the [hosted isolation ledger](hosted/README.md) for the full
+reproduction commands and limits. The session reload checks below are separate.
+These checks do **not** certify the whole application, repair an already-switched
+session, or replace live account-restoration and inference acceptance tests.
+
+## Run the session reload checks
 
 Install the pinned Kani release using its official installer:
 

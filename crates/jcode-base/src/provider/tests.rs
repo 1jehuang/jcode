@@ -1,12 +1,13 @@
 mod catalog_discovery;
 use super::*;
 mod catalog_memo;
+mod openrouter_refresh;
 mod saved_account_selection;
 mod session_binding;
 mod startup_pool;
 use crate::provider::models::{ensure_model_allowed_for_subscription, filtered_display_models};
 
-fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     // Concrete provider runtimes live downstream (jcode-provider-*-runtime),
     // so base tests register shared stubs through the same composition-root
@@ -690,91 +691,6 @@ fn configured_openai_compatible_profile_routes_use_live_cache_when_not_active_pr
     });
 }
 
-#[test]
-fn standard_openrouter_catalog_refresh_is_noop_when_cache_fresh() {
-    with_clean_provider_test_env(|| {
-        let runtime = enter_test_runtime();
-        runtime.block_on(async {
-            crate::provider_catalog::save_env_value_to_env_file(
-                "OPENROUTER_API_KEY",
-                "openrouter.env",
-                Some("sk-test-openrouter"),
-            )
-            .expect("save openrouter key");
-            // A fresh, non-empty standard OpenRouter cache should suppress the
-            // background refresh entirely so we never fire a needless network
-            // request on every picker render.
-            save_test_openrouter_model_cache(
-                "openrouter",
-                "https://openrouter.ai/api/v1",
-                &["openrouter/owl-alpha"],
-            );
-
-            assert!(
-                !openrouter::maybe_schedule_standard_openrouter_catalog_refresh(
-                    "unit test fresh cache"
-                ),
-                "a fresh non-empty standard OpenRouter cache must not trigger a refresh"
-            );
-        });
-    });
-}
-
-#[test]
-fn standard_openrouter_catalog_refresh_skips_without_key() {
-    with_clean_provider_test_env(|| {
-        let runtime = enter_test_runtime();
-        runtime.block_on(async {
-            // No OPENROUTER_API_KEY configured: the refresh must not be
-            // scheduled regardless of cache state.
-            assert!(
-                !openrouter::maybe_schedule_standard_openrouter_catalog_refresh(
-                    "unit test missing key"
-                ),
-                "standard OpenRouter refresh must be skipped when no key is configured"
-            );
-        });
-    });
-}
-
-#[test]
-fn standard_openrouter_catalog_refresh_fires_when_named_profile_owns_slot() {
-    with_clean_provider_test_env(|| {
-        let runtime = enter_test_runtime();
-        runtime.block_on(async {
-            crate::provider_catalog::save_env_value_to_env_file(
-                "OPENROUTER_API_KEY",
-                "openrouter.env",
-                Some("sk-test-openrouter"),
-            )
-            .expect("save openrouter key");
-            // Simulate an active named profile (e.g. NVIDIA NIM) occupying the
-            // shared OpenRouter/OpenAI-compatible slot: it sets the runtime env
-            // vars to point at a non-openrouter.ai endpoint. The standard
-            // OpenRouter catalog refresh must STILL fire so `/model` can list
-            // openrouter.ai models (issue #292). Cache is missing -> not fresh.
-            crate::env::set_var(
-                "JCODE_OPENROUTER_API_BASE",
-                "https://integrate.api.nvidia.com/v1",
-            );
-            crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", "mynvidia");
-
-            // Other tests in this process may already have attempted (or be
-            // running) an `openrouter` catalog refresh; clear the process-wide
-            // backoff/in-flight tracker or this assertion is flaky under
-            // parallel test execution.
-            jcode_provider_openrouter_runtime::reset_profile_catalog_refresh_tracker_for_tests();
-
-            assert!(
-                openrouter::maybe_schedule_standard_openrouter_catalog_refresh(
-                    "unit test named profile owns slot"
-                ),
-                "standard OpenRouter refresh must fire even when a named profile sets JCODE_OPENROUTER_* env"
-            );
-        });
-    });
-}
-
 /// Parameterized test stand-in for provider runtimes that live downstream
 /// (jcode-provider-{gemini,cursor,antigravity}-runtime) and therefore cannot
 /// be constructed from base tests. Mirrors each runtime's catalog surface
@@ -923,12 +839,15 @@ impl Provider for StubExternalRuntime {
         Ok(())
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(StubExternalRuntime::new(
-            self.name,
-            self.provider_label,
-            self.api_method,
-            self.models,
-        ))
+        Arc::new(Self {
+            name: self.name,
+            provider_label: self.provider_label,
+            api_method: self.api_method,
+            models: self.models,
+            model: RwLock::new(self.model()),
+            credential_mode: RwLock::new(self.credential_mode()),
+            oauth_account: RwLock::new(self.oauth_account_label()),
+        })
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> anyhow::Result<()> {

@@ -218,6 +218,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
     // not be shadowed by the legacy `set_model` compatibility path.
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 7,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -235,6 +236,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
         id,
         selection,
         automatic_failover,
+        retry_failed_input,
     } = decoded
     else {
         return Err(anyhow!(
@@ -242,6 +244,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
         ));
     };
     assert!(!automatic_failover);
+    assert!(!retry_failed_input);
     assert_eq!(id, 7);
     assert_eq!(selection.model, "gpt-5.5");
     Ok(())
@@ -251,6 +254,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
 fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 8,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -270,6 +274,7 @@ fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
         id,
         selection,
         automatic_failover,
+        ..
     } = decoded
     else {
         return Err(anyhow!("expected Jcode SetRoute, got {decoded:?}"));
@@ -286,7 +291,7 @@ fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
 }
 
 #[test]
-fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
+fn test_set_route_retry_markers_and_legacy_defaults() -> Result<()> {
     let selection = jcode_provider_core::RouteSelection {
         model: "gpt-6.1-sol".to_string(),
         runtime_key: jcode_provider_core::RuntimeKey::OpenAIOAuth,
@@ -298,9 +303,11 @@ fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
         id: 19,
         selection,
         automatic_failover: true,
+        retry_failed_input: false,
     };
     let mut wire = serde_json::to_value(&request)?;
     assert_eq!(wire["automatic_failover"], true);
+    assert!(wire.get("retry_failed_input").is_none());
     let Request::SetRoute {
         automatic_failover,
         selection,
@@ -312,13 +319,23 @@ fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
     assert!(automatic_failover);
     assert_eq!(selection.account_label(), Some("work"));
     wire.as_object_mut().unwrap().remove("automatic_failover");
-    let Request::SetRoute {
-        automatic_failover, ..
-    } = decode_request(&wire.to_string())?
-    else {
-        panic!("expected legacy SetRoute");
-    };
-    assert!(!automatic_failover);
+    assert!(matches!(
+        decode_request(&wire.to_string())?,
+        Request::SetRoute {
+            automatic_failover: false,
+            retry_failed_input: false,
+            ..
+        }
+    ));
+    wire["retry_failed_input"] = true.into();
+    assert!(matches!(
+        decode_request(&wire.to_string())?,
+        Request::SetRoute {
+            automatic_failover: false,
+            retry_failed_input: true,
+            ..
+        }
+    ));
     Ok(())
 }
 
@@ -326,6 +343,7 @@ fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
 fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 9,
         selection: jcode_provider_core::RouteSelection {
             model: "grok-build:grok-4.6".to_string(),
@@ -345,6 +363,7 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
         id,
         selection,
         automatic_failover,
+        ..
     } = decoded
     else {
         return Err(anyhow!("expected Grok Build SetRoute, got {decoded:?}"));
@@ -364,6 +383,7 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
 fn test_unknown_runtime_key_other_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 10,
         selection: jcode_provider_core::RouteSelection {
             model: "custom-model".to_string(),
@@ -408,6 +428,8 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         working_dir: Some("/tmp/project".to_string()),
         selfdev: Some(true),
         target_session_id: Some("sess_target".to_string()),
+        require_live: true,
+        relay_handoff: None,
         client_instance_id: Some("client-123".to_string()),
         client_has_local_history: true,
         history_base: None,
@@ -419,6 +441,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"subscribe\""));
+    assert!(json.contains("\"require_live\":true"));
     let decoded = parse_request_json(&json)?;
     let Request::Subscribe {
         system_prompt: _,
@@ -431,6 +454,8 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         working_dir,
         selfdev,
         target_session_id,
+        require_live,
+        relay_handoff: None,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -449,6 +474,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     assert_eq!(working_dir.as_deref(), Some("/tmp/project"));
     assert_eq!(selfdev, Some(true));
     assert_eq!(target_session_id.as_deref(), Some("sess_target"));
+    assert!(require_live);
     assert_eq!(client_instance_id.as_deref(), Some("client-123"));
     assert!(client_has_local_history);
     assert!(allow_session_takeover);
@@ -465,6 +491,8 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
 fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let json = r#"{"type":"subscribe","id":91}"#;
     let decoded = parse_request_json(json)?;
+    assert!(!serde_json::to_string(&decoded)?.contains("require_live"));
+    assert!(!serde_json::to_string(&decoded)?.contains("relay_handoff"));
     let Request::Subscribe {
         system_prompt: _,
         tool_allowlist: _,
@@ -476,6 +504,8 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
         working_dir,
         selfdev,
         target_session_id,
+        require_live,
+        relay_handoff: None,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -494,6 +524,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     assert_eq!(working_dir, None);
     assert_eq!(selfdev, None);
     assert_eq!(target_session_id, None);
+    assert!(!require_live);
     assert_eq!(client_instance_id, None);
     assert!(!client_has_local_history);
     assert!(!allow_session_takeover);
@@ -583,6 +614,7 @@ fn test_message_request_roundtrip_preserves_images_video_and_system_reminder() -
         system_reminder: Some("be concise".to_string()),
         active_skill: Some("verification".to_string()),
         no_reply: true,
+        reconcile_turn: None,
     };
     let json = serde_json::to_string(&req)?;
     let decoded = parse_request_json(&json)?;
@@ -724,6 +756,22 @@ fn tool_input_optional_id_preserves_legacy_wire_format() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn token_usage_retains_optional_normalized_prompt_and_zero_receipt() -> Result<()> {
+    for wire in [
+        serde_json::json!({"type":"tokens","input":10,"output":5}),
+        serde_json::json!({"type":"tokens","input":200,"output":20,"response_only":true}),
+        serde_json::json!({"type":"tokens","input":10,"output":5,"cache_read_input":20,
+            "prompt_tokens":30,"pricing":{"status":"metered","nanos":0}}),
+        serde_json::json!({"type":"tokens","input":0,"output":0,"prompt_tokens":0,
+            "pricing":{"status":"partial"}}),
+    ] {
+        let event: ServerEvent = serde_json::from_value(wire.clone())?;
+        assert_eq!(serde_json::to_value(event)?, wire);
+    }
+    Ok(())
+}
+
 #[test]
 fn context_cap_wire_roundtrip() -> Result<()> {
     for effective_budget in [None, Some(90_000)] {

@@ -96,20 +96,17 @@ pub enum ToolExecutionMode {
 }
 
 impl ToolContext {
+    /// Child labels repeat across batches. Length-prefix the parent to make
+    /// the identity unambiguous both at dispatch and when matching receipts.
+    pub fn subcall_id(parent: &str, child: &str) -> String {
+        format!("{}:{parent}:{child}", parent.len())
+    }
+
     pub fn for_subcall(&self, tool_call_id: String) -> Self {
         Self {
             session_id: self.session_id.clone(),
             message_id: self.message_id.clone(),
-            // Child labels such as `batch-1-compile_remote` repeat across
-            // batches. Preserve the parent invocation identity so idempotent
-            // services distinguish new jobs while retries keep the same key.
-            // Length-prefix the parent to make the composition unambiguous.
-            tool_call_id: format!(
-                "{}:{}:{}",
-                self.tool_call_id.len(),
-                self.tool_call_id,
-                tool_call_id
-            ),
+            tool_call_id: Self::subcall_id(&self.tool_call_id, &tool_call_id),
             working_dir: self.working_dir.clone(),
             stdin_request_tx: self.stdin_request_tx.clone(),
             graceful_shutdown_signal: self.graceful_shutdown_signal.clone(),

@@ -136,91 +136,8 @@ struct SessionUiState {
     reasoning_effort: Option<String>,
 }
 
-#[derive(Debug, Default)]
-struct TurnUsage {
-    reported: bool,
-    input_tokens: u64,
-    output_tokens: u64,
-    cached_read_tokens: Option<u64>,
-    cached_write_tokens: Option<u64>,
-    call_snapshot: (u64, u64, Option<u64>, Option<u64>),
-}
-
-impl TurnUsage {
-    fn begin_call(&mut self) {
-        self.call_snapshot = (0, 0, None, None);
-    }
-
-    fn observe_snapshot(
-        &mut self,
-        input: u64,
-        output: u64,
-        cache_read: Option<u64>,
-        cache_write: Option<u64>,
-    ) {
-        let previous = self.call_snapshot;
-        self.add(
-            input.saturating_sub(previous.0),
-            output.saturating_sub(previous.1),
-            cache_read.map(|value| value.saturating_sub(previous.2.unwrap_or(0))),
-            cache_write.map(|value| value.saturating_sub(previous.3.unwrap_or(0))),
-        );
-        self.call_snapshot = (
-            input.max(previous.0),
-            output.max(previous.1),
-            cache_read
-                .map(|value| value.max(previous.2.unwrap_or(0)))
-                .or(previous.2),
-            cache_write
-                .map(|value| value.max(previous.3.unwrap_or(0)))
-                .or(previous.3),
-        );
-    }
-    fn add(
-        &mut self,
-        input_tokens: u64,
-        output_tokens: u64,
-        cached_read_tokens: Option<u64>,
-        cached_write_tokens: Option<u64>,
-    ) {
-        self.reported = true;
-        self.input_tokens = self.input_tokens.saturating_add(input_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
-        add_optional_tokens(&mut self.cached_read_tokens, cached_read_tokens);
-        add_optional_tokens(&mut self.cached_write_tokens, cached_write_tokens);
-    }
-
-    fn to_acp(&self) -> Option<Value> {
-        if !self.reported {
-            return None;
-        }
-
-        let total_tokens = self
-            .input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cached_read_tokens.unwrap_or(0))
-            .saturating_add(self.cached_write_tokens.unwrap_or(0));
-        let mut usage = json!({
-            "totalTokens": total_tokens,
-            "inputTokens": self.input_tokens,
-            "outputTokens": self.output_tokens,
-        });
-        let object = usage.as_object_mut().expect("usage is an object");
-        if let Some(tokens) = self.cached_read_tokens {
-            object.insert("cachedReadTokens".to_string(), json!(tokens));
-        }
-        if let Some(tokens) = self.cached_write_tokens {
-            object.insert("cachedWriteTokens".to_string(), json!(tokens));
-        }
-        Some(usage)
-    }
-}
-
-fn add_optional_tokens(total: &mut Option<u64>, tokens: Option<u64>) {
-    if let Some(tokens) = tokens {
-        *total = Some(total.unwrap_or(0).saturating_add(tokens));
-    }
-}
+mod usage;
+use usage::TurnUsage;
 
 /// Tracks daemon events for one ACP prompt and derives its ACP stop reason.
 ///
@@ -305,10 +222,7 @@ fn is_refusal_stop_reason(reason: &str) -> bool {
 fn prompt_response(stop_reason: &str, usage: &TurnUsage) -> Value {
     let mut response = json!({ "stopReason": stop_reason });
     if let Some(usage) = usage.to_acp() {
-        response
-            .as_object_mut()
-            .expect("prompt response is an object")
-            .insert("usage".to_string(), usage);
+        response["usage"] = usage;
     }
     response
 }
@@ -1393,6 +1307,7 @@ impl AcpRuntime {
             system_reminder: None,
             active_skill,
             no_reply: false,
+            reconcile_turn: None,
         };
         // An idle session's socket may have died with a daemon restart. A write
         // to the closed socket fails (EPIPE) without reaching any daemon, so it
@@ -1416,7 +1331,7 @@ impl AcpRuntime {
 
         let mut mapper = self.event_mapper(&session);
         let mut outcome = TurnOutcome::default();
-        let mut turn_usage = TurnUsage::default();
+        let mut turn_usage = TurnUsage::new(self.profile);
         loop {
             let event = match session.read_event().await {
                 Ok(event) => event,
@@ -1468,34 +1383,33 @@ impl AcpRuntime {
                     return Ok(());
                 }
                 ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
-                    turn_usage.begin_call();
+                    if outcome.acked {
+                        turn_usage.begin_call();
+                    }
                 }
-                ServerEvent::TokenUsage {
-                    input,
-                    output,
-                    cache_read_input,
-                    cache_creation_input,
-                    ..
+                ServerEvent::MessageEnd { .. } => {
+                    if outcome.acked {
+                        turn_usage.message_end();
+                    }
+                }
+                event @ ServerEvent::TokenUsage {
+                    effective_budget, ..
                 } => {
-                    turn_usage.observe_snapshot(
-                        input,
-                        output,
-                        cache_read_input,
-                        cache_creation_input,
-                    );
-                    let (provider_name, context_limit) = {
+                    if !outcome.acked {
+                        continue;
+                    }
+                    let (used, context_limit) = {
                         let state = session.ui_state.lock().await;
-                        (
-                            state.provider_name.clone().unwrap_or_default(),
-                            state.context_limit(),
-                        )
+                        let Some(used) = turn_usage
+                            .observe_snapshot(&event, state.provider_name.as_deref().unwrap_or(""))
+                        else {
+                            continue;
+                        };
+                        let limit = effective_budget
+                            .filter(|n| *n > 0)
+                            .map_or_else(|| state.context_limit(), |n| n as u64);
+                        (used, limit)
                     };
-                    let used = crate::compaction::effective_context_tokens_from_usage(
-                        &provider_name,
-                        input,
-                        cache_read_input,
-                        cache_creation_input,
-                    );
                     self.write_notification(
                         "session/update",
                         json!({
@@ -1738,6 +1652,8 @@ fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<St
         working_dir: Some(cwd.display().to_string()),
         selfdev: None,
         target_session_id,
+        require_live: false,
+        relay_handoff: None,
         client_instance_id: Some("acp".to_string()),
         client_has_local_history: false,
         history_base: None,

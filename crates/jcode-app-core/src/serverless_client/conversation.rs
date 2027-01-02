@@ -10,45 +10,97 @@ pub(super) enum ProgressMode {
     LegacyPoll,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TurnSupport {
+    pub progress: ProgressMode,
+    pub sandbox: bool,
+    pub continuity: bool,
+}
+
+pub(super) fn apply_tool_scope(
+    context: &mut TurnContext,
+    session: &str,
+    worker: Option<&dyn crate::provider::Provider>,
+) -> Result<()> {
+    let sdk = crate::tool::sdk::config(session);
+    context.jarvis = sdk.as_ref().and_then(crate::jarvis_voice::mode);
+    context.tool_scope =
+        crate::tool::hosted_tool_scope(session, &crate::config::config().tools, sdk.as_ref())?;
+    let Some(scope) = &context.tool_scope else {
+        return Ok(());
+    };
+    if !scope.permits("speak") {
+        context.jarvis = None;
+    }
+    // A native SDK may run the loop but still return every tool call to Jcode.
+    ensure!(
+        !context.worker_owns_loop
+            && (!context.worker_handles_tools
+                || worker.and_then(|p| p.native_result_sender()).is_some()),
+        "This provider cannot enforce serverless tool restrictions. Choose a provider that runs tools through Jcode. No inference request was sent."
+    );
+    Ok(())
+}
+
 /// Old gateways accept unknown JSON fields and would silently drop history.
 /// Check on every native turn, including after a runtime downgrade/reconnect.
 pub(super) async fn require_context_support(
     gateway_url: &str,
     context: Option<&TurnContext>,
     worker_inference: bool,
-) -> Result<ProgressMode> {
+) -> Result<TurnSupport> {
+    let client = super::build_http_client(gateway_url)?;
+    check_gateway(&client, gateway_url, context, worker_inference).await
+}
+
+pub(super) async fn check_gateway(
+    client: &reqwest::Client,
+    gateway_url: &str,
+    context: Option<&TurnContext>,
+    worker_inference: bool,
+) -> Result<TurnSupport> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
-    let response = super::build_http_client(gateway_url)?
+    let response = client
         .get(&url)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await?
         .error_for_status()?;
+    let direct = response.status() == reqwest::StatusCode::OK && response.url().as_str() == url;
+    ensure!(
+        direct || context.is_none_or(|c| c.tool_scope.is_none()),
+        "Could not verify serverless tool restrictions on this gateway. No inference request was sent."
+    );
     let health: serde_json::Value = response.json().await?;
-    check_context_support(&health, context, worker_inference)?;
-    Ok(
-        if health["capabilities"].as_array().is_some_and(|caps| {
-            caps.iter()
-                .any(|cap| cap == jcode_serverless::gateway::CAP_TURN_STREAM_V1)
-        }) {
-            ProgressMode::Stream
-        } else {
-            ProgressMode::LegacyPoll
-        },
-    )
+    super::upgrade::preflight(&health, gateway_url, direct).await?;
+    let mut support = check_context_support(&health, context, worker_inference)?;
+    support.sandbox &= direct;
+    support.continuity &= direct;
+    Ok(support)
+}
+
+pub(super) fn has_video(c: &TurnContext) -> bool {
+    c.current_message.iter().chain(&c.history).any(|message| {
+        message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
+    })
 }
 
 fn check_context_support(
     health: &serde_json::Value,
     context: Option<&TurnContext>,
     worker_inference: bool,
-) -> Result<()> {
+) -> Result<TurnSupport> {
     let mut required = vec![
         jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
     ];
     if worker_inference {
         required.push(jcode_serverless::gateway::CAP_WORKER_INFERENCE_V1);
+    }
+    if context.is_some_and(|c| c.tool_scope.is_some()) {
+        required.push(jcode_serverless::gateway::CAP_TOOL_SCOPE_V1);
     }
     if context.is_some_and(|c| c.jarvis.is_some()) {
         required.push(jcode_serverless::gateway::CAP_JARVIS_V1);
@@ -62,28 +114,35 @@ fn check_context_support(
     if context.is_some_and(|c| c.allow_account_failover || c.reasoning_effort.is_some()) {
         required.push(jcode_serverless::gateway::CAP_TURN_CONTROLS_V1);
     }
-    if let Some(c) = context
-        && c.current_message.iter().chain(&c.history).any(|message| {
-            message["content"]
-                .as_array()
-                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
-        })
-    {
+    if context.is_some_and(has_video) {
         required.push(jcode_serverless::gateway::CAP_VIDEO_INPUT_V1);
     }
+    let capabilities = health["capabilities"].as_array();
+    let offers = |name: &str| {
+        capabilities.is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(name)))
+    };
     for required in required {
         ensure!(
-            health["capabilities"]
-                .as_array()
-                .is_some_and(|capabilities| {
-                    capabilities
-                        .iter()
-                        .any(|capability| capability.as_str() == Some(required))
-                }),
+            offers(required),
             "Serverless gateway does not support required capability ({required}). Upgrade the runtime before retrying. No inference request was sent."
         );
     }
-    Ok(())
+    let streaming = offers(jcode_serverless::gateway::CAP_TURN_STREAM_V1);
+    Ok(TurnSupport {
+        // A tracked desktop session keeps its revision across model changes.
+        // Delegating this turn's inference does not start a new conversation.
+        continuity: offers(jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1),
+        progress: if streaming {
+            ProgressMode::Stream
+        } else {
+            ProgressMode::LegacyPoll
+        },
+        // Optional only. A downgrade must still be able to run ordinary chat.
+        sandbox: streaming
+            && !worker_inference
+            && capabilities.is_some_and(|caps| caps.iter().all(serde_json::Value::is_string))
+            && offers(jcode_serverless::gateway::CAP_ENV_SANDBOX_V1),
+    })
 }
 
 pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnContext)> {
@@ -108,13 +167,16 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
     Ok((
         prompt,
         TurnContext {
+            tool_scope: None,
             jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -134,6 +196,130 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_scope_only_subtracts_sdk_and_local_limits() -> Result<()> {
+        use crate::tool::{
+            hosted_tool_scope, install_creation_ceiling, register_session_tool_policy, sdk,
+        };
+        use jcode_serverless::gateway::{JarvisMode, ToolScope};
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let session = "tool-scope-overlays";
+        let mut overlay = crate::protocol::SessionToolConfig::default();
+        crate::jarvis_voice::add_speech(&mut overlay, JarvisMode::SpokenReplies);
+        let mut config = crate::config::ToolConfig::default();
+        assert_eq!(hosted_tool_scope(session, &config, Some(&overlay))?, None);
+        config.codemode = false;
+        assert_eq!(
+            hosted_tool_scope(session, &config, None)?,
+            Some(ToolScope::Except(vec!["codemode".into()]))
+        );
+        config.disable_base_tools = true;
+        assert_eq!(
+            hosted_tool_scope(session, &config, None)?,
+            Some(ToolScope::Only(vec![]))
+        );
+
+        let names = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let _policy = register_session_tool_policy(
+            session,
+            Some(
+                names("read edit write bash agentgrep")
+                    .into_iter()
+                    .collect(),
+            ),
+            ["write".to_owned()].into(),
+        );
+        install_creation_ceiling(session, Some(&names("read edit write agentgrep env")));
+        overlay.enabled = Some(names("read edit write bash env"));
+        overlay.disabled = names("edit");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        sdk::configure(session, "owner", overlay, tx)?;
+        let (_, mut context) = prepare_turn(&[Message::user("test")], "")?;
+        apply_tool_scope(&mut context, session, None)?;
+        assert_eq!(
+            context.tool_scope,
+            Some(ToolScope::Only(vec!["read".into()]))
+        );
+        assert!(context.jarvis.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn tool_scope_needs_exact_capability_and_a_jcode_tool_loop() {
+        use crate::tool::register_session_tool_policy;
+        use jcode_serverless::gateway::{CAP_TOOL_SCOPE_V1, ToolScope};
+        use serde_json::json;
+
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let session = "tool-scope-worker";
+        let (_, mut context) = prepare_turn(&[Message::user("test")], "").unwrap();
+        let mut health = json!({"capabilities":["turn_context.v1", "turns.cancel.v1", "worker_inference.v1", "worker_callbacks.v1", null]});
+        let _unrestricted = register_session_tool_policy(session, None, Default::default());
+        context.worker_owns_loop = true;
+        apply_tool_scope(&mut context, session, None).unwrap();
+        assert!(context.tool_scope.is_none());
+        check_context_support(&health, Some(&context), true).unwrap();
+
+        let _empty =
+            register_session_tool_policy(session, Some(Default::default()), Default::default());
+        let error = apply_tool_scope(&mut context, session, None).unwrap_err();
+        assert!(error.to_string().contains("No inference request was sent"));
+        context.worker_owns_loop = false;
+        context.worker_handles_tools = true;
+        let error = apply_tool_scope(&mut context, session, None).unwrap_err();
+        assert!(error.to_string().contains("No inference request was sent"));
+        context.worker_handles_tools = false;
+        apply_tool_scope(&mut context, session, None).unwrap();
+        assert_eq!(context.tool_scope, Some(ToolScope::Only(vec![])));
+        for invalid in [
+            json!(null),
+            json!("tool_scope.v10"),
+            json!("TOOL_SCOPE.V1"),
+            json!([CAP_TOOL_SCOPE_V1]),
+        ] {
+            health["capabilities"][4] = invalid;
+            let error = check_context_support(&health, Some(&context), true).unwrap_err();
+            assert!(error.to_string().contains(CAP_TOOL_SCOPE_V1));
+        }
+        health["capabilities"][4] = json!(CAP_TOOL_SCOPE_V1);
+        context.worker_handles_tools = true;
+        check_context_support(&health, Some(&context), true).unwrap();
+    }
+
+    #[test]
+    fn sandbox_is_optional_and_requires_an_exact_streaming_gateway_capability() {
+        use serde_json::json;
+        let mut health =
+            json!({"capabilities":["turn_context.v1", "turns.cancel.v1", "turns.stream.v1"]});
+        let ordinary = check_context_support(&health, None, false).unwrap();
+        assert_eq!(ordinary.progress, ProgressMode::Stream);
+        assert!(!ordinary.sandbox);
+        health["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(null));
+        for cap in [
+            json!("env.sandbox.v10"),
+            json!("ENV.SANDBOX.V1"),
+            json!(["env.sandbox.v1"]),
+            json!(null),
+        ] {
+            health["capabilities"][3] = cap;
+            assert!(!check_context_support(&health, None, false).unwrap().sandbox);
+        }
+        health["capabilities"][3] = json!("env.sandbox.v1");
+        assert!(check_context_support(&health, None, false).unwrap().sandbox);
+        health["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("worker_inference.v1"));
+        assert!(!check_context_support(&health, None, true).unwrap().sandbox);
+        health["capabilities"][2] = json!("turns.progress.v1");
+        let legacy = check_context_support(&health, None, false).unwrap();
+        assert_eq!(legacy.progress, ProgressMode::LegacyPoll);
+        assert!(!legacy.sandbox);
+    }
 
     #[test]
     fn structured_roles_tools_and_attachments_are_not_flattened() {
@@ -224,17 +410,28 @@ mod tests {
 
     #[tokio::test]
     async fn provider_complete_forwards_native_context() {
-        let _lock = crate::storage::lock_test_env();
-        for (automatic, enabled) in [(false, true), (true, true), (true, false)] {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let _policy =
+            crate::tool::register_session_tool_policy("native-session", None, Default::default());
+        for (automatic, enabled, renderer, permitted) in [
+            (false, true, false, true),
+            (true, true, true, true),
+            (true, false, true, false),
+        ] {
             let _setting = jcode_env::EnvVarGuard::set(
                 "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
                 enabled.to_string(),
             );
-            check_native_context(automatic, enabled).await;
+            crate::tool::inline_html::ISSUER
+                .scope(
+                    renderer.then(|| "native-session".to_owned()),
+                    check_native_context(automatic, enabled, renderer, permitted),
+                )
+                .await;
         }
     }
 
-    async fn check_native_context(automatic: bool, enabled: bool) {
+    async fn check_native_context(automatic: bool, enabled: bool, renderer: bool, permitted: bool) {
         use crate::provider::Provider;
         use futures::StreamExt;
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -262,6 +459,7 @@ mod tests {
         let mut expected_context = prepare_turn(&messages, "native system").unwrap().1;
         expected_context.allow_account_failover = automatic && enabled;
         expected_context.feedback_enabled = crate::telemetry::is_enabled();
+        expected_context.supports_inline_html = renderer && permitted;
         expected_context.retry_recoverable_rate_limits = crate::config::config()
             .provider
             .anthropic_retry_recoverable_rate_limits;
@@ -341,8 +539,13 @@ mod tests {
         assert_eq!(provider.automatic_account_failover(), automatic);
         provider.set_session_id("native-session");
         provider.set_reasoning_effort("high").unwrap();
+        use crate::tool::Tool;
+        let tools: Vec<_> = permitted
+            .then(|| crate::tool::inline_html::InlineHtml.to_definition())
+            .into_iter()
+            .collect();
         let mut stream = provider
-            .complete(&messages, &[], "native system", None)
+            .complete(&messages, &tools, "native system", None)
             .await
             .unwrap();
         assert!(matches!(stream.next().await.unwrap().unwrap(),
@@ -415,34 +618,46 @@ mod tests {
                 "native turn reached an old gateway"
             );
         });
-        let error = super::super::send_turn_with_context(
-            &gateway,
-            "native-session",
-            "grant",
-            if sdk { "worker" } else { "anthropic" },
-            "prompt",
-            Some(TurnContext {
-                jarvis: None,
-                worker_owns_loop: false,
-                worker_handles_tools: sdk,
-                inference_binding: None,
-                feedback_enabled: false,
-                submitting_client_env: None,
-                allow_account_failover: false,
-                allow_model_fallback: None,
-                retry_recoverable_rate_limits: false,
-                reasoning_effort: turn_controls.then(|| "high".into()),
-                route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
-                    model: "claude-opus-5-5".into(),
-                    api_method: Some("claude-oauth@claude-otter".into()),
-                }),
-                history: Vec::new(),
-                system: None,
-                current_message: None,
+        let context = TurnContext {
+            tool_scope: None,
+            jarvis: None,
+            worker_owns_loop: false,
+            worker_handles_tools: sdk,
+            inference_binding: None,
+            feedback_enabled: false,
+            supports_inline_html: false,
+            submitting_client_env: None,
+            account_quota: Default::default(),
+            allow_account_failover: false,
+            allow_model_fallback: None,
+            retry_recoverable_rate_limits: false,
+            reasoning_effort: turn_controls.then(|| "high".into()),
+            route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
+                model: "claude-opus-5-5".into(),
+                api_method: Some("claude-oauth@claude-otter".into()),
             }),
-        )
-        .await
-        .unwrap_err();
+            history: Vec::new(),
+            system: None,
+            current_message: None,
+        };
+        let error = if sdk {
+            // Only a native provider can own an SDK worker. The public raw
+            // turn helper correctly rejects it before doing any HTTP at all.
+            super::require_context_support(&gateway, Some(&context), true)
+                .await
+                .unwrap_err()
+        } else {
+            super::super::send_turn_with_context(
+                &gateway,
+                "native-session",
+                "grant",
+                "anthropic",
+                "prompt",
+                Some(context),
+            )
+            .await
+            .unwrap_err()
+        };
         assert!(error.to_string().contains(if sdk {
             "worker_callbacks.v1"
         } else if turn_controls {

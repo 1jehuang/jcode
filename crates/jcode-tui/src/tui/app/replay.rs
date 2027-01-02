@@ -1,5 +1,6 @@
 use super::{App, DisplayMessage, ProcessingStatus, RunResult};
 use crate::replay::{PaneReplayInput, ReplayEvent, TimelineEvent};
+use crate::serverless::gateway::client_view::ClientView;
 use crate::tui::backend::{RemoteEventState, ReplayRemoteState};
 use crate::tui::terminal_events::EventStream;
 use anyhow::Result;
@@ -14,6 +15,27 @@ use tokio::time::interval;
 #[path = "replay_live.rs"]
 mod live;
 
+/// Anonymous route evidence from the selected dashboard row. Neither the
+/// operator's local logins nor arbitrary text from a transcript belong here.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ReplayStartup {
+    pub host: Option<String>,
+    pub runtime_version: Option<String>,
+    pub client_version: Option<String>,
+    pub monthly_used_pct: Option<u8>,
+    pub source: String,
+    pub accounts: Vec<ReplayAccount>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReplayAccount {
+    pub provider: String,
+    pub method: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+}
+
 /// Facts about a saved session that its transcript does not carry, recorded by
 /// whoever exported it (e.g. the serverless dashboard). Optional and display only.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -21,6 +43,17 @@ pub struct ReplayFacts {
     /// A dashboard opens a scrollable transcript, not a timed animation.
     #[serde(default)]
     pub snapshot: bool,
+    /// Client-reported display facts, never the viewer's local startup state.
+    #[serde(default, deserialize_with = "read_client_view")]
+    pub client_view: Option<ClientView>,
+    #[serde(default, deserialize_with = "read_startup")]
+    pub startup: Option<ReplayStartup>,
+    /// Reconstructed background work, not a direct chat with the user.
+    #[serde(default)]
+    pub background: bool,
+    /// A viewer CLI override must survive refresh, but cannot come from the file.
+    #[serde(skip)]
+    pub centered_override: Option<bool>,
     /// Where the session ran, shown as the machine badge (e.g. "serverless").
     #[serde(default)]
     pub machine: Option<String>,
@@ -35,9 +68,41 @@ pub struct ReplayFacts {
     pub turn_started_at: Option<u64>,
 }
 
+fn read_startup<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReplayStartup>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    // Startup facts are optional display hints. Unsupported or oversized
+    // metadata from another exporter must not prevent transcript replay.
+    Ok(match serde_json::from_value::<ReplayStartup>(value) {
+        Ok(startup) if startup.accounts.len() <= 16 => Some(startup),
+        _ => None,
+    })
+}
+
+// A newer dashboard can know surfaces or commands this viewer doesn't. Treat
+// unsupported evidence as unavailable without losing the snapshot or its updates.
+fn read_client_view<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ClientView>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(match serde_json::from_value::<ClientView>(value) {
+        Ok(view) if view.frame.cols > 0 && view.frame.rows > 0 => Some(view),
+        _ => None,
+    })
+}
+
 impl App {
     /// Attach exporter-supplied facts to an offline replay.
     pub fn set_replay_facts(&mut self, facts: ReplayFacts) {
+        if self.is_replay
+            && facts.snapshot
+            && let Some(centered) = facts
+                .centered_override
+                .or_else(|| facts.client_view.as_ref().map(|view| view.frame.centered))
+        {
+            self.centered = centered;
+        }
         self.replay_facts = Some(facts);
     }
 
@@ -58,19 +123,10 @@ pub(super) async fn run_replay(
     let mut remote = ReplayRemoteState::default();
 
     let mut replay_events = crate::replay::timeline_to_replay_events(&timeline);
-    let mut updates = None;
-    if let Some(facts) = app.replay_facts()
-        && (facts.snapshot || facts.live_progress.is_some())
-    {
-        if facts.live_progress.is_some() {
-            updates = jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE").map(std::path::PathBuf::from);
-        }
-        // Even at maximum speed the timed loop would draw once per delta.
-        // Apply all history before the first frame, including closed sessions.
-        live::render(&mut app, std::mem::take(&mut replay_events));
-    }
-    let mut last_update = None;
+    let mut updates = live::start(&mut app, &mut replay_events);
+    let mut opening_header = app.auto_scroll_paused;
     let mut poll = interval(Duration::from_millis(400));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut event_index: usize = 0;
     let mut paused = false;
     let mut replay_speed = speed;
@@ -85,6 +141,9 @@ pub(super) async fn run_replay(
         }
 
         terminal.draw(|frame| crate::tui::ui::draw(frame, &app))?;
+        if std::mem::take(&mut opening_header) && crate::tui::ui::last_max_scroll() == 0 {
+            app.follow_chat_bottom();
+        }
 
         if app.should_quit {
             break;
@@ -94,12 +153,8 @@ pub(super) async fn run_replay(
 
         tokio::select! {
             _ = poll.tick(), if updates.is_some() && !paused => {
-                if let Some(path) = &updates
-                    && let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified())
-                    && last_update != Some(modified)
-                {
-                    last_update = Some(modified);
-                    if live::refresh(&mut app, path) { updates = None; }
+                if let Some(updates) = &mut updates {
+                    updates.poll(&mut app);
                 }
             }
             _ = redraw_interval.tick() => {
@@ -108,7 +163,7 @@ pub(super) async fn run_replay(
             }
             event = event_stream.next() => {
                 if let Some(Ok(event)) = event {
-                    handle_replay_input(&mut app, &mut terminal, event, replay_done, &mut paused, &mut replay_speed, &mut next_event_at);
+                    handle_replay_input(&mut app, event, replay_done, &mut paused, &mut replay_speed, &mut next_event_at);
                 }
             }
             _ = async {
@@ -234,7 +289,6 @@ pub(super) async fn run_swarm_replay(
 
 fn handle_replay_input(
     app: &mut App,
-    _terminal: &mut DefaultTerminal,
     event: Event,
     replay_done: bool,
     paused: &mut bool,
@@ -248,6 +302,12 @@ fn handle_replay_input(
             }
             KeyCode::Char('q') | KeyCode::Esc => {
                 app.should_quit = true;
+            }
+            KeyCode::Home if app.replay_facts().is_some_and(|f| f.snapshot) => {
+                app.scroll_up(usize::MAX);
+            }
+            KeyCode::End if app.replay_facts().is_some_and(|f| f.snapshot) => {
+                app.follow_chat_bottom();
             }
             KeyCode::Char(' ') => {
                 *paused = !*paused;
@@ -461,6 +521,18 @@ fn blit_buffer(dst: &mut Buffer, area: Rect, src: &Buffer) {
     }
 }
 
+fn begin_replay_request(app: &mut App, remote: &mut impl RemoteEventState) {
+    // A saved assistant message is one request, even when several tool rounds
+    // share a single Done. A new draft must not display the last one's usage.
+    app.mark_stream_usage_call_boundary();
+    remote.reset_call_output_tokens_seen();
+    app.reset_streaming_tps();
+    app.streaming.streaming_input_tokens = 0;
+    app.streaming.streaming_output_tokens = 0;
+    app.streaming.streaming_cache_read_tokens = None;
+    app.streaming.streaming_cache_creation_tokens = None;
+}
+
 pub(super) fn apply_replay_event(
     app: &mut App,
     remote: &mut impl RemoteEventState,
@@ -477,18 +549,15 @@ pub(super) fn apply_replay_event(
                 None => DisplayMessage::user(text),
             });
         }
-        ReplayEvent::StartProcessing => {
+        ReplayEvent::StartProcessing { usage_unavailable } => {
+            begin_replay_request(app, remote);
+            app.cost.incomplete |= *usage_unavailable;
+            app.cost.tokens_partial |= *usage_unavailable;
             *replay_turn_id += 1;
             app.current_message_id = Some(*replay_turn_id);
             app.is_processing = true;
             app.processing_started = Some(Instant::now());
             app.status = ProcessingStatus::Thinking(Instant::now());
-            app.streaming.streaming_tps_start = None;
-            app.streaming.streaming_tps_elapsed = Duration::ZERO;
-            app.streaming.streaming_tps_collect_output = false;
-            app.streaming.streaming_total_output_tokens = 0;
-            app.streaming.streaming_tps_observed_output_tokens = 0;
-            app.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
             app.replay_processing_started_ms = replay_processing_started_ms;
         }
         ReplayEvent::MemoryInjection {
@@ -534,6 +603,13 @@ pub(super) fn apply_replay_event(
             app.swarm_plan_items = items.clone();
         }
         ReplayEvent::Server(server_event) => {
+            // Older or edited timelines can omit Thinking entirely. Each
+            // historical TokenUsage still represents a separate final report.
+            if let crate::protocol::ServerEvent::TokenUsage { .. } = server_event
+                && !app.streaming.streaming_usage_call_reset_pending
+            {
+                begin_replay_request(app, remote);
+            }
             if let crate::protocol::ServerEvent::ToolDone {
                 name,
                 output,
@@ -730,7 +806,10 @@ mod tests {
             },
             TimelineEvent {
                 t: 250,
-                kind: TimelineEventKind::Thinking { duration: 250 },
+                kind: TimelineEventKind::Thinking {
+                    duration: 250,
+                    usage_unavailable: false,
+                },
             },
             TimelineEvent {
                 t: 500,
@@ -748,9 +827,95 @@ mod tests {
         assert_eq!(scheduled[2].0, 500.0);
         assert!(scheduled[3].0 > scheduled[2].0);
         assert!(matches!(scheduled[0].1, ReplayEvent::UserMessage { .. }));
-        assert!(matches!(scheduled[1].1, ReplayEvent::StartProcessing));
+        assert!(matches!(
+            scheduled[1].1,
+            ReplayEvent::StartProcessing { .. }
+        ));
         assert!(matches!(scheduled[2].1, ReplayEvent::Server(_)));
         assert!(matches!(scheduled[3].1, ReplayEvent::Server(_)));
+    }
+
+    #[tokio::test]
+    async fn replay_receipts_accumulate_per_round_not_per_turn_or_model() {
+        use super::{PaneReplayInput, SwarmReplayPane};
+        use serde_json::json;
+
+        let session = serde_json::from_value(json!({
+            "id":"timed-replay-receipts", "model":"claude-sonnet-4-5", "provider_key":"anthropic",
+            "created_at":"2026-01-01T00:00:00Z", "updated_at":"2026-01-01T00:01:00Z",
+            "messages":[
+                {"id":"a", "role":"assistant", "content":[
+                    {"type":"tool_use", "id":"t", "name":"read", "input":{}}
+                ], "token_usage":{"input_tokens":1000, "output_tokens":50,
+                    "cache_read_input_tokens":80, "prompt_tokens":1000, "metered_cost_nanos":125000000}},
+                {"id":"r", "role":"user", "content":[
+                    {"type":"tool_result", "tool_use_id":"t", "content":"ok"}
+                ]},
+                {"id":"b", "role":"assistant", "content":[{"type":"text", "text":"answer"}],
+                    "token_usage":{"input_tokens":5, "output_tokens":2, "metered_cost_nanos":250000000}}
+            ]
+        })).unwrap();
+        let timeline = crate::replay::export_timeline(&session);
+        let mut pane = SwarmReplayPane::new(PaneReplayInput { session, timeline }, None);
+        assert_eq!(pane.app.cost.total_cost, 0.0, "do not preload future usage");
+        let first_report = pane
+            .event_schedule
+            .iter()
+            .find(|(_, event)| {
+                matches!(
+                    event,
+                    ReplayEvent::Server(crate::protocol::ServerEvent::TokenUsage { .. })
+                )
+            })
+            .unwrap()
+            .0;
+        pane.advance_to(first_report);
+        assert_eq!(pane.app.cost.total_cost, 0.125);
+        assert_eq!(pane.app.token_accounting.total_input_tokens, 1000);
+        pane.advance_to(pane.total_duration_ms());
+        let app = &pane.app;
+        assert_eq!(app.cost.total_cost, 0.375);
+        assert!(app.cost.priced && app.cost.price_available());
+        assert_eq!(app.token_accounting.total_input_tokens, 1005);
+        assert_eq!(app.token_accounting.total_output_tokens, 52);
+        assert_eq!(app.token_accounting.total_cache_read_tokens, 80);
+        // This first request's input was inclusive, unlike the final model.
+        assert_eq!(app.observed_session_tokens(), (1005, 52));
+        assert!(!app.cost.tokens_partial());
+        assert_eq!(app.streaming.streaming_cache_read_tokens, None);
+        assert!(app.session.messages.is_empty(), "replay is display only");
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|msg| msg.role == "meta" && msg.content.contains("$0.2500"))
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_receipts_edited_timeline_without_thinking_separates_final_reports() {
+        let timeline: Vec<TimelineEvent> = serde_json::from_str(
+            r#"[
+            {"t":0,"event":"token_usage","input":16,"output":8,"metered_cost_nanos":500000000},
+            {"t":1,"event":"token_usage","input":3,"output":2,"metered_cost_nanos":125000000},
+            {"t":2,"event":"token_usage","input":1,"output":1}
+        ]"#,
+        )
+        .unwrap();
+        let mut session =
+            crate::session::Session::create_with_id("edited-replay".into(), None, None);
+        session.model = Some("claude-sonnet-4-5".into());
+        session.provider_key = Some("anthropic".into());
+        let mut app = super::App::new_for_replay_silent(session);
+        let mut remote = super::ReplayRemoteState::default();
+        let mut turn = 0;
+        for (_, event) in crate::replay::timeline_to_replay_events(&timeline) {
+            super::apply_replay_event(&mut app, &mut remote, &event, &mut turn, None);
+        }
+        assert_eq!(app.token_accounting.total_input_tokens, 20);
+        assert_eq!(app.token_accounting.total_output_tokens, 11);
+        assert_eq!(app.cost.total_cost, 0.625);
+        assert!(!app.cost.price_available());
+        assert_eq!(app.response_api_value(), None);
     }
 
     #[test]
@@ -760,7 +925,13 @@ mod tests {
         let t = |t, kind| TimelineEvent { t, kind };
         let timeline = vec![
             t(0, TimelineEventKind::UserMessage { text: "go".into() }),
-            t(10, TimelineEventKind::Thinking { duration: 1 }),
+            t(
+                10,
+                TimelineEventKind::Thinking {
+                    duration: 1,
+                    usage_unavailable: false,
+                },
+            ),
             t(
                 20,
                 TimelineEventKind::ToolStart {
@@ -776,7 +947,13 @@ mod tests {
                     is_error: false,
                 },
             ),
-            t(40, TimelineEventKind::Thinking { duration: 1 }),
+            t(
+                40,
+                TimelineEventKind::Thinking {
+                    duration: 1,
+                    usage_unavailable: false,
+                },
+            ),
             t(
                 50,
                 TimelineEventKind::StreamText {

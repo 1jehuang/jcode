@@ -1,17 +1,23 @@
 //! Completed-turn telemetry. Only the executor can supply usage. The compact
 //! records live outside tenant storage and status never parses transcript bodies.
 mod backfill;
+pub(super) mod resolutions;
 mod stable_release;
+mod status;
 use super::valid_session_id;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnUsage {
+    /// Final native response only. Never carry it into a handoff or turn totals.
+    #[serde(skip)]
+    pub response_usage: Option<super::ResponseUsage>,
     /// Executor-only metadata, never serialized in a tenant-facing turn.
     #[serde(skip)]
     pub execution_env: Option<String>,
@@ -26,10 +32,20 @@ pub struct TurnUsage {
     pub api_cost_usd: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionErrorSnapshot {
     pub message: String,
     pub at_unix_s: u64,
+    /// Opaque occurrence, not a fingerprint of the reason. Empty on old gateways.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub occurrence_id: String,
+    /// The same session committed a reply after this occurrence. This does
+    /// not establish delivery, resolve the bug or make earlier work replayable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub later_reply: bool,
+    /// Joined only onto authenticated status copies, never saved with usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<resolutions::ErrorResolution>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -96,6 +112,7 @@ struct Record {
 }
 
 pub(super) struct UsageRecords {
+    pub(super) projection: status::Projection,
     historical_without_record: BTreeSet<(String, String)>,
     releases: stable_release::Cache,
     dir: PathBuf,
@@ -109,7 +126,7 @@ fn record_name(tenant: &str, session: &str) -> String {
 }
 
 /// UTF-8 byte cap. Never split a scalar or emit leading/trailing separators.
-fn preview(input: &str, max: usize) -> Option<String> {
+pub(super) fn preview(input: &str, max: usize) -> Option<String> {
     use unicode_general_category::{GeneralCategory, get_general_category};
     let mut out = String::new();
     let mut separator = false;
@@ -138,9 +155,80 @@ fn preview(input: &str, max: usize) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+// A single gateway-owned metadata file, never a transcript. Startup and
+// live refresh must enforce the same scope and preview redaction rules.
+fn read_record_bytes(dir: &Path, name: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::ErrorKind::InvalidData;
+
+    const LIMIT: u64 = 64 * 1024;
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let parent = open(dir, flags | OFlags::DIRECTORY, Mode::empty())?;
+        let fd = openat(&parent, name, flags | OFlags::NONBLOCK, Mode::empty())?;
+        fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let path = dir.join(name);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(InvalidData.into());
+        }
+        fs::File::open(path)?
+    };
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return Err(InvalidData.into());
+    }
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(InvalidData.into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(InvalidData.into());
+    }
+    Ok(bytes)
+}
+
+fn read_record(dir: &Path, name: &str) -> Option<Record> {
+    // Telemetry is optional. Only a complete, validated record can replace
+    // the in-memory row or confirm an error occurrence for a resolution.
+    let Ok(bytes) = read_record_bytes(dir, name) else {
+        return None;
+    };
+    let Ok(mut record) = serde_json::from_slice::<Record>(&bytes) else {
+        return None;
+    };
+    let row = &mut record.row;
+    if !valid_session_id(&row.tenant_id)
+        || !valid_session_id(&row.session_id)
+        || name != record_name(&row.tenant_id, &row.session_id)
+    {
+        return None;
+    }
+    row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
+    row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
+    if let Some(error) = &mut row.last_error {
+        error.message = jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
+        error.resolution = None;
+        if error.occurrence_id.is_empty() {
+            // Stable across reloads and rolling generations, without rewriting
+            // legacy files or confusing two tenants with the same session ID.
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(format!("{name}:{}:{}", error.at_unix_s, error.message));
+            error.occurrence_id = hex::encode(&digest[..16]);
+        }
+    }
+    Some(record)
+}
+
 impl UsageRecords {
     pub(super) fn load(root: &Path) -> Self {
         let dir = root.join("gateway-session-usage");
+        let projection = status::Projection::new(&dir);
         let mut rows = BTreeMap::new();
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
@@ -149,30 +237,19 @@ impl UsageRecords {
                 {
                     continue;
                 }
-                let Some(mut record) = fs::File::open(entry.path())
-                    .ok()
-                    .and_then(|f| serde_json::from_reader::<_, Record>(f).ok())
+                let Some(record) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| read_record(&dir, n))
                 else {
                     continue;
                 };
-                let row = &mut record.row;
-                // Existing records bypass the normal write-side preview path.
-                row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
-                row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
-                if let Some(error) = &mut row.last_error {
-                    error.message =
-                        jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
-                }
-                if valid_session_id(&row.tenant_id)
-                    && valid_session_id(&row.session_id)
-                    && entry.file_name().to_str()
-                        == Some(&record_name(&row.tenant_id, &row.session_id))
-                {
-                    rows.insert((row.tenant_id.clone(), row.session_id.clone()), record);
-                }
+                let row = &record.row;
+                rows.insert((row.tenant_id.clone(), row.session_id.clone()), record);
             }
         }
         Self {
+            projection,
             historical_without_record: BTreeSet::new(),
             dir,
             rows,
@@ -182,6 +259,29 @@ impl UsageRecords {
     pub(super) fn start_release_refresh(&self) {
         self.releases.start();
     }
+
+    pub(super) fn tracked(&self, tenant: &str, session: &str) -> bool {
+        self.rows.contains_key(&(tenant.into(), session.into()))
+            || fs::symlink_metadata(self.dir.join(record_name(tenant, session)))
+                .is_ok_and(|m| m.is_file())
+    }
+
+    /// Under the session lease, another generation may have accepted a new
+    /// prompt, completed a turn or served an error since this process started.
+    /// A continuation must inherit the original submission, never count it again.
+    pub(super) fn refresh(&mut self, tenant: &str, session: &str) {
+        let name = record_name(tenant, session);
+        if let Some(record) = read_record(&self.dir, &name)
+            && record.row.tenant_id == tenant
+            && record.row.session_id == session
+        {
+            let key = (tenant.to_owned(), session.to_owned());
+            self.projection.unsaved.remove(&name);
+            self.historical_without_record.remove(&key);
+            self.rows.insert(key, record);
+        }
+    }
+
     pub(super) fn snapshot(&self, authenticated_admin: bool) -> Vec<SessionUsageSnapshot> {
         self.rows
             .values()
@@ -251,6 +351,9 @@ impl UsageRecords {
         record.row.last_error = Some(SessionErrorSnapshot {
             message: preview(&format!("{code}: {detail}"), 600).unwrap_or_else(|| status.into()),
             at_unix_s: super::now_unix_s(),
+            occurrence_id: uuid::Uuid::new_v4().simple().to_string(),
+            later_reply: false,
+            resolution: None,
         });
         self.store(key, record);
     }
@@ -301,7 +404,13 @@ impl UsageRecords {
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
             client_os: previous.and_then(|p| p.row.client_os.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
-            last_error: previous.and_then(|p| p.row.last_error.clone()),
+            // record() is reached only after the transcript and commit seal
+            // are durable. A submission, prompt count, or age is not proof.
+            last_error: previous.and_then(|p| {
+                let mut error = p.row.last_error.clone()?;
+                error.later_reply = true;
+                Some(error)
+            }),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
             session_id: turn.session,
@@ -324,16 +433,20 @@ impl UsageRecords {
         self.store(key, record);
     }
     fn store(&mut self, key: (String, String), record: Record) {
+        let name = record_name(&key.0, &key.1);
         let persist = || -> anyhow::Result<()> {
             fs::create_dir_all(&self.dir)?;
             let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
             serde_json::to_writer(&mut file, &record)?;
             file.as_file().sync_all()?;
-            file.persist(self.dir.join(record_name(&key.0, &key.1)))?;
+            file.persist(self.dir.join(&name))?;
             Ok(())
         };
         if let Err(e) = persist() {
+            self.projection.unsaved.insert(name);
             crate::gateway::oplog::log(format!("gateway session usage write failed: {e:#}"));
+        } else {
+            self.projection.unsaved.remove(&name);
         }
         self.rows.insert(key, record);
     }
@@ -342,6 +455,65 @@ impl UsageRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_refresh_is_scoped_and_preserves_unknown_history() {
+        let root = tempfile::tempdir().unwrap();
+        let mut receiver = UsageRecords::load(root.path());
+        let mut owner = UsageRecords::load(root.path());
+        let key = ("a".to_string(), "same".to_string());
+        receiver.historical_without_record.insert(key.clone());
+        receiver.refresh("a", "same");
+        assert!(receiver.historical_without_record.contains(&key));
+        owner.submitted("b", "same", "other tenant", None, None, None);
+        let a = owner.dir.join(record_name("a", "same"));
+        let b = owner.dir.join(record_name("b", "same"));
+        fs::copy(&b, &a).unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+        owner.submitted("a", "same", "first", None, None, None);
+        receiver.refresh("a", "same");
+        assert!(!receiver.historical_without_record.contains(&key));
+        let rows = receiver.snapshot(true);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].last_prompt.as_deref(), Some("first"));
+        let bytes = fs::read_to_string(&a).unwrap();
+        fs::write(&a, bytes.replace("first", "hf_0123456789abcdefghijklmnop")).unwrap();
+        receiver.refresh("a", "same");
+        assert_eq!(
+            receiver.snapshot(true)[0].last_prompt.as_deref(),
+            Some("hf_[redacted]")
+        );
+        assert!(receiver.snapshot(false)[0].last_prompt.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rolling_refresh_rejects_links_and_oversized_records() {
+        let root = tempfile::tempdir().unwrap();
+        let mut owner = UsageRecords::load(root.path());
+        owner.submitted("a", "same", "original", None, None, None);
+        let file = owner.dir.join(record_name("a", "same"));
+        let other = root.path().join("other");
+        fs::rename(&file, &other).unwrap();
+        let mut receiver = UsageRecords::load(root.path());
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+        fs::remove_file(&file).unwrap();
+        fs::hard_link(&other, &file).unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+        fs::remove_file(&file).unwrap();
+        fs::write(
+            &file,
+            fs::read_to_string(&other).unwrap() + &" ".repeat(65536),
+        )
+        .unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+    }
+
     #[test]
     fn key_previews_are_masked_before_clipping_and_on_legacy_load() {
         let key = "hf_0123456789abcdefghijklmnop";
@@ -427,6 +599,50 @@ mod tests {
         assert_eq!(records.snapshot(true)[0].plan_title, None);
     }
     #[test]
+    fn a_later_reply_marks_only_its_own_previous_error_without_resolving_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows = UsageRecords::load(dir.path());
+        for tenant in ["a", "b"] {
+            rows.submitted(tenant, "same", "first", None, None, None);
+            rows.served_error(tenant, "same", "502 Bad Gateway", "lost");
+            rows.submitted(tenant, "same", "second", None, None, None);
+        }
+        let initial = rows.snapshot(true);
+        let before = initial[0].last_error.as_ref().unwrap();
+        assert!(!before.later_reply);
+        assert!(
+            serde_json::to_value(before)
+                .unwrap()
+                .get("later_reply")
+                .is_none()
+        );
+        rows.record(CompletedTurn {
+            tenant: "a".into(),
+            session: "same".into(),
+            provider: "openai".into(),
+            count: 1,
+            usage: None,
+        });
+        let mut restarted = UsageRecords::load(dir.path());
+        let saved = restarted.snapshot(true);
+        let after = saved[0].last_error.as_ref().unwrap();
+        assert!(after.later_reply);
+        assert!(after.resolution.is_none());
+        assert_eq!(after.occurrence_id, before.occurrence_id);
+        assert_eq!(saved[1], initial[1]);
+        assert!(
+            restarted
+                .snapshot(false)
+                .iter()
+                .all(|row| row.last_error.is_none())
+        );
+        restarted.served_error("a", "same", "502 Bad Gateway", "lost");
+        let repeat = restarted.snapshot(true).remove(0).last_error.unwrap();
+        assert!(!repeat.later_reply);
+        assert_ne!(repeat.occurrence_id, after.occurrence_id);
+    }
+
+    #[test]
     fn scoped_totals_survive_restart_and_missing_data_is_not_zero() {
         let dir = tempfile::tempdir().unwrap();
         let mut rows = UsageRecords::load(dir.path());
@@ -436,6 +652,7 @@ mod tests {
             provider: "anthropic".into(),
             count,
             usage: Some(TurnUsage {
+                response_usage: None,
                 execution_env: (tenant == "a" && count == 1).then(|| "station".into()),
                 execution_env_local: Some(count == 1),
                 model: "model".into(),

@@ -11,6 +11,7 @@
 //! items into a small, provider-agnostic description for transcript display.
 
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// Provider tag used for Anthropic Messages API server tool blocks.
 pub const PROVIDER_NATIVE_ANTHROPIC: &str = "anthropic";
@@ -86,23 +87,51 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-fn openai_search_query(action: &Value) -> String {
-    str_field(action, "query")
-        .map(str::to_string)
-        .or_else(|| {
-            action
-                .get("queries")
-                .and_then(Value::as_array)
-                .map(|queries| {
-                    queries
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-        })
-        .or_else(|| str_field(action, "url").map(str::to_string))
-        .unwrap_or_default()
+fn search_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    str_field(value, key)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Only project displayable arguments. In particular, a timing-only snapshot
+/// has no input, and the provider's sources and opaque state are not arguments.
+fn openai_search_input(item: &Value) -> Option<Value> {
+    let action = &item["action"];
+    let mut input = Value::Null;
+    let queries: Vec<_> = action["queries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let url = search_field(action, "url");
+    let pattern = search_field(action, "pattern");
+    // Keep the single query summary for clients that only read that field.
+    if let Some(query) = search_field(action, "query") {
+        input["query"] = query.into();
+    } else if !queries.is_empty() {
+        input["query"] = queries.join(", ").into();
+    } else if let Some(page) = url.or(pattern) {
+        input["query"] = page.into();
+    }
+    if !queries.is_empty() {
+        input["queries"] = queries.into();
+    }
+    if let Some(url) = url {
+        input["url"] = url.into();
+    }
+    if let Some(pattern) = pattern {
+        input["pattern"] = pattern.into();
+    }
+    if let Some(intent) = search_field(action, "intent")
+        .or_else(|| search_field(&item["input"], "intent"))
+        .or_else(|| search_field(item, "intent"))
+    {
+        input["intent"] = intent.into();
+    }
+    (!input.is_null()).then_some(input)
 }
 
 /// Describe a provider-native item for display. Returns `None` for items that
@@ -138,7 +167,11 @@ pub fn provider_native_display(provider: &str, item: &Value) -> Option<ProviderN
         }
         (PROVIDER_NATIVE_OPENAI, "web_search_call") => {
             let action = item.get("action").unwrap_or(&Value::Null);
-            let query = openai_search_query(action);
+            let input = openai_search_input(item);
+            let query = input
+                .as_ref()
+                .and_then(|input| str_field(input, "query"))
+                .unwrap_or_default();
             let status = str_field(item, "status").unwrap_or("completed");
             let is_error = status == "failed";
             let mut output = if is_error {
@@ -159,7 +192,7 @@ pub fn provider_native_display(provider: &str, item: &Value) -> Option<ProviderN
             Some(ProviderNativeDisplay {
                 id: str_field(item, "id").unwrap_or_default().to_string(),
                 name: PROVIDER_NATIVE_WEB_SEARCH_TOOL.to_string(),
-                input: Some(serde_json::json!({ "query": query })),
+                input,
                 output: (!matches!(status, "in_progress" | "searching")).then_some(output),
                 is_error,
             })
@@ -230,38 +263,55 @@ pub enum ProviderNativeToolEvent {
 /// render one tool row per call, the same way they render local tools.
 #[derive(Debug, Default)]
 pub struct ProviderNativeTracker {
-    started: std::collections::HashMap<String, (String, Value)>,
+    started: std::collections::HashMap<String, (String, Option<Value>)>,
 }
 
 impl ProviderNativeTracker {
     /// Observe one item and describe what happened, if anything.
     pub fn observe(&mut self, provider: &str, item: &Value) -> Option<ProviderNativeToolEvent> {
-        let display = provider_native_display(provider, item)?;
-        match display.output {
-            None => {
-                let input = display.input.unwrap_or(Value::Null);
-                self.started
-                    .insert(display.id.clone(), (display.name.clone(), input.clone()));
-                Some(ProviderNativeToolEvent::Started {
-                    id: display.id,
-                    name: display.name,
-                    input,
-                })
-            }
-            Some(output) => {
-                let (name, started_input) = self
-                    .started
-                    .remove(&display.id)
-                    .unwrap_or_else(|| (display.name.clone(), Value::Null));
-                Some(ProviderNativeToolEvent::Completed {
-                    id: display.id,
-                    name,
-                    input: display.input.unwrap_or(started_input),
-                    output,
-                    is_error: display.is_error,
-                })
-            }
+        let display = self.track_display(provider_native_display(provider, item)?);
+        let input = display.input.unwrap_or(Value::Null);
+        Some(match display.output {
+            None => ProviderNativeToolEvent::Started {
+                id: display.id,
+                name: display.name,
+                input,
+            },
+            Some(output) => ProviderNativeToolEvent::Completed {
+                id: display.id,
+                name: display.name,
+                input,
+                output,
+                is_error: display.is_error,
+            },
+        })
+    }
+
+    /// Resolve an already decoded snapshot against its own in-flight call.
+    pub fn track_display(&mut self, mut display: ProviderNativeDisplay) -> ProviderNativeDisplay {
+        if let Some((name, prior)) = self.started.remove(&display.id) {
+            display.name = name;
+            // The final action wins, but it may not repeat a supplied intent.
+            // Never let an empty timing snapshot erase earlier metadata.
+            display.input = match (prior, display.input) {
+                (prior, None) => prior,
+                (Some(Value::Object(mut prior)), Some(Value::Object(next))) => {
+                    if next.contains_key("query") {
+                        prior.retain(|key, _| key == "intent");
+                    }
+                    prior.extend(next);
+                    Some(Value::Object(prior))
+                }
+                (_, next) => next,
+            };
         }
+        if display.output.is_none() {
+            self.started.insert(
+                display.id.clone(),
+                (display.name.clone(), display.input.clone()),
+            );
+        }
+        display
     }
 
     /// True when `id` was started but has not completed yet.
@@ -273,6 +323,31 @@ impl ProviderNativeTracker {
     pub fn clear(&mut self) {
         self.started.clear();
     }
+}
+
+/// Visible parts of a reply. A thinking block splits the stored text for
+/// replay, not the live answer. Rejoin only those splits, leaving callers'
+/// normal separators between distinct text blocks and across tool calls.
+pub fn visible_text_parts(blocks: &[crate::ContentBlock]) -> Vec<Cow<'_, str>> {
+    use crate::ContentBlock::{AnthropicThinking, ReasoningTrace, Text};
+    let mut parts: Vec<Cow<'_, str>> = Vec::new();
+    let mut start = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let Text { text, .. } = block else { continue };
+        let gap = &blocks[start..index];
+        if !gap.is_empty()
+            && gap
+                .iter()
+                .all(|b| matches!(b, AnthropicThinking { .. } | ReasoningTrace { .. }))
+            && let Some(previous) = parts.last_mut()
+        {
+            previous.to_mut().push_str(text);
+        } else {
+            parts.push(Cow::Borrowed(text));
+        }
+        start = index + 1;
+    }
+    parts
 }
 
 /// Collects provider-native items streamed during one assistant response,
@@ -303,6 +378,25 @@ impl ProviderNativeItems {
             text_len,
             crate::ContentBlock::ProviderNative { provider, item },
         ));
+    }
+
+    /// Anthropic signs each thinking block against everything preceding it.
+    /// Keep it at its position relative to both text and native tool results.
+    pub fn push_anthropic_thinking(&mut self, text_len: usize, thinking: &str, signature: String) {
+        let block = if !signature.is_empty() {
+            crate::ContentBlock::AnthropicThinking {
+                thinking: thinking.to_owned(),
+                signature,
+            }
+        } else if !thinking.is_empty() {
+            // Never replay unsigned text or join it to the next signed summary.
+            crate::ContentBlock::ReasoningTrace {
+                text: thinking.to_owned(),
+            }
+        } else {
+            return;
+        };
+        self.items.push((text_len, block));
     }
 
     /// Reasoning can occur on either side of a hosted clock call. Appending
@@ -387,9 +481,7 @@ impl ProviderNativeItems {
                                 Some("in_progress" | "searching")
                             ) =>
                     {
-                        let action = item.get("action").unwrap_or(&Value::Null);
-                        let query = openai_search_query(action);
-                        Some(serde_json::json!({ "query": query }))
+                        Some(openai_search_input(item).unwrap_or(Value::Null))
                     }
                     _ => None,
                 }
@@ -404,8 +496,19 @@ impl ProviderNativeItems {
     pub fn interleave(&self, text: &str) -> Vec<crate::ContentBlock> {
         let mut blocks = Vec::new();
         let mut cursor = 0usize;
+        // A split can isolate whitespace that was part of the visible text
+        // and the signed prefix. Do not lose it when recording the split.
+        let split_by_thinking = self.items.iter().any(|(at, block)| {
+            *at > 0
+                && *at < text.len()
+                && matches!(
+                    block,
+                    crate::ContentBlock::AnthropicThinking { .. }
+                        | crate::ContentBlock::ReasoningTrace { .. }
+                )
+        }) && !text.trim().is_empty();
         let push_text = |blocks: &mut Vec<crate::ContentBlock>, segment: &str| {
-            if !segment.trim().is_empty() {
+            if !segment.is_empty() && (split_by_thinking || !segment.trim().is_empty()) {
                 blocks.push(crate::ContentBlock::Text {
                     text: segment.to_string(),
                     cache_control: None,
@@ -563,6 +666,46 @@ mod tests {
     }
 
     #[test]
+    fn hosted_search_projects_only_real_arguments_and_explicit_intent() {
+        for (item, expected) in [
+            (json!({"status":"in_progress"}), None),
+            (
+                json!({"status":"failed", "action":{"query":"  ", "queries":[], "intent":" "}}),
+                None,
+            ),
+            (
+                json!({"action":{"query":" ", "queries":["one", "", 7, "two"],
+                    "intent":" Check releases ", "sources":[{"url":"https://a.test"}]}}),
+                Some(
+                    json!({"query":"one, two", "queries":["one","two"], "intent":"Check releases"}),
+                ),
+            ),
+            (
+                json!({"action":{"type":"open_page", "url":"https://a.test"}, "intent":"Read docs"}),
+                Some(
+                    json!({"query":"https://a.test", "url":"https://a.test", "intent":"Read docs"}),
+                ),
+            ),
+            (
+                json!({"action":{"type":"find_in_page", "url":"https://a.test", "pattern":"versions"}}),
+                Some(
+                    json!({"query":"https://a.test", "url":"https://a.test", "pattern":"versions"}),
+                ),
+            ),
+            (
+                json!({"action":{"type":"find", "pattern":"versions"}, "input":{"intent":"Check dates"}}),
+                Some(json!({"query":"versions", "pattern":"versions", "intent":"Check dates"})),
+            ),
+        ] {
+            let mut item = item;
+            item["type"] = "web_search_call".into();
+            item["id"] = "ws_test".into();
+            let display = provider_native_display("openai", &item).unwrap();
+            assert_eq!(display.input, expected, "{item}");
+        }
+    }
+
+    #[test]
     fn openai_search_lifecycle_handles_concurrent_failure_and_rollback() {
         let mut tracker = ProviderNativeTracker::default();
         let mut items = ProviderNativeItems::default();
@@ -686,6 +829,22 @@ mod tests {
                 "text:. Found it."
             ]
         );
+    }
+
+    #[test]
+    fn thinking_splits_preserve_visible_text_but_tool_and_paragraph_boundaries_remain() {
+        let mut items = ProviderNativeItems::default();
+        items.push_anthropic_thinking(0, "hidden", "first".into());
+        items.push_anthropic_thinking(2, "hidden", String::new());
+        items.push_anthropic_thinking(2, "", "second".into());
+        items.push(4, "anthropic".into(), json!({"type":"server_tool_use"}));
+        items.push_anthropic_thinking(4, "hidden", "third".into());
+        let mut reply = items.interleave("é  a");
+        reply.push(crate::ContentBlock::Text {
+            text: "next".into(),
+            cache_control: None,
+        });
+        assert_eq!(visible_text_parts(&reply).join("\n"), "é  \na\nnext");
     }
 
     #[test]

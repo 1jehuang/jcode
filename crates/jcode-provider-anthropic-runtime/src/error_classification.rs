@@ -140,38 +140,29 @@ pub(super) fn anthropic_model_is_retired(model: &str) -> bool {
         .any(|marker| normalized.contains(marker))
 }
 
-/// Quality rank for an Anthropic model id: lower is better. Uses the curated
-/// flagship-first `ALL_CLAUDE_MODELS` order (Opus > Sonnet > Haiku > older), so
-/// fallback never silently downgrades to a cheaper tier when a stronger model is
-/// available. Unknown/uncurated ids sort after every curated one but before
-/// retired models, which sort last.
+/// Lower is better. Promote newly discovered Opus releases using the same
+/// generation order as routing. Unknown IDs still sort just ahead of retired IDs.
 pub(super) fn anthropic_model_quality_rank(model: &str) -> usize {
     if anthropic_model_is_retired(model) {
         return usize::MAX;
     }
-    let normalized = jcode_provider_core::model_id::strip_date_suffix(
-        &jcode_provider_core::model_id::canonical(model),
-    )
-    .to_string();
-    jcode_provider_core::ALL_CLAUDE_MODELS
-        .iter()
-        .position(|candidate| {
-            jcode_provider_core::model_id::strip_date_suffix(
-                &jcode_provider_core::model_id::canonical(candidate),
-            ) == normalized
-        })
-        // Curated models keep their position; unknown-but-not-retired models sort
-        // just after the curated list so they only win when nothing curated is
-        // available.
-        .unwrap_or(jcode_provider_core::ALL_CLAUDE_MODELS.len())
+    if !AnthropicProvider::normalized_model_key(model).starts_with("claude-") {
+        return usize::MAX - 1;
+    }
+    jcode_provider_core::model_generation_rank(model).min(usize::MAX - 1)
 }
 
 /// Parse a server-recommended replacement model from a 404 body, e.g.
 /// "Claude Fable 5 is not available. Please use Opus 4.8." -> the catalog id
 /// `claude-opus-4-8`. Returns the best matching known catalog id, if any.
 /// `error_str` is expected to already be lowercased.
-pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<String> {
-    recommended_model_from_catalog(error_str, jcode_base::provider::known_anthropic_model_ids)
+pub(super) fn anthropic_recommended_model_from_error(
+    error_str: &str,
+    scope: &str,
+) -> Option<String> {
+    recommended_model_from_catalog(error_str, || {
+        jcode_base::provider::known_anthropic_model_ids_for_scope(scope)
+    })
 }
 
 fn recommended_model_from_catalog(
@@ -289,13 +280,17 @@ pub(super) fn tenant_model_replacement(
 ///
 /// Strategy (most authoritative first):
 ///   1. Honor any server "Please use X" recommendation parsed from the error.
-///   2. Otherwise pick the highest-quality untried model from the curated
-///      flagship-first catalog, skipping retired families so we never downgrade
+///   2. Otherwise pick the highest-quality untried model from this credential's
+///      catalog, skipping retired families so we never downgrade
 ///      to a cheaper tier (e.g. Haiku) while a stronger model is available.
 ///
 /// Returns `None` once every viable candidate is exhausted so the caller can
 /// surface the original error.
-pub(super) fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Option<String> {
+pub(super) fn anthropic_fallback_model(
+    tried: &[String],
+    error_str: &str,
+    scope: &str,
+) -> Option<String> {
     let already_tried = |candidate: &str| {
         tried.iter().any(|model| {
             AnthropicProvider::normalized_model_key(model)
@@ -305,15 +300,15 @@ pub(super) fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Opt
 
     // 1. Server recommendation wins when it points at an untried, non-retired
     //    model.
-    if let Some(recommended) = anthropic_recommended_model_from_error(error_str)
+    if let Some(recommended) = anthropic_recommended_model_from_error(error_str, scope)
         && !already_tried(&recommended)
         && !anthropic_model_is_retired(&recommended)
     {
         return Some(recommended);
     }
 
-    // 2. Best available by curated quality order, skipping retired and tried.
-    jcode_base::provider::known_anthropic_model_ids()
+    // 2. Best available by generation and quality, skipping retired and tried.
+    jcode_base::provider::known_anthropic_model_ids_for_scope(scope)
         .into_iter()
         .filter(|candidate| !already_tried(candidate) && !anthropic_model_is_retired(candidate))
         .min_by_key(|candidate| anthropic_model_quality_rank(candidate))

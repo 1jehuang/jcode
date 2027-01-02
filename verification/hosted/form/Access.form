@@ -1,0 +1,47 @@
+import Search
+import Workspace
+
+# Connect trace induction to both lifecycles. Even with arbitrary interleaved
+# writes by other tenants on each side, a local write to a pinned slot rules
+# out WsStable for that turn or resource. The projected row need not be empty.
+theorem ws_change_in_trace (o : Nat) (start middle finish : WsRows) (a b : LsState)
+    (r : WsRef) (v : Nat) (before : WsTrace o start middle a)
+    (after : WsTrace o (wsWrite middle o (wsSlot r) v) finish b) :
+    WsChanged (start o) (finish o) r :=
+  ws_changed (start o) (middle o) (finish o) r v
+    (ws_projected_history o start middle a before)
+    (pick_t LsState (beq o o) (lsWrite (middle o) (wsSlot r) v) (middle o) (beq_refl o)
+      (fun (s : LsState) => LsHistory s (finish o))
+      (ws_projected_history o (wsWrite middle o (wsSlot r) v) finish b after))
+
+# Reachable checks, not assumed facts: install a turn at slot 1 and an
+# object at slot 2. Tenant 2's same-name drop must not disable tenant 1.
+def wsEmpty : LsState := pair Heap Heap mem0 mem0
+def wsReady : LsState := lsWrite (lsWrite wsEmpty one one) two one
+def wsOtherDrop : LsState := wsWrite (fun (owner : Nat) => wsReady) two two zero one
+def wsReused : LsState := lsWrite (lsWrite wsReady two zero) two one
+def wsFirstTurn : WsRef := wsRef one one
+def wsOriginal : WsRef := wsRef two one
+def wsValidNow : Bit := wsActive yes (wsAccount yes yes yes) yes
+
+def wsCall (now : LsState) (selected : Bit) : Bit :=
+  wsLaptop wsReady now one wsFirstTurn wsOriginal selected wsValidNow yes
+    (wsTurn yes yes yes) wsValidNow yes yes
+
+def wsSend (now : LsState) (private live : Bit) (peer : Nat) : Bit :=
+  wsUpload wsReady wsReady now one wsFirstTurn wsOriginal private yes yes
+    wsValidNow wsValidNow live yes (wsPeer yes yes peer two)
+
+theorem ws_dispatch_ok : Holds (wsCall wsOtherDrop yes) by decide
+theorem ws_upload_ok : Holds (wsSend wsOtherDrop yes yes two) by decide
+theorem ws_no_implicit : Holds (notB (wsCall wsReady no)) by decide
+theorem ws_no_inherit : Holds (notB (wsCall (lsWrite wsReady one one) yes)) by decide
+theorem ws_no_reconnect : Holds (notB (wsCall wsReused yes)) by decide
+theorem ws_claim_ok : Holds (wsClaim wsReady wsOtherDrop one wsFirstTurn wsOriginal yes yes yes
+    (wsReceiptKey one one two two one one) yes yes) by decide
+theorem ws_no_second_claim : Holds (notB (wsClaim wsReady wsReady one wsFirstTurn wsOriginal
+    yes yes yes yes no yes)) by decide
+theorem ws_no_owner_git : Holds (notB (wsSend wsReady no yes two)) by decide
+theorem ws_wrong_peer : Holds (notB (wsSend wsReady yes yes one)) by decide
+theorem ws_upload_cancelled : Holds (notB (wsSend wsReady yes no two)) by decide
+theorem ws_ticket_reused : Holds (notB (wsSend wsReused yes yes two)) by decide

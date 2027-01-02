@@ -64,6 +64,15 @@ pub fn register_active_pid(session_id: &str, pid: u32) {
     }
 }
 
+/// The other live process that owns `session_id`, if there is one. Servers
+/// share session and swarm files, so check this before starting a session
+/// that nobody asked for by name.
+pub fn session_owned_elsewhere(session_id: &str) -> Option<u32> {
+    let raw = std::fs::read_to_string(active_pids_dir()?.join(session_id)).ok()?;
+    let owner = raw.trim().parse::<u32>().ok()?;
+    (owner != std::process::id() && process_is_running(owner)).then_some(owner)
+}
+
 /// Remove the active-PID record for `session_id`, if present.
 pub fn unregister_active_pid(session_id: &str) {
     if let Some(dir) = active_pids_dir() {
@@ -261,6 +270,16 @@ pub struct SessionPresence {
     pub internal: bool,
 }
 
+fn live_marker(path: &std::path::Path) -> Option<u32> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return None;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return None;
+    };
+    (pid != 0 && process_is_running(pid)).then_some(pid)
+}
+
 /// Snapshot per-session presence by scanning the active-pid registry and
 /// streaming markers, skipping any entries whose owning process is no longer
 /// alive. This is a cheap O(n) scan over a handful of tiny files; used by the
@@ -281,23 +300,12 @@ pub fn session_presence() -> Vec<SessionPresence> {
     for entry in entries.filter_map(|entry| entry.ok()) {
         let path = entry.path();
         let session_id = entry.file_name().to_string_lossy().to_string();
-        let Some(pid) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u32>().ok())
-        else {
+        let Some(pid) = live_marker(&path) else {
             continue;
         };
-        if !process_is_running(pid) {
-            continue;
-        }
 
         let marker_path = streaming_dir.as_ref().map(|dir| dir.join(&session_id));
-        let streaming = marker_path.as_ref().is_some_and(|marker| {
-            std::fs::read_to_string(marker)
-                .ok()
-                .and_then(|raw| raw.trim().parse::<u32>().ok())
-                .is_some_and(process_is_running)
-        });
+        let streaming = marker_path.as_deref().and_then(live_marker).is_some();
         let streaming_since = if streaming {
             marker_path
                 .as_ref()

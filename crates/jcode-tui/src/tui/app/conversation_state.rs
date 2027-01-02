@@ -261,8 +261,9 @@ impl App {
         if self.is_remote {
             return (self.messages.clone(), None);
         }
-        let base_messages = self.materialized_provider_messages();
+        let mut base_messages = self.materialized_provider_messages();
         if !self.provider.supports_compaction() && self.session.compaction.is_none() {
+            crate::compaction::compact_request_images(&mut base_messages);
             return (base_messages, None);
         }
         let compaction = self.registry.compaction();
@@ -290,7 +291,10 @@ impl App {
                 }
                 (messages, event)
             }
-            Err(_) => (base_messages, None),
+            Err(_) => {
+                crate::compaction::compact_request_images(&mut base_messages);
+                (base_messages, None)
+            }
         }
     }
 
@@ -335,16 +339,20 @@ impl App {
         self.push_display_message(DisplayMessage::system(message));
     }
 
-    fn invalidate_kv_cache_after_compaction(&mut self) {
+    pub(super) fn invalidate_kv_cache_after_compaction(&mut self) {
         // Compaction intentionally replaces the provider-facing transcript
         // (typically hundreds of messages become summary + recent tail). The
         // previous request is therefore not a valid append-only cache baseline.
         // Advance the generation as well as clearing the current baseline so a
         // pre-compaction request that completes later cannot restore stale state.
         self.kv_cache.cache_generation = self.kv_cache.cache_generation.wrapping_add(1);
-        self.kv_cache.kv_cache_baseline = None;
+        self.cost.remote_call.prompt_invalidated = true;
+        self.retire_cache_baseline();
+        self.last_turn_input_tokens = None;
+        if !self.is_remote && !self.is_replay {
+            crate::session_telemetry::clear_context(&self.session.id);
+        }
         self.kv_cache.kv_cache_tail.reset();
-        self.token_accounting.cache_next_optimal_input_tokens = None;
         self.kv_cache.cold_cache_warned_baseline_completed_at = None;
         self.provider_session_id = None;
         self.session.provider_session_id = None;
@@ -781,7 +789,6 @@ impl App {
     /// Rebuild current session into a new one without tool calls
     pub(super) fn recover_session_without_tools(&mut self) {
         let old_session = self.session.clone();
-        let old_messages = old_session.messages.clone();
 
         let new_session_id = format!("session_recovery_{}", id::new_id("rec"));
         let mut new_session =
@@ -818,28 +825,25 @@ impl App {
             crate::side_panel::snapshot_for_session(&self.session.id).unwrap_or_default(),
         );
 
-        for msg in old_messages {
-            let role = msg.role.clone();
-            let kept_blocks: Vec<ContentBlock> = msg
-                .content
-                .into_iter()
-                .filter(|block| matches!(block, ContentBlock::Text { .. }))
-                .collect();
-            if kept_blocks.is_empty() {
+        for mut msg in old_session.messages.iter().cloned() {
+            msg.content
+                .retain(|block| matches!(block, ContentBlock::Text { .. }));
+            if msg.content.is_empty() {
                 continue;
             }
             self.add_provider_message(Message {
-                role: role.clone(),
-                content: kept_blocks.clone().into(),
+                role: msg.role.clone(),
+                content: msg.content.clone(),
                 timestamp: None,
                 tool_duration_ms: None,
             });
             self.push_display_message(DisplayMessage {
-                role: match role {
+                role: match msg.role {
                     Role::User => "user".to_string(),
                     Role::Assistant => "assistant".to_string(),
                 },
-                content: kept_blocks
+                content: msg
+                    .content
                     .iter()
                     .filter_map(|b| match b {
                         ContentBlock::Text { text, .. } => Some(text.clone()),
@@ -852,8 +856,9 @@ impl App {
                 title: None,
                 tool_data: None,
             });
-            let _ = self.session.add_message(role, kept_blocks);
+            self.session.add_recovered_message(&old_session, msg);
         }
+        self.restore_local_usage();
         let _ = self.session.save();
 
         self.push_display_message(DisplayMessage::system(format!(
