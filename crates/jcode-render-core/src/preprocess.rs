@@ -2,9 +2,11 @@
 //!
 //! pulldown-cmark's math extension is aggressive: any `$`-delimited run can be
 //! treated as inline math, so plain currency like `$5` or `$5x$` gets parsed as
-//! math. The TUI renderer guards against this by escaping `$`-then-digit into
-//! `\$` before parsing. We mirror that behavior here so the shared core matches
-//! the authoritative renderer.
+//! math. Both renderers escape `$`-then-digit into `\$` before parsing.
+
+use std::borrow::Cow;
+
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 const DISPLAY_MATH_ENVIRONMENTS: &[&str] = &[
     "equation",
@@ -777,155 +779,89 @@ fn delimited_content_looks_like_prose(rest: &str, close_delimiter: &str) -> bool
 /// are left untouched, and already-escaped `\$` is preserved. Display-math
 /// `$$` runs are passed through unchanged.
 pub fn escape_currency_dollars(text: &str) -> String {
+    escape_currency_dollars_cow(text).into_owned()
+}
+
+/// Escape currency delimiters, borrowing the original text when it needs no edits.
+pub fn escape_currency_dollars_cow(text: &str) -> Cow<'_, str> {
     if !text.contains('$') {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
-    let chars: Vec<char> = text.chars().collect();
-    let len = chars.len();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    let mut code_fence: Option<(char, usize)> = None;
-    let mut inline_code_len: usize = 0;
-    let mut at_line_start = true;
-    let mut leading_spaces = 0;
 
-    let count_marker = |chars: &[char], start: usize, marker: char| {
-        let mut j = start;
-        while j < chars.len() && chars[j] == marker {
-            j += 1;
-        }
-        j - start
-    };
+    // Let the parser find fence boundaries in containers such as lists and blockquotes.
+    let mut fences = (text.contains("```") || text.contains("~~~"))
+        .then(|| {
+            let options = Options::ENABLE_TABLES
+                | Options::ENABLE_TASKLISTS
+                | Options::ENABLE_FOOTNOTES
+                | Options::ENABLE_GFM
+                | Options::ENABLE_DEFINITION_LIST;
+            Parser::new_ext(text, options)
+                .into_offset_iter()
+                .filter_map(|(event, range)| match event {
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => Some(range),
+                    _ => None,
+                })
+        })
+        .into_iter()
+        .flatten();
+    let mut next_fence = fences.next();
 
-    let is_escaped = |chars: &[char], pos: usize| {
-        let mut backslashes = 0usize;
-        let mut j = pos;
-        while j > 0 {
-            if chars[j - 1] != '\\' {
-                break;
-            }
-            backslashes += 1;
-            j -= 1;
-        }
-        backslashes % 2 == 1
-    };
-
-    while i < len {
-        let c = chars[i];
-
-        if c == '\n' {
-            at_line_start = true;
-            leading_spaces = 0;
-            out.push('\n');
-            i += 1;
+    // Copy the original UTF-8 slices between edits without scanning code marker runs twice.
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut inline_code_len = 0;
+    let mut bytes = text.bytes().enumerate().peekable();
+    while let Some((i, c)) = bytes.next() {
+        if let Some(fence) = &next_fence
+            && i >= fence.start
+        {
+            while bytes.next_if(|&(offset, _)| offset < fence.end).is_some() {}
+            inline_code_len = 0;
+            next_fence = fences.next();
             continue;
         }
 
-        if at_line_start && (c == ' ' || c == '\t') {
-            leading_spaces += if c == '\t' { 4 } else { 1 };
-            out.push(c);
-            i += 1;
-            continue;
-        }
-
-        let marker_run = if matches!(c, '`' | '~') {
-            count_marker(&chars, i, c)
-        } else {
-            0
-        };
-        let maybe_fence = inline_code_len == 0 && marker_run >= 3;
-        if maybe_fence && at_line_start && leading_spaces <= 3 {
-            let run = marker_run;
-            let line_end = chars[i + run..]
-                .iter()
-                .position(|ch| *ch == '\n')
-                .map(|offset| i + run + offset)
-                .unwrap_or(len);
-            let trailing_is_blank = chars[i + run..line_end].iter().all(|ch| ch.is_whitespace());
-            let is_close = code_fence.is_some_and(|(marker, minimum)| {
-                marker == c && run >= minimum && trailing_is_blank
-            });
-            if code_fence.is_none() || is_close {
-                code_fence = if is_close { None } else { Some((c, run)) };
-            }
-            for _ in 0..run {
-                out.push(c);
-            }
-            i += run;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
-        }
-
-        if code_fence.is_some() {
-            out.push(c);
-            i += 1;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
-        }
-
-        if c == '`' {
-            let run = count_marker(&chars, i, '`');
-            if inline_code_len > 0 {
-                if run == inline_code_len {
+        match c {
+            b'`' => {
+                let mut run = 1;
+                while bytes.next_if(|&(_, byte)| byte == b'`').is_some() {
+                    run += 1;
+                }
+                if inline_code_len == 0 {
+                    inline_code_len = run;
+                } else if inline_code_len == run {
                     inline_code_len = 0;
                 }
-                for _ in 0..run {
-                    out.push('`');
+            }
+            b'$' if inline_code_len == 0 => {
+                // Consume display-math pairs together, even in a run of dollars.
+                if bytes.next_if(|&(_, byte)| byte == b'$').is_none()
+                    && bytes.peek().is_some_and(|(_, byte)| byte.is_ascii_digit())
+                    && text[..i]
+                        .bytes()
+                        .rev()
+                        .take_while(|&byte| byte == b'\\')
+                        .count()
+                        % 2
+                        == 0
+                {
+                    if copied == 0 {
+                        out.reserve(text.len() + 16);
+                    }
+                    out.push_str(&text[copied..i]);
+                    out.push_str("\\$");
+                    copied = i + 1;
                 }
-                i += run;
-                at_line_start = false;
-                leading_spaces = 0;
-                continue;
             }
-
-            inline_code_len = run;
-            for _ in 0..run {
-                out.push('`');
-            }
-            i += run;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
+            _ => {}
         }
-
-        if at_line_start {
-            at_line_start = false;
-        }
-
-        if c == ' ' || c == '\t' {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-
-        if inline_code_len > 0 {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-
-        if c == '$' && i + 1 < len && chars[i + 1] == '$' {
-            out.push_str("$$");
-            i += 2;
-            continue;
-        }
-
-        if c == '$' && i + 1 < len && chars[i + 1].is_ascii_digit() {
-            if is_escaped(&chars, i) {
-                out.push('$');
-            } else {
-                out.push_str("\\$");
-            }
-            i += 1;
-            continue;
-        }
-
-        out.push(c);
-        i += 1;
     }
-    out
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -973,6 +909,17 @@ mod tests {
         assert_eq!(escape_currency_dollars(tilde), tilde);
         let longer = "````text\n``` is content and $5\n````";
         assert_eq!(escape_currency_dollars(longer), longer);
+    }
+
+    #[test]
+    fn preserves_marker_runs_inside_fences_and_escapes_later_currency() {
+        let backticks = "`".repeat(256);
+        let tildes = "~".repeat(256);
+        let fenced = format!("~~~text\nvalue = {backticks} {tildes} $5\n    {tildes} $5\n   ~~~\n");
+        assert_eq!(
+            escape_currency_dollars(&format!("{fenced}Total: $6")),
+            format!("{fenced}Total: \\$6")
+        );
     }
 
     #[test]
