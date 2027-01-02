@@ -133,7 +133,14 @@ async fn handle_key_with_origin(
     if let Some(ref picker) = app.inline_interactive_state
         && !picker.preview
     {
-        if code == KeyCode::Enter {
+        if code == KeyCode::Enter
+            && picker
+                .filtered
+                .get(picker.selected)
+                .and_then(|index| picker.entries.get(*index))
+                .and_then(|entry| entry.options.get(entry.selected_option))
+                .is_some_and(|route| route.available)
+        {
             let subagent_model = picker
                 .filtered
                 .get(picker.selected)
