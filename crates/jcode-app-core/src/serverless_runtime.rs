@@ -839,6 +839,28 @@ pub async fn start_agent_gateway(
     .await
 }
 
+/// Run the real relay and credential exchange on loopback, without calling
+/// the production subscription service from integration tests.
+#[cfg(test)]
+pub(crate) async fn start_loopback_gateway(
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    provider_factory: ProviderFactory,
+    account_verifier: jcode_serverless::gateway::AccountVerifier,
+) -> Result<ServerlessGateway> {
+    start_gateway_with(
+        "127.0.0.1:0".parse()?,
+        storage_root,
+        proxy_endpoint,
+        signer,
+        provider_factory,
+        account_verifier,
+        Arc::new(sandbox::Pool::default()),
+    )
+    .await
+}
+
 async fn start_gateway_with(
     bind_addr: SocketAddr,
     storage_root: PathBuf,

@@ -892,7 +892,7 @@ pub(super) async fn handle_notify_auth_changed(
             }
         }
         for provider in providers {
-            provider.on_auth_changed();
+            provider.on_provider_login(activation.provider_id.as_deref());
         }
         for provider in session_providers {
             provider.on_auth_changed_preserve_current_provider();
@@ -1105,7 +1105,7 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     if let Some(provider_id) = activation.provider_id.as_deref() {
         crate::provider::clear_provider_unavailable_for_account(provider_id);
     }
-    provider_template.on_auth_changed();
+    provider_template.on_provider_login(activation.provider_id.as_deref());
     let agents: Vec<Arc<Mutex<Agent>>> = sessions.read().await.values().cloned().collect();
     let mut idle = Vec::new();
     let mut busy = Vec::new();

@@ -268,6 +268,15 @@ impl ExecutionWorker {
         (state.session_id.clone(), state.generation)
     }
 
+    pub(super) fn bind_inference(&self, runtime: &dyn crate::provider::Provider) {
+        let (session, dir) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (state.session_id.clone(), state.working_dir.clone())
+        };
+        runtime.set_session_id(&session);
+        runtime.set_working_dir(&dir);
+    }
+
     pub(super) fn machine(&self) -> Option<String> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let worker = state.worker.as_ref()?;

@@ -8,6 +8,13 @@ use jcode_serverless::gateway::ResponseUsage;
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::watch;
 
+/// Launch policy is immutable. A desktop's selected transport, in contrast,
+/// belongs to a session and can change without changing anyone else's grant.
+pub(super) enum Local {
+    Dedicated(Arc<dyn Provider>),
+    Desktop(Arc<desktop_routes::Desktop>),
+}
+
 /// One replaceable snapshot. A model refinement can arrive before the client
 /// polls the accepted request, and must not overwrite its access method.
 #[derive(Clone, Debug, Default)]
@@ -313,6 +320,26 @@ impl Coordinator {
 }
 
 impl ServerlessGatewayProvider {
+    pub(super) fn dedicated(&self) -> Option<&Arc<dyn Provider>> {
+        match &self.inference {
+            Some(Local::Dedicated(runtime)) => Some(runtime),
+            _ => None,
+        }
+    }
+
+    pub(super) fn desktop(&self) -> Option<&Arc<desktop_routes::Desktop>> {
+        match &self.inference {
+            Some(Local::Desktop(desktop)) => Some(desktop),
+            _ => None,
+        }
+    }
+
+    pub(super) fn active_inference(&self) -> Option<Arc<dyn Provider>> {
+        self.dedicated()
+            .cloned()
+            .or_else(|| self.lock_selection().bound.clone())
+    }
+
     pub fn from_env() -> Result<Self> {
         Self::from_env_inner(None)
     }
@@ -347,6 +374,18 @@ impl ServerlessGatewayProvider {
                 "Local inference requires a serverless worker grant"
             );
             routing_catalog::initial_selection(&provider_name, &Self::vault_provider_keys())
+        };
+        let inference = match inference {
+            Some(local) => Some(Local::Dedicated(local)),
+            None if !mobile_relay::read_only()
+                && !mobile_relay::execution()
+                && matches!(provider_name.as_str(), "anthropic" | "openai") =>
+            {
+                Some(Local::Desktop(Arc::new(desktop_routes::Desktop::new(
+                    &provider_name,
+                ))))
+            }
+            None => None,
         };
         Ok(Self {
             inference,

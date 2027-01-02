@@ -86,30 +86,37 @@ pub async fn exchange_grant_with_routing(
 pub(super) async fn reupload_local_vault(
     gateway_url: &str,
     provider: &str,
-    repair: Option<(&jcode_serverless::gateway::TurnContext, &str)>,
+    grant: &str,
+    repair: Option<&jcode_serverless::gateway::TurnContext>,
+    lifecycle: Option<&GrantLifecycle>,
 ) -> Result<()> {
     anyhow::ensure!(
-        !mobile_relay::read_only(),
-        "The mobile relay cannot replace hosted logins. Sync logins from your computer."
+        !mobile_relay::read_only()
+            && !mobile_relay::execution()
+            && matches!(provider, "openai" | "anthropic"),
+        "Only a desktop relay can replace native hosted logins."
     );
+    // Login, pre-dispatch recovery and in-flight repair all replace the
+    // same tenant snapshot. Serialize collection as well as publication.
+    let _guard = match lifecycle {
+        Some(lifecycle) => Some(lifecycle.vault.upload.lock().await),
+        None => None,
+    };
     let account_token = crate::subscription_catalog::configured_api_key()
         .context("Local account sign-in required to re-upload credentials")?;
-    if let Some((_, grant)) = repair {
-        // Do not replace another tenant's credentials if the user switched
-        // Jcode logins after starting this session. Verify without importing,
-        // then use the very same account token for the actual exchange.
-        let (tenant, _) = grant.split_once(':').context("Invalid serverless grant")?;
-        let check = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
-        anyhow::ensure!(
-            check.provider == provider && !tenant.is_empty() && tenant == check.tenant_id,
-            "Serverless account changed. Reconnect before syncing logins."
-        );
-    }
+    // A login notification, like a repair, can follow a change of Jcode
+    // account. Verify without importing and reuse this same account token.
+    let (tenant, _) = grant.split_once(':').context("Invalid serverless grant")?;
+    let check = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
+    anyhow::ensure!(
+        check.provider == provider && !tenant.is_empty() && tenant == check.tenant_id,
+        "Serverless account changed. Reconnect before syncing logins."
+    );
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
     anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
-    if let Some((context, _)) = repair {
+    if let Some(context) = repair {
         let present = match context.route.as_ref() {
             Some(route) => {
                 crate::serverless_runtime::snapshot_contains_route(provider, route, &routing)
@@ -123,7 +130,19 @@ pub(super) async fn reupload_local_vault(
     }
     exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
         .await?;
+    if let Some(lifecycle) = lifecycle {
+        *lifecycle
+            .vault
+            .keys
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = vault_keys;
+    }
     Ok(())
+}
+
+struct Vault {
+    keys: std::sync::RwLock<Vec<String>>,
+    upload: Mutex<()>,
 }
 
 type ProviderGrants = HashMap<String, Arc<Mutex<CurrentGrant>>>;
@@ -133,6 +152,7 @@ pub(super) struct GrantLifecycle {
     gateway_url: String,
     tenant_id: String,
     grants: Arc<std::sync::Mutex<ProviderGrants>>,
+    vault: Arc<Vault>,
     enrollment: Arc<Mutex<Option<sandbox::Enrollment>>>,
 }
 
@@ -192,12 +212,24 @@ impl GrantLifecycle {
         Self {
             gateway_url,
             tenant_id,
+            vault: Arc::new(Vault {
+                keys: std::sync::RwLock::new(ServerlessGatewayProvider::vault_provider_keys()),
+                upload: Default::default(),
+            }),
             enrollment: Default::default(),
             grants: Arc::new(std::sync::Mutex::new(HashMap::from([(
                 provider,
                 Arc::new(Mutex::new(initial)),
             )]))),
         }
+    }
+
+    pub(super) fn vault_keys(&self) -> Vec<String> {
+        self.vault
+            .keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     // A model switch needs a read-only exchange, never another provider's

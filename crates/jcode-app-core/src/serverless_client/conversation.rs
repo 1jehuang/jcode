@@ -129,8 +129,9 @@ fn check_context_support(
     }
     let streaming = offers(jcode_serverless::gateway::CAP_TURN_STREAM_V1);
     Ok(TurnSupport {
-        continuity: !worker_inference
-            && offers(jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1),
+        // A tracked desktop session keeps its revision across model changes.
+        // Delegating this turn's inference does not start a new conversation.
+        continuity: offers(jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1),
         progress: if streaming {
             ProgressMode::Stream
         } else {

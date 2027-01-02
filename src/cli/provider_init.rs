@@ -1390,6 +1390,9 @@ async fn gateway_provider_if_requested(
             crate::serverless_client::ServerlessGatewayProvider::from_env_with_inference(local)?,
         )));
     }
+    // Desktop relays can acquire a worker route after launch. Register the
+    // same factories used by local sessions, including direct init callers.
+    super::startup::register_external_provider_runtimes();
     let gateway: Arc<dyn provider::Provider> =
         Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
     // Even a flag naming the current default changes its intent to a pin.
