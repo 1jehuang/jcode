@@ -245,11 +245,57 @@ fn test_memory_optimize_queue_arms_and_finish_discards_journal() {
             "queued".to_string(),
             "display".to_string(),
         );
-        assert!(app.memory_optimize.armed, "local pass must arm the journal");
+        assert!(app.memory_optimize.armed, "idle pass must arm the journal");
         // Success path: reaching turn end discards the journal without
         // touching the store.
         super::local::finish_turn(&mut app);
         assert!(!app.memory_optimize.armed, "committed pass must disarm");
+    });
+}
+
+// A pass queued behind a running turn must not arm at queue time: the
+// interrupted turn's `finish_turn` discards the journal before the pass runs,
+// leaving the pass with no rollback. It arms when its turn dispatches instead.
+#[test]
+fn test_memory_optimize_queued_pass_arms_at_dispatch_not_queue() {
+    with_temp_jcode_home(|| {
+        let _lock = journal_lock();
+        let mut app = create_test_app();
+        app.memory_enabled = true;
+        app.is_processing = true;
+        super::commands::queue_memory_optimize_turn(
+            &mut app,
+            "queued".to_string(),
+            "display".to_string(),
+        );
+        assert!(!app.memory_optimize.armed, "queued pass must not own the journal yet");
+        // The interrupted turn finishes and discards whatever was armed.
+        super::local::finish_turn(&mut app);
+        let queued = app.queued_messages.clone();
+        let combined = queued.join("\n\n");
+        assert!(
+            crate::memory_optimize::is_optimize_prompt(&combined),
+            "the queued pass must be recognizable at dispatch"
+        );
+
+        // Dispatch: the pass now owns its journal.
+        app.arm_queued_memory_optimize_journal(&combined);
+        assert!(app.memory_optimize.armed, "dispatched pass must own the journal");
+        app.handle_turn_error("model exploded");
+        assert!(!app.memory_optimize.armed, "failed pass must disarm");
+    });
+}
+
+// Only the optimization prompt itself arms the journal: a queued user turn
+// that does not carry it must never own the rollback journal.
+#[test]
+fn test_ordinary_queued_message_never_arms_journal() {
+    with_temp_jcode_home(|| {
+        let _lock = journal_lock();
+        let mut app = create_test_app();
+        app.memory_enabled = true;
+        app.arm_queued_memory_optimize_journal("please fix the build");
+        assert!(!app.memory_optimize.armed, "ordinary turn must not arm the journal");
     });
 }
 

@@ -463,6 +463,7 @@ fn fuzzy_match_positions(pattern: &str, text: &str) -> Vec<usize> {
 pub(super) fn model_suggestion_lines(
     picker: &crate::tui::InlineInteractiveState,
     available_rows: usize,
+    width: usize,
 ) -> Vec<Line<'static>> {
     if available_rows == 0 {
         return Vec::new();
@@ -598,8 +599,10 @@ pub(super) fn model_suggestion_lines(
         let shortcuts = hint
             .map(|hint| format!(" ·{}", hint.trim_start_matches(" keys:")))
             .unwrap_or_default();
+        // The hint sits on one chrome row, so it must fit the surface instead of
+        // running past the right edge on narrow terminals.
         lines.push(Line::from(Span::styled(
-            format!("{filter}{navigation}{shortcuts}"),
+            truncate_display(&format!("{filter}{navigation}{shortcuts}"), width),
             dim,
         )));
     }

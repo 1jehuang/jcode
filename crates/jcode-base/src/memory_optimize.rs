@@ -73,6 +73,15 @@ pub fn mark_started(now: DateTime<Utc>) -> MemoryOptimizeState {
     }
 }
 
+/// Leading text of the optimization turn, used to recognize a queued pass so
+/// its undo journal can be armed when the turn actually starts.
+const OPTIMIZE_PROMPT_MARKER: &str = "Optimize the long-term memory store now.";
+
+/// True when `text` is (or contains) the optimization turn prompt.
+pub fn is_optimize_prompt(text: &str) -> bool {
+    text.contains(OPTIMIZE_PROMPT_MARKER)
+}
+
 /// The prompt for the optimization turn. Runs with real tool access, so the
 /// forget rules stay conservative: preferences and corrections are never
 /// dropped, superseded or duplicated factual entries go first, an explicit

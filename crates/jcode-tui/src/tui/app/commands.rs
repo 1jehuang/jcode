@@ -159,20 +159,10 @@ pub(super) fn queue_memory_optimize_turn(
         app.set_status_notice(&status_notice);
         return;
     }
-    // The pass rewrites the real store through ordinary tool calls, so a
-    // later model failure must be able to undo partial changes: arm the
-    // process-global undo journal for this session (`handle_turn_error` rolls
-    // it back, `finish_turn` discards it). A refused arm (another pass owns
-    // the journal) keeps that pass's ownership; the second run queues
-    // without its own rollback.
-    if crate::memory::arm(app.session_id()) {
-        app.memory_optimize.armed = true;
-    } else {
-        crate::logging::warn(
-            "Memory optimize: undo journal already in use, changes cannot be undone on failure",
-        );
-    }
     if app.is_processing {
+        // The interrupt parks the pass in `queued_messages`. Arming here would
+        // be lost: the interrupted turn's `finish_turn` discards the journal
+        // before the pass runs. `process_queued_messages` arms it at dispatch.
         super::commands_improve::interrupt_and_queue_synthetic_message(
             app,
             prompt,
@@ -180,8 +170,28 @@ pub(super) fn queue_memory_optimize_turn(
             display_notice,
         );
     } else {
+        arm_memory_optimize_journal(app);
         app.push_display_message(DisplayMessage::system(display_notice));
         super::commands_improve::start_synthetic_user_turn(app, prompt);
+    }
+}
+
+/// Arm the pass-wide undo journal for a starting optimization turn. The pass
+/// rewrites the real store through ordinary tool calls, so a later model
+/// failure must be able to undo partial changes: `handle_turn_error` rolls it
+/// back, `finish_turn` discards it. Only the local run loop can roll back, so
+/// remote passes never arm it. A refused arm (another pass owns the journal)
+/// keeps that pass's ownership; this pass then runs without its own rollback.
+pub(super) fn arm_memory_optimize_journal(app: &mut App) {
+    if app.is_remote {
+        return;
+    }
+    if crate::memory::arm(app.session_id()) {
+        app.memory_optimize.armed = true;
+    } else {
+        crate::logging::warn(
+            "Memory optimize: undo journal already in use, changes cannot be undone on failure",
+        );
     }
 }
 

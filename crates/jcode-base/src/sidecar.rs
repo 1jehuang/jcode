@@ -747,13 +747,28 @@ impl Sidecar {
         // Apply the user's memory_model override if one was configured. If the
         // provider does not support model switching, we log a warning and proceed
         // with the default model rather than failing the sidecar call.
-        if let Some(model) = &self.provider_model_override
-            && let Err(err) = provider.set_model(model)
-        {
-            crate::logging::warn(&format!(
-                "Sidecar: provider does not support switching to memory_model '{}': {}; using provider default model",
-                model, err
-            ));
+        if let Some(model) = &self.provider_model_override {
+            // A bare name must stay on the provider the session already uses.
+            // `set_model` routes bare family names by heuristic, so a Copilot
+            // session with `memory_model = "gpt-5.5"` would extract on OpenAI
+            // credentials instead. Derive the route from the provider name, not
+            // from session env vars, so a stray `JCODE_*` variable cannot pick
+            // the prefix. An explicitly routed spec keeps its own prefix.
+            let provider_key =
+                crate::provider::MultiProvider::session_provider_key_for_model_request(
+                    model,
+                    provider.name(),
+                );
+            let request = crate::provider::MultiProvider::model_switch_request_for_session_model(
+                model,
+                provider_key.as_deref(),
+            );
+            if let Err(err) = provider.set_model(&request) {
+                crate::logging::warn(&format!(
+                    "Sidecar: provider does not support switching to memory_model '{}': {}; using provider default model",
+                    model, err
+                ));
+            }
         }
         let (text, usage) = provider
             .complete_simple_with_usage(user_message, system)
@@ -2231,6 +2246,28 @@ mod tests {
         );
         assert_eq!(sidecar.model, "my-custom-model");
     }
+    /// A bare `memory_model` must stay on the provider the session already
+    /// uses. A Copilot session configured with `memory_model = "gpt-5.5"` used
+    /// to reach `set_model` unprefixed, whose family heuristic sends bare GPT
+    /// names to OpenAI and spends the wrong credentials.
+    #[test]
+    fn bare_memory_model_stays_on_the_session_provider() {
+        let request = crate::provider::MultiProvider::model_switch_request_for_session_model(
+            "gpt-5.5",
+            Some("copilot"),
+        );
+        assert_eq!(request, "copilot:gpt-5.5");
+    }
+    /// An explicit routed spec is the user's choice of provider and must not be
+    /// rewritten to the session provider.
+    #[test]
+    fn routed_memory_model_keeps_its_provider_prefix() {
+        let request = crate::provider::MultiProvider::model_switch_request_for_session_model(
+            "openai:gpt-5.5",
+            Some("copilot"),
+        );
+        assert_eq!(request, "openai:gpt-5.5");
+    }
     /// `auto` with no credentials and no provider falls back to Claude
     /// placeholder (which gives an actionable error on use).
     #[test]
@@ -2380,11 +2417,12 @@ mod tests {
             .block_on(sidecar.complete("sys", "user"))
             .expect("provider-backed completion should succeed");
 
-        // The forked provider must have received set_model("my-pinned-model").
+        // The forked provider must have received the configured memory_model,
+        // pinned to the provider the session already runs on (`gemini` here).
         let calls = recorder.set_model_calls.lock().unwrap();
         assert!(
-            calls.iter().any(|m| m == "my-pinned-model"),
-            "set_model must be called with the configured memory_model; got: {:?}",
+            calls.iter().any(|m| m == "gemini:my-pinned-model"),
+            "set_model must pin the configured memory_model to the session provider; got: {:?}",
             *calls
         );
     }
@@ -2519,5 +2557,94 @@ mod tests {
             "main-model",
             "sidecar set_model must not change the main provider's model"
         );
+    }
+
+    #[test]
+    fn sidecar_memory_model_stays_on_the_session_provider() {
+        use crate::provider::Provider as _;
+        /// Records every `set_model` request so the test can assert the
+        /// routing spec the sidecar hands to the forked provider.
+        struct RecordingRuntime {
+            requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        #[async_trait::async_trait]
+        impl crate::provider::Provider for RecordingRuntime {
+            async fn complete(
+                &self,
+                _messages: &[crate::message::Message],
+                _tools: &[crate::message::ToolDefinition],
+                _system: &str,
+                _resume_session_id: Option<&str>,
+            ) -> Result<crate::provider::EventStream> {
+                anyhow::bail!("no network in tests")
+            }
+
+            async fn complete_simple_with_usage(
+                &self,
+                _prompt: &str,
+                _system: &str,
+            ) -> Result<(String, jcode_provider_core::SimpleCompletionUsage)> {
+                Ok((
+                    "ok".to_string(),
+                    jcode_provider_core::SimpleCompletionUsage::default(),
+                ))
+            }
+
+            fn name(&self) -> &str {
+                "Copilot"
+            }
+
+            fn model(&self) -> String {
+                "copilot-default".to_string()
+            }
+
+            fn set_model(&self, model: &str) -> Result<()> {
+                self.requests.lock().unwrap().push(model.to_string());
+                Ok(())
+            }
+
+            fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+                std::sync::Arc::new(RecordingRuntime {
+                    requests: std::sync::Arc::clone(&self.requests),
+                })
+            }
+        }
+        let _guard = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("create temp jcode home");
+        let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+        // Ambient routing vars outrank the provider name in
+        // `derive_session_provider_key`, so clear them to pin the Copilot case.
+        let _runtime_provider = EnvVarGuard::unset("JCODE_RUNTIME_PROVIDER");
+        let _namespace = EnvVarGuard::unset("JCODE_OPENROUTER_CACHE_NAMESPACE");
+        let _active = EnvVarGuard::unset("JCODE_ACTIVE_PROVIDER");
+
+        for (configured, expected) in [
+            (
+                "claude-sonnet-4-5",
+                "copilot:claude-sonnet-4-5",
+            ),
+            ("openai:gpt-5.4", "openai:gpt-5.4"),
+        ] {
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            crate::provider::set_active_provider(std::sync::Arc::new(RecordingRuntime {
+                requests: std::sync::Arc::clone(&requests),
+            }));
+            let sidecar = Sidecar::with_configured_model(
+                Some(configured.to_string()),
+                Some("provider".to_string()),
+            );
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _ = rt
+                .block_on(sidecar.complete("sys", "user"))
+                .expect("provider-backed completion should succeed");
+            assert_eq!(
+                requests.lock().unwrap().as_slice(),
+                [expected],
+                "a bare memory_model must pin the session provider; an explicit route keeps its prefix"
+            );
+        }
     }
 }
