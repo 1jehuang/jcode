@@ -304,13 +304,14 @@ def provision_openai_homes(root: Path, account: str | None) -> dict[str, dict[st
         path.write_text(json.dumps(obj))
         path.chmod(0o600)
 
+    # Never copy the refresh token: a tool that uses it can end the user's real login.
     write(root / "codex" / "auth.json", {
         "auth_mode": "chatgpt", "OPENAI_API_KEY": None,
         "tokens": {"id_token": acct["id_token"], "access_token": acct["access_token"],
-                   "refresh_token": acct["refresh_token"], "account_id": acct["account_id"]},
+                   "refresh_token": "", "account_id": acct["account_id"]},
         "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     })
-    oauth = {"type": "oauth", "access": acct["access_token"], "refresh": acct["refresh_token"],
+    oauth = {"type": "oauth", "access": acct["access_token"], "refresh": "",
              "expires": acct["expires_at"], "accountId": acct["account_id"]}
     write(root / "opencode" / "opencode" / "auth.json", {"openai": oauth})
     write(root / "pi" / "auth.json", {"openai-codex": oauth})
