@@ -30,8 +30,11 @@ pub(super) async fn snapshot(working_dir: Option<PathBuf>) -> Resources {
     );
     Resources {
         busy_percent,
-        disk: disk.unwrap_or_default(),
-        ..host.unwrap_or_default()
+        disk: disk.unwrap_or_else(Capacity::default),
+        ..host.unwrap_or_else(|_| {
+            crate::logging::debug("Worker host resource probe failed");
+            Resources::default()
+        })
     }
 }
 
@@ -39,9 +42,10 @@ fn host_resources() -> Resources {
     let (available, total) = crate::perf::detect_memory();
     let bytes = |mib: u64| mib.checked_mul(1024 * 1024);
     Resources {
-        logical_cpus: std::thread::available_parallelism()
-            .ok()
-            .and_then(|n| n.get().try_into().ok()),
+        logical_cpus: match std::thread::available_parallelism() {
+            Ok(n) if n.get() <= u16::MAX as usize => Some(n.get() as u16),
+            _ => None,
+        },
         #[cfg(all(unix, not(target_os = "android")))]
         load_1_5_15: jcode_sys::loadavg().filter(valid_load),
         ram: Capacity {
@@ -61,9 +65,13 @@ fn valid_load(load: &[f64; 3]) -> bool {
 async fn cpu_busy() -> Option<u8> {
     async fn ticks() -> Option<[u64; 8]> {
         use tokio::io::{AsyncBufReadExt, BufReader};
-        let file = tokio::fs::File::open("/proc/stat").await.ok()?;
-        let line = BufReader::new(file).lines().next_line().await.ok()??;
-        parse_ticks(&line)
+        let Ok(file) = tokio::fs::File::open("/proc/stat").await else {
+            return None;
+        };
+        match BufReader::new(file).lines().next_line().await {
+            Ok(Some(line)) => parse_ticks(&line),
+            _ => None,
+        }
     }
     let before = ticks().await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -84,7 +92,10 @@ fn parse_ticks(line: &str) -> Option<[u64; 8]> {
     // guest and guest_nice are already included in user and nice.
     let mut ticks = [0; 8];
     for tick in &mut ticks {
-        *tick = fields.next()?.parse().ok()?;
+        let Ok(value) = fields.next()?.parse() else {
+            return None;
+        };
+        *tick = value;
     }
     Some(ticks)
 }
@@ -100,47 +111,54 @@ fn busy_delta(before: [u64; 8], after: [u64; 8]) -> Option<u8> {
             busy += delta;
         }
     }
-    u8::try_from((100 * busy + total / 2).checked_div(total)?).ok()
+    // busy is a subset of total, so the rounded percentage fits in u8.
+    Some((100 * busy + total / 2).checked_div(total)? as u8)
 }
 
 async fn disk_space(working_dir: Option<PathBuf>) -> Option<Capacity> {
     // A stuck network mount must not occupy Tokio's blocking pool or hold up
     // shutdown. Keep the one permit in the detached thread even after timeout.
     static DISK: Semaphore = Semaphore::const_new(1);
-    let permit = DISK.try_acquire().ok()?;
+    let Ok(permit) = DISK.try_acquire() else {
+        return None;
+    };
     let (tx, rx) = oneshot::channel();
-    std::thread::Builder::new()
+    if std::thread::Builder::new()
         .spawn(move || {
             let _permit = permit;
             let path = working_dir.as_deref().unwrap_or(Path::new("."));
-            let _ = tx.send(read_disk(path));
+            if tx.send(read_disk(path)).is_err() {
+                crate::logging::debug("Disk sample completed after its deadline");
+            }
         })
-        .ok()?;
-    let (available, total) = tokio::time::timeout(Duration::from_millis(250), rx)
-        .await
-        .ok()?
-        .ok()??;
+        .is_err()
+    {
+        return None;
+    }
+    let Ok(Ok(Ok((available, total)))) = tokio::time::timeout(Duration::from_millis(250), rx).await
+    else {
+        return None;
+    };
     Some(Capacity {
         available_bytes: Some(available),
         total_bytes: Some(total),
     })
 }
 
-fn read_disk(path: &Path) -> Option<(u64, u64)> {
+fn read_disk(path: &Path) -> std::io::Result<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-        jcode_sys::statvfs_space(&path).ok()
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        jcode_sys::statvfs_space(&path)
     }
     #[cfg(windows)]
     {
-        jcode_sys::windows::disk_space(path).ok()
+        jcode_sys::windows::disk_space(path)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = path;
-        None
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 

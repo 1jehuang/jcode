@@ -438,11 +438,15 @@ pub(super) async fn execute(
         let session_id = agent.session_id().to_owned();
         pumps.spawn(async move {
             loop {
-                enqueue_interleaves(&session_id, &queue, inbox.recv().await);
+                inbox
+                    .deliver(|batch| enqueue_interleaves(&session_id, &queue, batch))
+                    .await;
             }
         });
     }
-    let work = agent.continue_turn_after_failover(&lease, None, tx);
+    // Keep the full agent and its tool receipt waiters out of the nested
+    // task-local futures. In debug builds their moves can exhaust the stack.
+    let work = Box::pin(agent.continue_turn_after_failover(&lease, None, tx));
     let result = match &coordinator {
         Some(root) => root.with_todo_events(work).await,
         None => work.await,

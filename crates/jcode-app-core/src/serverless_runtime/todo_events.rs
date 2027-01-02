@@ -4,7 +4,6 @@
 use crate::background::BackgroundTaskEventKind;
 use crate::bus::{BackgroundTaskStatus, Bus, BusEvent};
 use crate::todo::{self, TodoGoal, TodoItem};
-use crate::tool::remote_exec::UnknownToolOutcome;
 use anyhow::Result;
 use jcode_agent_runtime::SoftInterruptQueue;
 use std::collections::BTreeSet;
@@ -143,14 +142,17 @@ async fn listen(
             return Ok(None);
         }
         let mut running = Vec::new();
-        let mut finished = Vec::new();
+        let mut settled = Vec::new();
         for id in &ids {
             let Some(task) = manager
                 .dependency_status(session, id)
                 .await
                 .filter(|t| t.session_id == session && t.task_id == *id && !t.outcome_unknown())
             else {
-                return Err(UnknownToolOutcome::new(format!("Todo verifier {id} receipt unavailable. Verify on the original device. Do not rerun automatically.")).into());
+                // Use only the ID from this plan, never another owner's status
+                // or the worker's diagnostic. This is a notice, not a retry.
+                settled.push((id, None));
+                continue;
             };
             // Completion before registration needs an immediate receipt even
             // with the default wake=false. An explicit later opt-out wins.
@@ -167,16 +169,20 @@ async fn listen(
                     running.push(task);
                 }
             } else {
-                finished.push(task);
+                settled.push((id, Some(task)));
             }
         }
-        if !finished.is_empty() {
+        if !settled.is_empty() {
             let mut state = listeners.0.lock().unwrap_or_else(|e| e.into_inner());
             let mut receipt = String::new();
-            for task in finished {
-                if state.pending.remove(&task.task_id)
-                    && state.delivered.insert(task.task_id.clone())
-                {
+            for (id, task) in settled {
+                if state.pending.remove(id) && state.delivered.insert(id.clone()) {
+                    let Some(task) = task else {
+                        receipt.push_str(&format!(
+                            "\n{id}: outcome unknown. Verify on the original device. Do not rerun automatically."
+                        ));
+                        continue;
+                    };
                     let exit = task
                         .exit_code
                         .map_or_else(|| "not reported".to_string(), |code| code.to_string());
@@ -188,7 +194,7 @@ async fn listen(
             }
             if !receipt.is_empty() {
                 return Ok(Some(format!(
-                    "Todo background verifier finished:{receipt}\nCheck the result with bg and verify the actual condition before updating dependent todos. This is not user approval."
+                    "Todo background verifier update:{receipt}\nCheck the result with bg and verify the actual condition before updating dependent todos. This is not user approval."
                 )));
             }
         }

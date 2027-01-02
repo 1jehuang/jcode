@@ -2,9 +2,11 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use tokio::sync::Notify;
 
 static AUTH_REFRESH_GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 static NEXT_AUTH_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(1);
+static SETTLED: Notify = Notify::const_new();
 
 fn generations() -> MutexGuard<'static, HashMap<String, u64>> {
     AUTH_REFRESH_GENERATIONS
@@ -13,19 +15,47 @@ fn generations() -> MutexGuard<'static, HashMap<String, u64>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-pub(super) fn begin_auth_refresh(session_id: &str) -> u64 {
-    let generation = NEXT_AUTH_REFRESH_GENERATION.fetch_add(1, Ordering::Relaxed);
-    generations().insert(session_id.to_string(), generation);
-    generation
+/// Covers selection and final publication, not just the provider's network I/O.
+pub(super) struct AuthRefresh {
+    session_id: String,
+    pub(super) generation: u64,
 }
 
-pub(super) fn auth_refresh_is_current(session_id: &str, generation: u64) -> bool {
-    generations().get(session_id).copied() == Some(generation)
+impl AuthRefresh {
+    pub(super) fn begin(session_id: &str) -> Self {
+        let generation = NEXT_AUTH_REFRESH_GENERATION.fetch_add(1, Ordering::Relaxed);
+        generations().insert(session_id.to_owned(), generation);
+        Self {
+            session_id: session_id.to_owned(),
+            generation,
+        }
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        generations().get(&self.session_id) == Some(&self.generation)
+    }
+
+    pub(super) async fn wait_for_session(session_id: &str) {
+        loop {
+            // Subscribe before checking so a concurrent completion can't be missed.
+            let settled = SETTLED.notified();
+            if !generations().contains_key(session_id) {
+                return;
+            }
+            settled.await;
+        }
+    }
 }
 
-pub(super) fn finish_auth_refresh(session_id: &str, generation: u64) {
-    let mut generations = generations();
-    if generations.get(session_id).copied() == Some(generation) {
-        generations.remove(session_id);
+impl Drop for AuthRefresh {
+    fn drop(&mut self) {
+        // Cancellation must release waiters, but a superseded login must not
+        // release them while its replacement is still selecting a model.
+        let mut active = generations();
+        if active.get(&self.session_id) == Some(&self.generation) {
+            active.remove(&self.session_id);
+            drop(active);
+            SETTLED.notify_waiters();
+        }
     }
 }

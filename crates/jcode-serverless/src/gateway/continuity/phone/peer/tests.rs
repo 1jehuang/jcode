@@ -38,6 +38,25 @@ fn reject_ambiguous_or_recycled_listener_pins() {
     ] {
         assert!(!exclusive(&invalid, 444, 1234));
     }
+
+    // A concurrent fork can briefly retain the socket, or another test can
+    // claim its port after close. Retry the whole pair, never just the pin check.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match check_recycled_listener() {
+            Ok(()) => break,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::AddrInUse
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("could not rebind the pinned listener's port: {err}"),
+        }
+    }
+}
+
+fn check_recycled_listener() -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let fd = listener.as_raw_fd() as u32;
@@ -73,8 +92,10 @@ fn reject_ambiguous_or_recycled_listener_pins() {
         .current()
     );
     drop(listener);
-    let _new_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, peer.port)).unwrap();
+    let replacement = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, peer.port))?;
+    assert_eq!(replacement.local_addr().unwrap().port(), peer.port);
     assert!(!peer.current());
+    Ok(())
 }
 
 #[test]

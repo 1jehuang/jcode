@@ -153,7 +153,7 @@ impl Recovery {
         let grant = self.credentials.grant(&self.provider).await?;
         let snapshot = self
             .reader
-            .snapshot(&grant, &self.tenant, &self.session)
+            .snapshot(&grant, &self.tenant, &self.session, None)
             .await?
             .context(UNVERIFIED)?;
         ensure!(snapshot.provider.is_some(), UNVERIFIED);

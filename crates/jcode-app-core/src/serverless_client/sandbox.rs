@@ -169,6 +169,10 @@ impl GrantLifecycle {
 }
 
 impl Enrollment {
+    pub(in crate::serverless_client) fn same_login(&self, original: Self) -> bool {
+        original.enabled && self.enabled && self.fresh_for(original.identity)
+    }
+
     fn fresh_for(&self, identity: [u8; 32]) -> bool {
         self.identity == identity && Instant::now() < self.expires
     }

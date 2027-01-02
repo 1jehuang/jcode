@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
+mod native_inbox;
 mod phone;
 mod tool_history;
 mod web_search;
@@ -14,6 +15,8 @@ const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
 const SECOND: &str = "a57c7591-f4e0-45ab-bc30-1c5af41f2092";
 const THIRD: &str = "0d360dbe-10c3-4cdd-9904-38a3852a935c";
 const POST: &str = "/v1/mobile/native-turn";
+
+mod long_gap;
 
 #[cfg(target_os = "linux")]
 mod phone_owner;
@@ -40,6 +43,7 @@ impl Fixture {
         let (entered, release) = (started.clone(), finish.clone());
         let handlers = GatewayHandlers {
             admin_token: Some(SecretString::new("drain-test")),
+            inbox_check: Some(|account, session| Ok(account == "owner" && session == ID)),
             mobile_models: Some(|_| vec![]),
             account_verifier: Some(Arc::new(|token| {
                 Box::pin(async move {

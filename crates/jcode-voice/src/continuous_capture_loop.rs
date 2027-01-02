@@ -187,7 +187,7 @@ pub(super) async fn run(
                                     trace_turn(*id, if event == Seg::Pause { "speech_pause" } else { "speech_resumed" });
                                 }
                             }
-                            Seg::End => {
+                            Seg::End | Seg::Limit => {
                                 if let Some((id, tx, _)) = live.take() {
                                     trace_turn(id, "speech_endpoint");
                                     drop(tx);

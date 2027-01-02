@@ -1,5 +1,6 @@
 use super::optional_env;
 use jcode_serverless::TenantId;
+use jcode_serverless::gateway::AccountCheckUnavailable;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -29,7 +30,21 @@ pub(super) fn account_verifier_with_storage(
                 &account_token,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
+            .map_err(|e| {
+                if e.is_temporary()
+                    || matches!(
+                        e,
+                        crate::subscription_api::AccountApiError::Http {
+                            status: 408 | 429,
+                            ..
+                        }
+                    )
+                {
+                    anyhow::Error::new(AccountCheckUnavailable)
+                } else {
+                    anyhow::anyhow!("Jcode account verification failed: {e}")
+                }
+            })?;
             let tenant = TenantId::remote(me.account_id)?;
             if let Some(root) = storage_root {
                 let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;

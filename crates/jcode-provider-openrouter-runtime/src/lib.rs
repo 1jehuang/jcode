@@ -1504,7 +1504,9 @@ impl OpenRouterProvider {
         let supports_provider_features = provider_features_enabled(&api_base);
         let supports_model_catalog = model_catalog_enabled();
         let send_openrouter_headers = supports_provider_features;
-        let auth: AuthResolver = Arc::new(Self::resolve_auth);
+        let key_name = configured_api_key_name();
+        let env_file = configured_env_file_name();
+        let auth = Self::runtime_auth_resolver(&api_base, &key_name, &env_file);
         let auth_start = std::time::Instant::now();
         auth()?;
         jcode_base::logging::info(&format!(
@@ -1527,8 +1529,8 @@ impl OpenRouterProvider {
                 openai_compatible_profile_id_for_api_base(&api_base).map(ToString::to_string)
             });
         let builtin_azure = profile_id.as_deref() == Some("azure-openai")
-            && configured_api_key_name() == jcode_base::auth::azure::API_KEY_ENV
-            && configured_env_file_name() == jcode_base::auth::azure::ENV_FILE;
+            && key_name == jcode_base::auth::azure::API_KEY_ENV
+            && env_file == jcode_base::auth::azure::ENV_FILE;
         let static_context_limits = profile_id
             .as_deref()
             .and_then(openai_compatible_profile_by_id)
@@ -1603,7 +1605,7 @@ impl OpenRouterProvider {
         let max_tokens = Self::configured_max_tokens(profile_id.as_deref());
         let extra_body = Self::with_profile_default_extra_body(
             profile_id.as_deref(),
-            Self::resolve_extra_body(None, &configured_env_file_name()),
+            Self::resolve_extra_body(None, &env_file),
         );
         jcode_base::logging::info(&format!(
             "[TIMING] openrouter_new: pre_struct={}ms",
@@ -2407,9 +2409,27 @@ impl OpenRouterProvider {
         Self::get_api_key().is_some()
     }
 
-    fn resolve_auth() -> Result<ProviderAuth> {
+    /// Bind the credential *source* alongside the endpoint. Another session may
+    /// select a different compatible profile before the next request. Re-read
+    /// the selected source on each request so rotation and logout still work.
+    fn runtime_auth_resolver(api_base: &str, key_name: &str, env_file: &str) -> AuthResolver {
+        use jcode_base::subscription_catalog as account;
+        if api_base.trim_end_matches('/') == account::DEFAULT_JCODE_API_BASE
+            && key_name == account::JCODE_API_KEY_ENV
+            && env_file == account::JCODE_ENV_FILE
+        {
+            return Arc::new(|| {
+                let token = account::configured_api_key().context(
+                    "No Jcode account credential. Run `jcode account login` to sign in.",
+                )?;
+                Ok(ProviderAuth::AuthorizationBearer {
+                    token,
+                    label: account::JCODE_API_KEY_ENV.to_owned(),
+                })
+            });
+        }
         if let Some(provider) = configured_dynamic_bearer_provider() {
-            return match provider.as_str() {
+            return Arc::new(move || match provider.as_str() {
                 "azure" => {
                     if jcode_base::auth::azure::has_configuration() {
                         Ok(ProviderAuth::AzureEntra {
@@ -2425,48 +2445,39 @@ impl OpenRouterProvider {
                     "Unsupported JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER '{}'.",
                     other
                 ),
-            };
-        }
-
-        if configured_allow_no_auth() {
-            if let Some(api_key) = Self::get_api_key() {
-                let key_name = configured_api_key_name();
-                return Ok(match configured_auth_header_mode() {
-                    AuthHeaderMode::AuthorizationBearer => ProviderAuth::AuthorizationBearer {
-                        token: api_key,
-                        label: key_name,
-                    },
-                    AuthHeaderMode::ApiKey => ProviderAuth::HeaderValue {
-                        header_name: configured_auth_header_name(),
-                        value: api_key,
-                        label: key_name,
-                    },
-                });
-            }
-            return Ok(ProviderAuth::None {
-                label: "local endpoint (no auth)".to_string(),
             });
         }
 
-        let key_name = configured_api_key_name();
-        let api_key = Self::get_api_key().ok_or_else(|| {
-            let env_file = configured_env_file_name();
-            let path = jcode_base::storage::app_config_dir()
-                .map(|dir| dir.join(&env_file).display().to_string())
-                .unwrap_or_else(|_| env_file.clone());
-            anyhow::anyhow!("{} not found in environment or {}", key_name, path)
-        })?;
-
-        Ok(match configured_auth_header_mode() {
-            AuthHeaderMode::AuthorizationBearer => ProviderAuth::AuthorizationBearer {
-                token: api_key,
-                label: key_name,
-            },
-            AuthHeaderMode::ApiKey => ProviderAuth::HeaderValue {
-                header_name: configured_auth_header_name(),
-                value: api_key,
-                label: key_name,
-            },
+        let allow_no_auth = configured_allow_no_auth();
+        let header = (configured_auth_header_mode() == AuthHeaderMode::ApiKey)
+            .then(configured_auth_header_name);
+        let key_name = key_name.to_owned();
+        let env_file = env_file.to_owned();
+        Arc::new(move || {
+            let Some(key) =
+                jcode_base::provider_catalog::load_runtime_api_key(&key_name, &env_file)
+            else {
+                if allow_no_auth {
+                    return Ok(ProviderAuth::None {
+                        label: "local endpoint (no auth)".to_string(),
+                    });
+                }
+                let path = jcode_base::storage::app_config_dir()
+                    .map(|dir| dir.join(&env_file).display().to_string())
+                    .unwrap_or_else(|_| env_file.clone());
+                anyhow::bail!("{} not found in environment or {}", key_name, path);
+            };
+            Ok(match &header {
+                None => ProviderAuth::AuthorizationBearer {
+                    token: key,
+                    label: key_name.clone(),
+                },
+                Some(header_name) => ProviderAuth::HeaderValue {
+                    header_name: header_name.clone(),
+                    value: key,
+                    label: key_name.clone(),
+                },
+            })
         })
     }
 

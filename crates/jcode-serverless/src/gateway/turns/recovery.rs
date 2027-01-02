@@ -77,7 +77,16 @@ pub(in crate::gateway) async fn respond_pending(
     active: &cancellation::LiveProgress,
     receipts: &response_usage::ReceiptHeaders,
 ) -> Result<()> {
-    let (mut progress, partial) = active.result_progress(receipts.after());
+    let (progress, partial) = active.result_progress(receipts.after());
+    respond_snapshot(stream, progress, partial, receipts).await
+}
+
+pub(in crate::gateway) async fn respond_snapshot(
+    stream: &mut TcpStream,
+    mut progress: LiveTurnProgress,
+    partial: bool,
+    receipts: &response_usage::ReceiptHeaders,
+) -> Result<()> {
     let mut projection = String::new();
     if partial && let Some((events, text)) = receipts.after() {
         projection = format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n");

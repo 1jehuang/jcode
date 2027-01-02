@@ -32,12 +32,14 @@ pub mod linux {
         let mut splice_stdin = false;
         if let Ok(contents) = std::fs::read_to_string(format!("/proc/{}/syscall", pid)) {
             let mut parts = contents.split_whitespace();
-            let syscall = parts.next().and_then(|n| n.parse::<libc::c_long>().ok());
-            if parts.next() == Some("0x0") {
-                if syscall == Some(libc::SYS_read) {
+            if let Some(number) = parts.next()
+                && parts.next() == Some("0x0")
+                && let Ok(syscall) = number.parse::<libc::c_long>()
+            {
+                if syscall == libc::SYS_read {
                     return StdinState::Reading;
                 }
-                splice_stdin = syscall == Some(libc::SYS_splice);
+                splice_stdin = syscall == libc::SYS_splice;
             }
         }
 

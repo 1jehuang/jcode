@@ -198,6 +198,7 @@ fn configured_default_selection(
         }
         Some(super::exact_route::Selection {
             provider: provider.to_owned(),
+            bound: None,
             allow_account_failover: jcode_provider_core::oauth_account_label(&method).is_some(),
             allow_model_fallback: false,
             initial_model_pending: false,
@@ -251,6 +252,7 @@ fn initial_selection_with(
     };
     super::exact_route::Selection {
         provider: provider.to_owned(),
+        bound: None,
         allow_account_failover: true,
         allow_model_fallback: true,
         initial_model_pending: true,

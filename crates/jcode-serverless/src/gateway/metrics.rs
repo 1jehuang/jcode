@@ -349,6 +349,8 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    // Gateway service only. Never cache a turn's account or its decision here.
+    pub(super) device_verifier: Option<AccountVerifier>,
     pub(super) github: github::Relay,
     pub(super) github_deliveries: Arc<github::delivery::Deliveries>,
     pub(super) github_oauth: Option<Arc<github_oauth::Broker>>,
@@ -360,6 +362,7 @@ pub(super) struct GatewayMetrics {
     pub(super) proxy_endpoint: String,
     pub(super) storage_root: String,
     pub(super) draining: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) successor: Option<super::upgrade::Runtime>,
     pub(super) active_turns: usize,
     pub(super) total_turns: u64,
     pub(super) failed_turns: u64,
@@ -386,6 +389,7 @@ impl GatewayMetrics {
         let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
         session_usage.backfill(&storage_root, &stored);
         Self {
+            device_verifier: None,
             github: Default::default(),
             github_deliveries: Default::default(),
             github_oauth: github_oauth::Broker::from_host(),
@@ -397,6 +401,7 @@ impl GatewayMetrics {
             proxy_endpoint,
             storage_root: storage_root.display().to_string(),
             draining: Default::default(),
+            successor: None,
             active_turns: 0,
             total_turns: 0,
             failed_turns: 0,

@@ -12,6 +12,7 @@ use std::process::Stdio;
 
 const PROMPT: &str = "Inspect the workspace";
 const PHONE: &str = "Check the sandbox from this phone.";
+const PHONE_TURNS: usize = 46;
 
 #[tokio::test]
 #[ignore = "scripts/serverless/test_continuity.py supplies local fixtures and client"]
@@ -98,7 +99,7 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
         |lose| native::upgraded_laptop(addr, id, grant.expose(), scope, calls.clone(), lose);
     let device = laptop(false).await?;
     // Even a share for *all* direct Cloud chats must be invisible to a
-    // continuation. Do not run a tool server for it. Check no bytes arrive.
+    // continuation. Do not run a tool server for it. Check no work arrives.
     let (status, share) =
         devices::register(addr, &signer, "test", "*", "other-computer", "/other", 200).await?;
     ensure!(status == 101, "share registration {status}");
@@ -176,15 +177,64 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
     check_receipts(&saved)?;
     assert_eq!(connector.opens.load(Ordering::SeqCst), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        share.try_read(&mut [0]).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    // Natural relay expiry takes longer than the 30s diagnostic interval.
+    // Only data-free status echoes and their cancellations may arrive.
+    let mut share = BufReader::new(share);
+    let mut line = String::new();
+    let mut pending = None;
+    while let Ok(read) = timeout(Duration::from_millis(30), share.read_line(&mut line)).await {
+        ensure!(read? > 0, "unselected share closed");
+        let frame: Value = serde_json::from_str(&line)?;
+        let id = frame["id"].as_u64().context("missing echo ID")?;
+        if frame == json!({"type":"env_ping", "id":id}) {
+            assert!(pending.replace(id).is_none());
+        } else {
+            assert_eq!(frame, json!({"type":"cancel", "id":id}));
+            assert_eq!(pending.take(), Some(id));
+        }
+        line.clear();
+    }
+    assert!(line.is_empty(), "partial frame on unselected share");
     println!(
         "Verified original turn, definite not-run, explicit guest, denied device access and phone commit"
     );
 
-    // An old desktop cannot clobber the phone turn. Reconcile its visible
+    // The mobile client made the first commit. Keep the same desktop offline
+    // while the gateway commits the rest, with deliberately identical text.
+    let mut phone_ids = vec![mobile];
+    while phone_ids.len() < PHONE_TURNS {
+        let next = uuid::Uuid::new_v4().to_string();
+        let response = client
+            .post(format!("http://{addr}/v1/mobile/native-turn"))
+            .header(GRANT_HEADER, grant.expose())
+            .bearer_auth(&token)
+            .header(TURN_ID_HEADER, &next)
+            .header(CAPABILITIES_HEADER, "native.continuity.v1")
+            .json(&json!({"session_id":id,"revision":phone_ids.last().unwrap(),"content":PHONE}))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 202);
+        // Poll the passive view only. Never retry an accepted submission.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let view = read("/continuity").await?;
+                if view["state"] == "ready" && view["revision"] == next {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        phone_ids.push(next);
+    }
+    let legacy = read("/continuity").await?;
+    assert_eq!(legacy["committed"].as_array().unwrap().len(), 32);
+    assert_eq!(
+        legacy["committed"][0]["turn_id"],
+        phone_ids[PHONE_TURNS - 32]
+    );
+
+    // An old desktop cannot clobber the phone turns. Reconcile their visible
     // pairs from the exact chain and require a full gateway history restore.
     let third = uuid::Uuid::new_v4().to_string();
     let post = || turn(&third, "Continue on desktop", Value::Null);
@@ -195,19 +245,33 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
         !reconcile(id).await?.changed,
         "reopening duplicated a reply"
     );
-    let visible = Session::load(id)?.messages_for_provider_uncached();
-    assert_eq!(visible.len(), 4);
-    for (row, expected) in visible.iter().zip([PROMPT, "done", PHONE, "done"]) {
-        assert_eq!(serde_json::to_value(row)?["content"][0]["text"], expected);
+    let restored = Session::load(id)?;
+    let visible = restored.messages_for_provider_uncached();
+    assert_eq!(visible.len(), 2 * (1 + PHONE_TURNS));
+    for (i, turn) in std::iter::once(&first).chain(&phone_ids).enumerate() {
+        let prompt = if i == 0 { PROMPT } else { PHONE };
+        assert_eq!(
+            serde_json::to_value(&visible[2 * i])?["content"][0]["text"],
+            prompt
+        );
+        assert_eq!(
+            serde_json::to_value(&visible[2 * i + 1])?["content"][0]["text"],
+            "done"
+        );
+        assert_eq!(
+            restored.messages[2 * i + 1].id,
+            format!("message_hosted_{turn}_reply")
+        );
     }
+    println!("Verified all {PHONE_TURNS} phone receipts exactly once after two desktop opens");
     turn(&third, "Continue on desktop", json!({"history":visible}))
-        .header("X-Jcode-Continuity-Revision", &mobile)
+        .header("X-Jcode-Continuity-Revision", phone_ids.last().unwrap())
         .send()
         .await?
         .error_for_status()?;
     let saved = read("").await?;
     assert_eq!(saved["last_turn_id"], third);
-    assert_eq!(saved["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(saved["turns"].as_array().unwrap().len(), PHONE_TURNS + 2);
     check_receipts(&saved)?;
 
     // A later desktop prompt still has only the visible text, not the
@@ -234,7 +298,7 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
     driver.steps.lock().unwrap().extend([
         ("env", json!({"action":"switch","name":"laptop"})),
         ("write", json!({"file_path":"marker","content":"once"})),
-        ("env", json!({"action":"sandbox"})),
+        ("env", json!({"action":"list"})),
     ]);
     let lost = uuid::Uuid::new_v4().to_string();
     let response = turn(&lost, "Write on the original device", Value::Null)
@@ -245,12 +309,14 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
         .error_for_status()?
         .text()
         .await?;
-    use jcode_provider_core::recovery::{TurnStop, turn_stop};
-    assert_eq!(turn_stop(&response), Some(TurnStop::Unknown), "{response}");
-    let blocked = read("/continuity").await?;
-    assert_eq!(blocked["state"], "blocked");
-    assert_eq!(blocked["failed_turn_id"], lost);
-    assert_eq!(blocked["reason"], "unknown_outcome");
+    assert!(response.contains("200 OK"), "{response}");
+    let ready = read("/continuity").await?;
+    assert_eq!(ready["state"], "ready");
+    assert_eq!(ready["revision"], lost);
+    let saved = read("").await?;
+    let history = &saved["context"]["history"];
+    assert!(native::receipt(history, "route_10").contains("outcome unknown"));
+    assert!(native::receipt(history, "route_11").contains("offline"));
     let refused = client
         .post(format!("http://{addr}/v1/mobile/native-turn"))
         .header(GRANT_HEADER, grant.expose())
@@ -262,7 +328,7 @@ async fn exercise(id: &str, tenant: &TenantId, scope: &str) -> Result<()> {
         .await?;
     assert_eq!(refused.status(), 409);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(driver.serial.load(Ordering::SeqCst), 11);
+    assert_eq!(driver.serial.load(Ordering::SeqCst), 12);
     assert_eq!(connector.opens.load(Ordering::SeqCst), 2);
     println!(
         "Verified stale desktop rejection, full history recovery and lost write receipt with no replay"

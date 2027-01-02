@@ -7,6 +7,46 @@ use serde_json::json;
 
 const END: &str = "data: {\"type\":\"end\",\"status\":\"200 OK\",\"body\":\"done\"}\n\n";
 
+#[tokio::test]
+async fn runtime_notices_are_ordered_display_only_and_reset_at_handoff() {
+    let current = json!({"revision":"abcdef123","semver":"1.0.1","protocol":2,"min_protocol":1,"checkpoint":1});
+    let target = json!({"revision":"d12345678","semver":"1.0.2","protocol":3,"min_protocol":3,"checkpoint":1});
+    let event = |seq, stage| json!({"type":"progress","seq":seq,"runtime":{"current":current,"target":target,"stage":stage}});
+    let wire = format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\n{END}",
+        event(5, "client_update"),
+        event(4, "waiting"),
+        event(1, "unknown_outcome")
+    );
+    let (tx, mut rx) = progress_channel();
+    let mut observed = false;
+    let mut offset = ProgressOffset::default();
+    read_turn_events(
+        Cursor::new(wire),
+        Some(&tx),
+        &mut observed,
+        &mut offset,
+        async {},
+        false,
+        jcode_form_wire::Format::Sse,
+    )
+    .await
+    .unwrap();
+    assert!(!observed);
+    assert!(offset.request_header().is_none());
+    let mut relay = LiveRelay::default();
+    let first = relay.progress(rx.recv().await.unwrap(), "s");
+    assert!(
+        matches!(first.as_slice(), [S::StatusDetail { detail }] if detail.contains("abcdef123") && detail.contains("d12345678") && detail.contains("v3+") && detail.contains("rebuild"))
+    );
+    assert!(relay.progress(rx.recv().await.unwrap(), "s").is_empty());
+    relay.progress(Progress::Handoff, "s");
+    assert!(
+        matches!(relay.progress(rx.recv().await.unwrap(), "s").as_slice(),[S::StatusDetail { detail }] if detail.contains("no replay"))
+    );
+    assert!(!relay.shown_any);
+}
+
 #[test]
 fn interleave_relay_preserves_roles_and_accepts_legacy_snapshots() {
     let mut relay = LiveRelay::default();

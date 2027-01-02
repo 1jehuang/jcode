@@ -101,6 +101,32 @@ impl AuthCatalogInvariantReport {
     }
 }
 
+/// Picker rows may carry a routing prefix while the selected runtime reports
+/// the upstream model ID. Accept a prefix only if the typed route reproduces
+/// it, never by stripping arbitrary tags from private or Bedrock model IDs.
+fn route_has_model(route: &ModelRoute, model: &str) -> bool {
+    if route.model == model {
+        return true;
+    }
+    if model
+        .split_once(':')
+        .is_some_and(|(_, id)| id == route.model)
+    {
+        return crate::provider::RouteSelection::from_model_route(route).routed_model_spec()
+            == model;
+    }
+    if route
+        .model
+        .split_once(':')
+        .is_some_and(|(_, id)| id == model)
+    {
+        let mut selection = crate::provider::RouteSelection::from_model_route(route);
+        selection.model = model.to_owned();
+        return selection.routed_model_spec() == route.model;
+    }
+    false
+}
+
 pub fn validate_catalog_invariants(
     activation: &AuthActivationResult,
     selected_model: Option<&str>,
@@ -118,9 +144,11 @@ pub fn validate_catalog_invariants(
         .iter()
         .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
-    let selected_model_matches_provider_route = selected_model
-        .as_ref()
-        .is_some_and(|selected| matching_routes.iter().any(|route| route.model == *selected));
+    let selected_model_matches_provider_route = selected_model.as_ref().is_some_and(|selected| {
+        matching_routes
+            .iter()
+            .any(|route| route_has_model(route, selected))
+    });
     let route_sample = matching_routes
         .iter()
         .take(5)
@@ -160,7 +188,9 @@ pub fn provider_model_to_select_after_auth(
         .map(str::trim)
         .filter(|model| !model.is_empty());
     if let Some(selected) = selected_model
-        && let Some(current) = matching_routes.iter().find(|route| route.model == selected)
+        && let Some(current) = matching_routes
+            .iter()
+            .find(|route| route_has_model(route, selected))
     {
         // Keep an explicit choice, but a same-named model on another
         // provider is not permission to switch to Ollama Cloud.
@@ -169,11 +199,11 @@ pub fn provider_model_to_select_after_auth(
         }
         let same_model_wrong_route_exists = routes.iter().any(|route| {
             selectable_route(route)
-                && route.model == selected
+                && route_has_model(route, selected)
                 && !route_matches_activation(route, activation)
         });
         if same_model_wrong_route_exists {
-            return Some(selected.to_string());
+            return Some(current.model.clone());
         }
         return None;
     }
@@ -218,7 +248,7 @@ pub fn provider_model_to_select_after_auth(
         .filter(|model| !model.is_empty())
         && matching_routes
             .iter()
-            .any(|route| route.model == activated_model)
+            .any(|route| route_has_model(route, activated_model))
     {
         return Some(activated_model.to_string());
     }
@@ -260,8 +290,8 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     // `config.provider.default_model` is persisted by the model picker as a
     // full model spec that may carry an explicit provider/credential prefix
     // (e.g. `claude-oauth:claude-sonnet-5`, issue: default model reverts to
-    // Opus after /login or /refresh-model-list). `route.model` is always the
-    // bare id, so compare against the prefix-stripped form or this branch
+    // Opus after /login or /refresh-model-list). Most rows use the bare ID,
+    // so compare against the prefix-stripped form or this branch
     // never matches and silently falls through to the flagship-first
     // fallback below.
     let configured_bare = configured_model.map(|model| {
@@ -280,7 +310,7 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     if let Some(configured) = configured_bare
         && routes.iter().any(|route| {
             selectable_route(route)
-                && route.model == configured
+                && route_has_model(route, configured)
                 && route_matches_activation(route, activation)
         })
         && selected_model.map(str::trim) != Some(configured)
@@ -1131,7 +1161,7 @@ mod activation;
 pub use activation::*;
 pub fn model_switch_request_for_provider_id(
     provider_id: Option<&str>,
-    _provider_name: &str,
+    provider_name: &str,
     model: &str,
 ) -> String {
     match normalized_auth_provider_id(provider_id) {
@@ -1148,6 +1178,9 @@ pub fn model_switch_request_for_provider_id(
         Some("openai") => format!("openai-oauth:{}", model),
         Some("openai-api") => format!("openai-api:{}", model),
         Some("openrouter") => format!("openrouter:{}", model),
+        // A relay also offers the same model on native credentials. Do not
+        // turn a subscription login into a bare switch on the current one.
+        Some("jcode") if provider_name == "serverless" => format!("jcode:{model}"),
         Some("jcode") => model.to_string(),
         Some("grok-build") => crate::provider::grok_build_model_spec(model),
         Some("bedrock") => format!("bedrock:{}", model),

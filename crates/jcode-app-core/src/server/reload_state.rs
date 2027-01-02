@@ -458,6 +458,9 @@ fn wait_for_reload_handoff_event_blocking(
 
 #[derive(Clone, Debug)]
 pub struct ReloadSignal {
+    /// Only the local verified installer can create this evidence. Never
+    /// deserialize a download path or choose an update by a wire version.
+    pub(crate) staged: Option<crate::update::Staged>,
     pub hash: String,
     pub triggering_session: Option<String>,
     pub prefer_selfdev_binary: bool,
@@ -572,12 +575,36 @@ pub fn send_reload_signal(
     ));
     let (tx, _) = reload_signal();
     let _ = tx.send(Some(ReloadSignal {
+        staged: None,
         hash,
         triggering_session,
         prefer_selfdev_binary,
         request_id: request_id.clone(),
     }));
     request_id
+}
+
+/// Queue only on a running hosted daemon. A headless `run` must never exec
+/// its original argv, and a desktop launch without a daemon uses its next start.
+pub(crate) fn activate_cloud_client(staged: crate::update::Staged) -> bool {
+    let (tx, _) = reload_signal();
+    // Only Unix has the same-PID, non-interrupting exec contract. Other
+    // platforms pick up the verified installation on the next launch.
+    if !cfg!(unix)
+        || !super::reload::hosted_daemon()
+        || tx.receiver_count() < 2
+        || !crate::config::config().display.auto_server_reload
+    {
+        return false;
+    }
+    tx.send(Some(ReloadSignal {
+        request_id: crate::id::new_id("cloud_upgrade"),
+        hash: staged.version.clone(),
+        triggering_session: None,
+        prefer_selfdev_binary: false,
+        staged: Some(staged),
+    }))
+    .is_ok()
 }
 
 pub fn acknowledge_reload_signal(signal: &ReloadSignal) {

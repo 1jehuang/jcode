@@ -79,6 +79,14 @@ async fn setup_with(
     sender: Option<crate::provider::NativeToolResultSender>,
     sdk: bool,
 ) -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
+    setup_in_scope(sender, sdk, false).await
+}
+
+async fn setup_in_scope(
+    sender: Option<crate::provider::NativeToolResultSender>,
+    sdk: bool,
+    hosted: bool,
+) -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
     let (tx, rx) = tokio_mpsc::channel(32);
     let provider = Arc::new(ChannelProvider(Arc::new(Mutex::new(Some(rx))), sender, sdk));
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -86,7 +94,13 @@ async fn setup_with(
     registry
         .register("capture".into(), Arc::new(CaptureTool(log.clone())))
         .await;
-    let mut agent = Agent::new(provider, registry);
+    let mut agent = if hosted {
+        let id = format!("receipt-test::{}", uuid::Uuid::new_v4());
+        let session = crate::session::Session::create_with_id(id, None, None);
+        Agent::new_with_session(provider, registry, session, None)
+    } else {
+        Agent::new(provider, registry)
+    };
     agent.add_message(
         Role::User,
         vec![ContentBlock::Text {

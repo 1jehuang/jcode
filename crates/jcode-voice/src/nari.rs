@@ -86,6 +86,7 @@ const BUILTIN_VOCABULARY: &[&str] = &[
     "repo",
     "Rust",
     "Cargo",
+    "Form Lang",
     "TypeScript",
     "JSON",
     "YAML",
@@ -838,6 +839,8 @@ mod tests {
         }
         for real in [
             "Okay Jeff. Thanks Jeff.",
+            "Show me an example in Form Lang.",
+            "We traveled to a foreign land.",
             "Tell the user about Jcode Desktop and Handterm today.",
             "Can you ask Codex, Claude and OpenAI models to review the swarm hot reload code?",
         ] {
@@ -881,6 +884,7 @@ mod tests {
         let prompt = build_prompt(&[
             "  Alice   Zhang ".into(),
             "jcode".into(),
+            "form lang".into(),
             "".into(),
             "bad\nterm".into(),
             ",Kubernetes,".into(),
@@ -889,6 +893,8 @@ mod tests {
         assert!(!prompt.to_lowercase().contains("jev"));
         let terms = prompt.strip_prefix(NAME_CONTEXT).unwrap();
         assert!(terms.starts_with("Jcode, Jcode Desktop, Handterm"));
+        assert!(terms.contains(", Form Lang, "));
+        assert_eq!(terms.to_lowercase().matches("form lang").count(), 1);
         assert!(terms.ends_with(", Alice Zhang, Kubernetes."));
 
         assert_eq!(terms.matches("code").count(), 2, "jcode deduped: {prompt}");

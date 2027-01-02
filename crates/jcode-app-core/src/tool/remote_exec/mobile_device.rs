@@ -6,7 +6,11 @@ use jcode_serverless::{
     TenantId,
     gateway::{MobileDevice, MobileDeviceHandler, MobileWorkspace},
 };
-use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{OnceLock, Weak},
+    time::Duration,
+};
 use tokio::sync::Notify;
 
 const MAX_DEVICES: usize = 8;
@@ -24,6 +28,7 @@ pub(crate) struct Inventory {
 
 struct Connection {
     device: MobileDevice,
+    pool: Weak<Pool>,
     // Reserve a unique name before sending 101. A reservation is not routable.
     client: OnceLock<Arc<Client>>,
 }
@@ -46,6 +51,34 @@ struct Registration<'a> {
     connection: Arc<Connection>,
 }
 
+impl Registration<'_> {
+    fn retire_if_unselected(&self, retire: impl FnOnce() -> bool) -> bool {
+        // The owner may be listed later in the same turn. Only negotiated
+        // laptops can also reach the new front while this link stays here.
+        // Never hold SESSION_ENVS while taking the device pool lock.
+        if self.connection.device.supports_drain_notices() {
+            let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+            for (session, entry) in envs.iter() {
+                if let Some(permit) = entry.sandbox_turn.upgrade()
+                    && permit.roll_pool.ptr_eq(&self.connection.pool)
+                    && let Some(workspace) = &permit.workspace
+                    && workspace.tenant() == self.connection.device.owner()
+                    && workspace.session() == session
+                    && permit.allows_device(workspace)
+                    && self.connection.online(workspace).is_some()
+                {
+                    return false;
+                }
+            }
+        }
+        // visible() pins a candidate under this lock before select() can use it.
+        // If only the pool and this registration own the connection, keep new
+        // pins out until release_if_idle has marked the client offline.
+        let _devices = self.pool.devices.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::strong_count(&self.connection) == 2 && retire()
+    }
+}
+
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let device = &self.connection.device;
@@ -64,7 +97,7 @@ impl Drop for Registration<'_> {
 }
 
 impl Pool {
-    fn reserve(&self, device: MobileDevice) -> Option<Registration<'_>> {
+    fn reserve(self: &Arc<Self>, device: MobileDevice) -> Option<Registration<'_>> {
         let mut devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
         let links = devices.entry(device.owner().clone()).or_default();
         if links.len() >= MAX_DEVICES
@@ -76,6 +109,7 @@ impl Pool {
         }
         let connection = Arc::new(Connection {
             device,
+            pool: Arc::downgrade(self),
             client: OnceLock::new(),
         });
         links.insert(connection.device.name().to_owned(), connection.clone());
@@ -105,22 +139,35 @@ impl Pool {
                     None,
                     Wire::negotiated(device.uses_form_v1()),
                 );
+                if device.supports_running_receipts() {
+                    client.enable_device_revoke();
+                }
                 let client = connection.client.get_or_init(|| client);
                 if device.supports_status() {
                     client.enable_status();
                 }
                 let _presence = device.presence(&client.alive);
                 pool.changed.notify_waiters();
-                let expiration = tokio::time::sleep(device.remaining());
-                tokio::pin!(expiration);
+                // The authenticated upgrade owns the renewable deadline. A
+                // second, fixed timer here would tear down a renewed link.
+                let notices = device.supports_drain_notices();
+                let poll = Duration::from_secs(if notices { 1 } else { 10 });
+                let mut announced = false;
                 loop {
                     tokio::select! {
                         _ = &mut disconnected => break,
-                        _ = &mut expiration => break,
-                        _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                            // During a rolling deployment an idle CLI reconnects to
-                            // the new generation. Don't sever an attached turn.
-                            if device.draining() && Arc::strong_count(connection) == 2 && client.release_if_idle().is_ok() {
+                        _ = tokio::time::sleep(poll) => {
+                            let draining = device.draining();
+                            if notices && draining != announced {
+                                // Tell the laptop even if a long turn owns this connection.
+                                // The old channel still serves that turn until normal release.
+                                client.frames.send(Frame::DeviceDrain { draining })?;
+                                announced = draining;
+                                continue;
+                            }
+                            if draining
+                                && registration.retire_if_unselected(|| client.release_if_idle().is_ok())
+                            {
                                 break;
                             }
                         }
@@ -263,6 +310,31 @@ impl SessionEnvs {
     }
 }
 
+/// A native resume cannot carry an account bearer. Preserve the option to
+/// select a live owner computer by finishing on the original executor, even
+/// if the submitting worker is still selected at this tool boundary.
+pub(crate) fn defer_owner_handoff(session: &str) -> bool {
+    if !dispatch::native(session) {
+        return false;
+    }
+    let permit = SESSION_ENVS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .and_then(|entry| entry.sandbox_turn.upgrade());
+    permit.is_some_and(|permit| {
+        let (Some(pool), Some(workspace)) = (permit.roll_pool.upgrade(), &permit.workspace) else {
+            return false;
+        };
+        // visible() rechecks the current turn identity, scope and both leases.
+        workspace.session() == session
+            && pool
+                .visible(workspace)
+                .iter()
+                .any(|link| link.device.supports_drain_notices())
+    })
+}
+
 pub(super) fn authorized(workspace: &MobileWorkspace) -> bool {
     SESSION_ENVS
         .lock()
@@ -307,9 +379,197 @@ pub(super) struct Selection {
     connection: Option<Arc<Connection>>,
 }
 
+impl Selection {
+    /// A recovery hint, not a binding. A namesake could be a different
+    /// computer, so list and check ownership before a new explicit switch.
+    pub(super) fn lost_owner(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|link| link.device.is_owner_device())
+    }
+}
+
 enum Binding<'a> {
-    Device(&'a MobileDevice, &'a MobileWorkspace),
+    Device(
+        &'a Arc<Connection>,
+        &'a MobileWorkspace,
+        &'a Weak<sandbox::Permit>,
+    ),
     Sandbox(Option<&'a MobileWorkspace>),
+}
+
+/// Not a routing binding. Only the exact turn that dispatched Bash may
+/// retrieve its terminal output. Retaining a Request cannot keep
+/// either the turn permit or the selected connection alive.
+pub(super) struct ReturnPath {
+    source: Weak<Connection>,
+    turn: Weak<sandbox::Permit>,
+}
+
+// If Stop wins before the lookup is enqueued, the old socket can no longer
+// deliver Cancel. Send only a retraction to its authenticated successor. The
+// worker also has its own cutoff, independent of this gateway or its clock.
+struct Unclaimed<'a> {
+    source: &'a Arc<Connection>,
+    id: u64,
+    session: Option<String>,
+    until: tokio::time::Instant,
+}
+
+impl Drop for Unclaimed<'_> {
+    fn drop(&mut self) {
+        let Some(session_id) = self.session.take() else {
+            return;
+        };
+        let until = self.until;
+        if !self.source.device.supports_running_receipts() || tokio::time::Instant::now() >= until {
+            return;
+        }
+        let Some(pool) = self.source.pool.upgrade() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let source = self.source.clone();
+        let id = self.id;
+        runtime.spawn(async move {
+            loop {
+                let changed = pool.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if tokio::time::Instant::now() >= until {
+                    return;
+                }
+                let client = pool
+                    .devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(source.device.owner())
+                    .into_iter()
+                    .flat_map(|links| links.values())
+                    .find(|link| {
+                        link.device.supports_running_receipts()
+                            && link.device.returns_receipts_for(&source.device)
+                    })
+                    .and_then(|link| link.client.get())
+                    .cloned();
+                if let Some(client) = client {
+                    if client
+                        .frames
+                        .send(Frame::ReceiptCancel { id, session_id })
+                        .is_err()
+                    {
+                        crate::logging::debug("Owner link closed before receipt cancellation");
+                    }
+                    return;
+                }
+                if tokio::time::timeout_at(until, changed).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+impl ReturnPath {
+    // Serialize the nonblocking enqueue with turn teardown and selection
+    // changes, just as for Call. Never hold the selection lock over I/O.
+    fn while_selected<T>(
+        &self,
+        workspace: &MobileWorkspace,
+        use_selection: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.get(workspace.session())?;
+        let link = entry.shared.as_ref()?.connection.as_ref()?;
+        if !entry.sandbox_turn.ptr_eq(&self.turn)
+            || !entry.permits(workspace)
+            || !self.source.ptr_eq(&Arc::downgrade(link))
+            || !link.device.permits(workspace)
+        {
+            return None;
+        }
+        use_selection()
+    }
+
+    pub(super) async fn lookup(self, id: u64) -> Option<Frame> {
+        let source = self.source.upgrade()?;
+        let pool = source.pool.upgrade()?;
+        let workspace = self.turn.upgrade()?.workspace.clone()?;
+        let session_id = source.device.frame_session(&workspace)?;
+        let reconnect_by = tokio::time::Instant::now() + MobileDevice::RECONNECT;
+        let mut unclaimed = Unclaimed {
+            source: &source,
+            id,
+            session: Some(session_id.clone()),
+            until: reconnect_by,
+        };
+        let next = loop {
+            let changed = pool.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.while_selected(&workspace, || Some(()))?;
+            if tokio::time::Instant::now() >= reconnect_by {
+                return None;
+            }
+            if let Some(link) = pool
+                .visible(&workspace)
+                .into_iter()
+                .find(|link| link.device.name() == source.device.name())
+            {
+                break link;
+            }
+            if tokio::time::timeout_at(reconnect_by, changed)
+                .await
+                .is_err()
+            {
+                return None;
+            }
+        };
+        if !next.device.returns_receipts_for(&source.device)
+            || next.device.frame_session(&workspace)? != session_id
+        {
+            return None;
+        }
+        // RPC IDs are process-wide and never reused on this gateway. A
+        // lookup has no command, working directory or execution fallback.
+        let mut query = self.while_selected(&workspace, || {
+            match next
+                .online(&workspace)?
+                .submit(Frame::ReceiptLookup { id, session_id })
+            {
+                Ok(query) => Some(query),
+                Err(_) => None, // Leave the cancellation guard armed.
+            }
+        })?;
+        // From this point the query's Drop sends a normal in-order Cancel.
+        unclaimed.session = None;
+        // Ten seconds to find the device, not ten seconds to finish Bash.
+        // The original request still enforces its initial absolute deadline.
+        let wait = if source.device.supports_running_receipts()
+            && next.device.supports_running_receipts()
+        {
+            source.device.remaining()
+        } else {
+            reconnect_by.saturating_duration_since(tokio::time::Instant::now())
+        };
+        let receipt = query.recv(wait);
+        tokio::pin!(receipt);
+        let reply = loop {
+            tokio::select! {
+                result = &mut receipt => match result { Ok(frame) => break frame, Err(_) => return None },
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                    // Dropping the lookup sends Cancel, including on loss of
+                    // the original turn, revocation or a changed selection.
+                    self.while_selected(&workspace, || next.online(&workspace).map(|_| ()))?;
+                }
+            }
+        };
+        self.while_selected(&workspace, || {
+            (reply.completed_owner_bash() && next.device.permits(&workspace)).then_some(reply)
+        })
+    }
 }
 
 /// Used for routed calls and for usage reporting only. Never share a device
@@ -327,7 +587,8 @@ pub(super) fn submit(
     with_current(session, |client, cwd, binding| {
         let mut frame = call(cwd);
         let request = match binding {
-            Binding::Device(device, workspace) => {
+            Binding::Device(link, workspace, owner) => {
+                let device = &link.device;
                 let Frame::Call {
                     name,
                     session_id,
@@ -344,7 +605,15 @@ pub(super) fn submit(
                     OFFLINE
                 );
                 *session_id = device.frame_session(workspace).context(OFFLINE)?;
-                client.submit(frame)?
+                client.submit(frame).map(|mut request| {
+                    if request.bash && device.supports_receipts() {
+                        request.return_path = Some(ReturnPath {
+                            source: Arc::downgrade(link),
+                            turn: owner.clone(),
+                        });
+                    }
+                    request
+                })?
             }
             Binding::Sandbox(workspace) => submit_sandbox(session, client, workspace, frame)?,
         };
@@ -470,7 +739,7 @@ fn with_current<T>(
         return use_client(
             client,
             Some(link.device.directory().to_owned()),
-            Binding::Device(&link.device, &selection.workspace),
+            Binding::Device(link, &selection.workspace, &entry.sandbox_turn),
         );
     }
     anyhow::ensure!(
@@ -488,6 +757,10 @@ fn with_current<T>(
         Binding::Sandbox(permit.workspace.as_ref()),
     )
 }
+
+#[cfg(test)]
+#[path = "mobile_device_drain_tests.rs"]
+mod drain_tests;
 
 #[cfg(test)]
 mod tests {
