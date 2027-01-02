@@ -84,6 +84,19 @@ impl RunDeliveryBudget {
     }
 }
 
+/// Why a headless run must stop before looking at its todos: a reason code and a notice.
+pub(super) fn run_stop_notice(stalled: bool, session_id: &str) -> Option<(&'static str, String)> {
+    if stalled {
+        return Some(("no_tool_calls", crate::todo::TOOL_FREE_POKE_NOTICE.into()));
+    }
+    // The loaders below read a damaged file as empty, which would end the run as finished.
+    crate::todo::ensure_readable(session_id).err().map(|error| {
+        let notice =
+            format!("Cannot read this run's todos or goals, so work may remain: {error:#}");
+        ("unreadable_todos", notice)
+    })
+}
+
 pub(super) fn run_todos(session_id: &str) -> Vec<crate::todo::TodoItem> {
     match crate::todo::load_todos(session_id) {
         Ok(todos) => todos,

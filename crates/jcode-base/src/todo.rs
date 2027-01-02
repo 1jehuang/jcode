@@ -83,6 +83,20 @@ pub fn todos_exist(session_id: &str) -> Result<bool> {
     Ok(todo_path(session_id)?.exists())
 }
 
+/// Fails when a stored file that could hold unfinished work cannot be read. The
+/// tolerant loaders report it as empty. An open todo is unfinished work already,
+/// so the goals only count when no todo is open.
+pub fn ensure_readable(session_id: &str) -> Result<()> {
+    if load_for_update(session_id)?.iter().any(is_incomplete_todo) {
+        return Ok(());
+    }
+    let goals = goals_path(session_id)?;
+    if goals.try_exists()? {
+        storage::read_json::<Vec<TodoGoal>>(&goals)?;
+    }
+    Ok(())
+}
+
 /// One writer per swarm, including workers replacing their own lane. Atomic
 /// JSON renames alone do not protect a read-modify-write, and locking the
 /// replaced file would leave the next reader locking a different inode.
