@@ -233,7 +233,8 @@ impl Provider for OpenRouterProvider {
             }
         }
 
-        if cache_control_added && self.supports_provider_features {
+        if cache_control_added && self.supports_provider_features && !Self::is_router_model(&model)
+        {
             let mut obj = provider_obj.unwrap_or_else(|| serde_json::json!({}));
             obj["require_parameters"] = serde_json::json!(true);
             provider_obj = Some(obj);
@@ -459,6 +460,16 @@ impl Provider for OpenRouterProvider {
             // preserve the caller's model string exactly for custom endpoints.
             (trimmed.to_string(), None)
         };
+        if self.supports_provider_features
+            && let Some(provider) = provider.as_ref()
+            && Self::is_router_model(&model_id)
+        {
+            anyhow::bail!(
+                "OpenRouter router model '{}' chooses its backend dynamically and does not support provider pinning '@{}'",
+                model_id,
+                provider.name
+            );
+        }
         if let Some(profile_id) = self.profile_id.as_deref()
             && !jcode_base::provider_catalog::openai_compatible_profile_model_supports_chat(
                 profile_id, &model_id,
@@ -722,7 +733,7 @@ impl Provider for OpenRouterProvider {
         if self.supports_provider_features {
             // Also prefetch endpoints for the current model so preferred_provider() works immediately.
             let model = self.model();
-            if load_endpoints_disk_cache(&model).is_none() {
+            if !Self::is_router_model(&model) && load_endpoints_disk_cache(&model).is_none() {
                 let _ = self.fetch_endpoints(&model).await;
             }
         }
@@ -741,7 +752,10 @@ impl Provider for OpenRouterProvider {
             let mut seen = HashSet::new();
             let push_target =
                 |targets: &mut Vec<String>, seen: &mut HashSet<String>, model: String| {
-                    if !model.trim().is_empty() && seen.insert(model.clone()) {
+                    if !model.trim().is_empty()
+                        && !Self::is_router_model(&model)
+                        && seen.insert(model.clone())
+                    {
                         targets.push(model);
                     }
                 };
