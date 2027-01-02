@@ -71,3 +71,14 @@ fn hint_terminal_setup_once(app: &mut App) {
         "Tip: run /terminal-setup to make Shift+Enter insert newlines".to_string(),
     );
 }
+
+/// Largest UTF-8 character boundary at or below `index` (clamped to the string
+/// length). Equivalent to the still-unstable `str::floor_char_boundary`,
+/// reimplemented so slicing/truncation can never panic on multi-byte text.
+pub(in crate::tui::app) fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
