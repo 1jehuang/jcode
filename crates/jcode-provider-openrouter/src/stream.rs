@@ -424,11 +424,10 @@ impl OpenRouterStream {
             if let Some(choices) = parsed.get("choices").and_then(|c| c.as_array()) {
                 for choice in choices {
                     if let Some(delta) = choice.get("delta").or_else(|| choice.get("message")) {
-                        if let Some(reasoning_content) = delta
-                            .get("reasoning_content")
-                            .or_else(|| delta.get("reasoning"))
-                            .and_then(|c| c.as_str())
-                            && !reasoning_content.is_empty()
+                        // A null or empty `reasoning_content` must not hide `reasoning`.
+                        if let Some(reasoning_content) = ["reasoning_content", "reasoning"]
+                            .into_iter()
+                            .find_map(|key| delta[key].as_str().filter(|text| !text.is_empty()))
                         {
                             // Only Kimi endpoints are known to stream reasoning
                             // as cumulative snapshots (each chunk repeats the

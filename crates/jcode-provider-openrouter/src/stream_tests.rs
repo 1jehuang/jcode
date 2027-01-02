@@ -463,6 +463,17 @@ fn reasoning_alias_deltas_keep_adjacent_identical_chunks() {
 }
 
 #[test]
+fn empty_reasoning_content_does_not_hide_the_alias() {
+    for unused in ["null", "\"\""] {
+        let mut stream = test_stream();
+        stream.buffer = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":{unused},\"reasoning\":\"thinking\"}}}}]}}\n\n"
+        );
+        assert_eq!(drain_reasoning(&mut stream), "thinking", "{unused}");
+    }
+}
+
+#[test]
 fn reasoning_delta_that_extends_the_previous_one_is_appended_verbatim() {
     // "abc" starts with "ab" but is an incremental delta, not a snapshot.
     let mut stream = reasoning_stream("qwen3", "reasoning_content", &["ab", "abc"]);
