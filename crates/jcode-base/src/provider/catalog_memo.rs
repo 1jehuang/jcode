@@ -171,6 +171,7 @@ impl MultiProvider {
                         )
                     }),
                 ),
+                self.custom_endpoint_catalog_scope(),
                 self.explicit_provider_pin_for_current_model(),
             )
         )

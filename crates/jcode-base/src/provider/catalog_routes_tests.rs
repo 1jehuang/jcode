@@ -98,6 +98,7 @@ fn saved_account_catalogs_keep_work_personal_and_named_accounts_separate() {
         "Anthropic",
         "claude-sonnet-4-6",
         ["claude-sonnet-4-6".into()],
+        None,
     );
     for label in ["work", "personal", "research"] {
         assert!(

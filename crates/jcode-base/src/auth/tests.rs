@@ -1151,6 +1151,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             "Anthropic",
             "claude-sonnet-4-6",
             vec!["claude-sonnet-4-6".into()],
+            None,
         );
         let saved = routes
             .iter()

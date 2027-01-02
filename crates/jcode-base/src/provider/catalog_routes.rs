@@ -4,15 +4,15 @@ use super::pricing::cheapness_for_route;
 use super::{
     ALL_OPENAI_MODELS, AccountModelAvailabilityState, CHATGPT_WEB_MODEL, GROK_BUILD_PROFILE_ID,
     ModelRoute, MultiProvider, Provider, ProviderRegistry, anthropic_api_key_route_availability,
-    anthropic_oauth_route_availability, bedrock, build_anthropic_oauth_route,
-    build_chatgpt_web_route, build_copilot_route, build_openai_api_key_route,
-    build_openai_oauth_route, build_openrouter_auto_route, build_openrouter_endpoint_route,
-    build_openrouter_fallback_provider_route, configured_standard_openrouter_profile_routes,
-    copilot, dedupe_model_routes, direct_openai_compatible_profile_routes,
-    format_account_model_availability_detail, is_listable_model_name, known_anthropic_model_ids,
-    known_openai_model_ids_for_scope, model_availability_for_account, model_availability_for_scope,
-    openrouter, openrouter_catalog_model_id, provider_for_model,
-    standard_openrouter_profile_configured,
+    anthropic_direct_route_availability, anthropic_oauth_route_availability, bedrock,
+    build_anthropic_oauth_route, build_chatgpt_web_route, build_copilot_route,
+    build_openai_api_key_route, build_openai_oauth_route, build_openrouter_auto_route,
+    build_openrouter_endpoint_route, build_openrouter_fallback_provider_route,
+    configured_standard_openrouter_profile_routes, copilot, dedupe_model_routes,
+    direct_openai_compatible_profile_routes, format_account_model_availability_detail,
+    is_listable_model_name, known_anthropic_model_ids, known_openai_model_ids_for_scope,
+    model_availability_for_account, model_availability_for_scope, openrouter,
+    openrouter_catalog_model_id, provider_for_model, standard_openrouter_profile_configured,
 };
 
 /// Build the fast local route snapshot used by the TUI model picker while the
@@ -21,10 +21,13 @@ use super::{
 /// This intentionally lives in the provider layer rather than the TUI so auth,
 /// provider, and catalog policy have one source of truth. The TUI should only
 /// group, sort, and render the returned routes.
+///
+/// `direct_scope` is the provider's [`Provider::custom_endpoint_catalog_scope`].
 pub fn simplified_model_routes_for_picker(
     current_provider_name: &str,
     current_model: &str,
     display_models: impl IntoIterator<Item = String>,
+    direct_scope: Option<&str>,
 ) -> Vec<ModelRoute> {
     let auth = AuthStatus::check_fast();
     let mut routes = Vec::new();
@@ -110,7 +113,7 @@ pub fn simplified_model_routes_for_picker(
             } else {
                 match provider_for_model(&model) {
                     Some("claude") => {
-                        append_simplified_anthropic_model_routes(&mut routes, model, &auth);
+                        append_anthropic_picker_routes(&mut routes, model, &auth, direct_scope);
                         continue;
                     }
                     Some("openai") => unreachable!("OpenAI models are handled above"),
@@ -322,7 +325,15 @@ pub fn append_simplified_anthropic_model_routes(
     model: impl Into<String>,
     auth: &AuthStatus,
 ) {
-    let model = model.into();
+    append_anthropic_picker_routes(routes, model.into(), auth, None);
+}
+
+fn append_anthropic_picker_routes(
+    routes: &mut Vec<ModelRoute>,
+    model: String,
+    auth: &AuthStatus,
+    direct_scope: Option<&str>,
+) {
     for (oauth, configured) in [
         (false, auth.anthropic.has_api_key),
         (true, auth.anthropic.has_oauth),
@@ -340,6 +351,8 @@ pub fn append_simplified_anthropic_model_routes(
             )
         } else if oauth {
             anthropic_oauth_route_availability(&model)
+        } else if let Some(scope) = direct_scope {
+            anthropic_direct_route_availability(&model, scope)
         } else {
             anthropic_api_key_route_availability(&model)
         };
@@ -477,13 +490,16 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
 
 /// Anthropic models via OAuth and/or API key.
 pub(super) fn append_anthropic_routes(
-    _provider: &MultiProvider,
+    provider: &MultiProvider,
     routes: &mut Vec<ModelRoute>,
     has_oauth: bool,
     has_api_key: bool,
 ) {
     for (oauth, configured) in [(false, has_api_key), (true, has_oauth)] {
-        let scope = super::anthropic_catalog_scope_for_route(oauth);
+        let scope = (!oauth)
+            .then(|| provider.custom_endpoint_catalog_scope())
+            .flatten()
+            .unwrap_or_else(|| super::anthropic_catalog_scope_for_route(oauth));
         for model in super::known_anthropic_model_ids_for_scope(&scope) {
             let (available, detail) = if !configured {
                 (
@@ -498,7 +514,7 @@ pub(super) fn append_anthropic_routes(
             } else if oauth {
                 anthropic_oauth_route_availability(&model)
             } else {
-                anthropic_api_key_route_availability(&model)
+                anthropic_direct_route_availability(&model, &scope)
             };
             if oauth {
                 routes.push(build_anthropic_oauth_route(&model, available, detail));

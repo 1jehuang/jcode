@@ -110,9 +110,13 @@ pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
     if oauth {
         format!("oauth::{}", current_claude_account_scope())
     } else {
-        use sha2::{Digest, Sha256};
-        let key = super::super::anthropic::load_anthropic_api_key().unwrap_or_default();
-        format!("api-key::{:x}", Sha256::digest(key.as_bytes()))
+        use super::super::anthropic::{
+            direct_api_url, direct_catalog_scope, load_anthropic_api_key,
+        };
+        direct_catalog_scope(
+            &load_anthropic_api_key().unwrap_or_default(),
+            &direct_api_url(),
+        )
     }
 }
 
