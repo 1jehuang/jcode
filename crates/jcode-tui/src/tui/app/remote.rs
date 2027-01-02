@@ -33,7 +33,7 @@ mod input_dispatch;
 mod key_handling;
 mod latency;
 mod mobile_session_close;
-mod queue_recovery;
+pub(super) mod queue_recovery;
 mod reconnect;
 mod reload_dispatch;
 mod server_event_handlers;
