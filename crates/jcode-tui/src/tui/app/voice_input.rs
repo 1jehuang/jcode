@@ -61,6 +61,34 @@ pub(crate) enum VoicePoll {
     Transcript(String),
 }
 
+/// Which backend `/voice` and the voice key record with.
+enum VoiceBackend {
+    /// Built-in voice input: audio streams to Nari while recording.
+    Nari(String),
+    /// No Nari key, but `[dictation].command` is configured: record with it.
+    LocalDictation,
+    /// Neither backend is configured.
+    Unconfigured,
+}
+
+/// Nari wins when it is configured, because `/voice`'s streaming meter and live
+/// transcript only exist on that path; the local dictation command is the
+/// fallback for users who only set up `[dictation].command` (#2858).
+fn voice_backend(nari_key: Option<String>, dictation_command: &str) -> VoiceBackend {
+    match nari_key {
+        Some(key) => VoiceBackend::Nari(key),
+        None if !dictation_command.trim().is_empty() => VoiceBackend::LocalDictation,
+        None => VoiceBackend::Unconfigured,
+    }
+}
+
+/// Shown when neither backend is configured. It has to name the local path too:
+/// a message that only mentioned `NARI_API_KEY` left `/dictate` to be found by
+/// trial and error (#2858).
+const VOICE_UNCONFIGURED_MESSAGE: &str = "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
+     `NARI_API_KEY=...` to `~/.config/jcode/nari.env`. For local dictation, \
+     set `[dictation].command` in `~/.jcode/config.toml` and run `/dictate`.";
+
 impl App {
     pub(crate) fn voice_input_key_label(&self) -> Option<&str> {
         self.voice_input_key.label.as_deref()
@@ -76,17 +104,25 @@ impl App {
     /// Voice keys, handled before any other key routing so they work from
     /// every screen. Returns true when the event was consumed.
     pub(crate) fn handle_voice_key_event(&mut self, event: &KeyEvent) -> bool {
-        if self.voice_input.is_some() && event.code == KeyCode::Esc {
+        if (self.voice_input.is_some() || self.voice_dictation_started.is_some())
+            && event.code == KeyCode::Esc
+        {
             if event.kind == KeyEventKind::Press {
-                let discarded = self
-                    .voice_input
-                    .as_ref()
-                    .is_some_and(|voice| voice.phase == VoicePhase::Transcribing);
-                self.cancel_voice_input(if discarded {
-                    "Voice input discarded"
+                if self.voice_dictation_started.is_some() {
+                    // Local dictation lives outside `voice_input`, so Esc has to
+                    // reach it through its own state (#2862).
+                    self.cancel_voice_dictation("Voice input canceled");
                 } else {
-                    "Voice input canceled"
-                });
+                    let discarded = self
+                        .voice_input
+                        .as_ref()
+                        .is_some_and(|voice| voice.phase == VoicePhase::Transcribing);
+                    self.cancel_voice_input(if discarded {
+                        "Voice input discarded"
+                    } else {
+                        "Voice input canceled"
+                    });
+                }
             }
             return true;
         }
@@ -103,7 +139,14 @@ impl App {
         if previous.is_some_and(|at| now.duration_since(at) < REPEAT_DEBOUNCE) {
             return true;
         }
+        let dictating = self.voice_dictation_started;
         self.toggle_voice_input();
+        // Only the press that starts a local dictation arms the release stop, and
+        // the hold is measured from this press rather than from the recording: a
+        // Space typed later would otherwise send whatever was recorded so far.
+        if dictating.is_none() && self.voice_dictation_started.is_some() {
+            self.voice_dictation_hold = Some(now);
+        }
         true
     }
 
@@ -122,9 +165,13 @@ impl App {
         }
         let held_long_enough = self.voice_input.as_ref().is_some_and(|voice| {
             voice.phase == VoicePhase::Recording && voice.pressed_at.elapsed() >= HOLD_TO_TALK
-        });
+        }) || self
+            .voice_dictation_hold
+            .take()
+            .is_some_and(|at| at.elapsed() >= HOLD_TO_TALK);
         if held_long_enough {
             self.stop_voice_input();
+            self.stop_voice_dictation();
         }
     }
 
@@ -144,14 +191,29 @@ impl App {
 
     fn start_voice_input(&mut self) {
         self.cancel_jarvis_speech();
-        let Some(key) = voice::nari_api_key() else {
-            self.push_display_message(DisplayMessage::error(
-                "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
-                 `NARI_API_KEY=...` to `~/.config/jcode/nari.env`."
-                    .to_string(),
-            ));
-            self.set_status_notice("Voice input not configured");
-            return;
+        let backend = voice_backend(
+            voice::nari_api_key(),
+            &crate::config::config().dictation.command,
+        );
+        let key = match backend {
+            VoiceBackend::Nari(key) => key,
+            // The user configured a local transcription command, so `/voice` and
+            // the voice key use it instead of failing on the missing Nari key.
+            VoiceBackend::LocalDictation => {
+                let was_recording = self.dictation_in_flight;
+                self.handle_dictation_trigger();
+                if self.dictation_in_flight && !was_recording {
+                    self.voice_dictation_started = Some(Instant::now());
+                }
+                return;
+            }
+            VoiceBackend::Unconfigured => {
+                self.push_display_message(DisplayMessage::error(
+                    VOICE_UNCONFIGURED_MESSAGE.to_string(),
+                ));
+                self.set_status_notice("Voice input not configured");
+                return;
+            }
         };
         let recorder = crate::config::config().dictation.recorder.clone();
         if !voice::NATIVE_CAPTURE
@@ -579,6 +641,33 @@ mod tests {
         };
         assert!(external_voice_line(&transcribing, Duration::from_secs(4)).is_some());
         assert!(external_voice_line(&VoiceActivity::Idle, Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn voice_backend_prefers_nari_and_falls_back_to_local_dictation() {
+        assert!(matches!(
+            voice_backend(Some("key".into()), ""),
+            VoiceBackend::Nari(key) if key == "key"
+        ));
+        assert!(matches!(
+            voice_backend(Some("key".into()), "~/bin/dictate"),
+            VoiceBackend::Nari(_)
+        ));
+        assert!(matches!(
+            voice_backend(None, "~/bin/dictate"),
+            VoiceBackend::LocalDictation
+        ));
+        assert!(matches!(
+            voice_backend(None, "   "),
+            VoiceBackend::Unconfigured
+        ));
+    }
+
+    #[test]
+    fn unconfigured_message_names_the_local_dictation_path() {
+        assert!(VOICE_UNCONFIGURED_MESSAGE.contains("NARI_API_KEY"));
+        assert!(VOICE_UNCONFIGURED_MESSAGE.contains("[dictation].command"));
+        assert!(VOICE_UNCONFIGURED_MESSAGE.contains("/dictate"));
     }
 
     #[test]
