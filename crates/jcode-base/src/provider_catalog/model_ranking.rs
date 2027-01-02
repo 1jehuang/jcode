@@ -1,5 +1,24 @@
 use super::*;
 
+pub fn openai_compatible_profile_model_supports_chat(profile_id: &str, model: &str) -> bool {
+    let config = crate::config::config();
+    let profile = config.providers.get(profile_id).or_else(|| {
+        config
+            .providers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(profile_id))
+            .map(|(_, profile)| profile)
+    });
+    profile
+        .and_then(|profile| {
+            profile
+                .models
+                .iter()
+                .find(|entry| entry.id.trim().eq_ignore_ascii_case(model.trim()))
+        })
+        .is_none_or(crate::provider::named_provider_model_supports_chat)
+}
+
 /// A local Ollama login is not consent to use its remote `:cloud` or
 /// `:<size>-cloud` routes. They remain selectable explicitly in the picker.
 pub(crate) fn local_model_requires_selection(profile_id: &str, model: &str) -> bool {
