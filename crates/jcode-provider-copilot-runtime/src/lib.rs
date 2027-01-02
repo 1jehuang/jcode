@@ -757,20 +757,27 @@ impl CopilotApiProvider {
         let mut stream = resp.bytes_stream();
         let mut buffer = String::new();
         let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
-        let mut current_tool_id = String::new();
-        let mut current_tool_name = String::new();
-        let mut current_tool_args = String::new();
-        let mut input_tokens: u64 = 0;
-        let mut output_tokens: u64 = 0;
+        let mut tools = chat_tool_calls::IndexedToolCalls::default();
+        let mut pending = std::collections::VecDeque::new();
+        let mut stop_reason = None;
+        let mut input_tokens = 0;
+        let mut output_tokens = 0;
         let mut saw_any_data = false;
+        let mut error_event = false;
 
-        loop {
-            let chunk = match tokio::time::timeout(sse_chunk_timeout, stream.next()).await {
-                Ok(Some(Ok(c))) => c,
-                Ok(Some(Err(e))) => {
-                    anyhow::bail!("Stream error: {}", e);
+        'stream: loop {
+            let eof = match tokio::time::timeout(sse_chunk_timeout, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    saw_any_data = true;
+                    buffer.push_str(&utf8.decode(&chunk));
+                    false
                 }
-                Ok(None) => break, // stream ended normally
+                Ok(Some(Err(e))) => anyhow::bail!("Stream error: {e}"),
+                Ok(None) => {
+                    buffer.push_str(&utf8.flush());
+                    buffer.push('\n');
+                    true
+                }
                 Err(_) => {
                     jcode_base::logging::warn(&format!(
                         "Copilot SSE stream timed out (no data for {}s, saw_data={})",
@@ -783,49 +790,31 @@ impl CopilotApiProvider {
                     );
                 }
             };
-            saw_any_data = true;
 
-            buffer.push_str(&utf8.decode(&chunk));
-
-            // Process complete SSE lines
             while let Some(line_end) = buffer.find('\n') {
-                let line = buffer[..line_end].trim_end_matches('\r').to_string();
-                buffer = buffer[line_end + 1..].to_string();
-
-                if line.is_empty() || line.starts_with(':') {
+                let line: String = buffer.drain(..=line_end).collect();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    error_event = false;
                     continue;
                 }
-
-                if let Some(data) = jcode_base::util::sse_data_line(&line) {
-                    if data.trim() == "[DONE]" {
-                        // Send usage info before done
-                        if input_tokens > 0 || output_tokens > 0 {
-                            let _ = tx
-                                .send(Ok(StreamEvent::TokenUsage {
-                                    input_tokens: Some(input_tokens),
-                                    output_tokens: Some(output_tokens),
-                                    cache_creation_input_tokens: None,
-                                    cache_read_input_tokens: None,
-                                }))
-                                .await;
-                        }
-                        jcode_base::copilot_usage::record_request(
-                            input_tokens,
-                            output_tokens,
-                            true,
-                        );
-                        let _ = tx
-                            .send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
-                            .await;
-                        return Ok(());
+                if let Some(event) = line.strip_prefix("event:") {
+                    error_event = event.trim() == "error";
+                    continue;
+                }
+                if let Some(data) = jcode_base::util::sse_data_line(line) {
+                    if !error_event && data.trim() == "[DONE]" {
+                        break 'stream;
                     }
-
+                    if !error_event && data.trim().is_empty() {
+                        continue;
+                    }
                     let parsed: Value = match serde_json::from_str(data) {
-                        Ok(v) => v,
-                        Err(_) => continue,
+                        Ok(value) => value,
+                        Err(_) if error_event => anyhow::bail!("Copilot: {data}"),
+                        Err(e) => anyhow::bail!("Copilot stream error: invalid JSON: {e}"),
                     };
-
-                    if !parsed["error"].is_null() || parsed["type"] == "error" {
+                    if error_event || !parsed["error"].is_null() || parsed["type"] == "error" {
                         if let Some(error) = model_rejection(model, &parsed) {
                             return Err(error);
                         }
@@ -834,121 +823,94 @@ impl CopilotApiProvider {
                             .or_else(|| parsed["error"]["message"].as_str())
                             .or_else(|| parsed["error"].as_str())
                             .or_else(|| parsed["message"].as_str())
-                            .unwrap_or("Unknown Copilot error");
+                            .unwrap_or(if error_event {
+                                data
+                            } else {
+                                "Unknown Copilot error"
+                            });
                         anyhow::bail!("Copilot API error: {message}");
                     }
-
-                    // Extract usage if present
-                    if let Some(usage) = parsed.get("usage") {
-                        input_tokens = usage
-                            .get("prompt_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        output_tokens = usage
-                            .get("completion_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                    }
-
-                    // Process choices
+                    let usage = &parsed["usage"];
+                    input_tokens = usage["prompt_tokens"].as_u64().unwrap_or(input_tokens);
+                    output_tokens = usage["completion_tokens"].as_u64().unwrap_or(output_tokens);
                     if let Some(choices) = parsed.get("choices").and_then(|c| c.as_array()) {
                         for choice in choices {
-                            let delta = match choice.get("delta") {
-                                Some(d) => d,
-                                None => continue,
-                            };
-
-                            // Text content
+                            let delta = &choice["delta"];
+                            for error in [&choice["error"], &delta["error"]] {
+                                if !error.is_null() {
+                                    anyhow::bail!("Copilot: {error}");
+                                }
+                            }
+                            if choice["finish_reason"] == "error" {
+                                anyhow::bail!("Copilot: completion failed");
+                            }
                             if let Some(content) = delta.get("content").and_then(|c| c.as_str())
                                 && !content.is_empty()
                             {
-                                let _ = tx
-                                    .send(Ok(StreamEvent::TextDelta(content.to_string())))
-                                    .await;
+                                pending.push_back(StreamEvent::TextDelta(content.to_string()));
                             }
-
-                            // Tool calls
                             if let Some(tool_calls) =
                                 delta.get("tool_calls").and_then(|t| t.as_array())
                             {
                                 for tc in tool_calls {
-                                    // New tool call start
-                                    if let Some(id) = tc.get("id").and_then(|i| i.as_str()) {
-                                        // Flush previous tool call if any
-                                        if !current_tool_id.is_empty() {
-                                            let _ = tx.send(Ok(StreamEvent::ToolUseEnd)).await;
-                                        }
-                                        current_tool_id = id.to_string();
-                                        current_tool_name = tc
-                                            .get("function")
-                                            .and_then(|f| f.get("name"))
-                                            .and_then(|n| n.as_str())
-                                            .unwrap_or("")
-                                            .to_string();
-                                        current_tool_args.clear();
-
-                                        let _ = tx
-                                            .send(Ok(StreamEvent::ToolUseStart {
-                                                id: current_tool_id.clone(),
-                                                name: current_tool_name.clone(),
-                                            }))
-                                            .await;
-                                    }
-
-                                    // Accumulate arguments
-                                    if let Some(args) = tc
-                                        .get("function")
-                                        .and_then(|f| f.get("arguments"))
-                                        .and_then(|a| a.as_str())
-                                    {
-                                        current_tool_args.push_str(args);
-                                        let _ = tx
-                                            .send(Ok(StreamEvent::ToolInputDelta(args.to_string())))
-                                            .await;
-                                    }
+                                    tools.apply(tc, &mut pending)?;
                                 }
                             }
-
-                            // Finish reason
+                            // Usage or an error may follow the finish reason.
                             if let Some(finish) =
-                                choice.get("finish_reason").and_then(|f| f.as_str())
+                                choice["finish_reason"].as_str().filter(|s| !s.is_empty())
                             {
-                                // Flush last tool call
-                                if !current_tool_id.is_empty() {
-                                    let _ = tx.send(Ok(StreamEvent::ToolUseEnd)).await;
-                                    current_tool_id.clear();
-                                    current_tool_name.clear();
-                                    current_tool_args.clear();
-                                }
-
-                                let stop_reason = match finish {
-                                    "stop" => "end_turn",
-                                    "tool_calls" => "tool_use",
-                                    "length" => "max_tokens",
-                                    other => other,
-                                };
-                                let _ = tx
-                                    .send(Ok(StreamEvent::MessageEnd {
-                                        stop_reason: Some(stop_reason.to_string()),
-                                    }))
-                                    .await;
+                                stop_reason = Some(
+                                    match finish {
+                                        "stop" => "end_turn",
+                                        "tool_calls" => "tool_use",
+                                        "length" => "max_tokens",
+                                        other => other,
+                                    }
+                                    .to_string(),
+                                );
                             }
                         }
                     }
                 }
+                while let Some(event) = pending.pop_front() {
+                    tx.send(Ok(event))
+                        .await
+                        .map_err(|_| anyhow::anyhow!("Stream receiver dropped"))?;
+                }
+            }
+            if eof {
+                anyhow::ensure!(
+                    stop_reason.is_some(),
+                    "Copilot stream error: premature EOF before finish reason or [DONE]"
+                );
+                break;
             }
         }
 
-        // Stream ended without [DONE]
-        let _ = tx
-            .send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
-            .await;
+        tools.finish(&mut pending);
+        if input_tokens > 0 || output_tokens > 0 {
+            pending.push_back(StreamEvent::TokenUsage {
+                input_tokens: Some(input_tokens),
+                output_tokens: Some(output_tokens),
+                cache_creation_input_tokens: None,
+                cache_read_input_tokens: None,
+            });
+        }
+        pending.push_back(StreamEvent::MessageEnd { stop_reason });
+        for event in pending {
+            tx.send(Ok(event))
+                .await
+                .map_err(|_| anyhow::anyhow!("Stream receiver dropped"))?;
+        }
+        jcode_base::copilot_usage::record_request(input_tokens, output_tokens, true);
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod catalog_tests;
+mod chat_tool_calls;
 #[path = "lib_provider_impl.rs"]
 mod provider_impl;
 #[cfg(test)]

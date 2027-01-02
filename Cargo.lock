@@ -4388,6 +4388,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures",
+ "http 1.4.0",
  "jcode-base",
  "jcode-env",
  "jcode-message-types",

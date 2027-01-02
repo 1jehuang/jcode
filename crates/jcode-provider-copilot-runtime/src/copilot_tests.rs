@@ -1,6 +1,159 @@
 use super::*;
 
 #[test]
+fn parallel_tools_finish_once_only_on_complete_streams() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let provider = make_test_provider(vec![]);
+    let calls = [
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"a","function":{"name":"first","arguments":"{"}},
+            {"index":1,"id":"b","function":{"name":"second","arguments":"{}"}}
+        ]}}]}),
+        serde_json::json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"a","function":{"arguments":"}"}}
+        ]}}]}),
+    ]
+    .map(|frame| format!("data: {frame}\n\n"))
+    .concat();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for ending in [
+                "",
+                "data: {\"choices\":[{\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+            ] {
+                let response = http::Response::new(format!("{calls}{ending}"));
+                let (tx, mut rx) = mpsc::channel(32);
+                let result = provider
+                    .process_sse_stream(response.into(), tx, "fixture")
+                    .await;
+                let mut events = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    events.push(event.unwrap());
+                }
+                if ending.is_empty() {
+                    assert!(result.unwrap_err().to_string().contains("premature EOF"));
+                    assert_eq!(events.len(), 5);
+                    continue;
+                }
+                result.unwrap();
+                assert_eq!(
+                    serde_json::json!(events),
+                    serde_json::json!([
+                        {"ToolUseStart":{"id":"a","name":"first"}},
+                        {"ToolInputDeltaFor":{"id":"a","delta":"{"}},
+                        {"ToolUseStart":{"id":"b","name":"second"}},
+                        {"ToolInputDeltaFor":{"id":"b","delta":"{}"}},
+                        {"ToolInputDeltaFor":{"id":"a","delta":"}"}},
+                        {"ToolUseEndFor":{"id":"a"}},
+                        {"ToolUseEndFor":{"id":"b"}},
+                        {"MessageEnd":{"stop_reason":"tool_use"}}
+                    ])
+                );
+            }
+        });
+}
+
+#[test]
+fn null_tool_arguments_are_ignored_before_an_idless_fragment() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let provider = make_test_provider(vec![]);
+    let mut body = [
+        serde_json::json!({"index":1,"id":"a","function":{"name":"first","arguments":null}}),
+        serde_json::json!({"index":1,"function":{"arguments":"{}"}}),
+    ]
+    .map(|call| {
+        let frame = serde_json::json!({"choices":[{"delta":{"tool_calls":[call]}}]});
+        format!("data: {frame}\n\n")
+    })
+    .concat();
+    body.push_str("data: [DONE]\n\n");
+    let (tx, mut rx) = mpsc::channel(8);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(provider.process_sse_stream(http::Response::new(body).into(), tx, "fixture"))
+        .unwrap();
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event.unwrap());
+    }
+    assert_eq!(
+        serde_json::json!(events),
+        serde_json::json!([
+            {"ToolUseStart":{"id":"a","name":"first"}},
+            {"ToolInputDeltaFor":{"id":"a","delta":"{}"}},
+            {"ToolUseEndFor":{"id":"a"}},
+            {"MessageEnd":{"stop_reason":null}}
+        ])
+    );
+}
+
+#[test]
+fn conflicting_tool_id_before_eof_does_not_finish_a_tool() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let provider = make_test_provider(vec![]);
+    let body = ["a", "b"]
+        .map(|id| {
+            let frame = serde_json::json!({"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":id,"function":{"name":"first","arguments":"{}"}}
+            ]}}]});
+            format!("data: {frame}\n\n")
+        })
+        .concat();
+    let (tx, mut rx) = mpsc::channel(16);
+    let response = http::Response::new(body);
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(provider.process_sse_stream(response.into(), tx, "fixture"));
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event.unwrap(), StreamEvent::ToolUseEndFor { .. }));
+    }
+    assert!(result.unwrap_err().to_string().contains("conflicting tool"));
+}
+
+#[test]
+fn structured_sse_errors_preserve_recovery_and_model_guidance() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let provider = make_test_provider(vec![]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (data, expected) in [
+        (
+            r#"{"error":{"code":"model_not_found"}}"#,
+            "/refresh-model-list",
+        ),
+        (
+            r#"{"error":{"code":"model_not_found","cause":"hosted turn explicitly cancelled"}}"#,
+            "Copilot API error: hosted turn explicitly cancelled",
+        ),
+        ("plain failure", "plain failure"),
+    ] {
+        let response = http::Response::new(format!("event: error\ndata: {data}\n\n"));
+        let (tx, _rx) = mpsc::channel(4);
+        let err = runtime
+            .block_on(provider.process_sse_stream(response.into(), tx, "fixture"))
+            .unwrap_err();
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+}
+
+#[test]
 fn terminal_auth_response_neither_refreshes_nor_retries() {
     use reqwest::StatusCode;
     let body = "hosted turn explicitly cancelled: 503 service unavailable";
