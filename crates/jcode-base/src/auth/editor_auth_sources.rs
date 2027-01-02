@@ -38,10 +38,7 @@ pub(super) fn cursor_source() -> Option<(AuthCredentialSource, String)> {
 }
 
 pub(super) fn copilot_source() -> Option<(AuthCredentialSource, String)> {
-    if env_var_nonempty("COPILOT_GITHUB_TOKEN")
-        || env_var_nonempty("GH_TOKEN")
-        || env_var_nonempty("GITHUB_TOKEN")
-    {
+    if crate::auth::copilot::copilot_env_token().is_some() {
         return Some((
             AuthCredentialSource::EnvironmentVariable,
             "COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN".to_string(),

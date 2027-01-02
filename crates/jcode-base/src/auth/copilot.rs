@@ -141,12 +141,34 @@ impl CopilotApiToken {
     }
 }
 
+/// What the OneCLI gateway sets `GH_TOKEN` to in a sandbox. `gh` refuses to run
+/// without a token, so it gets this fixed value and the gateway swaps in the
+/// real GitHub credential on each call.
+const ONECLI_GH_TOKEN_PLACEHOLDER: &str = "onecli-gateway-placeholder";
+
+/// The Copilot token the environment supplies, if any.
+///
+/// `GH_TOKEN` and `GITHUB_TOKEN` are shared with `gh` and other GitHub tools. A
+/// known placeholder there says GitHub calls work, not that the account has
+/// Copilot, so it must not make Copilot the default provider.
+/// `COPILOT_GITHUB_TOKEN` is only ever set for Copilot and is used as given.
+pub(crate) fn copilot_env_token() -> Option<String> {
+    ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .find_map(|env_key| {
+            let token = jcode_env::var(env_key).ok()?.trim().to_string();
+            let placeholder =
+                env_key != "COPILOT_GITHUB_TOKEN" && token == ONECLI_GH_TOKEN_PLACEHOLDER;
+            (!token.is_empty() && !placeholder).then_some(token)
+        })
+}
+
 /// Load a GitHub OAuth token from standard Copilot/CLI config locations.
 ///
 /// Checks in order:
 /// 1. COPILOT_GITHUB_TOKEN environment variable
-/// 2. GH_TOKEN environment variable
-/// 3. GITHUB_TOKEN environment variable
+/// 2. GH_TOKEN environment variable (unless it is a known placeholder)
+/// 3. GITHUB_TOKEN environment variable (unless it is a known placeholder)
 /// 4. ~/.copilot/config.json (official Copilot CLI plaintext fallback)
 /// 5. ~/.config/github-copilot/hosts.json (legacy Copilot CLI)
 /// 6. ~/.config/github-copilot/apps.json (legacy VS Code)
@@ -156,12 +178,8 @@ pub fn load_github_token() -> Result<String> {
     // Env vars first: cheap to read and they must win immediately when the
     // user changes them, so they are never served from (or shadowed by) the
     // file-source cache below.
-    for env_key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = jcode_env::var(env_key)
-            && !token.trim().is_empty()
-        {
-            return Ok(token.trim().to_string());
-        }
+    if let Some(token) = copilot_env_token() {
+        return Ok(token);
     }
 
     if let Some(token) = cached_github_token() {
@@ -227,17 +245,6 @@ fn allow_gh_cli_fallback() -> bool {
         .unwrap_or(false)
 }
 
-fn copilot_env_token_present() -> bool {
-    ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
-        .into_iter()
-        .any(|env_key| {
-            jcode_env::var(env_key)
-                .ok()
-                .map(|token| !token.trim().is_empty())
-                .unwrap_or(false)
-        })
-}
-
 /// Return true when a recent `auth-test` proved the discovered Copilot token is
 /// not exchangeable for a Copilot API token.
 ///
@@ -250,7 +257,7 @@ fn copilot_env_token_present() -> bool {
 /// may be a newly supplied credential that is not represented by the saved
 /// validation record.
 pub fn validation_failure_blocks_auto_use() -> bool {
-    if copilot_env_token_present() {
+    if copilot_env_token().is_some() {
         return false;
     }
 
@@ -288,13 +295,9 @@ pub fn has_copilot_credentials() -> bool {
 pub fn has_copilot_credentials_fast() -> bool {
     use crate::auth::external::{ExternalAuthSource, source_has_copilot_oauth};
 
-    for env_key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = jcode_env::var(env_key)
-            && !token.trim().is_empty()
-        {
-            cache_github_token(token.trim());
-            return true;
-        }
+    if let Some(token) = copilot_env_token() {
+        cache_github_token(&token);
+        return true;
     }
 
     let config_path = ExternalCopilotAuthSource::ConfigJson.path();

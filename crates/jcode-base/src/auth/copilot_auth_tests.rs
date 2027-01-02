@@ -646,6 +646,67 @@ fn normalize_github_host_key_accepts_apps_json_client_id_suffix() {
     assert_eq!(normalize_github_host_key("gitlab.com:Iv1.abc"), None);
 }
 
+/// A OneCLI sandbox sets `GH_TOKEN` to a placeholder so `gh` runs. Reading it as
+/// a Copilot login made Copilot the default provider, and the first turn failed
+/// with a 403 from the token exchange.
+#[test]
+fn copilot_ignores_onecli_placeholder_in_shared_github_vars() {
+    use crate::auth::{AuthState, AuthStatus};
+    const PLACEHOLDER: &str = ONECLI_GH_TOKEN_PLACEHOLDER;
+    let _lock = crate::storage::lock_test_env();
+    let temp = TempDir::new().expect("create temp dir");
+    let prev = [
+        "JCODE_HOME",
+        "COPILOT_GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+    ]
+    .map(|key| (key, jcode_env::var_os(key)));
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let cases = [
+        // (COPILOT_GITHUB_TOKEN, GH_TOKEN, GITHUB_TOKEN, token used)
+        (None, Some(PLACEHOLDER), None, None),
+        (None, None, Some(PLACEHOLDER), None),
+        (None, Some("gho_real"), None, Some("gho_real")),
+        (None, Some(PLACEHOLDER), Some("gho_real"), Some("gho_real")),
+        // Set only for Copilot, so it is used as given.
+        (Some(PLACEHOLDER), None, None, Some(PLACEHOLDER)),
+    ];
+    for (copilot, gh, github, expected) in cases {
+        for (key, value) in [
+            ("COPILOT_GITHUB_TOKEN", copilot),
+            ("GH_TOKEN", gh),
+            ("GITHUB_TOKEN", github),
+        ] {
+            match value {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+        AuthStatus::invalidate_cache();
+        invalidate_github_token_cache();
+
+        let case = format!("copilot={copilot:?} gh={gh:?} github={github:?}");
+        let state = if expected.is_some() {
+            AuthState::Available
+        } else {
+            AuthState::NotConfigured
+        };
+        assert_eq!(AuthStatus::check_fast().copilot, state, "{case}");
+        assert_eq!(load_github_token().ok().as_deref(), expected, "{case}");
+    }
+
+    for (key, value) in prev {
+        match value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+    }
+    AuthStatus::invalidate_cache();
+    invalidate_github_token_cache();
+}
+
 #[test]
 fn live_verify_failure_record_blocks_auto_use() -> Result<()> {
     // Lock the test env and isolate JCODE_HOME so the validation record we write
