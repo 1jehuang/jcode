@@ -162,16 +162,16 @@ fn loading_picker_search_is_editable_and_escape_clears_without_closing() {
     assert!(matches!(
         picker
             .handle_overlay_key(KeyCode::Esc, KeyModifiers::empty())
-            .expect("leave search"),
+            .expect("clear search"),
         OverlayAction::Continue
     ));
-    assert!(!picker.search_active);
+    assert!(picker.search_active);
     assert!(picker.search_query.is_empty());
     assert!(picker.loading_message.is_some());
     assert!(matches!(
         picker
             .handle_overlay_key(KeyCode::Esc, KeyModifiers::empty())
-            .expect("close after leaving search"),
+            .expect("close empty search"),
         OverlayAction::Close
     ));
 }
