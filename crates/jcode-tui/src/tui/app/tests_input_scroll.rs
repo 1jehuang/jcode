@@ -131,13 +131,18 @@ fn test_disconnected_cmd_enter_queues_for_reconnect() {
 #[test]
 fn test_disconnected_key_handler_restart_runs_locally() {
     let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("session_server_assigned".into());
     app.input = "/restart".to_string();
     app.cursor_pos = app.input.len();
 
     remote::handle_disconnected_key(&mut app, KeyCode::Enter, KeyModifiers::empty()).unwrap();
 
     assert!(app.input.is_empty());
-    assert!(app.restart_requested.is_some());
+    assert_eq!(
+        app.restart_requested.as_deref(),
+        Some("session_server_assigned")
+    );
     assert!(app.should_quit);
     assert!(app.queued_messages().is_empty());
 }

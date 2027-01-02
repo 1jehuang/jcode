@@ -202,6 +202,22 @@ impl App {
             })
     }
 
+    fn prepare_client_handoff(&mut self) -> String {
+        if self.is_remote {
+            self.reload_handoff_session_id()
+        } else {
+            self.session.provider_session_id = self.provider_session_id.clone();
+            self.session
+                .set_status(crate::session::SessionStatus::Reloaded);
+            if let Err(error) = self.session.save() {
+                crate::logging::warn(&format!(
+                    "Failed to save session during TUI lifecycle: {error}"
+                ));
+            }
+            self.session.id.clone()
+        }
+    }
+
     pub fn runtime_mode(&self) -> AppRuntimeMode {
         self.runtime_mode
     }
@@ -274,19 +290,7 @@ impl App {
         if !self.has_newer_binary() {
             return false;
         }
-        let session_id = if self.is_remote {
-            self.reload_handoff_session_id()
-        } else {
-            self.session.provider_session_id = self.provider_session_id.clone();
-            self.session
-                .set_status(crate::session::SessionStatus::Reloaded);
-            if let Err(error) = self.session.save() {
-                crate::logging::warn(&format!(
-                    "Failed to save session during TUI lifecycle: {error}"
-                ));
-            }
-            self.session.id.clone()
-        };
+        let session_id = self.prepare_client_handoff();
         self.append_reload_message("Newer jcode build published; hot reloading client...");
         self.save_input_for_reload(&session_id);
         self.reload_requested = Some(session_id);
@@ -789,12 +793,9 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
             title: None,
             tool_data: None,
         });
-        app.session.provider_session_id = app.provider_session_id.clone();
-        app.session
-            .set_status(crate::session::SessionStatus::Reloaded);
-        let _ = app.session.save();
-        app.save_input_for_reload(&app.session.id.clone());
-        app.restart_requested = Some(app.session.id.clone());
+        let session_id = app.prepare_client_handoff();
+        app.save_input_for_reload(&session_id);
+        app.restart_requested = Some(session_id);
         app.should_quit = true;
         return true;
     }
